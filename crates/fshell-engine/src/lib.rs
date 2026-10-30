@@ -978,6 +978,60 @@ shell_bool_options! {
     sandbox_all,
 }
 
+macro_rules! shell_count_options {
+    ( $( $field:ident : $min:literal ..= $max:literal ),* $(,)? ) => {
+        // The fields differ in width; every value is carried as u64.
+        #[allow(clippy::unnecessary_cast)]
+        impl ShellOptions {
+            pub fn for_each_count<F>(&self, mut f: F)
+            where
+                F: FnMut(&'static str, u64),
+            {
+                $( f(stringify!($field), self.$field as u64); )*
+            }
+
+            pub fn count_keys() -> &'static [&'static str] {
+                &[ $( stringify!($field) ),* ]
+            }
+
+            pub fn get_count(&self, key: &str) -> Option<u64> {
+                match key {
+                    $( stringify!($field) => Some(self.$field as u64), )*
+                    _ => None,
+                }
+            }
+
+            /// The values a numeric option accepts.
+            pub fn count_range(key: &str) -> Option<std::ops::RangeInclusive<u64>> {
+                match key {
+                    $( stringify!($field) => Some($min..=$max), )*
+                    _ => None,
+                }
+            }
+
+            pub fn set_count(&mut self, key: &str, value: i64) -> Result<(), String> {
+                match key {
+                    $( stringify!($field) => {
+                        if !($min..=$max).contains(&value) {
+                            return Err(format!("{key} must be between {} and {}", $min, $max));
+                        }
+                        self.$field = value as _;
+                        Ok(())
+                    } )*
+                    _ => Err(format!("unknown option: {key}")),
+                }
+            }
+        }
+    };
+}
+
+shell_count_options! {
+    pipeline_channel_size: 1..=100_000,
+    notify_threshold: 1..=3600,
+    stderr_max_bytes: 1024..=104_857_600,
+    sort_max_items: 100..=10_000_000,
+}
+
 /// Evaluation environment tracking scopes, capabilities, and reactive cells.
 ///
 /// ### Lock Acquisition Hierarchy (Deadlock Prevention)
@@ -2865,10 +2919,9 @@ impl Env {
             SuggestionMode::Deferred => "deferred",
         };
         options_map.insert(ustr("suggestion_mode"), Val::String(mode_str.into()));
-        options_map.insert(
-            ustr("pipeline_channel_size"),
-            Val::Int(snapshot.pipeline_channel_size as i64),
-        );
+        snapshot.for_each_count(|name, val| {
+            options_map.insert(ustr(name), Val::Int(val as i64));
+        });
         options_map.insert(
             ustr("clear_on_reload"),
             Val::String(snapshot.clear_on_reload.clone()),

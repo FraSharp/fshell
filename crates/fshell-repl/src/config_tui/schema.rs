@@ -299,8 +299,8 @@ impl OptionItem {
                 section: "Performance & Limits",
                 kind: OptionKind::Integer {
                     current: opts.pipeline_channel_size,
-                    min: 1,
-                    max: 100_000,
+                    min: count_bound("pipeline_channel_size").0,
+                    max: count_bound("pipeline_channel_size").1,
                     unit: "elements / queue",
                     examples: &[
                         "10 (low RAM)",
@@ -318,8 +318,8 @@ impl OptionItem {
                 section: "Performance & Limits",
                 kind: OptionKind::Integer {
                     current: opts.notify_threshold as usize,
-                    min: 1,
-                    max: 3600,
+                    min: count_bound("notify_threshold").0,
+                    max: count_bound("notify_threshold").1,
                     unit: "seconds",
                     examples: &[
                         "5 (quick alerts for builds)",
@@ -337,8 +337,8 @@ impl OptionItem {
                 section: "Performance & Limits",
                 kind: OptionKind::Integer {
                     current: opts.stderr_max_bytes,
-                    min: 1024,
-                    max: 104_857_600,
+                    min: count_bound("stderr_max_bytes").0,
+                    max: count_bound("stderr_max_bytes").1,
                     unit: "bytes",
                     examples: &[
                         "65536 (64 KB, minimal)",
@@ -356,8 +356,8 @@ impl OptionItem {
                 section: "Performance & Limits",
                 kind: OptionKind::Integer {
                     current: opts.sort_max_items,
-                    min: 100,
-                    max: 10_000_000,
+                    min: count_bound("sort_max_items").0,
+                    max: count_bound("sort_max_items").1,
                     unit: "items",
                     examples: &[
                         "10000 (lightweight)",
@@ -485,28 +485,9 @@ impl OptionItem {
                     let mut opts = env.options.write();
                     opts.theme = val_str.to_string();
                 }
-                "pipeline_channel_size" => {
-                    let v: usize = val_str.parse().map_err(|_| "Must be a positive integer")?;
-                    if v == 0 {
-                        return Err("Channel size must be >= 1".into());
-                    }
-                    let mut opts = env.options.write();
-                    opts.pipeline_channel_size = v;
-                }
-                "notify_threshold" => {
-                    let v: u64 = val_str.parse().map_err(|_| "Must be a positive integer")?;
-                    let mut opts = env.options.write();
-                    opts.notify_threshold = v;
-                }
-                "stderr_max_bytes" => {
-                    let v: usize = val_str.parse().map_err(|_| "Must be a positive integer")?;
-                    let mut opts = env.options.write();
-                    opts.stderr_max_bytes = v;
-                }
-                "sort_max_items" => {
-                    let v: usize = val_str.parse().map_err(|_| "Must be a positive integer")?;
-                    let mut opts = env.options.write();
-                    opts.sort_max_items = v;
+                count if fshell_engine::ShellOptions::count_keys().contains(&count) => {
+                    let v: i64 = val_str.parse().map_err(|_| "Must be an integer")?;
+                    env.options.write().set_count(count, v)?;
                 }
                 "keybinding" => {
                     if !["emacs", "vi"].contains(&val_str) {
@@ -527,4 +508,10 @@ impl OptionItem {
 
         Ok(())
     }
+}
+
+/// The bounds the engine enforces for a numeric option.
+fn count_bound(key: &str) -> (usize, usize) {
+    let range = ShellOptions::count_range(key).expect("a numeric option has a range");
+    (*range.start() as usize, *range.end() as usize)
 }

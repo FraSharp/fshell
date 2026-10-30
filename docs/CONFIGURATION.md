@@ -102,12 +102,12 @@ config set pipeline_channel_size 200
 config set sort_max_items 50000
 ```
 
-| option | default | type | description |
+| option | default | range | description |
 |---|---|---|---|
-| `pipeline_channel_size` | `100` | `usize` | buffer capacity of inter-stage tokio channels |
-| `sort_max_items` | `100000` | `usize` | max records buffered in memory during `sort` |
-| `stderr_max_bytes` | `1048576`| `usize` | max bytes retained from subprocess stderr |
-| `notify_threshold` | `10` | `u64` | execution duration threshold (seconds) for task notifications |
+| `pipeline_channel_size` | `100` | 1–100,000 | buffer capacity of inter-stage tokio channels |
+| `sort_max_items` | `100000` | 100–10,000,000 | max records buffered in memory during `sort` |
+| `stderr_max_bytes` | `1048576` | 1,024–104,857,600 | max bytes retained from subprocess stderr |
+| `notify_threshold` | `10` | 1–3,600 | execution duration threshold (seconds) for task notifications |
 | `sandbox_mode` | `"prompt"` | `String` | sandbox enforcement mode (`prompt`, `deny-all`, `monitor`, `off`)|
 | `error_format` | `"graphical"`| `String` | error display style (`graphical`, `compact`, `json`) |
 | `suggestion_mode` | `"deferred"` | `String` | suggestion engine behavior (`blocking`, `deferred`) |

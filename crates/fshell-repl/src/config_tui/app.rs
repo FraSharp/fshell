@@ -897,7 +897,11 @@ impl<'a> App<'a> {
             clear_on_reload: opts.clear_on_reload.clone(),
             session_restore: opts.session_restore.clone(),
             theme: opts.theme.clone(),
-            pipeline_channel_size: opts.pipeline_channel_size,
+            counts: {
+                let mut counts = Vec::new();
+                opts.for_each_count(|name, value| counts.push((name, value)));
+                counts
+            },
             prompt: prompt_val,
             prompt_right: prompt_right_val,
             keybinding: keybinding_val,

@@ -314,7 +314,8 @@ pub struct SettingsSnapshot {
     pub did_you_mean: bool,
     pub expand_aliases: bool,
     pub sandbox_mode: String,
-    pub pipeline_channel_size: usize,
+    /// Every numeric option, as `ShellOptions::for_each_count` lists them.
+    pub counts: Vec<(&'static str, u64)>,
     pub prompt: String,
     pub prompt_right: String,
     pub keybinding: String,
@@ -415,11 +416,11 @@ pub fn collect_settings_lines(s: &SettingsSnapshot) -> Vec<String> {
     if s.sandbox_mode != "prompt" {
         lines.push(format!("set sandbox_mode {}", s.sandbox_mode));
     }
-    if s.pipeline_channel_size != 100 {
-        lines.push(format!(
-            "set pipeline_channel_size {}",
-            s.pipeline_channel_size
-        ));
+    let defaults = crate::ShellOptions::default();
+    for &(name, value) in &s.counts {
+        if defaults.get_count(name) != Some(value) {
+            lines.push(format!("set {name} {value}"));
+        }
     }
     if !s.prompt.is_empty() {
         lines.push(format!("set prompt {}", fshell_quote(&s.prompt)));
@@ -528,7 +529,7 @@ mod tests {
             did_you_mean: true,
             expand_aliases: true,
             sandbox_mode: "prompt".into(),
-            pipeline_channel_size: 100,
+            counts: vec![("pipeline_channel_size", 100), ("sort_max_items", 100_000)],
             prompt: String::new(),
             prompt_right: String::new(),
             keybinding: "emacs".into(),
@@ -570,7 +571,7 @@ mod tests {
             did_you_mean: false,
             expand_aliases: false,
             sandbox_mode: "deny-all".into(),
-            pipeline_channel_size: 200,
+            counts: vec![("pipeline_channel_size", 200), ("sort_max_items", 500_000)],
             prompt: "> ".into(),
             prompt_right: String::new(),
             keybinding: "vi".into(),
@@ -618,6 +619,7 @@ mod tests {
         assert!(lines.contains(&"setopt quiet_aliases".into()));
         assert!(lines.contains(&"set sandbox_mode deny-all".into()));
         assert!(lines.contains(&"set pipeline_channel_size 200".into()));
+        assert!(lines.contains(&"set sort_max_items 500000".into()));
         assert!(lines.contains(&"set prompt \"> \"".into()));
         assert!(lines.contains(&"set keybinding vi".into()));
         assert!(lines.contains(&"set clear_on_reload always".into()));

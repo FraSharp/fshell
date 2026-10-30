@@ -71,10 +71,7 @@ pub fn setopt_builtin(
             if opts.sandbox_all { "on" } else { "off" }
         ));
         out.push_str(&format!("sandbox_mode {}", opts.sandbox_mode));
-        out.push_str(&format!(
-            "\npipeline_channel_size {}",
-            opts.pipeline_channel_size
-        ));
+        opts.for_each_count(|name, value| out.push_str(&format!("\n{name} {value}")));
         out.push_str(&format!("\nclear_on_reload {}", opts.clear_on_reload));
         let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(out))));
         return Ok(());
@@ -302,10 +299,7 @@ fn set_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
         ));
     });
     out.push_str(&format!("sandbox_mode        {}\n", opts.sandbox_mode));
-    out.push_str(&format!(
-        "pipeline_channel_size {}\n",
-        opts.pipeline_channel_size
-    ));
+    opts.for_each_count(|name, value| out.push_str(&format!("{name:20} {value}\n")));
     out.push_str(&format!("clear_on_reload     {}\n", opts.clear_on_reload));
     out.push_str(&format!("session_restore     {}\n", opts.session_restore));
     out.push_str(&format!("theme               {}\n", opts.theme));
@@ -351,6 +345,9 @@ pub fn get_option_value(env: &Env, key: &str) -> Result<Val, ShellError> {
     if let Some(b) = opts.get_bool(bare_key) {
         return Ok(Val::Bool(b));
     }
+    if let Some(n) = opts.get_count(bare_key) {
+        return Ok(Val::Int(n as i64));
+    }
 
     match bare_key {
         "sandbox_mode" => Ok(Val::String(opts.sandbox_mode.clone())),
@@ -370,7 +367,6 @@ pub fn get_option_value(env: &Env, key: &str) -> Result<Val, ShellError> {
             }
             Ok(Val::Map(m))
         }
-        "pipeline_channel_size" => Ok(Val::Int(opts.pipeline_channel_size as i64)),
         "prompt" | "prompt_right" | "keybinding" => {
             drop(opts);
             let vars = env.vars.read();
@@ -541,16 +537,11 @@ pub fn apply_option(env: &Env, key: &str, val: &Val) -> Result<(), ShellError> {
                 let mut opts = env.options.write();
                 opts.command_binaries = map;
             }
-            "pipeline_channel_size" => {
+            count if ShellOptions::count_keys().contains(&count) => {
                 let v = parse_int(val)?;
-                if v <= 0 {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "set: pipeline_channel_size must be positive",
-                    ));
-                }
-                let mut opts = env.options.write();
-                opts.pipeline_channel_size = v as usize;
+                env.options.write().set_count(count, v).map_err(|e| {
+                    ShellError::new(ErrorCode::InvalidArgument, format!("set: {e}"))
+                })?;
             }
             "prompt" | "prompt_right" | "keybinding" => {
                 let s = match val {
@@ -658,7 +649,11 @@ pub(crate) fn persist_settings(env: &Env) -> Result<(), ShellError> {
         did_you_mean: opts.did_you_mean,
         expand_aliases: opts.expand_aliases,
         sandbox_mode: opts.sandbox_mode.clone(),
-        pipeline_channel_size: opts.pipeline_channel_size,
+        counts: {
+            let mut counts = Vec::new();
+            opts.for_each_count(|name, value| counts.push((name, value)));
+            counts
+        },
         prompt,
         prompt_right,
         keybinding,
@@ -701,10 +696,7 @@ fn config_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
         out.push_str(&format!("{name} = {val}\n"));
     });
     out.push_str(&format!("sandbox_mode = {}\n", opts.sandbox_mode));
-    out.push_str(&format!(
-        "pipeline_channel_size = {}\n",
-        opts.pipeline_channel_size
-    ));
+    opts.for_each_count(|name, value| out.push_str(&format!("{name} = {value}\n")));
     out.push_str(&format!("clear_on_reload = {}\n", opts.clear_on_reload));
     out.push_str(&format!("session_restore = {}\n", opts.session_restore));
     out.push_str(&format!("theme = {}\n", opts.theme));
