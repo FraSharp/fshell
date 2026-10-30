@@ -95,6 +95,7 @@ pub mod hooks;
 pub mod job_control;
 pub mod json;
 pub mod multicall;
+mod patterns;
 pub mod profiler;
 pub mod prompt;
 pub mod reactive;

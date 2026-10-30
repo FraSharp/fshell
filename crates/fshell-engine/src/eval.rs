@@ -838,8 +838,7 @@ fn trim_shortest_prefix(s: &str, pattern: &str) -> String {
     if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
         // Iterate over char boundaries, never byte offsets, so multi-byte
         // characters can't be split into an invalid slice.
-        if let Ok(glob) = globset::Glob::new(pattern) {
-            let matcher = glob.compile_matcher();
+        if let Ok(matcher) = crate::patterns::glob(pattern) {
             for (i, _) in s.char_indices() {
                 if matcher.is_match(&s[..i]) {
                     return s[i..].to_string();
@@ -857,8 +856,7 @@ fn trim_shortest_prefix(s: &str, pattern: &str) -> String {
 
 fn trim_longest_prefix(s: &str, pattern: &str) -> String {
     if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-        if let Ok(glob) = globset::Glob::new(pattern) {
-            let matcher = glob.compile_matcher();
+        if let Ok(matcher) = crate::patterns::glob(pattern) {
             if matcher.is_match(s) {
                 return String::new();
             }
@@ -876,8 +874,7 @@ fn trim_longest_prefix(s: &str, pattern: &str) -> String {
 
 fn trim_shortest_suffix(s: &str, pattern: &str) -> String {
     if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-        if let Ok(glob) = globset::Glob::new(pattern) {
-            let matcher = glob.compile_matcher();
+        if let Ok(matcher) = crate::patterns::glob(pattern) {
             for (i, _) in s.char_indices().rev() {
                 if matcher.is_match(&s[i..]) {
                     return s[..i].to_string();
@@ -895,8 +892,7 @@ fn trim_shortest_suffix(s: &str, pattern: &str) -> String {
 
 fn trim_longest_suffix(s: &str, pattern: &str) -> String {
     if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-        if let Ok(glob) = globset::Glob::new(pattern) {
-            let matcher = glob.compile_matcher();
+        if let Ok(matcher) = crate::patterns::glob(pattern) {
             if matcher.is_match(s) {
                 return String::new();
             }
@@ -1850,7 +1846,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
         BinOp::ReMatch => {
             let lhs_str = l.to_text();
             let pattern_str = r.to_text();
-            match regex::Regex::new(&pattern_str) {
+            match crate::patterns::regex(&pattern_str) {
                 Ok(re) => Ok(Val::Bool(re.is_match(&lhs_str))),
                 Err(e) => Err(EngineError::from(format!("Invalid regex pattern: {}", e))),
             }
