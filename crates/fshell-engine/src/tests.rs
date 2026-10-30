@@ -1911,9 +1911,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_eval_stmt_source_invalid_fshell_still_errors() {
-        // A non-bash file that fails to parse should still report a parse
-        // error rather than being silently delegated to the bash shim.
+    async fn test_eval_stmt_source_invalid_fshell_reports_failing_status() {
+        // A malformed sourced file is a failed command, not a reason to abort
+        // the caller before its own `||` or `$?` can run.
         let env = Env::new();
         let tmp = tempfile::tempdir().unwrap();
         let file_path = tmp.path().join("broken.fsh");
@@ -1926,8 +1926,11 @@ mod tests {
             bash: false,
         };
 
-        let err = eval_stmt(&stmt, &env, false).await.unwrap_err();
-        assert!(matches!(err, EngineError::Parse(_)));
+        assert!(matches!(
+            eval_stmt(&stmt, &env, false).await.unwrap(),
+            Flow::Normal
+        ));
+        assert_eq!(env.exit_code(), 1);
     }
     // CSV / table / bar format tests
     #[test]
