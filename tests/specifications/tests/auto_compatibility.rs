@@ -406,12 +406,12 @@ fn agent_commands_match_bash_in_auto_mode() -> io::Result<()> {
             .env("FSH_ENGINE_TRACE", &trace)
             .args(["--no-color", "--no-dym", "-c", case.script])
             .run()
-            .unwrap_or_else(|error| panic!("{} fsh run failed: {error}", case.id));
+            .map_err(|error| io::Error::other(format!("{} fsh run failed: {error}", case.id)))?;
         let bash = fixture
             .command(Path::new("/bin/bash"))
             .args(["-c", case.script])
             .run()
-            .unwrap_or_else(|error| panic!("{} bash run failed: {error}", case.id));
+            .map_err(|error| io::Error::other(format!("{} bash run failed: {error}", case.id)))?;
         let routing = std::fs::read_to_string(&trace).unwrap_or_default();
 
         let output_matches =
