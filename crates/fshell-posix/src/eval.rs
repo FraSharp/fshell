@@ -1765,7 +1765,6 @@ async fn eval_simple_command(
     // command assigned it, so temporary assignments can be undone.
     let mut prior: Vec<(String, Option<Val>, Option<Val>)> = Vec::new();
     let mut prefix_assignments: Vec<(String, String)> = Vec::new();
-    let mut shell_values: Vec<(String, Val)> = Vec::new();
     let (assigned, substitution_status) = crate::expand::tracking_substitutions(|| {
         for assign in &assignments {
             let (name, index) = match &assign.name {
@@ -1795,8 +1794,6 @@ async fn eval_simple_command(
                     store_assignment(env, &name, value, assign.append)?;
                 }
             }
-            let stored = env.vars.read().get(&name).cloned().unwrap_or(Val::Null);
-            shell_values.push((name.clone(), stored));
             prefix_assignments.push((name, text));
         }
         Ok::<(), PosixError>(())
@@ -1806,9 +1803,6 @@ async fn eval_simple_command(
     // A command word that expands to nothing hands the role to the next field;
     // with no fields at all the assignments stay in this shell.
     if args.is_empty() {
-        for (name, value) in shell_values {
-            env.set_shell_var(&name, value);
-        }
         // The status is that of the last command substitution performed, or
         // zero: `false; x=1` succeeds, `x=$(exit 3)` fails with 3.
         let status = substitution_status.unwrap_or(0);
