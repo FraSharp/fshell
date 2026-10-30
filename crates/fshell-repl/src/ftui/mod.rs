@@ -370,16 +370,17 @@ pub async fn run_ftui_repl(
 
         cpu_dbg!("--- entering input_loop ---");
         let mut pending_completion_tab: Option<u64> = None;
+        // Aliases, PATH and the theme change only by running a command, so
+        // the alias names and the highlighted line hold for this whole prompt.
+        {
+            let current_aliases = env.get_all_aliases();
+            if alias_state.aliases_changed(&current_aliases) {
+                alias_state.update_registered(current_aliases.into_iter().collect());
+            }
+        }
+        let mut highlighted: Option<(String, Vec<Span<'static>>)> = None;
         'input_loop: loop {
             input_iter += 1;
-
-            // Refresh cached alias names; they can change at runtime via `alias`.
-            {
-                let current_aliases = env.get_all_aliases();
-                if alias_state.aliases_changed(&current_aliases) {
-                    alias_state.update_registered(current_aliases.into_iter().collect());
-                }
-            }
 
             // TTY health / signal checks
             #[cfg(unix)]
@@ -611,7 +612,14 @@ pub async fn run_ftui_repl(
                     // conversion that used to happen here (highlight → nu_ansi_term
                     // → convert_ansi_style → ratatui) on every frame (A3). The
                     // conversion now lives in `ftui::ansi` via `highlight_ratatui`.
-                    let mut text_line_spans = highlighter.highlight_ratatui(&display_text);
+                    let mut text_line_spans = match &highlighted {
+                        Some((text, spans)) if *text == display_text => spans.clone(),
+                        _ => {
+                            let spans = highlighter.highlight_ratatui(&display_text);
+                            highlighted = Some((display_text.clone(), spans.clone()));
+                            spans
+                        }
+                    };
 
                     // Apply real-time syntax error underlining on invalid syntax
                     if let fshell_core::ValidationResult::Invalid { span, .. } = validation {
