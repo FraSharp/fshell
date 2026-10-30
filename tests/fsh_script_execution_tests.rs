@@ -530,6 +530,35 @@ sh {
     assert!(output.stdout.contains("ARGS_VERIFIED:foo:bar"));
 }
 
+#[test]
+fn source_failure_is_a_status_not_a_fatal_error() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("empty.fsh"), "").expect("write empty source");
+
+    let status = FshCmd::new()
+        .current_dir(dir.path())
+        .cmd("source missing; echo \"after:$?\"")
+        .run()
+        .expect("run");
+    status.assert_success().assert_stdout_contains("after:1");
+
+    let recovered = FshCmd::new()
+        .current_dir(dir.path())
+        .cmd("source missing || echo fallback")
+        .run()
+        .expect("run");
+    recovered
+        .assert_success()
+        .assert_stdout_contains("fallback");
+
+    let empty = FshCmd::new()
+        .current_dir(dir.path())
+        .cmd("source ./empty.fsh; echo \"after:$?\"")
+        .run()
+        .expect("run");
+    empty.assert_success().assert_stdout_contains("after:0");
+}
+
 #[tokio::test]
 async fn test_fsh_mixed_posix_pipeline_output_transformation() {
     let env = setup_test_env();
