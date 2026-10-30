@@ -509,6 +509,16 @@ impl Parser {
                             && self.input[next_pos + 1].is_whitespace()
                             && self.infix_operand_follows(next_pos + 1)
                     }
+                    // In a value context a spaced `<`/`>` (or `<=`/`>=`)
+                    // compares, `count > 3`; `>>`, `<<` and `<(` stay shell
+                    // syntax. In a command they redirect.
+                    Some('<' | '>') if self.bool_ops => {
+                        let after =
+                            next_pos + 1 + usize::from(self.input.get(next_pos + 1) == Some(&'='));
+                        after < self.input.len()
+                            && (after > next_pos + 1 || self.input[after].is_whitespace())
+                            && self.infix_operand_follows(after)
+                    }
                     Some('<') => {
                         // `<=` is comparison operator. `<` (and `<<`, `<<<`, `<(`) is redirection / command argument.
                         next_pos + 1 < self.input.len()
@@ -585,8 +595,10 @@ impl Parser {
             }
         }
 
+        // Where a command may stand, `<` and `>` after a value redirect it; in
+        // a value context they compare.
         let saved_redirect = self.redirect_mode;
-        self.redirect_mode = saved_redirect || allow_pipeline;
+        self.redirect_mode = saved_redirect || (allow_pipeline && !self.bool_ops);
         let lhs = self.parse_expr_with_precedence(0)?;
         self.redirect_mode = saved_redirect;
 

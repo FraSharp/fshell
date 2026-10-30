@@ -544,3 +544,41 @@ fn spaced_assignment_takes_the_declaration_value_grammar() {
         "an adjacent assignment's value is one shell word"
     );
 }
+
+#[test]
+fn angle_brackets_compare_in_value_contexts_and_redirect_in_commands() {
+    let value = |source: &str| match Parser::new(source).parse_statements().expect("binding")[..] {
+        [ref stmt] => match stmt.unpack() {
+            Stmt::Let { expr, .. } => serde_json::to_value(expr.unpack()).expect("serializable"),
+            other => unreachable!("not a binding: {other:?}"),
+        },
+        ref other => unreachable!("one statement expected: {other:?}"),
+    };
+    let comparison =
+        |op, lhs, rhs| serde_json::to_value(binary(op, lhs, rhs)).expect("serializable");
+    assert_eq!(
+        value("let c = 1 > 2"),
+        comparison(BinOp::Gt, Expr::Int(1), Expr::Int(2))
+    );
+    assert_eq!(
+        value("let c = $a < 2"),
+        comparison(BinOp::Lt, Expr::Variable("a".into()), Expr::Int(2))
+    );
+    assert_eq!(
+        value("let c = count >= 3"),
+        comparison(BinOp::Gte, Expr::Ident("count".into()), Expr::Int(3))
+    );
+    let Stmt::Expr(expr) = Parser::new("echo hi > out")
+        .parse_statements()
+        .expect("command")[0]
+        .unpack()
+        .clone()
+    else {
+        unreachable!("a command line is an expression statement")
+    };
+    assert!(
+        matches!(expr.unpack(), Expr::Pipeline(pipeline)
+            if matches!(pipeline.stages.last(), Some(PipelineStage::Write { .. }))),
+        "a command's `>` redirects: {expr:?}"
+    );
+}
