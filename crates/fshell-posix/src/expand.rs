@@ -784,6 +784,7 @@ fn split_and_glob(value: &str, env: &fshell_engine::Env, cfg: &ExpansionConfig) 
                 &field,
                 &env.cwd(),
                 env.options.read().nullglob,
+                env.options.read().globstar,
             ));
         } else {
             fields.push(field);
@@ -913,6 +914,7 @@ fn expand_word_internal(
                         &field,
                         &env.cwd(),
                         env.options.read().nullglob,
+                        env.options.read().globstar,
                     ));
                 } else {
                     fields.push(field);
@@ -1139,6 +1141,7 @@ fn expand_word_internal(
                 &expanded,
                 &env.cwd(),
                 env.options.read().nullglob,
+                env.options.read().globstar,
             ));
         } else {
             // Unquoted field splitting can produce multiple independent
@@ -1151,6 +1154,7 @@ fn expand_word_internal(
                         &field,
                         &env.cwd(),
                         env.options.read().nullglob,
+                        env.options.read().globstar,
                     ));
                 } else {
                     result.push(field);
@@ -1580,14 +1584,19 @@ fn expand_glob(
     fallback: &str,
     cwd: &std::path::Path,
     nullglob: bool,
+    globstar: bool,
 ) -> Vec<String> {
-    // POSIX has no recursive globstar: `**` is two stars and therefore one run
-    // of any characters, exactly like `*`.
-    let normalized: String = pattern
-        .split('/')
-        .map(|component| if component == "**" { "*" } else { component })
-        .collect::<Vec<_>>()
-        .join("/");
+    // Without globstar, `**` is two stars and therefore one run of any
+    // characters, exactly like `*`.
+    let normalized: String = if globstar {
+        pattern.to_string()
+    } else {
+        pattern
+            .split('/')
+            .map(|component| if component == "**" { "*" } else { component })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
     let is_absolute = std::path::Path::new(fallback).is_absolute();
     let matches = fshell_core::glob_utils::expand_glob_checked_at(
         &normalized,
@@ -1780,6 +1789,7 @@ mod tests {
             "no_such_file_zzz_12345",
             "no_such_file_zzz_12345",
             std::path::Path::new("."),
+            false,
             false,
         );
         assert_eq!(r, vec!["no_such_file_zzz_12345"]);

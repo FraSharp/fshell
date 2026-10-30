@@ -407,3 +407,25 @@ fn brace_expansion_composes_alternatives_ranges_and_quoting() {
     assert_eq!(fields("\"{a,b}\"", &env), ["{a,b}"]);
     assert_eq!(fields("\\{a,b\\}", &env), ["{a,b}"]);
 }
+
+#[test]
+fn globstar_is_opt_in_and_recurses_through_directories() {
+    let env = environment();
+    let directory = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(directory.path().join("a/b/c")).expect("tree");
+    std::fs::write(directory.path().join("a/b/c/f"), b"").expect("file");
+    env.set_cwd(directory.path().to_path_buf());
+    let config = ExpansionConfig {
+        do_glob: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        expand_word("a/**/f", &env, &config, &[]).expect("literal glob"),
+        ["a/**/f"]
+    );
+    env.options.write().globstar = true;
+    assert_eq!(
+        expand_word("a/**/f", &env, &config, &[]).expect("recursive glob"),
+        ["a/b/c/f"]
+    );
+}

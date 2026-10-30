@@ -829,6 +829,9 @@ pub struct ShellOptions {
     pub errexit: bool,
     pub nounset: bool,
     pub nullglob: bool,
+    /// `**` matches across directory separators.
+    #[serde(default)]
+    pub globstar: bool,
     #[serde(default)]
     pub noglob: bool,
     pub nocaseglob: bool,
@@ -889,6 +892,7 @@ impl Default for ShellOptions {
             errexit: false,
             nounset: true,
             nullglob: false,
+            globstar: false,
             noglob: false,
             nocaseglob: false,
             noclobber: false,
@@ -957,6 +961,7 @@ shell_bool_options! {
     errexit,
     nounset,
     nullglob,
+    globstar,
     noglob,
     nocaseglob,
     noclobber,

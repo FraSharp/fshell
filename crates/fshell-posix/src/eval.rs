@@ -2433,6 +2433,7 @@ async fn eval_simple_command_inner(
                 match name.as_str() {
                     "nullglob" => env.options.write().nullglob = enable,
                     "nocaseglob" => env.options.write().nocaseglob = enable,
+                    "globstar" => env.options.write().globstar = enable,
                     other => {
                         if !quiet {
                             report(env, &format!("shopt: {other}: unsupported option")).await;
