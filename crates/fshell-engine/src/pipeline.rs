@@ -3783,11 +3783,15 @@ pub(crate) async fn run_pipeline_statement(
     // committed status survives until the finalizer replaces it, so expansion
     // during this pipeline still reads the previously completed command.
     let outcomes = crate::execution::PipelineOutcomes::new();
+    let mut failures: Vec<crate::PipelineFailure> = Vec::new();
+    if let Some((name, args, def)) = crate::function::called_function(pipeline, env) {
+        call_function_statement(name, args, &def, env, &outcomes, &mut failures).await;
+        return finish_pipeline_statement(env, &outcomes, failures);
+    }
     let mut pipeline_env = env.clone();
     pipeline_env.attach_stage(outcomes.clone(), crate::execution::Slot::Boundary);
 
     let mut rx = spawn_pipeline_stream(pipeline, &pipeline_env);
-    let mut failures: Vec<crate::PipelineFailure> = Vec::new();
     while let Some(payload) = rx.recv().await {
         // With a sink set, the output belongs to the caller (a captured
         // substitution): forward it there instead of writing to stdout.
@@ -3815,8 +3819,18 @@ pub(crate) async fn run_pipeline_statement(
             }
         }
     }
+    finish_pipeline_statement(env, &outcomes, failures)
+}
+
+/// Commit a statement pipeline's outcome: its status, how it failed, and any
+/// request a stage made to end the shell.
+fn finish_pipeline_statement(
+    env: &Env,
+    outcomes: &crate::execution::PipelineOutcomes,
+    failures: Vec<crate::PipelineFailure>,
+) -> Result<Flow, EngineError> {
     let pipefail = env.options.read().pipefail;
-    let outcome = crate::pipeline_finalize(&outcomes, failures, pipefail);
+    let outcome = crate::pipeline_finalize(outcomes, failures, pipefail);
     let flow = crate::apply_pipeline_outcome(env, outcome);
 
     // A spawned stage (e.g. a user function or `exec`) may have asked the shell
@@ -3832,6 +3846,50 @@ pub(crate) async fn run_pipeline_statement(
         return Ok(Flow::Exit(code));
     }
     flow
+}
+
+/// Run a statement that is one plain call to a native function as the only
+/// stage of its pipeline would, without a stage task or channels: the body
+/// writes where the statement writes, and the call records its status or
+/// failure in the pipeline's single stage slot.
+async fn call_function_statement(
+    name: &str,
+    args: &[Expr],
+    def: &Arc<crate::FnDef>,
+    env: &Env,
+    outcomes: &Arc<crate::execution::PipelineOutcomes>,
+    failures: &mut Vec<crate::PipelineFailure>,
+) {
+    outcomes.set_stages(1);
+    let mut stage_env = env.clone();
+    stage_env.attach_stage(outcomes.clone(), crate::execution::Slot::Stage(0));
+    let call = match expand_command_args(args, &stage_env).await {
+        Ok(args) => crate::function::call(name, def, args, &stage_env).await,
+        Err(error) => Err(FshDiag::from(error)),
+    };
+    match call {
+        Ok(crate::function::Call {
+            end: crate::function::CallEnd::Exit(code),
+            ..
+        }) => {
+            *env.job_control.exit_request.lock() =
+                Some(crate::job_control::ExitRequest::Code(code));
+        }
+        // A bare call's value is not output.
+        Ok(crate::function::Call { status, .. }) => stage_env.record_stage_status(status),
+        Err(diag) => {
+            stage_env.report_stage_error();
+            match &env.output {
+                Some(sink) => {
+                    let _ = sink.send(PipelinePayload::Structured(diag));
+                }
+                None => {
+                    crate::render_stage_diag(env, &diag);
+                    failures.push(crate::classify_diag(diag));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn run_script_stmt<'a>(
