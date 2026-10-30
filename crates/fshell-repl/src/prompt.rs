@@ -119,7 +119,9 @@ pub fn git_take_dirty() -> bool {
 }
 
 struct CachedSegment {
-    value: String,
+    /// `None` caches the absence too, so a failing lookup is not rerun on
+    /// every frame.
+    value: Option<String>,
     cached_at: Instant,
 }
 
@@ -129,22 +131,17 @@ struct CustomSegmentCacheEntry {
 }
 
 const KUBE_CACHE_TTL: Duration = Duration::from_secs(30);
-const HOST_CACHE_TTL: Duration = Duration::from_secs(300);
 const CUSTOM_CACHE_TTL: Duration = Duration::from_secs(10);
 
 static SEGMENT_CACHE: Mutex<Option<CachedSegment>> = Mutex::new(None);
-static SEGMENT_HOST_CACHE: Mutex<Option<CachedSegment>> = Mutex::new(None);
 static CUSTOM_SEGMENT_CACHE: Mutex<Option<HashMap<String, CustomSegmentCacheEntry>>> =
     Mutex::new(None);
 
 static KUBE_UPDATING: AtomicBool = AtomicBool::new(false);
-static HOST_UPDATING: AtomicBool = AtomicBool::new(false);
 static CUSTOM_SEGMENT_UPDATING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 pub fn clear_segment_cache() {
     let mut cache = SEGMENT_CACHE.lock();
-    *cache = None;
-    let mut cache = SEGMENT_HOST_CACHE.lock();
     *cache = None;
     let mut cache = CUSTOM_SEGMENT_CACHE.lock();
     *cache = None;
@@ -450,49 +447,14 @@ fn compute_segment_value(
             let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
             Some(user)
         }
-        SegmentType::Host => {
-            if let Some(host) = std::env::var("HOSTNAME")
-                .ok()
-                .or_else(|| std::env::var("HOST").ok())
-            {
-                Some(host)
-            } else {
-                let (needs_update, cached_val) = {
-                    let cache = SEGMENT_HOST_CACHE.lock();
-                    if let Some(ref entry) = *cache {
-                        if entry.cached_at.elapsed() < HOST_CACHE_TTL {
-                            return Some(entry.value.clone());
-                        } else {
-                            (true, Some(entry.value.clone()))
-                        }
-                    } else {
-                        (true, None)
-                    }
-                };
-
-                if needs_update
-                    && HOST_UPDATING
-                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_ok()
-                {
-                    std::thread::spawn(move || {
-                        let host = std::process::Command::new("hostname")
-                            .output()
-                            .ok()
-                            .and_then(|o| String::from_utf8(o.stdout).ok())
-                            .map(|s| s.trim().to_string());
-                        let mut cache = SEGMENT_HOST_CACHE.lock();
-                        *cache = host.map(|h| CachedSegment {
-                            value: h,
-                            cached_at: Instant::now(),
-                        });
-                        HOST_UPDATING.store(false, Ordering::SeqCst);
-                    });
-                }
-
-                cached_val
-            }
-        }
+        SegmentType::Host => std::env::var("HOSTNAME")
+            .ok()
+            .or_else(|| std::env::var("HOST").ok())
+            .or_else(|| {
+                hostname::get()
+                    .ok()
+                    .map(|host| host.to_string_lossy().into_owned())
+            }),
         SegmentType::Pwd => {
             if seg_cfg.shorten {
                 Some(shorten_pwd(pwd))
@@ -577,14 +539,12 @@ fn compute_segment_value(
         SegmentType::Kube => {
             let (needs_update, cached_val) = {
                 let cache = SEGMENT_CACHE.lock();
-                if let Some(ref entry) = *cache {
-                    if entry.cached_at.elapsed() < KUBE_CACHE_TTL {
-                        return Some(entry.value.clone());
-                    } else {
-                        (true, Some(entry.value.clone()))
+                match cache.as_ref() {
+                    Some(entry) if entry.cached_at.elapsed() < KUBE_CACHE_TTL => {
+                        return entry.value.clone();
                     }
-                } else {
-                    (true, None)
+                    Some(entry) => (true, entry.value.clone()),
+                    None => (true, None),
                 }
             };
 
@@ -596,14 +556,16 @@ fn compute_segment_value(
                 std::thread::spawn(move || {
                     let value = std::process::Command::new("kubectl")
                         .args(["config", "current-context"])
+                        .stdin(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
                         .output()
                         .ok()
+                        .filter(|o| o.status.success())
                         .and_then(|o| String::from_utf8(o.stdout).ok())
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty());
-                    let mut cache = SEGMENT_CACHE.lock();
-                    *cache = value.map(|v| CachedSegment {
-                        value: v,
+                    *SEGMENT_CACHE.lock() = Some(CachedSegment {
+                        value,
                         cached_at: Instant::now(),
                     });
                     KUBE_UPDATING.store(false, Ordering::SeqCst);

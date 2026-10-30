@@ -1634,6 +1634,7 @@ dependencies = [
  "fshell-tty",
  "futures",
  "hex",
+ "hostname",
  "libc",
  "lscolors",
  "miette",

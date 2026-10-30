@@ -35,6 +35,7 @@ rusqlite = { workspace = true }
 r2d2 = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
+hostname = { workspace = true }
 toml_edit = { workspace = true }
 dirs = { workspace = true }
 hex = { workspace = true }
