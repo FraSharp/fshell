@@ -135,16 +135,21 @@ fn populate_history_mem_cache() {
 fn load_recent_commands_from_db(limit: usize) -> Vec<String> {
     with_db_conn(|conn| {
         let mut stmt = conn
-            .prepare("SELECT command FROM history ORDER BY id DESC LIMIT ?1")
+            .prepare("SELECT command FROM history ORDER BY id DESC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![limit as i64], |row| row.get::<_, String>(0))
+            .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
+        // Most recent first, each command once: its latest use places it.
+        let mut seen = std::collections::HashSet::new();
         let mut cmds = Vec::new();
         for cmd in rows.flatten() {
             let trimmed = cmd.trim();
-            if !trimmed.is_empty() && cmds.last().map(|s: &String| s.as_str()) != Some(trimmed) {
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
                 cmds.push(trimmed.to_string());
+                if cmds.len() == limit {
+                    break;
+                }
             }
         }
         Ok(cmds)
@@ -239,8 +244,10 @@ fn get_pool() -> Result<r2d2::Pool<SqliteConnManager>, String> {
     // read-only or full config directory, or a directory in place of the
     // file). Building the pool eagerly connects, so surface the failure and
     // let callers degrade to "history disabled" instead of killing the shell.
+    // One connection opens now; the rest only if callers overlap.
     let pool = r2d2::Pool::builder()
         .max_size(4)
+        .min_idle(Some(1))
         .connection_timeout(Duration::from_secs(5))
         .build(manager)
         .map_err(|e| format!("failed to create SQLite connection pool: {e}"))?;
@@ -366,6 +373,72 @@ pub fn delete_history_entry(id: i64) -> Result<(), String> {
     })
 }
 
+/// The `WHERE` clause and parameters selecting history rows. A command
+/// filter is a substring: its `%`, `_` and `\` match themselves.
+fn history_filter(
+    filter_command: Option<&str>,
+    filter_cwd: Option<&str>,
+    filter_session: Option<&str>,
+    filter_host: Option<&str>,
+    filter_exit: Option<i64>,
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+    let mut clause = "WHERE 1=1".to_string();
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if let Some(cmd) = filter_command {
+        let escaped = cmd
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        clause.push_str(" AND command LIKE ? ESCAPE '\\'");
+        params.push(Box::new(format!("%{escaped}%")));
+    }
+    if let Some(cwd) = filter_cwd {
+        clause.push_str(" AND cwd = ?");
+        params.push(Box::new(cwd.to_string()));
+    }
+    if let Some(sess) = filter_session {
+        clause.push_str(" AND session_id = ?");
+        params.push(Box::new(sess.to_string()));
+    }
+    if let Some(host) = filter_host {
+        clause.push_str(" AND hostname = ?");
+        params.push(Box::new(host.to_string()));
+    }
+    if let Some(exit) = filter_exit {
+        clause.push_str(" AND exit_code = ?");
+        params.push(Box::new(exit));
+    }
+    (clause, params)
+}
+
+fn select_entries(
+    conn: &Connection,
+    query: &str,
+    params: &[Box<dyn rusqlite::ToSql>],
+) -> Result<Vec<HistoryEntry>, String> {
+    let mut stmt = conn.prepare(query).map_err(|e| e.to_string())?;
+    let params: Vec<&dyn rusqlite::ToSql> = params.iter().map(|b| b.as_ref()).collect();
+    let rows = stmt
+        .query_map(&params[..], |row| {
+            Ok(HistoryEntry {
+                id: row.get(0)?,
+                command: row.get(1)?,
+                cwd: row.get(2)?,
+                timestamp_ms: row.get(3)?,
+                duration_ms: row.get(4)?,
+                exit_code: row.get(5)?,
+                hostname: row.get(6)?,
+                username: row.get(7)?,
+                session_id: row.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.map(|r| r.map_err(|e| e.to_string())).collect()
+}
+
+const ENTRY_COLUMNS: &str =
+    "id, command, cwd, timestamp, duration_ms, exit_code, hostname, username, session_id";
+
 pub fn query_history(
     limit: Option<usize>,
     filter_command: Option<&str>,
@@ -374,64 +447,42 @@ pub fn query_history(
     filter_host: Option<&str>,
     filter_exit: Option<i64>,
 ) -> Result<Vec<HistoryEntry>, String> {
-    with_db_conn(|conn| {
-        let mut query = "SELECT id, command, cwd, timestamp, duration_ms, exit_code, hostname, username, session_id FROM history WHERE 1=1".to_string();
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    let (clause, params) = history_filter(
+        filter_command,
+        filter_cwd,
+        filter_session,
+        filter_host,
+        filter_exit,
+    );
+    let mut query = format!("SELECT {ENTRY_COLUMNS} FROM history {clause} ORDER BY timestamp DESC");
+    if let Some(lim) = limit {
+        query.push_str(&format!(" LIMIT {lim}"));
+    }
+    with_db_conn(|conn| select_entries(conn, &query, &params))
+}
 
-        if let Some(cmd) = filter_command {
-            query.push_str(" AND command LIKE ?");
-            params_vec.push(Box::new(format!("%{}%", cmd)));
-        }
-        if let Some(cwd) = filter_cwd {
-            query.push_str(" AND cwd = ?");
-            params_vec.push(Box::new(cwd.to_string()));
-        }
-        if let Some(sess) = filter_session {
-            query.push_str(" AND session_id = ?");
-            params_vec.push(Box::new(sess.to_string()));
-        }
-        if let Some(host) = filter_host {
-            query.push_str(" AND hostname = ?");
-            params_vec.push(Box::new(host.to_string()));
-        }
-        if let Some(exit) = filter_exit {
-            query.push_str(" AND exit_code = ?");
-            params_vec.push(Box::new(exit));
-        }
-
-        query.push_str(" ORDER BY timestamp DESC");
-
-        if let Some(lim) = limit {
-            query.push_str(&format!(" LIMIT {}", lim));
-        }
-
-        let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
-        let params_slice: Vec<&dyn rusqlite::ToSql> =
-            params_vec.iter().map(|b| b.as_ref()).collect();
-
-        let rows = stmt
-            .query_map(&params_slice[..], |row| {
-                Ok(HistoryEntry {
-                    id: row.get(0)?,
-                    command: row.get(1)?,
-                    cwd: row.get(2)?,
-                    timestamp_ms: row.get(3)?,
-                    duration_ms: row.get(4)?,
-                    exit_code: row.get(5)?,
-                    hostname: row.get(6)?,
-                    username: row.get(7)?,
-                    session_id: row.get(8)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-
-        let mut entries = Vec::new();
-        for r in rows {
-            entries.push(r.map_err(|e| e.to_string())?);
-        }
-
-        Ok(entries)
-    })
+/// Like [`query_history`], but each distinct command once, as its most recent
+/// entry: what a history search lists.
+pub fn search_history(
+    limit: usize,
+    filter_command: Option<&str>,
+    filter_cwd: Option<&str>,
+    filter_session: Option<&str>,
+    filter_host: Option<&str>,
+) -> Result<Vec<HistoryEntry>, String> {
+    let (clause, params) = history_filter(
+        filter_command,
+        filter_cwd,
+        filter_session,
+        filter_host,
+        None,
+    );
+    let query = format!(
+        "SELECT {ENTRY_COLUMNS} FROM history WHERE id IN \
+         (SELECT MAX(id) FROM history {clause} GROUP BY command) \
+         ORDER BY timestamp DESC LIMIT {limit}"
+    );
+    with_db_conn(|conn| select_entries(conn, &query, &params))
 }
 
 #[derive(Debug, Clone)]
@@ -469,81 +520,21 @@ pub fn query_frequent_by_prefix(prefix: &str, limit: usize) -> Result<Vec<(Strin
     })
 }
 
-/// Query commands matching a prefix via SQL, returning recent entries first.
-/// Used by FTUI arrow-up navigation to find commands starting with the typed prefix.
-/// When `limit` is 0, all matching entries are returned (no LIMIT clause).
+/// Distinct commands starting with `prefix`, most recent first, for arrow-key
+/// navigation. Answered from the in-memory index: no database query runs on
+/// a keystroke. A `limit` of 0 returns every match.
 pub fn query_history_prefix(prefix: &str, limit: usize) -> Result<Vec<String>, String> {
     ensure_history_mem_cache();
-    let mem_result = {
-        let guard = HISTORY_MEM_CACHE.read();
-        if let Some(ref cmds) = *guard {
-            let mut result = Vec::new();
-            for cmd in cmds {
-                if cmd.starts_with(prefix) && result.last() != Some(cmd) {
-                    result.push(cmd.clone());
-                    if limit > 0 && result.len() >= limit {
-                        break;
-                    }
-                }
-            }
-            if !result.is_empty() || cmds.len() < HISTORY_MEM_CACHE_CAPACITY {
-                Some(result)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-    if let Some(result) = mem_result {
-        return Ok(result);
-    }
-
-    with_db_conn(|conn| {
-        let mut stmt = if limit > 0 {
-            conn.prepare(
-                "SELECT command FROM history \
-                 WHERE command LIKE ?1 \
-                 ORDER BY id DESC \
-                 LIMIT ?2",
-            )
-            .map_err(|e| e.to_string())?
-        } else {
-            conn.prepare(
-                "SELECT command FROM history \
-                 WHERE command LIKE ?1 \
-                 ORDER BY id DESC",
-            )
-            .map_err(|e| e.to_string())?
-        };
-        let pattern = format!("{}%", prefix);
-        let mut result = Vec::new();
-        if limit > 0 {
-            let rows = stmt
-                .query_map(params![pattern, limit as i64], |row| {
-                    row.get::<_, String>(0)
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows {
-                if let Ok(cmd) = row
-                    && result.last() != Some(&cmd)
-                {
-                    result.push(cmd);
-                }
-            }
-        } else {
-            let rows = stmt
-                .query_map(params![pattern], |row| row.get::<_, String>(0))
-                .map_err(|e| e.to_string())?;
-            for row in rows {
-                if let Ok(cmd) = row
-                    && result.last() != Some(&cmd)
-                {
-                    result.push(cmd);
-                }
-            }
-        }
-        Ok(result)
+    let guard = HISTORY_MEM_CACHE.read();
+    let matching = guard
+        .iter()
+        .flatten()
+        .filter(|cmd| cmd.starts_with(prefix))
+        .cloned();
+    Ok(if limit > 0 {
+        matching.take(limit).collect()
+    } else {
+        matching.collect()
     })
 }
 
@@ -761,5 +752,45 @@ mod tests {
         assert_eq!(prefix_matches[1], "__test_cmd_prefix_build --release");
 
         clear_history_mem_cache();
+    }
+
+    #[test]
+    fn searches_list_each_command_once_and_match_wildcards_literally() {
+        let _lock = TEST_DB_LOCK.blocking_lock();
+        let db = tempfile::NamedTempFile::new().unwrap();
+        set_var("FSH_TEST_DB_PATH", &db.path().to_string_lossy());
+        clear_connection_cache();
+        init_db().unwrap();
+        for (at, command) in [
+            (1, "ls"),
+            (2, "cd x"),
+            (3, "ls"),
+            (4, "echo 100%"),
+            (5, "echo 1000"),
+        ] {
+            log_command(command, "/w", at, 1, Some(0), "h", "u", "s").unwrap();
+        }
+        clear_history_mem_cache();
+
+        let listed: Vec<String> = search_history(10, None, None, None, None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.command)
+            .collect();
+        assert_eq!(listed, ["echo 1000", "echo 100%", "ls", "cd x"]);
+        assert_eq!(
+            query_history_prefix("", 0).unwrap(),
+            ["echo 1000", "echo 100%", "ls", "cd x"],
+            "up-arrow recall is distinct too"
+        );
+        let percent: Vec<String> = search_history(10, Some("0%"), None, None, None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.command)
+            .collect();
+        assert_eq!(percent, ["echo 100%"], "`%` in a search is a character");
+
+        clear_connection_cache();
+        remove_var("FSH_TEST_DB_PATH");
     }
 }

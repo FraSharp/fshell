@@ -2464,7 +2464,8 @@ pub async fn run_ftui_repl(
                                 redraw = true;
                                 continue;
                             }
-                            // On first Up press, query SQLite with the current prefix
+                            // The first Up press fixes the typed prefix; later
+                            // presses walk its matches.
                             if history_index.is_none() {
                                 // Bug 8.8: Only commit if there are pending edits
                                 if !text_buf.is_empty() {
@@ -2481,15 +2482,10 @@ pub async fn run_ftui_repl(
                                     // distinct matches we materialize so Up-recall
                                     // stays fast on large histories (users never
                                     // scroll past a few hundred commands).
+                                    // With no match the typed line stays as it is.
                                     filtered_history =
                                         crate::history::query_history_prefix(&prefix, 256)
                                             .unwrap_or_default();
-                                    if filtered_history.is_empty() {
-                                        // No prefix matches; fall back to recent unfiltered history
-                                        filtered_history =
-                                            crate::history::query_history_prefix("", 100)
-                                                .unwrap_or_default();
-                                    }
                                 }
                             }
                             if !filtered_history.is_empty() {

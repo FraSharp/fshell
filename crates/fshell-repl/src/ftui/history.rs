@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::history::{HistoryEntry, delete_history_entry, query_history};
+use crate::history::{HistoryEntry, delete_history_entry, search_history};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum HistoryFilterMode {
@@ -85,9 +85,9 @@ impl HistoryManager {
             Some(self.query.trim())
         };
 
-        // Query database history (capped at 100 entries for faster TUI listing)
-        self.results = query_history(
-            Some(100),
+        // Each command once, most recent first, capped for the picker.
+        self.results = search_history(
+            100,
             search_query,
             if self.filter_mode == HistoryFilterMode::Cwd {
                 Some(current_cwd)
@@ -104,7 +104,6 @@ impl HistoryManager {
             } else {
                 None
             },
-            None,
         )
         .unwrap_or_default();
 
