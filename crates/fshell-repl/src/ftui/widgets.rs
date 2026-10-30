@@ -254,13 +254,11 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
             if let Some(newline_pos) = remainder.find('\n') {
                 let killed = &remainder[..newline_pos];
                 *ctx.last_kill = Some(killed.to_string());
-                clipboard::copy_to_clipboard(killed);
                 for _ in 0..killed.chars().count() {
                     ctx.text_buf.delete_right();
                 }
             } else {
                 *ctx.last_kill = Some(remainder.clone());
-                clipboard::copy_to_clipboard(&remainder);
                 for _ in 0..remainder.chars().count() {
                     ctx.text_buf.delete_right();
                 }
@@ -278,7 +276,6 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                 .unwrap_or(0);
             let killed: String = before[line_start..].iter().collect();
             *ctx.last_kill = Some(killed.clone());
-            clipboard::copy_to_clipboard(&killed);
             for _ in 0..killed.chars().count() {
                 ctx.text_buf.delete_left();
             }
@@ -297,7 +294,6 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                     .take(new_cursor - cursor)
                     .collect();
                 *ctx.last_kill = Some(killed.clone());
-                clipboard::copy_to_clipboard(&killed);
                 for _ in 0..(new_cursor - cursor) {
                     ctx.text_buf.delete_right();
                 }
@@ -317,7 +313,6 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                     .take(cursor - new_cursor)
                     .collect();
                 *ctx.last_kill = Some(killed.clone());
-                clipboard::copy_to_clipboard(&killed);
                 for _ in 0..(cursor - new_cursor) {
                     ctx.text_buf.delete_left();
                 }
@@ -327,7 +322,6 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
         "kill-buffer" | "kill-whole-line" | "clear-line" => {
             let text = ctx.text_buf.text();
             *ctx.last_kill = Some(text.clone());
-            clipboard::copy_to_clipboard(&text);
             ctx.text_buf.replace_content("");
             WidgetAction::Redraw
         }
@@ -668,7 +662,6 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
             let chars = ctx.text_buf.chars();
             let remainder: String = chars.iter().skip(cursor).collect();
             *ctx.last_kill = Some(remainder.clone());
-            clipboard::copy_to_clipboard(&remainder);
             for _ in 0..remainder.chars().count() {
                 ctx.text_buf.delete_right();
             }
@@ -680,7 +673,6 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
             let chars = ctx.text_buf.chars();
             let remainder: String = chars.iter().skip(cursor).collect();
             *ctx.last_kill = Some(remainder.clone());
-            clipboard::copy_to_clipboard(&remainder);
             for _ in 0..remainder.chars().count() {
                 ctx.text_buf.delete_right();
             }
@@ -691,7 +683,6 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
             let chars = ctx.text_buf.chars();
             let remainder: String = chars.iter().skip(cursor).collect();
             *ctx.last_kill = Some(remainder.clone());
-            clipboard::copy_to_clipboard(&remainder);
             WidgetAction::Redraw
         }
         "vi-forward-char" => {
