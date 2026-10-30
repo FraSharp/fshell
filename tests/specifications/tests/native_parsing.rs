@@ -491,3 +491,35 @@ fn a_lone_slash_after_a_command_word_is_a_path_argument_not_division() {
         )]
     );
 }
+
+#[test]
+fn statements_on_one_line_need_a_separator_unless_a_block_closes_the_first() {
+    for source in [
+        "let a = 1 2",
+        "b = 1 2",
+        "x = f(3)",
+        "let m = {a: 1} echo b",
+    ] {
+        assert!(
+            matches!(
+                Parser::new(source).parse_statements(),
+                Err(ParseError::SyntaxError { .. })
+            ),
+            "{source:?} must not split into two statements"
+        );
+    }
+    for source in [
+        "let a = 1; let b = 2",
+        "let a = 1\nlet b = 2",
+        "let a = 1 # note",
+        "echo a && echo b || echo c",
+        "sleep 1 & echo b",
+        "fn f(x) { if $x > 0 { return 1 } return 2 }",
+        "while false { } echo done",
+    ] {
+        assert!(
+            Parser::new(source).parse_statements().is_ok(),
+            "{source:?} is separated"
+        );
+    }
+}

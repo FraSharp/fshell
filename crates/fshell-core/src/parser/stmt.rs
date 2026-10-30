@@ -57,7 +57,6 @@ fn posix_hash_starts_comment(previous: Option<char>) -> bool {
 impl Parser {
     /// Primary entry point: parse a block of statements.
     pub fn parse_statements(&mut self) -> Result<Vec<Stmt>, ParseError> {
-        let mut stmts = Vec::new();
         // Skip shebang line (#!/usr/bin/env fsh or similar) at the start of scripts.
         if self.pos + 1 < self.input.len() && self.input[0] == '#' && self.input[1] == '!' {
             while let Some(c) = self.peek() {
@@ -68,43 +67,7 @@ impl Parser {
                 self.next_char();
             }
         }
-        self.skip_whitespace();
-        while !self.is_eof() {
-            if self.peek() == Some(';') {
-                self.next_char();
-                self.skip_whitespace();
-                continue;
-            }
-            // A pending here-document makes the newline the end of the command
-            // line: read the bodies there, then parse the next line.
-            if self.at_command_line_end() {
-                self.finish_command_line()?;
-                self.skip_whitespace();
-                continue;
-            }
-            let mut stmt = self.parse_statement()?;
-            self.skip_whitespace();
-            while self.pos + 1 < self.input.len() {
-                if self.input[self.pos] == '&' && self.input[self.pos + 1] == '&' {
-                    self.pos += 2;
-                    let rhs = self.parse_statement()?;
-                    stmt = Stmt::And(Box::new(stmt), Box::new(rhs));
-                    self.skip_whitespace();
-                } else if self.input[self.pos] == '|' && self.input[self.pos + 1] == '|' {
-                    self.pos += 2;
-                    let rhs = self.parse_statement()?;
-                    stmt = Stmt::Or(Box::new(stmt), Box::new(rhs));
-                    self.skip_whitespace();
-                } else {
-                    break;
-                }
-            }
-            stmts.push(stmt);
-            if self.peek() == Some(';') {
-                self.next_char();
-                self.skip_whitespace();
-            }
-        }
+        let mut stmts = self.parse_statement_list(None)?;
         // A header at end of input has no newline to end its line; reading the
         // body reports the unterminated here-document.
         self.finish_command_line()?;
@@ -160,6 +123,25 @@ impl Parser {
             bodies.next().is_none(),
             "here-document body left without a stage"
         );
+    }
+}
+
+/// A statement made of a keyword and a braced body.
+fn is_compound(stmt: &Stmt) -> bool {
+    match stmt.unpack() {
+        Stmt::FnDef { .. }
+        | Stmt::Match { .. }
+        | Stmt::TryCatch { .. }
+        | Stmt::WithCaps { .. }
+        | Stmt::Unsafe { .. }
+        | Stmt::PosixBlock { .. }
+        | Stmt::While { .. }
+        | Stmt::For { .. }
+        | Stmt::On { .. }
+        | Stmt::Every { .. }
+        | Stmt::ReactiveCellEvery { .. } => true,
+        Stmt::Expr(expr) => matches!(expr.unpack(), Expr::If { .. }),
+        _ => false,
     }
 }
 
@@ -1411,35 +1393,50 @@ impl Parser {
 
     fn parse_block_statements_inner(&mut self) -> Result<Vec<Stmt>, ParseError> {
         let terminator = self.statement_terminator;
+        let stmts = self.parse_statement_list(Some(terminator))?;
+        self.expect(terminator)?;
+        Ok(stmts)
+    }
+
+    /// Parse statements up to `terminator` (not consumed) or end of input.
+    ///
+    /// Statements are separated by `;`, a newline, `&&`/`||` or a trailing
+    /// `&`. Two statements side by side on one line are a syntax error, never
+    /// two commands: `x = f(3)` must not quietly become `x = f` and `(3)`.
+    fn parse_statement_list(&mut self, terminator: Option<char>) -> Result<Vec<Stmt>, ParseError> {
         let mut stmts = Vec::new();
         self.skip_whitespace();
-        while !self.is_eof() && self.peek() != Some(terminator) {
+        while !self.is_eof() && (terminator.is_none() || self.peek() != terminator) {
             if self.peek() == Some(';') {
                 self.next_char();
                 self.skip_whitespace();
                 continue;
             }
+            // A pending here-document makes the newline the end of the command
+            // line: read the bodies there, then parse the next line.
             if self.at_command_line_end() {
                 self.finish_command_line()?;
                 self.skip_whitespace();
                 continue;
             }
             let mut stmt = self.parse_statement()?;
+            self.expect_statement_end(&stmt, terminator)?;
             self.skip_whitespace();
             while self.pos + 1 < self.input.len() {
-                if self.input[self.pos] == '&' && self.input[self.pos + 1] == '&' {
-                    self.pos += 2;
-                    let rhs = self.parse_statement()?;
-                    stmt = Stmt::And(Box::new(stmt), Box::new(rhs));
-                    self.skip_whitespace();
-                } else if self.input[self.pos] == '|' && self.input[self.pos + 1] == '|' {
-                    self.pos += 2;
-                    let rhs = self.parse_statement()?;
-                    stmt = Stmt::Or(Box::new(stmt), Box::new(rhs));
-                    self.skip_whitespace();
-                } else {
+                let chain = &self.input[self.pos..self.pos + 2];
+                let and = chain == ['&', '&'];
+                if !and && chain != ['|', '|'] {
                     break;
                 }
+                self.pos += 2;
+                let rhs = self.parse_statement()?;
+                self.expect_statement_end(&rhs, terminator)?;
+                stmt = if and {
+                    Stmt::And(Box::new(stmt), Box::new(rhs))
+                } else {
+                    Stmt::Or(Box::new(stmt), Box::new(rhs))
+                };
+                self.skip_whitespace();
             }
             stmts.push(stmt);
             if self.peek() == Some(';') {
@@ -1447,8 +1444,54 @@ impl Parser {
                 self.skip_whitespace();
             }
         }
-        self.expect(terminator)?;
         Ok(stmts)
+    }
+
+    /// Reject anything but a statement separator after `stmt` on its line.
+    fn expect_statement_end(
+        &self,
+        stmt: &Stmt,
+        terminator: Option<char>,
+    ) -> Result<(), ParseError> {
+        if matches!(stmt.unpack(), Stmt::Background(_)) {
+            return Ok(());
+        }
+        // A statement may already have consumed the separator that ends it,
+        // as a block does with the newline after its closing brace.
+        let consumed = self.input[..self.pos]
+            .iter()
+            .rev()
+            .take_while(|c| c.is_whitespace() || **c == ';')
+            .any(|c| matches!(c, '\n' | '\r' | ';'));
+        // A compound statement ends at its closing brace, as in Rust:
+        // `if x { return 1 } return 2` needs no separator.
+        let closed_block = is_compound(stmt)
+            && self.input[..self.pos]
+                .iter()
+                .rev()
+                .find(|c| !c.is_whitespace())
+                == Some(&'}');
+        if consumed || closed_block {
+            return Ok(());
+        }
+        let mut at = self.pos;
+        while at < self.input.len() && matches!(self.input[at], ' ' | '\t') {
+            at += 1;
+        }
+        let rest = &self.input[at..];
+        let separated = match rest.first() {
+            None | Some('\n' | '\r' | ';' | '#') => true,
+            Some('&') | Some('|') => rest.get(1) == rest.first(),
+            Some(&c) => Some(c) == terminator,
+        };
+        if separated {
+            return Ok(());
+        }
+        let start = self.byte_offset(at);
+        Err(ParseError::SyntaxError {
+            message: "expected `;` or a newline before the next statement".to_string(),
+            span: SourceSpan::new(start.into(), self.byte_offset(at + 1) - start),
+        })
     }
 
     pub fn parse_pipeline(&mut self) -> Result<Pipeline, ParseError> {
