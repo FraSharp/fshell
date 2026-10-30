@@ -608,8 +608,45 @@ fn compute_completion_candidates(
     completer.complete_with_sources(&request.line, cursor_byte)
 }
 
+/// What the footer reports about the selected file or directory candidate.
+/// It is read from the filesystem off the input loop, once per selection.
+#[derive(Default)]
+struct PathDetail {
+    /// The candidate value the detail describes.
+    value: Option<String>,
+    text: Option<String>,
+    pending: Option<std::sync::mpsc::Receiver<String>>,
+}
+
+/// Describe `path`, shown as `shown`: a symlink's target, a directory's entry
+/// count or a file's size.
+fn describe_path(path: &std::path::Path, shown: &str) -> String {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return shown.to_string();
+    };
+    if meta.is_symlink() {
+        return match std::fs::read_link(path) {
+            Ok(target) => format!("{shown} -> {} (symlink)", target.display()),
+            Err(_) => format!("{shown} (symlink)"),
+        };
+    }
+    if meta.is_dir() {
+        return match std::fs::read_dir(path) {
+            Ok(entries) => {
+                let count = entries.count();
+                let plural = if count == 1 { "" } else { "s" };
+                format!("{shown} — {count} item{plural} (dir)")
+            }
+            Err(_) => format!("{shown} (dir)"),
+        };
+    }
+    format!("{shown} — {} (file)", format_file_size(meta.len()))
+}
+
 pub struct CompletionsManager {
     completer: FshellCompleter,
+    waker: Option<std::task::Waker>,
+    path_detail: PathDetail,
     completion_request_tx: Option<watch::Sender<Option<CompletionRequest>>>,
     completion_result_rx: Option<mpsc::UnboundedReceiver<CompletionResponse>>,
     generation: u64,
@@ -658,10 +695,12 @@ impl CompletionsManager {
     fn new_internal(env: Env, background: bool, waker: Option<std::task::Waker>) -> Self {
         let cancellation = Arc::new(crate::autocomplete::types::CompletionGeneration::default());
         let worker = background
-            .then(|| spawn_completion_worker(env.clone(), waker, cancellation.clone()))
+            .then(|| spawn_completion_worker(env.clone(), waker.clone(), cancellation.clone()))
             .flatten();
         Self {
             completer: FshellCompleter { env, cancel: None },
+            waker,
+            path_detail: PathDetail::default(),
             completion_request_tx: worker.as_ref().map(|(tx, _)| tx.clone()),
             completion_result_rx: worker.map(|(_, rx)| rx),
             generation: 0,
@@ -779,7 +818,7 @@ impl CompletionsManager {
             responses
         };
 
-        let mut changed = false;
+        let mut changed = self.track_path_detail();
         for response in responses {
             if response.request.generation != self.generation {
                 continue;
@@ -789,6 +828,64 @@ impl CompletionsManager {
             changed = true;
         }
         changed
+    }
+
+    /// Follow the selection: start reading the detail of a newly selected file
+    /// or directory, relative to the shell's working directory, and take a
+    /// finished read. True when a detail arrived and the footer should redraw.
+    pub fn track_path_detail(&mut self) -> bool {
+        let wanted = self
+            .get_selected_suggestion()
+            .filter(|s| {
+                matches!(
+                    categorize(s),
+                    CompletionCategory::Directory | CompletionCategory::File
+                )
+            })
+            .map(|s| s.value.clone());
+        if wanted != self.path_detail.value {
+            self.path_detail = PathDetail::default();
+            if let Some(value) = wanted {
+                let path = self.completer.env.resolve_path(&value);
+                let (tx, rx) = std::sync::mpsc::channel();
+                let waker = self.waker.clone();
+                let shown = value.clone();
+                let read = move || {
+                    let _ = tx.send(describe_path(&path, &shown));
+                    if let Some(waker) = waker {
+                        waker.wake();
+                    }
+                };
+                match tokio::runtime::Handle::try_current() {
+                    Ok(runtime) => drop(runtime.spawn_blocking(read)),
+                    Err(_) => read(),
+                }
+                self.path_detail = PathDetail {
+                    value: Some(value),
+                    text: None,
+                    pending: Some(rx),
+                };
+            }
+        }
+        let arrived = self
+            .path_detail
+            .pending
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some(text) = arrived {
+            self.path_detail.text = Some(text);
+            self.path_detail.pending = None;
+            return true;
+        }
+        false
+    }
+
+    /// The footer detail of the selected file or directory, once it is read.
+    pub fn selected_path_detail(&self) -> Option<&str> {
+        let selected = self.get_selected_suggestion()?;
+        (self.path_detail.value.as_deref() == Some(selected.value.as_str()))
+            .then_some(self.path_detail.text.as_deref())
+            .flatten()
     }
 
     pub fn generation(&self) -> u64 {
@@ -2277,5 +2374,37 @@ mod tests {
         );
         assert!(results.is_empty());
         assert!(!CompletionCancel::never().is_cancelled());
+    }
+}
+
+#[cfg(test)]
+mod path_detail_tests {
+    use super::*;
+
+    #[test]
+    fn the_footer_describes_the_selected_path_in_the_shells_directory() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        std::fs::create_dir(dir.path().join("sub")).expect("directory");
+        std::fs::write(dir.path().join("sub/a"), b"x").expect("file");
+        let env = fshell_engine::Env::new();
+        env.set_cwd(dir.path().to_path_buf());
+        let mut manager = CompletionsManager::new(env);
+        manager.suggestions = vec![CompletionCandidate::new(
+            "sub",
+            CompletionKind::Directory,
+            TextSpan::new(0, 0),
+        )];
+        manager.visible = true;
+
+        assert_eq!(manager.selected_path_detail(), None);
+        assert!(manager.track_path_detail(), "the read finishes inline");
+        assert_eq!(manager.selected_path_detail(), Some("sub — 1 item (dir)"));
+
+        manager.suggestions[0].value = "missing".into();
+        assert_eq!(
+            manager.selected_path_detail(),
+            None,
+            "a detail never describes another selection"
+        );
     }
 }

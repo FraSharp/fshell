@@ -434,6 +434,11 @@ pub async fn run_ftui_repl(
                 redraw = true;
             }
 
+            // A selection change starts reading its footer detail before the
+            // frame that shows it; the read reports back through the waker.
+            if comp_mgr.track_path_detail() {
+                redraw = true;
+            }
             if redraw {
                 let frame_span = env.trace.span(
                     env.trace_context,
@@ -1430,45 +1435,10 @@ pub async fn run_ftui_repl(
                                             crate::ftui::completions::CompletionCategory::Directory
                                                 | crate::ftui::completions::CompletionCategory::File
                                         ) {
-                                                let path = std::path::Path::new(&s.value);
-                                                if let Ok(meta) = std::fs::symlink_metadata(path) {
-                                                    if meta.is_symlink() {
-                                                        if let Ok(target) = std::fs::read_link(path)
-                                                        {
-                                                            footer_left = format!(
-                                                                "{} -> {} (symlink)",
-                                                                s.value,
-                                                                target.display()
-                                                            );
-                                                        } else {
-                                                            footer_left =
-                                                                format!("{} (symlink)", s.value);
-                                                        }
-                                                    } else if meta.is_dir() {
-                                                        if let Ok(rd) = std::fs::read_dir(path) {
-                                                            let count = rd.count();
-                                                            footer_left = format!(
-                                                                "{} — {} item{} (dir)",
-                                                                s.value,
-                                                                count,
-                                                                if count == 1 { "" } else { "s" }
-                                                            );
-                                                        } else {
-                                                            footer_left =
-                                                                format!("{} (dir)", s.value);
-                                                        }
-                                                    } else {
-                                                        footer_left = format!(
-                                                        "{} — {} (file)",
-                                                        s.value,
-                                                        crate::ftui::completions::format_file_size(
-                                                            meta.len()
-                                                        )
-                                                    );
-                                                    }
-                                                } else {
-                                                    footer_left = s.value.clone();
-                                                }
+                                                footer_left = comp_mgr
+                                                    .selected_path_detail()
+                                                    .unwrap_or(&s.value)
+                                                    .to_string();
                                             } else if let Some(topic) =
                                                 fshell_builtins::help::find_topic(&s.value)
                                             {
