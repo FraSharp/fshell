@@ -183,7 +183,7 @@ pub fn resolve_source_files(is_login: bool, is_interactive: bool) -> Vec<PathBuf
 
     files
 }
-// POSIX detection & login cache management
+// POSIX detection
 #[derive(Debug, PartialEq, Eq)]
 enum PosixMarker {
     Word { text: String, reserved: bool },
@@ -528,146 +528,6 @@ pub fn looks_like_posix(content: &str) -> bool {
     false
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct LoginEnvCache {
-    rc_mtimes: std::collections::BTreeMap<String, u64>,
-    env_vars: std::collections::BTreeMap<String, String>,
-    aliases: std::collections::BTreeMap<String, String>,
-}
-
-fn cache_path() -> Option<PathBuf> {
-    crate::cache_dir().map(|d| d.join("login_env.json"))
-}
-
-fn rc_mtimes_for_mode(
-    is_login: bool,
-    is_interactive: bool,
-) -> std::collections::BTreeMap<String, u64> {
-    let files: Vec<&str> = if is_login && is_interactive {
-        vec![
-            ".zprofile",
-            ".profile",
-            ".bash_profile",
-            ".zshrc",
-            ".bashrc",
-        ]
-    } else if is_login {
-        vec![".zprofile", ".profile", ".bash_profile"]
-    } else if is_interactive {
-        vec![".zshrc", ".bashrc"]
-    } else {
-        return std::collections::BTreeMap::new();
-    };
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut mtimes = std::collections::BTreeMap::new();
-    for rc_file in files {
-        let path = Path::new(&home).join(rc_file);
-        if let Ok(meta) = std::fs::metadata(&path)
-            && let Ok(mtime) = meta.modified()
-            && let Ok(ts) = mtime.duration_since(std::time::SystemTime::UNIX_EPOCH)
-        {
-            mtimes.insert(rc_file.to_string(), ts.as_secs());
-        }
-    }
-    if is_login {
-        for p in ["/etc/profile", "/etc/zprofile"] {
-            if let Ok(meta) = std::fs::metadata(p)
-                && let Ok(mtime) = meta.modified()
-                && let Ok(ts) = mtime.duration_since(std::time::SystemTime::UNIX_EPOCH)
-            {
-                mtimes.insert(p.to_string(), ts.as_secs());
-            }
-        }
-    }
-    mtimes
-}
-
-fn is_ignored_login_env_var(key: &str) -> bool {
-    matches!(
-        key,
-        "_" | "SHLVL"
-            | "PWD"
-            | "OLDPWD"
-            | "CARGO_MANIFEST_DIR"
-            | "CARGO_MANIFEST_PATH"
-            | "TMPDIR"
-            | "FSH_HANDOFF"
-            | "FSH_SESSION_ID"
-    ) || key.starts_with("CARGO_PKG_")
-}
-
-fn try_load_from_cache(env: &Env, is_login: bool, is_interactive: bool) -> bool {
-    let cache_path = match cache_path() {
-        Some(p) => p,
-        None => return false,
-    };
-    let data = match std::fs::read_to_string(&cache_path) {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-    let cache: LoginEnvCache = match serde_json::from_str(&data) {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-
-    let current_mtimes = rc_mtimes_for_mode(is_login, is_interactive);
-    if current_mtimes != cache.rc_mtimes {
-        return false;
-    }
-
-    for (key, val) in &cache.env_vars {
-        if !is_ignored_login_env_var(key) {
-            env.set_exported_var(key, Val::String(val.clone()));
-        }
-    }
-
-    for (name, val) in &cache.aliases {
-        let mut parser = fshell_core::Parser::new(val);
-        if parser.parse_statements().is_ok() && env.get_builtin(name).is_none() {
-            env.register_alias(name, val);
-        }
-    }
-
-    true
-}
-
-fn save_to_cache(env: &Env, is_login: bool, is_interactive: bool) {
-    let cache_path = match cache_path() {
-        Some(p) => p,
-        None => return,
-    };
-
-    let current_mtimes = rc_mtimes_for_mode(is_login, is_interactive);
-    let mut env_vars = std::collections::BTreeMap::new();
-    {
-        let vars = env.vars.read();
-        for (k, v) in vars.iter() {
-            if !is_ignored_login_env_var(k)
-                && let Val::String(s) = v
-            {
-                env_vars.insert(k.clone(), s.clone());
-            }
-        }
-    }
-
-    let mut aliases = std::collections::BTreeMap::new();
-    for (k, v) in env.get_all_aliases() {
-        aliases.insert(k, v);
-    }
-
-    let cache = LoginEnvCache {
-        rc_mtimes: current_mtimes,
-        env_vars,
-        aliases,
-    };
-
-    if let Ok(data) = serde_json::to_string(&cache) {
-        let tmp = cache_path.with_extension("json.tmp");
-        if std::fs::write(&tmp, &data).is_ok() {
-            let _ = std::fs::rename(&tmp, &cache_path);
-        }
-    }
-}
 // High-level entry point
 /// Load the host shell environment appropriate for this invocation.
 ///
@@ -692,10 +552,6 @@ pub async fn load_login_environment(
     {
         let mut vars = env.vars.write();
         vars.insert("FSH_LOGIN".to_string(), Val::Bool(is_login));
-    }
-
-    if try_load_from_cache(env, is_login, is_interactive) {
-        return Ok(());
     }
 
     let files = resolve_source_files(is_login, is_interactive);
@@ -739,7 +595,6 @@ pub async fn load_login_environment(
         }
     }
 
-    save_to_cache(env, is_login, is_interactive);
     Ok(())
 }
 

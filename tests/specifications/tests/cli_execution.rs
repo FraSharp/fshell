@@ -437,3 +437,21 @@ fn empty_command_exits_without_entering_interactive_startup() -> io::Result<()> 
     assert!(!fixture.state().join("history.db").exists());
     fixture.close()
 }
+
+#[test]
+fn each_command_sees_its_own_inherited_environment() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for path in ["/usr/bin:/bin", "/bin:/usr/bin"] {
+        let output = command(&fixture)?
+            .env("PATH", path)
+            .args(["--posix", "-c", "printf '%s' \"$PATH\""])
+            .run()
+            .expect("PATH report");
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(
+            output.capture.stdout.starts_with(path.as_bytes()),
+            "a command must not inherit an earlier invocation's PATH: {output:?}"
+        );
+    }
+    fixture.close()
+}
