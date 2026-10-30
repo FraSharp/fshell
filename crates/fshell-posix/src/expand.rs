@@ -6,6 +6,42 @@ use brush_parser::{
     word::{self, Parameter, SpecialParameter, WordPiece},
 };
 use fshell_core::Val;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+/// A word's parsed pieces, shared by every expansion of that word.
+type Pieces = Arc<[word::WordPieceWithSource]>;
+
+/// Distinct words the parse cache holds before it starts over. A script's
+/// words are few and repeat; generated ones (`eval` in a loop) must not grow
+/// it without bound.
+const WORD_CACHE_CAPACITY: usize = 4096;
+
+static WORD_CACHE: LazyLock<fshell_core::RwLock<HashMap<String, Pieces>>> =
+    LazyLock::new(Default::default);
+
+/// Parse a word once: a loop body expands the same words on every iteration,
+/// and each expansion reads the shared pieces instead of reparsing the text.
+fn parse_word(word_str: &str) -> Option<Pieces> {
+    if let Some(pieces) = WORD_CACHE.read().get(word_str) {
+        return Some(Arc::clone(pieces));
+    }
+    let opts = ParserOptions {
+        enable_extended_globbing: false,
+        posix_mode: true,
+        sh_mode: false,
+        tilde_expansion_at_word_start: true,
+        tilde_expansion_after_colon: true,
+        ..Default::default()
+    };
+    let pieces: Pieces = word::parse(word_str, &opts).ok()?.into();
+    let mut cache = WORD_CACHE.write();
+    if cache.len() >= WORD_CACHE_CAPACITY {
+        cache.clear();
+    }
+    cache.insert(word_str.to_string(), Arc::clone(&pieces));
+    Some(pieces)
+}
 
 /// Configuration for word expansion.
 #[derive(Debug, Clone)]
@@ -436,6 +472,9 @@ pub fn expand_word(
 /// stays as written. Prefixes, suffixes and nested groups compose as a
 /// Cartesian product.
 fn brace_expand(word: &str) -> Vec<String> {
+    if !word.contains('{') {
+        return vec![word.to_string()];
+    }
     let chars: Vec<char> = word.chars().collect();
     let Some((prefix, alternatives, suffix)) = first_brace_group(&chars) else {
         return vec![word.to_string()];
@@ -707,16 +746,8 @@ fn expand_array_word(
 ) -> Option<Result<Vec<String>, fshell_engine::EngineError>> {
     use word::ParameterExpr as PE;
 
-    let opts = ParserOptions {
-        enable_extended_globbing: false,
-        posix_mode: true,
-        sh_mode: false,
-        tilde_expansion_at_word_start: true,
-        tilde_expansion_after_colon: true,
-        ..Default::default()
-    };
-    let pieces = word::parse(word_str, &opts).ok()?;
-    let (expr, quoted) = match pieces.as_slice() {
+    let pieces = parse_word(word_str)?;
+    let (expr, quoted) = match &pieces[..] {
         [
             word::WordPieceWithSource {
                 piece: WordPiece::ParameterExpansion(expr),
@@ -924,18 +955,8 @@ fn expand_word_internal(
         return Ok(fields);
     }
 
-    let opts = ParserOptions {
-        enable_extended_globbing: false,
-        posix_mode: true,
-        sh_mode: false,
-        tilde_expansion_at_word_start: true,
-        tilde_expansion_after_colon: true,
-        ..Default::default()
-    };
-
-    let pieces = match word::parse(word_str, &opts) {
-        Ok(p) => p,
-        Err(_) => return Ok(vec![word_str.to_string()]),
+    let Some(pieces) = parse_word(word_str) else {
+        return Ok(vec![word_str.to_string()]);
     };
 
     // Phase 1: build the expanded value and a parallel glob pattern.  The
@@ -947,7 +968,7 @@ fn expand_word_internal(
     let mut has_glob = false;
     let mut had_quoted = false;
 
-    for wp in &pieces {
+    for wp in pieces.iter() {
         match &wp.piece {
             WordPiece::Text(t) => {
                 append_unquoted(&mut expanded, &mut glob_pattern, &mut has_glob, t)
