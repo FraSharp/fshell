@@ -1150,16 +1150,6 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         if let Some(span) = path_span.take() {
             span.finish(fshell_engine::trace::SpanOutcome::Ok);
         }
-        let mut completions_span = env.trace.span(
-            env.trace_context,
-            "startup.completion_prewarm",
-            env.trace_mode,
-            serde_json::Map::new(),
-        );
-        autocomplete::prewarm_completions(&env);
-        if let Some(span) = completions_span.take() {
-            span.finish(fshell_engine::trace::SpanOutcome::Ok);
-        }
         let splash_dismissed = fshell_engine::config_dir()
             .map(|d| d.join(".splash_disabled").exists())
             .unwrap_or(false);

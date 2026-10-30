@@ -5,7 +5,6 @@
 
 use super::provider::evaluate_fsh_completions_sync;
 use super::types::{CompletionCancel, CompletionCandidate, CompletionKind, TextSpan};
-use fshell_core::Val;
 use fshell_core::lock::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -62,12 +61,13 @@ fn get_cached_external(
     {
         std::thread::spawn(move || {
             let items = loader();
-            let mut guard = cache.lock();
-            *guard = Some(ExternalCache {
+            *cache.lock() = Some(ExternalCache {
                 items,
                 loaded_at: Instant::now(),
             });
             updating.store(false, Ordering::SeqCst);
+            // An open menu that asked before the list existed fills in now.
+            super::sources::publish();
         });
     }
     cached_val.unwrap_or_default()
@@ -179,6 +179,7 @@ pub fn git_tags_cached(env: &fshell_engine::Env) -> Vec<String> {
                 head_mtime,
             });
             GIT_TAGS_UPDATING.store(false, Ordering::SeqCst);
+            super::sources::publish();
         });
     }
 
@@ -877,23 +878,6 @@ fn kube_pods() -> Vec<String> {
     )
 }
 
-pub fn prewarm_completions(env: &fshell_engine::Env) {
-    let env_path = env.vars.read().get("PATH").and_then(|value| match value {
-        Val::String(path) => Some(path.clone()),
-        _ => None,
-    });
-    if fshell_engine::is_external_command_cached_at("docker", env_path.as_deref(), &env.cwd()) {
-        docker_containers();
-        docker_images();
-    }
-    if fshell_engine::is_external_command_cached_at("kubectl", env_path.as_deref(), &env.cwd()) {
-        kube_pods();
-    }
-    if fshell_engine::is_external_command_cached_at("brew", env_path.as_deref(), &env.cwd()) {
-        brew_installed();
-    }
-}
-
 fn ssh_hosts() -> Vec<String> {
     let mut hosts = Vec::new();
     let home = std::env::var("HOME").unwrap_or_default();
@@ -996,6 +980,7 @@ fn brew_installed() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fshell_core::Val;
 
     #[test]
     fn test_dynamic_completion_expression_eval() {
