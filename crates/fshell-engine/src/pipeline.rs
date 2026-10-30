@@ -26,6 +26,45 @@ use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 use ustr::ustr;
 
+/// Expand a command's argument words into its argument values: each word is
+/// evaluated, then globs and brace expansions apply where its quoting allows.
+pub(crate) async fn expand_command_args(args: &[Expr], env: &Env) -> Result<Vec<Val>, EngineError> {
+    let mut evaluated_args = Vec::with_capacity(args.len());
+    // Source quoting per argument, kept beside the values rather than inside
+    // them: quoting describes the word, not the value, so it has no place on
+    // `Val`. `None` marks an argument with no source word of its own.
+    let mut word_origins: Vec<Option<crate::word::ExpandedWord>> = Vec::with_capacity(args.len());
+    for arg in args {
+        if let Expr::String(parts) = arg.unpack() {
+            let word = crate::eval::eval_word(parts, env).await?;
+            evaluated_args.push(Val::String(word.text()));
+            word_origins.push(Some(word));
+        } else {
+            evaluated_args.push(eval_expr(arg, env).await?);
+            word_origins.push(None);
+        }
+    }
+    let has_glob_or_braces = evaluated_args.iter().any(|arg| {
+        matches!(arg, Val::String(s)
+            if s.contains('*') || s.contains('?') || s.contains('{') || s.contains('}') || s.contains(".."))
+    });
+    if evaluated_args.is_empty() {
+        Ok(evaluated_args)
+    } else if has_glob_or_braces {
+        // Matching walks the filesystem, so it runs off the async workers.
+        let env = env.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::glob::expand_args_with_words(evaluated_args, &word_origins, &env)
+        })
+        .await
+        .map_err(|e| format!("Glob expansion task failed: {}", e))?
+        .map_err(EngineError::from)
+    } else {
+        crate::glob::expand_args_with_words(evaluated_args, &word_origins, env)
+            .map_err(EngineError::from)
+    }
+}
+
 fn function_exists(env: &Env, name: &str) -> bool {
     env.fns.read().contains_key(name) || env.posix_fns.read().contains_key(name)
 }
@@ -1550,60 +1589,7 @@ async fn execute_pipeline_inner(
                             }
                         }
 
-                        let mut evaluated_args = Vec::new();
-                        // Source quoting per argument, kept beside the values
-                        // rather than inside them: quoting describes the word,
-                        // not the value, so it has no place on `Val`. `None`
-                        // marks an argument with no source word of its own.
-                        let mut word_origins: Vec<Option<crate::word::ExpandedWord>> =
-                            Vec::with_capacity(args.len());
-                        for arg in args {
-                            if let Expr::String(parts) = arg.unpack() {
-                                let word = crate::eval::eval_word(parts, &env_clone).await?;
-                                evaluated_args.push(Val::String(word.text()));
-                                word_origins.push(Some(word));
-                            } else {
-                                evaluated_args.push(eval_expr(&arg, &env_clone).await?);
-                                word_origins.push(None);
-                            }
-                        }
-
-                        fn has_glob_or_braces(args: &[Val]) -> bool {
-                            for arg in args {
-                                if let Val::String(s) = arg
-                                    && (s.contains('*')
-                                        || s.contains('?')
-                                        || s.contains('{')
-                                        || s.contains('}')
-                                        || s.contains(".."))
-                                {
-                                    return true;
-                                }
-                            }
-                            false
-                        }
-
-                        let evaluated_args = if evaluated_args.is_empty() {
-                            evaluated_args
-                        } else if has_glob_or_braces(&evaluated_args) {
-                            let env_for_glob = env_clone.clone();
-                            let words_for_glob = word_origins.clone();
-                            tokio::task::spawn_blocking(move || {
-                                crate::glob::expand_args_with_words(
-                                    evaluated_args,
-                                    &words_for_glob,
-                                    &env_for_glob,
-                                )
-                            })
-                            .await
-                            .map_err(|e| format!("Glob expansion task failed: {}", e))??
-                        } else {
-                            crate::glob::expand_args_with_words(
-                                evaluated_args,
-                                &word_origins,
-                                &env_clone,
-                            )?
-                        };
+                        let evaluated_args = expand_command_args(&args, &env_clone).await?;
                         // A builtin shadowing a standard utility hands the
                         // utility every invocation it does not implement.
                         let builtin_declines = env_clone.builtin_declines(&name, &evaluated_args);
@@ -1857,63 +1843,9 @@ async fn execute_pipeline_inner(
                         let user_fn = env_clone.fns.read().get(&name).cloned();
                         if let Some(def) = user_fn {
                             spawn_stage!(async move {
-                                let crate::FnDef {
-                                    params,
-                                    ret_type,
-                                    body,
-                                } = &*def;
-                                let _fn_guard = crate::profiler::ProfilerState::guard(
-                                    &env_clone.profiler,
-                                    &format!("fn_call {}", name),
-                                    crate::profiler::ProfilerCategory::FnCall,
-                                );
-
-                                // Arity is exact: a call with the wrong number of
-                                // arguments is an error rather than silently
-                                // filling missing parameters with Null.
-                                if evaluated_args.len() != params.len() {
-                                    env_clone.report_stage_error();
-                                    let diag = fshell_core::diagnostic::FshDiag::from(
-                                        fshell_core::ShellError::new(
-                                            fshell_core::diagnostic::ErrorCode::InvalidArgument,
-                                            format!(
-                                                "function `{name}` expects {} argument{}, got {}",
-                                                params.len(),
-                                                if params.len() == 1 { "" } else { "s" },
-                                                evaluated_args.len()
-                                            ),
-                                        ),
-                                    );
-                                    let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
-                                    return;
-                                }
-
-                                // Build a properly scoped environment: clone the shared state
-                                // but use local_vars for function parameters so we never
-                                // clobber global variables with the same names.
-                                let mut local_map = FxHashMap::default();
-                                for (idx, param) in params.iter().enumerate() {
-                                    let arg_val =
-                                        evaluated_args.get(idx).cloned().unwrap_or(Val::Null);
-                                    if let Err(e) =
-                                        check_type_constraint(&arg_val, &param.constraint)
-                                    {
-                                        env_clone.report_stage_error();
-                                        let _ = out_tx
-                                            .send(PipelinePayload::Structured(e.into()))
-                                            .await;
-                                        return;
-                                    }
-                                    local_map.insert(param.name.clone(), arg_val);
-                                }
-                                let mut fn_env = env_clone
-                                    .push_scope(Arc::new(fshell_core::RwLock::new(local_map)));
-                                // Route every command in the body — including
-                                // those nested in control flow — to the
-                                // function's own output stream. An unbounded
-                                // channel feeds a forwarder so a command never
-                                // blocks on the bounded stage channel while the
-                                // body is still running.
+                                // The body writes through an unbounded channel
+                                // feeding a forwarder, so a command never blocks
+                                // on the bounded stage channel mid-body.
                                 let (body_tx, mut body_rx) = tokio::sync::mpsc::unbounded_channel();
                                 let forward = {
                                     let out_tx = out_tx.clone();
@@ -1925,210 +1857,51 @@ async fn execute_pipeline_inner(
                                         }
                                     })
                                 };
-                                fn_env.output = Some(body_tx);
-                                let mut last_val: Option<Val> = None;
-                                'fn_body: for s in body {
-                                    match s.unpack() {
-                                        Stmt::Expr(expr) => {
-                                            // An `if` in statement position also
-                                            // publishes its branch's status, which the
-                                            // value path does not; `eval_if_stmt`
-                                            // returns the branch's flow and value.
-                                            if matches!(expr.unpack(), Expr::If { .. }) {
-                                                match crate::eval::eval_if_stmt(expr, &fn_env).await
-                                                {
-                                                    Ok((Flow::Normal, v)) => last_val = Some(v),
-                                                    Ok((Flow::Return(ret), _)) => {
-                                                        last_val = Some(ret);
-                                                        break 'fn_body;
-                                                    }
-                                                    // A false result is the branch's
-                                                    // status, not a function error.
-                                                    Ok((Flow::ConditionFalse, _)) => {}
-                                                    Ok((Flow::Exit(code), _)) => {
-                                                        // `exit` inside a function must end
-                                                        // the script, not error: record it
-                                                        // for the statement driver.
-                                                        *env_clone
-                                                            .job_control
-                                                            .exit_request
-                                                            .lock() = Some(
-                                                            crate::job_control::ExitRequest::Code(
-                                                                code,
-                                                            ),
-                                                        );
-                                                        return;
-                                                    }
-                                                    Ok((flow, _)) => {
-                                                        report_function_stray(
-                                                            &env_clone, &out_tx, flow,
-                                                        )
-                                                        .await;
-                                                        return;
-                                                    }
-                                                    Err(e) => {
-                                                        report_function_error(
-                                                            &env_clone, &out_tx, e,
-                                                        )
-                                                        .await;
-                                                        return;
-                                                    }
-                                                }
-                                            } else if let Expr::Pipeline(pipeline)
-                                            | Expr::InlinePipeline(pipeline) =
-                                                expr.unpack()
-                                            {
-                                                // Run the pipeline the way the
-                                                // top-level driver does: it routes
-                                                // output to the function's stream and
-                                                // publishes its status, so `$?` after
-                                                // a command in a function matches the
-                                                // top level.
-                                                match crate::pipeline::run_pipeline_statement(
-                                                    pipeline, &fn_env,
-                                                )
-                                                .await
-                                                {
-                                                    Ok(Flow::Normal) | Ok(Flow::ConditionFalse) => {
-                                                    }
-                                                    Ok(Flow::Exit(code)) => {
-                                                        *env_clone
-                                                            .job_control
-                                                            .exit_request
-                                                            .lock() = Some(
-                                                            crate::job_control::ExitRequest::Code(
-                                                                code,
-                                                            ),
-                                                        );
-                                                        return;
-                                                    }
-                                                    Ok(flow) => {
-                                                        report_function_stray(
-                                                            &env_clone, &out_tx, flow,
-                                                        )
-                                                        .await;
-                                                        return;
-                                                    }
-                                                    Err(e) => {
-                                                        report_function_error(
-                                                            &env_clone, &out_tx, e,
-                                                        )
-                                                        .await;
-                                                        return;
-                                                    }
-                                                }
-                                            } else {
-                                                match eval_expr_flow(expr, &fn_env).await {
-                                                    // A bare value publishes the
-                                                    // same 0/1 status it does at the
-                                                    // top level (`false` is 1).
-                                                    Ok(ExprOutcome::Value(v)) => {
-                                                        fn_env.set_exit_code(match &v {
-                                                            Val::Bool(false) => 1,
-                                                            _ => 0,
-                                                        });
-                                                        last_val = Some(v);
-                                                    }
-                                                    Ok(other) => match other.into_flow() {
-                                                        Flow::Return(ret) => {
-                                                            last_val = Some(ret);
-                                                            break 'fn_body;
-                                                        }
-                                                        Flow::Exit(code) => {
-                                                            *env_clone
-                                                                .job_control
-                                                                .exit_request
-                                                                .lock() = Some(
-                                                                crate::job_control::ExitRequest::Code(code),
-                                                            );
-                                                            return;
-                                                        }
-                                                        flow => {
-                                                            report_function_stray(
-                                                                &env_clone, &out_tx, flow,
-                                                            )
-                                                            .await;
-                                                            return;
-                                                        }
-                                                    },
-                                                    Err(e) => {
-                                                        report_function_error(
-                                                            &env_clone, &out_tx, e,
-                                                        )
-                                                        .await;
-                                                        return;
-                                                    }
-                                                }
-                                            }
+                                let mut caller = env_clone.clone();
+                                caller.output = Some(body_tx);
+                                let call =
+                                    crate::function::call(&name, &def, evaluated_args, &caller)
+                                        .await;
+                                // Close the body's sink and let the forwarder
+                                // flush, so no output is lost or reordered.
+                                drop(caller);
+                                let _ = forward.await;
+                                match call {
+                                    Ok(crate::function::Call {
+                                        end: crate::function::CallEnd::Exit(code),
+                                        ..
+                                    }) => {
+                                        // `exit` inside a function ends the
+                                        // script: record it for the driver.
+                                        *env_clone.job_control.exit_request.lock() =
+                                            Some(crate::job_control::ExitRequest::Code(code));
+                                    }
+                                    Ok(crate::function::Call {
+                                        end: crate::function::CallEnd::Value(value),
+                                        status,
+                                    }) => {
+                                        // A captured call also yields its value; a
+                                        // bare call produces only the body's
+                                        // output. Null or an empty list is no
+                                        // value: it would reach the caller as a
+                                        // blank line.
+                                        if env_clone.is_captured
+                                            && let Some(v) = value
+                                            && v != Val::Null
+                                            && !matches!(&v, Val::List(items) if items.is_empty())
+                                        {
+                                            let _ = out_tx
+                                                .send(PipelinePayload::Data(Arc::new(v)))
+                                                .await;
                                         }
-                                        _ => match eval_stmt(s, &fn_env, false).await {
-                                            Ok(Flow::Normal) => {}
-                                            Ok(Flow::Return(ret)) => {
-                                                last_val = Some(ret);
-                                                break 'fn_body;
-                                            }
-                                            // A false result is the command's
-                                            // status, not a function error.
-                                            Ok(Flow::ConditionFalse) => {}
-                                            Ok(Flow::Exit(code)) => {
-                                                // `exit` inside a function ends the script.
-                                                *env_clone.job_control.exit_request.lock() = Some(
-                                                    crate::job_control::ExitRequest::Code(code),
-                                                );
-                                                return;
-                                            }
-                                            Ok(flow) => {
-                                                // Stray `break`/`continue`/`exit`/`return`
-                                                // inside a function body called from a
-                                                // pipeline stage: report as hard error.
-                                                report_function_stray(&env_clone, &out_tx, flow)
-                                                    .await;
-                                                return;
-                                            }
-                                            Err(e) => {
-                                                report_function_error(&env_clone, &out_tx, e).await;
-                                                return;
-                                            }
-                                        },
+                                        env_clone.record_stage_status(status);
+                                    }
+                                    Err(diag) => {
+                                        env_clone.report_stage_error();
+                                        let _ =
+                                            out_tx.send(PipelinePayload::Structured(diag)).await;
                                     }
                                 }
-                                // Enforce the declared `-> T` return type.
-                                if let Some(expected) = &ret_type
-                                    && let Some(v) = &last_val
-                                    && let Err(e) = check_type_constraint(
-                                        v,
-                                        &TypeConstraint::Primitive(expected.clone()),
-                                    )
-                                {
-                                    env_clone.report_stage_error();
-                                    let diag = fshell_core::diagnostic::FshDiag::from(e);
-                                    let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
-                                    return;
-                                }
-                                // Emit the function's value only when the call
-                                // captures it: a bare call produces the body's
-                                // output, not the return value. A command that
-                                // produced nothing has no value, so an empty list
-                                // is not forwarded either: it would reach the
-                                // caller as a blank line.
-                                if fn_env.is_captured
-                                    && let Some(v) = last_val
-                                    && v != Val::Null
-                                    && !matches!(&v, Val::List(items) if items.is_empty())
-                                    && let Some(tx) = &fn_env.output
-                                {
-                                    let _ = tx.send(PipelinePayload::Data(Arc::new(v)));
-                                }
-                                // The function's status is its last command's, so
-                                // the caller sees it in `$?`.
-                                let fn_status = fn_env.exit_code();
-                                // Close the body's sink and let the forwarder
-                                // flush before the stage completes, so no output
-                                // is lost and ordering is preserved.
-                                drop(fn_env);
-                                let _ = forward.await;
-                                env_clone.record_stage_status(fn_status);
-                                // Restore inline env vars
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
                             });
                         } else if !builtin_declines
@@ -4008,28 +3781,6 @@ pub async fn run_statements(
 /// finalizer must retain it even when a capture or redirect owns the output.
 async fn report_stage_diagnostic(env: &Env, out_tx: &PipeSender, diag: FshDiag) {
     env.record_stage_failure(diag.clone());
-    let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
-}
-
-/// Report a hard error from a function body to the function's output stream and
-/// mark the stage failed.
-async fn report_function_error(env: &Env, out_tx: &PipeSender, error: EngineError) {
-    env.report_stage_error();
-    let diag = fshell_core::diagnostic::FshDiag::from(error);
-    let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
-}
-
-/// Report a control transfer that reached a function body where it has no
-/// meaning (`break`/`continue` at the top level of a function).
-async fn report_function_stray(env: &Env, out_tx: &PipeSender, flow: Flow) {
-    env.report_stage_error();
-    let msg = flow
-        .stray_message()
-        .unwrap_or_else(|| "control flow".to_string());
-    let diag = fshell_core::diagnostic::FshDiag::from(fshell_core::ShellError::new(
-        fshell_core::diagnostic::ErrorCode::InternalError,
-        format!("stray `{msg}` in pipeline function"),
-    ));
     let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
 }
 

@@ -54,9 +54,7 @@ mod tests {
         env.options.write().disabled_builtins.push("search".into());
         assert!(!env.builtin_contract("search").query);
         env.options.write().disabled_builtins.clear();
-        env.fns
-            .write()
-            .insert("search".into(), Default::default());
+        env.fns.write().insert("search".into(), Default::default());
         assert!(!env.builtin_contract("search").query);
     }
 }

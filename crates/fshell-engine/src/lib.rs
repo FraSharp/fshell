@@ -90,6 +90,7 @@ pub use completions::{load_completions, save_completions};
 pub mod descriptors;
 pub mod dispatch;
 pub mod exe;
+mod function;
 pub mod hooks;
 pub mod job_control;
 pub mod json;

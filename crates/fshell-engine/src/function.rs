@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Native function calls.
+//!
+//! A call binds its arguments in a new local scope, runs the body there, and
+//! yields the function's value and status. The body's commands write wherever
+//! the caller's commands would, so a call in a pipeline stage feeds the stage
+//! and a call whose value is used prints its output as a bare call does.
+
+use crate::eval::{ExprOutcome, eval_expr_flow, eval_if_stmt, eval_stmt};
+use crate::pipeline::{check_type_constraint, run_pipeline_statement};
+use crate::{Env, Flow, FnDef};
+use fshell_core::diagnostic::{ErrorCode, FshDiag};
+use fshell_core::{Expr, ShellError, Stmt, TypeConstraint, Val};
+use fshell_hash::FxHashMap;
+use std::sync::Arc;
+
+/// How a function body ended.
+pub(crate) enum CallEnd {
+    /// It ran to the end or returned, with its value if it produced one.
+    Value(Option<Val>),
+    /// It ran `exit`, which ends the shell, not just the function.
+    Exit(i32),
+}
+
+pub(crate) struct Call {
+    pub end: CallEnd,
+    /// The status of the body's last command, which the call publishes.
+    pub status: i64,
+}
+
+/// Call `def` as `name` with `args`, in a new local scope of `env`.
+pub(crate) async fn call(
+    name: &str,
+    def: &FnDef,
+    args: Vec<Val>,
+    env: &Env,
+) -> Result<Call, FshDiag> {
+    let _profile = crate::profiler::ProfilerState::guard(
+        &env.profiler,
+        &format!("fn_call {name}"),
+        crate::profiler::ProfilerCategory::FnCall,
+    );
+
+    // Arity is exact: a missing argument is an error, never a silent null.
+    if args.len() != def.params.len() {
+        return Err(FshDiag::from(ShellError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "function `{name}` expects {} argument{}, got {}",
+                def.params.len(),
+                if def.params.len() == 1 { "" } else { "s" },
+                args.len()
+            ),
+        )));
+    }
+    let mut frame = FxHashMap::default();
+    for (param, arg) in def.params.iter().zip(args) {
+        check_type_constraint(&arg, &param.constraint)?;
+        frame.insert(param.name.clone(), arg);
+    }
+    let fn_env = env.push_scope(Arc::new(fshell_core::RwLock::new(frame)));
+
+    let mut value = None;
+    for stmt in &def.body {
+        match run_body_statement(stmt, &fn_env).await? {
+            Step::Next(None) => {}
+            Step::Next(produced) => value = produced,
+            Step::Return(returned) => {
+                value = Some(returned);
+                break;
+            }
+            Step::Exit(code) => {
+                return Ok(Call {
+                    end: CallEnd::Exit(code),
+                    status: fn_env.exit_code(),
+                });
+            }
+        }
+    }
+
+    if let Some(expected) = &def.ret_type
+        && let Some(v) = &value
+    {
+        check_type_constraint(v, &TypeConstraint::Primitive(expected.clone()))?;
+    }
+    Ok(Call {
+        end: CallEnd::Value(value),
+        status: fn_env.exit_code(),
+    })
+}
+
+enum Step {
+    /// Continue with the next statement; a value statement replaces the
+    /// function's value.
+    Next(Option<Val>),
+    Return(Val),
+    Exit(i32),
+}
+
+async fn run_body_statement(stmt: &Stmt, env: &Env) -> Result<Step, FshDiag> {
+    let flow = match stmt.unpack() {
+        // An `if` in statement position also publishes its branch's status,
+        // which the value path does not; `eval_if_stmt` returns both.
+        Stmt::Expr(expr) if matches!(expr.unpack(), Expr::If { .. }) => {
+            match eval_if_stmt(expr, env).await? {
+                (Flow::Normal, v) => return Ok(Step::Next(Some(v))),
+                // A false result is the branch's status, not a function error.
+                (Flow::ConditionFalse, _) => return Ok(Step::Next(None)),
+                (flow, _) => flow,
+            }
+        }
+        // A pipeline runs as the top-level driver runs it, so `$?` after a
+        // command in a function matches the top level.
+        Stmt::Expr(expr)
+            if matches!(expr.unpack(), Expr::Pipeline(_) | Expr::InlinePipeline(_)) =>
+        {
+            let (Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline)) = expr.unpack() else {
+                unreachable!("matched as a pipeline above")
+            };
+            run_pipeline_statement(pipeline, env).await?
+        }
+        Stmt::Expr(expr) => match eval_expr_flow(expr, env).await? {
+            // A bare value publishes the same 0/1 status it does at the top
+            // level (`false` is 1).
+            ExprOutcome::Value(v) => {
+                env.set_exit_code(if v == Val::Bool(false) { 1 } else { 0 });
+                return Ok(Step::Next(Some(v)));
+            }
+            other => other.into_flow(),
+        },
+        _ => eval_stmt(stmt, env, false).await?,
+    };
+    match flow {
+        Flow::Normal | Flow::ConditionFalse => Ok(Step::Next(None)),
+        Flow::Return(v) => Ok(Step::Return(v)),
+        Flow::Exit(code) => Ok(Step::Exit(code)),
+        stray => Err(FshDiag::from(ShellError::new(
+            ErrorCode::InternalError,
+            format!(
+                "stray `{}` in function",
+                stray
+                    .stray_message()
+                    .unwrap_or_else(|| "control flow".to_string())
+            ),
+        ))),
+    }
+}
