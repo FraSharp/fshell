@@ -259,15 +259,16 @@ impl PromptManager {
     }
 
     pub fn refresh_snapshot(&mut self, cwd: &str) {
-        self.cached_snapshot = refresh_prompt_snapshot(&self.env, cwd);
-        self.last_snapshot_update = Instant::now();
         // Explicit refresh (command end, cd): re-point the shared watcher and
-        // consume any pending dirty flag so the next idle `update()` stays silent.
+        // consume the pending dirty flag before reading, so the snapshot
+        // reflects it and a status computed after the read marks dirty anew.
         if self.watched_pwd.as_deref() != Some(cwd) {
             crate::prompt::git_ensure_watching(cwd);
             self.watched_pwd = Some(cwd.to_string());
         }
         let _ = crate::prompt::git_take_dirty();
+        self.cached_snapshot = refresh_prompt_snapshot(&self.env, cwd);
+        self.last_snapshot_update = Instant::now();
     }
 
     /// Returns true if any prompt state changed (warranting a redraw).

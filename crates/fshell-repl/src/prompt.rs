@@ -32,7 +32,8 @@ pub(crate) const GIT_FALLBACK_INTERVAL: Duration = Duration::from_secs(10);
 /// `PromptManager` fields); all invalidation now flows through here.
 pub struct GitStatusService {
     cache: Mutex<HashMap<String, GitStatusCacheEntry>>,
-    updating: AtomicBool,
+    /// Directories whose full status is being computed in the background.
+    updating: Mutex<HashSet<String>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     watched_git_dir: Mutex<Option<std::path::PathBuf>>,
     dirty: std::sync::Arc<AtomicBool>,
@@ -42,7 +43,7 @@ impl GitStatusService {
     fn new() -> Self {
         Self {
             cache: Mutex::new(HashMap::new()),
-            updating: AtomicBool::new(false),
+            updating: Mutex::new(HashSet::new()),
             watcher: Mutex::new(None),
             watched_git_dir: Mutex::new(None),
             dirty: std::sync::Arc::new(AtomicBool::new(false)),
@@ -274,27 +275,35 @@ impl GitStatusService {
             }
         }
 
-        // 4. Trigger non-blocking background full update through the shared
-        // service gate (single in-flight update, not one per caller).
-        if !self.updating.swap(true, Ordering::SeqCst) {
+        // 4. Compute the full status in the background, at most once at a
+        // time per directory. A result that changes what the prompt shows
+        // marks the service dirty, so the next prompt update repaints it
+        // instead of keeping the fast status until the fallback refresh.
+        if self.updating.lock().insert(pwd.to_string()) {
             let pwd_owned = pwd.to_string();
             std::thread::spawn(move || {
                 let result = get_rich_git_status_uncached(&pwd_owned);
-                let mut cache = GIT_STATUS.cache.lock();
-                if cache.len() >= 64 {
-                    cache.clear();
+                let changed = {
+                    let mut cache = GIT_STATUS.cache.lock();
+                    if cache.len() >= 64 {
+                        cache.clear();
+                    }
+                    let previous = cache.insert(
+                        pwd_owned.clone(),
+                        GitStatusCacheEntry {
+                            git_dir: Some(git_dir),
+                            status: result.clone(),
+                            head_mtime,
+                            index_mtime,
+                            status_checked_at: Instant::now(),
+                        },
+                    );
+                    previous.is_none_or(|entry| entry.status != result)
+                };
+                GIT_STATUS.updating.lock().remove(&pwd_owned);
+                if changed {
+                    GIT_STATUS.mark_dirty();
                 }
-                cache.insert(
-                    pwd_owned,
-                    GitStatusCacheEntry {
-                        git_dir: Some(git_dir),
-                        status: result,
-                        head_mtime,
-                        index_mtime,
-                        status_checked_at: Instant::now(),
-                    },
-                );
-                GIT_STATUS.updating.store(false, Ordering::SeqCst);
             });
         }
 
