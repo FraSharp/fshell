@@ -109,6 +109,27 @@ fn posix_errexit_retains_output_and_runs_the_exit_handler_with_failure_status() 
 }
 
 #[test]
+fn captured_diagnostics_are_not_coloured() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for script in ["no_such_command_xyz", "let x ="] {
+        let output = command(&fixture)?
+            .args(["--native", "-c", script])
+            .run()
+            .expect("diagnostic run");
+        assert!(!output.capture.stderr.is_empty(), "{output:?}");
+        assert!(
+            !output
+                .capture
+                .stderr
+                .windows(2)
+                .any(|window| window == b"\x1b["),
+            "captured stderr contained ANSI escapes: {output:?}"
+        );
+    }
+    fixture.close()
+}
+
+#[test]
 fn native_stderr_duplication_preserves_order_bytes_and_destination() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
 

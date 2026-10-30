@@ -33,6 +33,20 @@ impl Default for RenderConfig {
     }
 }
 
+/// Whether ANSI colour is appropriate for a diagnostic written to stderr.
+///
+/// A configured colour preference still cannot colour a pipe: escape codes in
+/// a captured log are noise for people and corruption for tools parsing the
+/// diagnostic. `NO_COLOR` and `TERM=dumb` suppress it explicitly.
+pub fn stderr_color_enabled(requested: bool) -> bool {
+    use std::io::IsTerminal;
+
+    requested
+        && std::io::stderr().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+        && std::env::var("TERM").is_ok_and(|term| term != "dumb")
+}
+
 pub fn render(
     diag: FshDiag,
     source: Option<&str>,

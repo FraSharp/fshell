@@ -698,7 +698,7 @@ fn render_and_exit(e: EngineError, input: &str, src_path: &str, env: &fshell_eng
         let opts = env.options.read();
         fshell_render::RenderConfig {
             format: opts.error_format,
-            color: opts.error_color,
+            color: fshell_render::stderr_color_enabled(opts.error_color),
             is_interactive: false,
         }
     };

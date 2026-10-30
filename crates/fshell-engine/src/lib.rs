@@ -3750,7 +3750,7 @@ pub(crate) fn render_stage_diag(env: &Env, diag: &fshell_core::FshDiag) {
         let opts = env.options.read();
         fshell_render::RenderConfig {
             format: opts.error_format,
-            color: opts.error_color,
+            color: fshell_render::stderr_color_enabled(opts.error_color),
             // Match the surface the message lands on: an interactive shell
             // renders compactly, a script or a pipe gets the full block.
             is_interactive: std::io::IsTerminal::is_terminal(&std::io::stderr()),
