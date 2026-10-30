@@ -65,6 +65,15 @@ pub(crate) async fn expand_command_args(args: &[Expr], env: &Env) -> Result<Vec<
     }
 }
 
+/// What `sort` orders an item by: a record's `column` (null when absent), or
+/// the item itself when it is not a record.
+fn sort_key<'a>(item: &'a Val, column: &ustr::Ustr) -> &'a Val {
+    match item {
+        Val::Map(map) => map.get(column).unwrap_or(&Val::Null),
+        other => other,
+    }
+}
+
 fn function_exists(env: &Env, name: &str) -> bool {
     env.fns.read().contains_key(name) || env.posix_fns.read().contains_key(name)
 }
@@ -2255,82 +2264,53 @@ async fn execute_pipeline_inner(
             PipelineStage::Sort { column, descending } => {
                 let sort_max_items = env.options.read().sort_max_items;
                 spawn_stage!(async move {
-                    if let Some(mut rx) = current_rx {
-                        let mut items = Vec::new();
-                        while let Some(payload) = rx.recv().await {
-                            if env_clone.pipeline_cancelled() {
-                                break;
+                    let Some(mut rx) = current_rx else {
+                        return;
+                    };
+                    let mut items = Vec::new();
+                    while let Some(payload) = rx.recv().await {
+                        if env_clone.pipeline_cancelled() {
+                            return;
+                        }
+                        match payload {
+                            PipelinePayload::Data(val_arc) => items.push(val_arc),
+                            PipelinePayload::Bytes(b) => {
+                                let text = String::from_utf8_lossy(&b);
+                                items.extend(
+                                    text.lines()
+                                        .filter(|line| !line.is_empty())
+                                        .map(|line| Arc::new(Val::String(line.to_string()))),
+                                );
                             }
-                            match payload {
-                                PipelinePayload::Data(val_arc) => {
-                                    if items.len() >= sort_max_items {
-                                        env_clone.report_stage_error();
-                                        // Sort what we have so far and send it
-                                        items.sort_by(|a: &Arc<Val>, b: &Arc<Val>| {
-                                            let val_a = match &**a {
-                                                Val::Map(map) => map
-                                                    .get(&ustr::ustr(&column))
-                                                    .unwrap_or(&Val::Null),
-                                                _ => &Val::Null,
-                                            };
-                                            let val_b = match &**b {
-                                                Val::Map(map) => map
-                                                    .get(&ustr::ustr(&column))
-                                                    .unwrap_or(&Val::Null),
-                                                _ => &Val::Null,
-                                            };
-                                            let cmp = cmp_vals(val_a, val_b);
-                                            if descending { cmp.reverse() } else { cmp }
-                                        });
-                                        for item in items.drain(..) {
-                                            let _ = out_tx.send(PipelinePayload::Data(item)).await;
-                                        }
-                                        let _ = out_tx
-                                            .send(PipelinePayload::Structured(
-                                                format!(
-                                                    "sort: too many items (limit {})",
-                                                    sort_max_items
-                                                )
-                                                .into(),
-                                            ))
-                                            .await;
-                                        // Drain remaining input to avoid back-pressure deadlock
-                                        while rx.recv().await.is_some() {}
-                                        return;
-                                    }
-                                    items.push(val_arc);
-                                }
-                                PipelinePayload::Bytes(b) => {
-                                    let text = String::from_utf8_lossy(&b);
-                                    for line in text.lines() {
-                                        if !line.is_empty() {
-                                            items.push(Arc::new(Val::String(line.to_string())));
-                                        }
-                                    }
-                                }
-                                PipelinePayload::Structured(d) => {
-                                    let _ = out_tx.send(PipelinePayload::Structured(d)).await;
-                                }
+                            PipelinePayload::Structured(d) => {
+                                let _ = out_tx.send(PipelinePayload::Structured(d)).await;
                             }
                         }
-                        items.sort_by(|a, b| {
-                            let val_a = match &**a {
-                                Val::Map(map) => {
-                                    map.get(&ustr::ustr(&column)).unwrap_or(&Val::Null)
-                                }
-                                other => other,
-                            };
-                            let val_b = match &**b {
-                                Val::Map(map) => {
-                                    map.get(&ustr::ustr(&column)).unwrap_or(&Val::Null)
-                                }
-                                other => other,
-                            };
-                            let cmp = cmp_vals(val_a, val_b);
-                            if descending { cmp.reverse() } else { cmp }
-                        });
-                        for item in items {
-                            let _ = out_tx.send(PipelinePayload::Data(item)).await;
+                        // A sort emits nothing until it has seen every item, so
+                        // past the limit no correct output is possible: fail
+                        // rather than pass off a sorted prefix as the result.
+                        if items.len() > sort_max_items {
+                            let diag = env_clone.record_command_failure(
+                                fshell_core::ShellError::new(
+                                    fshell_core::diagnostic::ErrorCode::SortTooManyItems,
+                                    format!("sort: too many items (limit {sort_max_items})"),
+                                )
+                                .with_help("Raise the limit with `config set sort_max_items <n>`"),
+                            );
+                            let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+                            // Drain the input so upstream stages are not blocked.
+                            while rx.recv().await.is_some() {}
+                            return;
+                        }
+                    }
+                    let column = ustr::ustr(&column);
+                    items.sort_by(|a, b| {
+                        let order = cmp_vals(sort_key(a, &column), sort_key(b, &column));
+                        if descending { order.reverse() } else { order }
+                    });
+                    for item in items {
+                        if out_tx.send(PipelinePayload::Data(item)).await.is_err() {
+                            break;
                         }
                     }
                 });

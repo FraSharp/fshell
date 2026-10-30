@@ -176,7 +176,7 @@ call instead, per the pipeline-keyword rule.
 **execution:**
 1. buffers incoming stream items into memory.
 2. applies `cmp_vals` on the target field using `Ustr` key lookup.
-3. bounded by `sort_max_items` (default 100,000) to protect against memory exhaustion on infinite streams.
+3. bounded by `sort_max_items` (default 100,000) to protect against memory exhaustion on infinite streams; past the limit the stage fails with `sort: too many items` and emits nothing, since no prefix of the input sorts to the right answer.
 4. emits sorted records downstream.
 
 ### `grep`

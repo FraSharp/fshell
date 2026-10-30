@@ -66,3 +66,36 @@ async fn limit_is_a_prefix_operation_and_count_observes_only_that_prefix() {
         vec![Val::Int(2)]
     );
 }
+
+#[tokio::test]
+async fn sort_beyond_its_item_limit_fails_without_a_partial_result() {
+    let env = Env::for_command();
+    fshell_builtins::init(&env);
+    env.options.write().sort_max_items = 3;
+    let declaration = Parser::new("let items = [{n: 4}, {n: 3}, {n: 2}, {n: 1}, {n: 0}]")
+        .parse_statements()
+        .expect("records");
+    fshell_engine::eval_stmt(&declaration[0], &env, false)
+        .await
+        .expect("declaration");
+    let stmts = Parser::new("$items | sort n")
+        .parse_statements()
+        .expect("valid native pipeline");
+    let Stmt::Expr(expr) = stmts[0].unpack() else {
+        unreachable!("pipeline fixture must be an expression")
+    };
+    let Expr::Pipeline(pipeline) = expr.unpack() else {
+        unreachable!("pipeline fixture must parse as a pipeline")
+    };
+    assert_eq!(
+        collect_pipeline(pipeline, &env)
+            .await
+            .expect("a failed stage is a status"),
+        Vec::<Val>::new(),
+        "a sort past its limit has no correct output, so it emits none"
+    );
+
+    env.options.write().sort_max_items = 5;
+    let sorted = collect("$items | sort n", &env).await;
+    assert_eq!(sorted.len(), 5, "a sort within its limit keeps every item");
+}
