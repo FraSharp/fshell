@@ -56,7 +56,7 @@ mod tests {
         env.options.write().disabled_builtins.clear();
         env.fns
             .write()
-            .insert("search".into(), (vec![], None, vec![]));
+            .insert("search".into(), Default::default());
         assert!(!env.builtin_contract("search").query);
     }
 }

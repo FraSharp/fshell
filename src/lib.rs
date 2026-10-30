@@ -914,7 +914,7 @@ mod tests {
         }
 
         let mut fns = FxHashMap::default();
-        fns.insert("restored_fn".to_string(), (Vec::new(), None, Vec::new()));
+        fns.insert("restored_fn".to_string(), Default::default());
         let mut reactive_pipelines = FxHashMap::default();
         reactive_pipelines.insert("restored_pipe".to_string(), "source".to_string());
         let mut hooks = FxHashMap::default();

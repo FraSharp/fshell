@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::{Param, ResourceHandle, Stmt, Val};
+use fshell_core::{ResourceHandle, Val};
 use fshell_hash::FxHashMap;
 use std::collections::HashSet;
 use std::io::Write;
@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct HandoffState {
     pub vars: FxHashMap<String, Val>,
-    #[allow(clippy::type_complexity)]
-    pub fns: FxHashMap<String, (Vec<Param>, Option<String>, Vec<Stmt>)>,
+    pub fns: crate::FnTable,
     pub caps_held: HashSet<ResourceHandle>,
     pub caps_strict_mode: bool,
     pub reactive_pipelines: FxHashMap<String, String>,

@@ -589,7 +589,7 @@ async fn test_integration_shortcut_reminders() {
 
     // 3. Verify AST structurally matches
     let fns = env.fns.read();
-    let (params, _, body) = fns.get("ll").unwrap();
+    let fshell_engine::FnDef { params, body, .. } = &**fns.get("ll").unwrap();
     assert!(params.is_empty());
     assert_eq!(body.len(), 1);
     // Structure, not position: the body was parsed at a different offset, so

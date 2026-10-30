@@ -48,9 +48,7 @@ fn alias_function_and_disabled_builtin_each_shadow_query_metadata() {
     assert!(!env.builtin_contract("grep").query);
     env.remove_alias("grep");
     assert!(env.builtin_contract("grep").query);
-    env.fns
-        .write()
-        .insert("grep".into(), (Vec::new(), None, Vec::new()));
+    env.fns.write().insert("grep".into(), Default::default());
     assert_eq!(env.builtin_contract("grep").input, InputPreference::Records);
     assert!(!env.builtin_contract("grep").query);
     env.fns.write().remove("grep");

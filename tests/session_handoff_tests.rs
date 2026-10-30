@@ -33,14 +33,14 @@ fn test_handoff_state_json_roundtrip_all_val_types() {
     let mut fns = FxHashMap::default();
     fns.insert(
         "greet".to_string(),
-        (
-            vec![Param {
+        std::sync::Arc::new(fshell_engine::FnDef {
+            params: vec![Param {
                 name: "name".to_string(),
                 constraint: fshell_core::TypeConstraint::Any,
             }],
-            None,
-            vec![Stmt::Comment("greet fn".to_string())],
-        ),
+            ret_type: None,
+            body: vec![Stmt::Comment("greet fn".to_string())],
+        }),
     );
 
     let mut hooks = FxHashMap::default();

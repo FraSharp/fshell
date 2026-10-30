@@ -1704,16 +1704,12 @@ pub fn funced_builtin(
     };
 
     // 1. Retrieve function from memory
-    let (params, ret_type, body) = {
-        let fns = env.fns.read();
-        let Some(f) = fns.get(name) else {
-            return Err(ShellError::function_not_found(name, span));
-        };
-        f.clone()
+    let Some(def) = env.fns.read().get(name).cloned() else {
+        return Err(ShellError::function_not_found(name, span));
     };
 
     // 2. Format the function to source code
-    let formatted = format_function(name, &params, &ret_type, &body);
+    let formatted = format_function(name, &def.params, &def.ret_type, &def.body);
 
     // 3. Create temp file
     let tmp_dir = std::env::temp_dir();
@@ -1859,11 +1855,11 @@ pub fn funced_builtin(
         let mut fns = env.fns.write();
         fns.insert(
             name.clone(),
-            (
-                parsed_params.clone(),
-                parsed_ret.clone(),
-                parsed_body.clone(),
-            ),
+            std::sync::Arc::new(fshell_engine::FnDef {
+                params: parsed_params.clone(),
+                ret_type: parsed_ret.clone(),
+                body: parsed_body.clone(),
+            }),
         );
     }
 
@@ -1893,16 +1889,12 @@ pub fn funcsave_builtin(
     };
 
     // 1. Retrieve function from memory
-    let (params, ret_type, body) = {
-        let fns = env.fns.read();
-        let Some(f) = fns.get(name) else {
-            return Err(ShellError::function_not_found(name, span));
-        };
-        f.clone()
+    let Some(def) = env.fns.read().get(name).cloned() else {
+        return Err(ShellError::function_not_found(name, span));
     };
 
     // 2. Format the function to source code
-    let formatted = format_function(name, &params, &ret_type, &body);
+    let formatted = format_function(name, &def.params, &def.ret_type, &def.body);
 
     // 3. Append/insert it into init.fsh
     fshell_engine::config::persist_function(&formatted).map_err(|e| format!("funcsave: {e}"))?;

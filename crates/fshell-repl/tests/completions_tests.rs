@@ -289,7 +289,7 @@ async fn test_function_completion() {
     let env = Env::new();
     env.fns
         .write()
-        .insert("myfunc".to_string(), (vec![], None, vec![]));
+        .insert("myfunc".to_string(), Default::default());
     let mut c = FshellCompleter { env, cancel: None };
     let results = c.complete("myf", 3);
     assert!(
@@ -462,9 +462,7 @@ async fn test_multiple_words_respects_word_boundary() {
 async fn test_exact_match_prioritized_over_prefix() {
     // Create env with a user-defined function that matches a builtin
     let env = Env::new();
-    env.fns
-        .write()
-        .insert("ls".to_string(), (vec![], None, vec![]));
+    env.fns.write().insert("ls".to_string(), Default::default());
     let mut c = FshellCompleter { env, cancel: None };
     let results = c.complete("ls", 2);
     assert!(!results.is_empty());

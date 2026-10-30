@@ -10,6 +10,17 @@ use crate::{
 };
 use fshell_core::Param;
 
+/// A native function definition. Calls share it, so none copies the body.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FnDef {
+    pub params: Vec<Param>,
+    pub ret_type: Option<String>,
+    pub body: Vec<Stmt>,
+}
+
+/// The native functions of a shell, by name.
+pub type FnTable = FxHashMap<String, Arc<FnDef>>;
+
 pub type ConfigTuiHandler = Arc<dyn Fn(&crate::Env) -> Result<(), String> + Send + Sync>;
 
 /// A lexical frame of local variables, linked to its enclosing frame.
@@ -114,8 +125,7 @@ impl LocalScope {
 #[derive(Clone)]
 pub struct Scope {
     pub vars: Arc<RwLock<FxHashMap<String, Val>>>,
-    #[allow(clippy::type_complexity)]
-    pub fns: Arc<RwLock<FxHashMap<String, (Vec<Param>, Option<String>, Vec<Stmt>)>>>,
+    pub fns: Arc<RwLock<FnTable>>,
     pub builtins: Arc<RwLock<FxHashMap<String, BuiltinHandler>>>,
     pub command_contracts: Arc<RwLock<FxHashMap<String, crate::BuiltinContract>>>,
     pub async_builtins: Arc<RwLock<FxHashMap<String, AsyncBuiltinHandler>>>,

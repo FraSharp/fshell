@@ -330,7 +330,7 @@ mod tests {
         // Test user function suggestion
         {
             let mut fns = env.fns.write();
-            fns.insert("my_custom_func".to_string(), (vec![], None, vec![]));
+            fns.insert("my_custom_func".to_string(), Default::default());
         }
         let suggestion_fn = get_suggested_command("my_custom_funcc", &env, None);
         assert_eq!(suggestion_fn, Some("my_custom_func".to_string()));
@@ -1295,7 +1295,7 @@ mod tests {
         eval_stmt(&stmt, &env, false).await.unwrap();
         let fns = env.fns.read();
         assert!(fns.contains_key("foo"));
-        let (params, _ret_type, body) = fns.get("foo").unwrap();
+        let crate::FnDef { params, body, .. } = &**fns.get("foo").unwrap();
         assert_eq!(params.len(), 1);
         assert_eq!(params[0].name, "x");
         assert_eq!(body.len(), 1);

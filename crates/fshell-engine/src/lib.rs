@@ -103,7 +103,7 @@ pub mod stdio;
 pub mod trace;
 
 pub use eval::external_text;
-pub use scope::{ConfigTuiHandler, LocalScope};
+pub use scope::{ConfigTuiHandler, FnDef, FnTable, LocalScope};
 pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;
 
@@ -3818,8 +3818,8 @@ pub async fn run_hooks(event: &str, env: &Env) {
             let fns = lock_fns!(env.fns.read());
             fns.get(&fn_name).cloned()
         };
-        if let Some((params, _ret_type, body)) = fn_body {
-            if !params.is_empty() {
+        if let Some(def) = fn_body {
+            if !def.params.is_empty() {
                 eprintln!(
                     "hook '{}' ignored: function '{}' takes parameters",
                     event, fn_name
@@ -3827,7 +3827,7 @@ pub async fn run_hooks(event: &str, env: &Env) {
                 continue;
             }
             let hook_env = env.clone();
-            for stmt in &body {
+            for stmt in &def.body {
                 if let Err(e) = eval_stmt(stmt, &hook_env, false).await {
                     eprintln!("hook '{}' ({}): {}", event, fn_name, e);
                 }
@@ -3864,7 +3864,14 @@ pub async fn dispatch_on_signal(
             // Register the inline block as a synthetic function
             {
                 let mut fns = env.fns.write();
-                fns.insert(fn_name.clone(), (vec![], None, body.clone()));
+                fns.insert(
+                    fn_name.clone(),
+                    Arc::new(FnDef {
+                        params: Vec::new(),
+                        ret_type: None,
+                        body: body.clone(),
+                    }),
+                );
             }
             register_hook(signal, &fn_name, env).map_err(|e| EngineError::Generic {
                 message: e,

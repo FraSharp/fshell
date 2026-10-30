@@ -5,12 +5,6 @@ use fshell_core::Val;
 use fshell_engine::Env;
 use std::collections::HashMap;
 
-pub type FnDefTuple = (
-    Vec<fshell_core::Param>,
-    Option<String>,
-    Vec<fshell_core::Stmt>,
-);
-
 /// Create a child Env for subshell `( ... )` execution.
 ///
 /// The child shares capability and job state but gets isolated variable and
@@ -28,12 +22,7 @@ pub fn fork_env_for_subshell(parent: &Env) -> Env {
             snap_vars.insert(k, v);
         }
     }
-    let snap_fns: HashMap<String, FnDefTuple> = parent
-        .fns
-        .read()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    let snap_fns = parent.fns.read().clone();
     // Clone parent but then replace vars/fns/cwd/traps/options with isolated copies
     let mut child = parent.clone();
     child.scope.vars =
@@ -41,7 +30,7 @@ pub fn fork_env_for_subshell(parent: &Env) -> Env {
     // Lexical bindings were flattened into the snapshot. Keeping the parent's
     // frame chain would let child assignments update that chain instead.
     child.scope.local_vars = None;
-    child.scope.fns = std::sync::Arc::new(fshell_core::RwLock::new(snap_fns.into_iter().collect()));
+    child.scope.fns = std::sync::Arc::new(fshell_core::RwLock::new(snap_fns));
     child.scope.cwd = std::sync::Arc::new(fshell_core::RwLock::new(parent.cwd()));
     child.posix_traps =
         std::sync::Arc::new(fshell_core::RwLock::new(parent.posix_traps.read().clone()));

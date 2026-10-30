@@ -1855,8 +1855,13 @@ async fn execute_pipeline_inner(
                         // Check native user-defined functions (single-lock
                         // read to avoid TOCTOU between lookup and body capture).
                         let user_fn = env_clone.fns.read().get(&name).cloned();
-                        if let Some((params, ret_type, body)) = user_fn {
+                        if let Some(def) = user_fn {
                             spawn_stage!(async move {
+                                let crate::FnDef {
+                                    params,
+                                    ret_type,
+                                    body,
+                                } = &*def;
                                 let _fn_guard = crate::profiler::ProfilerState::guard(
                                     &env_clone.profiler,
                                     &format!("fn_call {}", name),
@@ -1922,7 +1927,7 @@ async fn execute_pipeline_inner(
                                 };
                                 fn_env.output = Some(body_tx);
                                 let mut last_val: Option<Val> = None;
-                                'fn_body: for s in &body {
+                                'fn_body: for s in body {
                                     match s.unpack() {
                                         Stmt::Expr(expr) => {
                                             // An `if` in statement position also

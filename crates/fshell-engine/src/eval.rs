@@ -2385,7 +2385,11 @@ async fn eval_stmt_inner(
             let mut fns = env.fns.write();
             fns.insert(
                 name.clone(),
-                (params.clone(), ret_type.clone(), body.clone()),
+                Arc::new(crate::FnDef {
+                    params: params.clone(),
+                    ret_type: ret_type.clone(),
+                    body: body.clone(),
+                }),
             );
             Ok(Flow::Normal)
         }

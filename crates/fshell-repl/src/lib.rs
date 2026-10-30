@@ -2022,8 +2022,11 @@ async fn handle_line_generic_inner(
 
                             if remind && line_trimmed.len() <= 60 {
                                 let fns = env.fns.read();
-                                for (fn_name, (params, _, body)) in fns.iter() {
-                                    if params.is_empty() && body.len() == 1 && body[0] == stmt {
+                                for (fn_name, def) in fns.iter() {
+                                    if def.params.is_empty()
+                                        && def.body.len() == 1
+                                        && def.body[0] == stmt
+                                    {
                                         println!(
                                             "\u{1f4a1} Hint: You can use '{}' instead of '{}' (opt-out with 'let remind_shortcuts = false')",
                                             fn_name, line_trimmed
