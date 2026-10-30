@@ -855,7 +855,37 @@ async fn eval_compound_command(
             let code = eval_arithmetic_command(&arith.expr.value, env)?;
             Ok(if code != 0 { 0 } else { 1 })
         }
-        CompoundCommand::ArithmeticForClause(_) | CompoundCommand::Coprocess(_) => {
+        CompoundCommand::ArithmeticForClause(clause) => {
+            if let Some(initializer) = &clause.initializer {
+                eval_arithmetic_command(&initializer.value, env)?;
+            }
+            let mut last = 0;
+            loop {
+                check_cancelled(env)?;
+                if let Some(condition) = &clause.condition
+                    && eval_arithmetic_command(&condition.value, env)? == 0
+                {
+                    break;
+                }
+                match eval_compound_list(&clause.body.list, env, cfg).await {
+                    Ok(code) => {
+                        last = code;
+                        if code == 130 || env.pipeline_cancelled() {
+                            check_cancelled(env)?;
+                            return Err(PosixError::Interrupted);
+                        }
+                    }
+                    Err(PosixError::Break) => break,
+                    Err(PosixError::Continue) => {}
+                    Err(error) => return Err(error),
+                }
+                if let Some(updater) = &clause.updater {
+                    eval_arithmetic_command(&updater.value, env)?;
+                }
+            }
+            Ok(last)
+        }
+        CompoundCommand::Coprocess(_) => {
             report(
                 env,
                 "this bash construct is not supported by the POSIX engine",

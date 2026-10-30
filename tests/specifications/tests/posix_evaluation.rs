@@ -402,3 +402,20 @@ async fn indexed_array_assignments_and_expansions_keep_their_structure() {
         ]))
     );
 }
+
+#[tokio::test]
+async fn arithmetic_for_clause_runs_initializer_condition_updater_and_body() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"for ((i = 0; i < 4; i++)); do if [ "$i" = 1 ]; then continue; fi; if [ "$i" = 3 ]; then break; fi; printf '%s' "$i"; done; printf '|%s' "$i""#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("arithmetic for");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "02|3"
+    );
+}
