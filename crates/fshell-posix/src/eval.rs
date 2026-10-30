@@ -1889,13 +1889,8 @@ async fn eval_simple_command_inner(
                 }
                 match fshell_engine::descriptors::read_line(&descriptor).await {
                     Ok(Some(mut line)) => {
-                        if strip_newline {
-                            if line.last() == Some(&b'\n') {
-                                line.pop();
-                                if line.last() == Some(&b'\r') {
-                                    line.pop();
-                                }
-                            }
+                        if strip_newline && line.last() == Some(&b'\n') {
+                            line.pop();
                         }
                         items.push(Val::String(String::from_utf8_lossy(&line).into_owned()));
                     }
