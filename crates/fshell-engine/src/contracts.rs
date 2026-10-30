@@ -23,6 +23,11 @@ pub struct BuiltinContract {
     /// PATH instead, so shadowing never takes an interface away. `None`
     /// means the builtin takes any arguments.
     pub accepts: Option<fn(&[fshell_core::Val]) -> bool>,
+    /// For a builtin that shadows a standard utility: whether these arguments
+    /// read standard input. A builtin's input is the pipeline feeding it, so
+    /// with no pipeline such an invocation goes to the utility, which reads
+    /// the shell's standard input. `None` means it never reads it.
+    pub reads_stdin: Option<fn(&[fshell_core::Val]) -> bool>,
 }
 
 #[cfg(test)]
@@ -38,7 +43,7 @@ mod tests {
         let contract = BuiltinContract {
             input: InputPreference::Bytes,
             query: true,
-            accepts: None,
+            ..Default::default()
         };
         env.register_builtin_with_contract("search", handler.clone(), contract);
         assert!(env.builtin_contract("search").query);

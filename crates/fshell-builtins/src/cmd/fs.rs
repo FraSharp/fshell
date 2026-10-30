@@ -1363,6 +1363,13 @@ pub(crate) struct UniqArgs {
     output_file: Option<String>,
 }
 
+impl UniqArgs {
+    /// Whether uniq reads its standard input: no input file, or `-`.
+    pub(crate) fn reads_stdin(&self) -> bool {
+        self.input_file.as_deref().is_none_or(|file| file == "-")
+    }
+}
+
 pub(crate) fn parse_uniq_args(
     args: &[Val],
     span: Option<SourceSpan>,

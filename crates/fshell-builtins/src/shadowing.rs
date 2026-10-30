@@ -25,6 +25,15 @@ fn cat(args: &[Val]) -> bool {
     operands_only(args)
 }
 
+fn is_stdin_operand(arg: &Val) -> bool {
+    matches!(arg, Val::String(s) if s == "-")
+}
+
+/// No file at all, or `-`.
+fn cat_reads_stdin(args: &[Val]) -> bool {
+    args.is_empty() || args.iter().any(is_stdin_operand)
+}
+
 fn sort(args: &[Val]) -> bool {
     crate::cmd::sort::parse_sort_args(args, None).is_ok()
 }
@@ -55,8 +64,23 @@ fn tail(args: &[Val]) -> bool {
             .any(|a| matches!(a, Val::String(s) if s.starts_with('+')))
 }
 
+/// No file, or `-`, after the line count.
+fn head_tail_read_stdin(args: &[Val]) -> bool {
+    crate::cmd::fs::parse_head_tail_args(args)
+        .is_ok_and(|(_, files)| files.is_empty() || files.iter().any(|f| f == "-"))
+}
+
+/// The builtin sorts its input only; a file operand is the utility's.
+fn sort_reads_stdin(_args: &[Val]) -> bool {
+    true
+}
+
 fn uniq(args: &[Val]) -> bool {
     crate::cmd::fs::parse_uniq_args(args, None).is_ok()
+}
+
+fn uniq_reads_stdin(args: &[Val]) -> bool {
+    crate::cmd::fs::parse_uniq_args(args, None).is_ok_and(|config| config.reads_stdin())
 }
 
 fn mkdir(args: &[Val]) -> bool {
@@ -66,6 +90,10 @@ fn mkdir(args: &[Val]) -> bool {
 
 fn diff(args: &[Val]) -> bool {
     args.len() == 2 && operands_only(args)
+}
+
+fn diff_reads_stdin(args: &[Val]) -> bool {
+    args.iter().any(is_stdin_operand)
 }
 
 /// The builtin prints the environment; running a command in a modified one
@@ -94,28 +122,31 @@ fn ps(args: &[Val]) -> bool {
 
 /// A builtin's argument grammar: whether it implements an invocation.
 type Accepts = fn(&[Val]) -> bool;
+/// Whether an invocation reads standard input.
+type ReadsStdin = fn(&[Val]) -> bool;
 
-const SHADOWING: &[(&str, Accepts)] = &[
-    ("cat", cat),
-    ("diff", diff),
-    ("env", env),
-    ("head", head),
-    ("mkdir", mkdir),
-    ("ps", ps),
-    ("sleep", sleep),
-    ("sort", sort),
-    ("tail", tail),
-    ("touch", operands_only),
-    ("uniq", uniq),
-    ("which", operands_only),
+const SHADOWING: &[(&str, Accepts, Option<ReadsStdin>)] = &[
+    ("cat", cat, Some(cat_reads_stdin)),
+    ("diff", diff, Some(diff_reads_stdin)),
+    ("env", env, None),
+    ("head", head, Some(head_tail_read_stdin)),
+    ("mkdir", mkdir, None),
+    ("ps", ps, None),
+    ("sleep", sleep, None),
+    ("sort", sort, Some(sort_reads_stdin)),
+    ("tail", tail, Some(head_tail_read_stdin)),
+    ("touch", operands_only, None),
+    ("uniq", uniq, Some(uniq_reads_stdin)),
+    ("which", operands_only, None),
 ];
 
 /// Declare, for each registered shadowing builtin, which invocations it owns.
 pub(crate) fn register(env: &Env) {
-    for (name, accepts) in SHADOWING {
+    for (name, accepts, reads_stdin) in SHADOWING {
         if let Some(handler) = env.get_builtin(name) {
             let mut contract = env.builtin_contract(name);
             contract.accepts = Some(*accepts);
+            contract.reads_stdin = *reads_stdin;
             env.register_builtin_with_contract(name, handler, contract);
         }
     }
@@ -143,5 +174,13 @@ mod tests {
         assert!(!ps(&words(&["aux"])));
         assert!(env(&[]));
         assert!(!env(&words(&["FOO=1", "cmd"])));
+        assert!(cat_reads_stdin(&[]));
+        assert!(cat_reads_stdin(&words(&["a", "-"])));
+        assert!(!cat_reads_stdin(&words(&["a"])));
+        assert!(head_tail_read_stdin(&words(&["-n", "3"])));
+        assert!(!head_tail_read_stdin(&words(&["-n", "3", "f"])));
+        assert!(uniq_reads_stdin(&[]));
+        assert!(!uniq_reads_stdin(&words(&["in.txt"])));
+        assert!(diff_reads_stdin(&words(&["-", "b"])));
     }
 }

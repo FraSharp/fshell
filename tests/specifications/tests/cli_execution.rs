@@ -483,3 +483,23 @@ echo "i={i} n={n} sum={n + 1} p={p} v={v} captured={captured}"
     );
     fixture.close()
 }
+
+#[test]
+fn a_filter_command_first_in_a_pipeline_reads_the_shells_standard_input() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (script, expected) in [
+        ("cat", "3\n1\n2\n"),
+        ("head -n 1", "3\n"),
+        ("tail -n 1", "2\n"),
+        ("sort -r", "3\n2\n1\n"),
+        ("cat | count", "3\n"),
+    ] {
+        let output = command(&fixture)?
+            .args(["--native", "-c", script])
+            .stdin(b"3\n1\n2\n".to_vec())
+            .run()
+            .expect("filter over standard input");
+        assert_output(&output, 0, expected.as_bytes(), b"");
+    }
+    fixture.close()
+}

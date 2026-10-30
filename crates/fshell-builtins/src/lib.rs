@@ -234,6 +234,7 @@ pub fn init(env: &Env) {
             input: fshell_engine::InputPreference::Bytes,
             query: true,
             accepts: None,
+            reads_stdin: None,
         },
     );
     for (name, handler) in [

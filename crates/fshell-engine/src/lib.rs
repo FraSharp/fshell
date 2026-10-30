@@ -2582,13 +2582,15 @@ impl Env {
         self.command_contracts.write().insert(name.into(), contract);
     }
 
-    /// Whether the builtin `name` declines these arguments in favour of the
-    /// standard utility it shadows, which must exist on the shell's PATH.
-    pub fn builtin_declines(&self, name: &str, args: &[Val]) -> bool {
-        let Some(accepts) = self.builtin_contract(name).accepts else {
-            return false;
-        };
-        if accepts(args) {
+    /// Whether the builtin `name` declines this invocation in favour of the
+    /// standard utility it shadows, which must exist on the shell's PATH: the
+    /// builtin does not implement the arguments, or they read standard input
+    /// and no pipeline (`piped`) feeds the command.
+    pub fn builtin_declines(&self, name: &str, args: &[Val], piped: bool) -> bool {
+        let contract = self.builtin_contract(name);
+        let unimplemented = contract.accepts.is_some_and(|accepts| !accepts(args));
+        let needs_stdin = !piped && contract.reads_stdin.is_some_and(|reads| reads(args));
+        if !unimplemented && !needs_stdin {
             return false;
         }
         let path = self.vars.read().get("PATH").map(Val::to_text);
