@@ -1455,18 +1455,14 @@ async fn declaration_builtin(
                 return Ok(1);
             }
         };
-        if associative {
-            if let Val::List(items) = value {
-                let mut map = fshell_core::FxIndexMap::default();
-                for (position, item) in items.into_iter().enumerate() {
-                    map.insert(ustr::ustr(&position.to_string()), item);
-                }
-                value = Val::Map(map);
+        if associative && let Val::List(items) = value {
+            let mut map = fshell_core::FxIndexMap::default();
+            for (position, item) in items.into_iter().enumerate() {
+                map.insert(ustr::ustr(&position.to_string()), item);
             }
-        } else if array {
-            if let Val::String(text) = value {
-                value = Val::List(vec![Val::String(text)]);
-            }
+            value = Val::Map(map);
+        } else if array && let Val::String(text) = value {
+            value = Val::List(vec![Val::String(text)]);
         }
         if readonly {
             env.posix_readonly.write().insert(name.to_string());
@@ -1537,10 +1533,10 @@ fn store_assignment(
     } else {
         value
     };
-    if let Some(locals) = &env.local_vars {
-        if locals.update(name, stored.clone()) {
-            return Ok(());
-        }
+    if let Some(locals) = &env.local_vars
+        && locals.update(name, stored.clone())
+    {
+        return Ok(());
     }
     env.vars.write().insert(name.to_string(), stored);
     Ok(())

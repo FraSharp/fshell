@@ -1470,9 +1470,6 @@ mod tests {
     use super::*;
     use fshell_core::FxIndexMap;
     use fshell_hash::FxBuildHasher;
-    fn fixture_json(value: &Val) -> Vec<u8> {
-        serde_json::to_vec(value).expect("test fixture must serialize to JSON")
-    }
     // coerce_val_to_bytes: per-variant tests
     #[test]
     fn test_coerce_null() {
