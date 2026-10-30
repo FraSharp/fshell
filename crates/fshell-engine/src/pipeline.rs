@@ -3874,66 +3874,63 @@ pub async fn run_script(input: &str, env: &Env) -> Result<Flow, EngineError> {
 
 async fn run_script_inner(input: &str, env: &Env) -> Result<Flow, EngineError> {
     let mode = env.options.read().interp_mode;
-    // Explicit POSIX mode bypasses the native parser entirely.
     if mode == crate::frontend::InterpMode::Posix {
         crate::frontend::trace_engine("posix", crate::frontend::reason::EXPLICIT_POSIX);
         return crate::frontend::run_posix(input, env).await;
     }
 
     let mut parser = Parser::new(input);
-    let stmts = match parser.parse_statements() {
-        Ok(s) => s,
-        Err(e) => {
-            // A native-only construct anywhere in the input means this is not
-            // a POSIX script, even where a POSIX parser accepts the same words
-            // (`let`, a `sh { ... }` block). Surface the native error instead of
-            // silently reinterpreting the script.
-            if parser.saw_native_construct() {
-                return Err(e.into());
-            }
-            // Native parsing failed before anything executed: safe to hand the
-            // whole input to POSIX if it is valid there.
-            if let Some(flow) = crate::frontend::try_posix_fallback(input, env).await? {
-                return Ok(flow);
-            }
-            return Err(e.into());
-        }
-    };
+    let parsed = parser.parse_statements();
+    let native_intent = parser.saw_native_construct();
 
-    // Native parsed it, so normally native runs it. In auto mode, first ask
-    // whether this is input native accepts but cannot give POSIX meaning: if so
-    // POSIX takes it. This happens strictly at the parse boundary, so nothing
-    // has executed and choosing POSIX cannot double-run a side effect.
-    if mode == crate::frontend::InterpMode::Auto
-        && crate::posix_handler().is_some()
-        && let Some(requirement) = crate::compat::required_posix_semantics(&stmts)
+    if mode == crate::frontend::InterpMode::Native {
+        crate::frontend::trace_engine("native", crate::frontend::reason::EXPLICIT_NATIVE);
+        let stmts = parsed.map_err(EngineError::from)?;
+        return run_native_statements(&stmts, input, env).await;
+    }
+
+    // A native-only construct is the one thing that takes input away from the
+    // shell engine. Everything the shell grammar can express belongs to the
+    // shell, even when native also accepts it with different semantics.
+    if native_intent {
+        let stmts = parsed.map_err(EngineError::from)?;
+        crate::frontend::trace_engine("native", crate::frontend::reason::NATIVE_SAFE);
+        return run_native_statements(&stmts, input, env).await;
+    }
+
+    if crate::posix_handler().is_some()
+        && matches!(
+            crate::classify_posix(input),
+            Some(crate::PosixSyntax::Complete)
+        )
     {
-        let reason = crate::frontend::reason::native_incompatible(requirement.label());
-        crate::frontend::trace_engine("posix", &reason);
+        crate::frontend::trace_engine("posix", crate::frontend::reason::SHELL_SYNTAX);
         return crate::frontend::run_posix(input, env).await;
     }
 
-    // Otherwise native owns it: `--native` is a user choice, while in auto mode
-    // it is a capability judgement.
-    let reason = if mode == crate::frontend::InterpMode::Native {
-        crate::frontend::reason::EXPLICIT_NATIVE
-    } else {
-        crate::frontend::reason::NATIVE_SAFE
-    };
-    crate::frontend::trace_engine("native", reason);
+    // Not valid shell and no native marker: the native grammar owns constructs
+    // such as `for x in [1, 2] { ... }`.
+    let stmts = parsed.map_err(EngineError::from)?;
+    crate::frontend::trace_engine("native", crate::frontend::reason::NATIVE_SYNTAX);
+    run_native_statements(&stmts, input, env).await
+}
 
+async fn run_native_statements(
+    stmts: &[Stmt],
+    input: &str,
+    env: &Env,
+) -> Result<Flow, EngineError> {
     let (noexec, verbose) = {
         let opts = env.options.read();
         (opts.noexec, opts.verbose)
     };
     if verbose {
-        eprintln!("{}", input);
+        eprintln!("{input}");
     }
     if noexec {
         return Ok(Flow::Normal);
     }
-
-    run_statements(&stmts, env, Some(input)).await
+    run_statements(stmts, env, Some(input)).await
 }
 
 /// Run parsed top-level statements the way a script runs: each statement's

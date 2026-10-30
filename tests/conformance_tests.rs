@@ -118,11 +118,11 @@ fn word_model_cases() -> Vec<Case> {
         // ending in `/` names directories and keeps the separator.
         Case::posix("word/character-class-glob", "echo [[:alpha:]].txt")
             .tree(&[("a.txt", ""), ("b.txt", ""), ("1.txt", "")])
-            .expect_engine(Engine::Native)
+            .expect_engine(Engine::Posix)
             .features(&["word", "glob", "character_class"]),
         Case::posix("word/trailing-slash-glob", "echo d*/")
             .tree(&[("d1/x", ""), ("d2/y", "")])
-            .expect_engine(Engine::Native)
+            .expect_engine(Engine::Posix)
             .features(&["word", "glob", "directory"]),
         // --- mixed quoted / unquoted words ---------------------------------
         Case::posix_only(
@@ -337,13 +337,13 @@ fn word_model_cases() -> Vec<Case> {
             "word/unexported-variable-stays-out-of-child-environment",
             "NOTEXP=x; /usr/bin/printenv NOTEXP; emit --stdout \"rc=$?\"",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["word", "environment"]),
         Case::posix(
             "word/exported-variable-reassignment-reaches-child",
             "export EXPV=1; EXPV=2; /usr/bin/printenv EXPV",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["word", "environment"]),
         // `export NAME` marks the name; it creates no value and no environment
         // entry until the name is assigned.
@@ -351,13 +351,13 @@ fn word_model_cases() -> Vec<Case> {
             "word/export-without-value-creates-no-entry",
             "export MARKED; /usr/bin/printenv MARKED; emit --stdout \"rc=$?\"",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["word", "environment", "export"]),
         Case::posix(
             "word/export-without-value-applies-to-a-later-assignment",
             "export MARKED; MARKED=bar; /usr/bin/printenv MARKED",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["word", "environment", "export"]),
         Case::posix_only(
             "word/temporary-assignment-is-undone-in-the-environment",
@@ -400,7 +400,7 @@ fn composition_cases() -> Vec<Case> {
             1,
         )
         .engines(&[Engine::Posix, Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["compose", "nounset", "parameter"]),
         Case::posix(
             "compose/nounset-allows-the-empty-positional-list",
@@ -766,19 +766,19 @@ fn redirection_cases() -> Vec<Case> {
             "redirect/two-heredocs-on-one-line",
             "cat <<A; cat <<B\none\nA\ntwo\nB\n",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["redirect", "heredoc"]),
         Case::posix(
             "redirect/heredoc-bodies-pair-across-and-chain",
             "cat <<A && cat <<B\none\nA\ntwo\nB\n",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["redirect", "heredoc", "and_or"]),
         Case::posix(
             "redirect/heredoc-body-may-start-with-a-blank-line",
             "cat <<A\n\nx\nA\n",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["redirect", "heredoc"]),
         Case::native(
             "native/heredoc-in-block-reads-body-after-the-line",
@@ -795,7 +795,7 @@ fn redirection_cases() -> Vec<Case> {
             "hi\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "heredoc", "command_substitution"]),
         // A delimiter is one word after quote removal, and any quoted part
@@ -806,7 +806,7 @@ fn redirection_cases() -> Vec<Case> {
             "body\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "heredoc", "delimiter"]),
         Case::native(
@@ -815,7 +815,7 @@ fn redirection_cases() -> Vec<Case> {
             "body $HOME\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "heredoc", "delimiter", "quoting"]),
         // A redirection that cannot be opened fails its own command; the rest
@@ -824,26 +824,26 @@ fn redirection_cases() -> Vec<Case> {
             "redirect/failed-redirect-fails-only-its-command",
             "true > missing/out | emit --stdout after; emit --stdout \"rc=$?\"",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["redirect", "error", "pipeline"]),
         Case::posix(
             "redirect/failed-redirect-in-the-last-command-decides-the-status",
             "emit --stdout x | true > missing/out; emit --stdout \"rc=$?\"",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["redirect", "error", "pipeline"]),
         Case::posix(
             "redirect/command-not-found-does-not-decide-the-status",
             "nosuchcmd_in_the_fixture | emit --stdout after; emit --stdout \"rc=$?\"",
         )
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["redirect", "command_not_found", "pipeline"]),
         Case::posix(
             "redirect/process-substitution-is-a-word",
             "diff <(printf 'a\\n') <(printf 'a\\n') && emit --stdout same",
         )
         .bash_only()
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["redirect", "process_substitution", "bash_extension"]),
     ]
 }
@@ -876,7 +876,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "zz* + and\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "word", "operator"]),
         Case::native(
@@ -885,7 +885,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "argc=7\narg[0]=\"+5\"\narg[1]=\"007\"\narg[2]=\"1_000\"\narg[3]=\"1e5\"\narg[4]=\"1.50\"\narg[5]=\"42\"\narg[6]=\"1.5\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "word", "number"]),
         // `$(…)` is one value: the command's text with trailing newlines
@@ -896,7 +896,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "argc=2\narg[0]=\"a b\\nc\"\narg[1]=\"xyz\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "word", "command_substitution"]),
         Case::native(
@@ -905,7 +905,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "argc=2\narg[0]=\"a\"\narg[1]=\"in b\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "word", "command_substitution"]),
         // An assignment takes its substitution's status, the `out=$(cmd) ||`
@@ -916,7 +916,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "rc=3\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "command_substitution", "exit_status"]),
         // Shell arithmetic is one evaluator shared with the POSIX engine.
@@ -926,7 +926,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "argc=4\narg[0]=\"2\"\narg[1]=\"16\"\narg[2]=\"3\"\narg[3]=\"10\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "arithmetic"]),
         // A newline ends an assignment: these are three statements, not one
@@ -937,7 +937,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "argc=1\narg[0]=\"3\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "assignment"]),
         // A prefix assignment's value is a whole shell word.
@@ -947,7 +947,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "A=a b\nB={HOME}/x\nC=c\nD=\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "assignment", "environment"]),
         // `${x:-d}` and friends exist for unset names; only a bare reference
@@ -958,7 +958,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "argc=4\narg[0]=\"d\"\narg[1]=\"\"\narg[2]=\"v\"\narg[3]=\"v\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "parameter"]),
         // A predicate answers through its status; its value is output only
@@ -969,7 +969,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "yes\nrc=1\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "test"]),
         // Text output is exact bytes: no newline is added or lost on its way
@@ -980,7 +980,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "3\na\nb\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "bytes"]),
         // A builtin that shadows a utility implements a subset of it; every
@@ -991,7 +991,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "9\n10\n1\tfirst\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "builtin"]),
         Case::native(
@@ -1000,7 +1000,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "alpha\nrc=1\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "builtin"]),
         // `read` is the utility: it assigns `$IFS` fields and prints nothing.
@@ -1010,7 +1010,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "first|second third\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "read"]),
         // A background statement runs natively, and `wait` reports its status.
@@ -1020,7 +1020,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "rc=4\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "background"]),
         // A leading `+` starts a word, as a leading `-` does: `date +%Y`.
@@ -1030,7 +1030,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "argc=3\narg[0]=\"+%Y\"\narg[1]=\"+x y\"\narg[2]=\"+x\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["native", "word"]),
         Case::native(
@@ -1199,7 +1199,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "{\"a\":1}\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .features(&["native", "output"]),
         // External stdout is preserved byte-for-byte at the terminal boundary.
         // Decoding it into a typed value is only for a downstream consumer, so
@@ -1210,7 +1210,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "[1,2]\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .features(&["native", "output"]),
         Case::native(
             "native/json-nested-stdout-survives",
@@ -1218,7 +1218,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "{\"a\":{\"b\":2}}\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .features(&["native", "output"]),
         Case::native(
             "native/plain-stdout-survives",
@@ -1226,7 +1226,7 @@ fn native_word_model_cases() -> Vec<Case> {
             "hello\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .features(&["native", "output"]),
         // Quoting protects more than globbing: a quoted word is scanned for no
         // structural syntax at all, so a `[...]` list or a `;`/`|` inside
@@ -1265,21 +1265,21 @@ fn dispatch_cases() -> Vec<Case> {
         // happen to agree.
         Case::posix("dispatch/simple-command", "argvdump abc")
             .engines(&[Engine::Auto])
-            .expect_engine(Engine::Native),
+            .expect_engine(Engine::Posix),
         Case::posix("dispatch/single-quoted-glob", "argvdump '*.rs'")
             .engines(&[Engine::Auto])
-            .expect_engine(Engine::Native),
+            .expect_engine(Engine::Posix),
         Case::posix("dispatch/double-quoted-glob", "argvdump \"*.rs\"")
             .engines(&[Engine::Auto])
-            .expect_engine(Engine::Native),
+            .expect_engine(Engine::Posix),
         // The mixed case under the POSIX oracle: only the unquoted `*.rs` may
         // glob, so bash/dash judge whether the quoted `*` really stayed data.
         Case::posix("dispatch/mixed-quoted-glob", "argvdump foo'*'*.rs")
             .engines(&[Engine::Auto])
-            .expect_engine(Engine::Native),
+            .expect_engine(Engine::Posix),
         Case::posix("dispatch/quoted-metacharacters", "argvdump 'a;b|c>d'")
             .engines(&[Engine::Auto])
-            .expect_engine(Engine::Native),
+            .expect_engine(Engine::Posix),
         // Field splitting is the one divergence with *no* routing expectation,
         // and that is a decision, not an oversight: it depends on the value, not
         // the syntax — `$BAR` splits, `$HOME` does not, and both are the same
@@ -1296,7 +1296,7 @@ fn dispatch_cases() -> Vec<Case> {
             "argc=1\narg[0]=\"a b\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         Case::posix("dispatch/assignment-looking-argument", "argvdump n=1")
             .engines(&[Engine::Auto]),
@@ -1309,19 +1309,19 @@ fn dispatch_cases() -> Vec<Case> {
             "false; emit --stdout \"rc=$?\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/exit-status-after-success",
             "true; emit --stdout \"rc=$?\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/exit-status-cleared-by-success",
             "false; true; emit --stdout \"rc=$?\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // The status must belong to the *previous* command, not to a later one:
         // the second `emit` reports the first `emit`, so `a=1` then `b=0`.
         Case::posix(
@@ -1329,25 +1329,25 @@ fn dispatch_cases() -> Vec<Case> {
             "false; emit --stdout \"a=$?\"; emit --stdout \"b=$?\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/exit-status-embedded-in-word",
             "false; emit --stdout \"x$?y\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/exit-status-unquoted",
             "false; emit --stdout rc=$?",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/exit-status-from-instrument",
             "emit --exit 5; emit --stdout \"rc=$?\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // `$?` must survive the whole expansion phase: another command running
         // inside the same word must not disturb it. This carries a literal
         // expectation rather than an oracle because the reference shells
@@ -1361,7 +1361,7 @@ fn dispatch_cases() -> Vec<Case> {
             "a=1 b=sub c=1\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         // A command that cannot be found is a command failure, not an engine
         // failure: native reports it and carries on with 127, exactly as the
@@ -1372,13 +1372,13 @@ fn dispatch_cases() -> Vec<Case> {
             "nosuchcmd; emit --stdout \"rc=$?\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/command-not-found-status-then-success",
             "nosuchcmd; emit --stdout \"a=$?\"; emit --stdout \"b=$?\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // The status must drive control flow rather than being swallowed, and
         // the script's own exit status must carry it.
         Case::posix(
@@ -1386,26 +1386,26 @@ fn dispatch_cases() -> Vec<Case> {
             "nosuchcmd && emit --stdout no",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/command-not-found-runs-or",
             "nosuchcmd || emit --stdout recovered",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // Non-fatal is not the same as ignored: it still trips errexit.
         Case::posix(
             "dispatch/command-not-found-sets-errexit",
             "set -e; nosuchcmd; emit --stdout unreachable",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/command-not-found-in-substitution",
             "emit --stdout \"x=$(nosuchcmd)y\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // A builtin is a command like any other: when it fails it leaves a
         // status and its diagnostic follows its stderr, so `2>/dev/null`
         // silences it and the script carries on. (dash reports 2 for a failed
@@ -1416,7 +1416,7 @@ fn dispatch_cases() -> Vec<Case> {
             "rc=1\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         Case::native(
             "dispatch/builtin-failure-in-pipeline-keeps-last-stage-status",
@@ -1424,7 +1424,7 @@ fn dispatch_cases() -> Vec<Case> {
             "rc=0\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         // Non-fatal is not ignored: a failed builtin trips errexit.
         Case::native(
@@ -1433,7 +1433,7 @@ fn dispatch_cases() -> Vec<Case> {
             "f\n",
             1,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         // The shell's own failures — evaluating a native expression, not
         // running a command — still end the script; redirection cannot turn
@@ -1444,7 +1444,7 @@ fn dispatch_cases() -> Vec<Case> {
             "f\n",
             1,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         // A diagnostic is not pipeline data: `cat` receives nothing to print, and
         // the failure does not leak into stdout.
@@ -1453,7 +1453,7 @@ fn dispatch_cases() -> Vec<Case> {
             "nosuchcmd | cat; echo $?",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // POSIX takes the last command's status, so a later successful stage keeps
         // the pipeline at 0 even though an earlier stage could not be found.
         Case::posix(
@@ -1461,7 +1461,7 @@ fn dispatch_cases() -> Vec<Case> {
             "nosuchcmd | emit --exit 0; echo $?",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // `pipefail` reports the rightmost stage that failed, not the last stage —
         // the shape a single shared status slot could not represent. It is a bash
         // extension, so bash is the only reference that can judge it.
@@ -1547,7 +1547,7 @@ fn dispatch_cases() -> Vec<Case> {
             "rc=9\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         Case::native(
             "dispatch/composite-try-publishes-body-status",
@@ -1555,7 +1555,7 @@ fn dispatch_cases() -> Vec<Case> {
             "rc=8\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         // A command that exists but cannot be started is POSIX status 126, and the
         // statement carries on.
@@ -1565,7 +1565,7 @@ fn dispatch_cases() -> Vec<Case> {
         )
         .files(&["notexec"])
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // A destination that cannot be written is a command-level failure: status
         // 1 and the statement continues. Bash and dash disagree on the status
         // (1 vs 2), so fsh follows bash and pins that choice here rather than
@@ -1576,7 +1576,7 @@ fn dispatch_cases() -> Vec<Case> {
             "rc=1\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         Case::native(
             "redirect/unwritable-stderr-continues",
@@ -1584,7 +1584,7 @@ fn dispatch_cases() -> Vec<Case> {
             "rc=1\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native),
         // A command substitution contributes output *bytes*: newline-separated,
         // with its trailing newlines stripped, exactly as POSIX strips `$(...)`.
@@ -1593,13 +1593,13 @@ fn dispatch_cases() -> Vec<Case> {
             "emit --stdout \"x=$(emit --stdout hi)y\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         Case::posix(
             "dispatch/substitution-keeps-inner-newlines",
             "emit --stdout \"x=$(printf 'a\\nb')y\"",
         )
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native),
+        .expect_engine(Engine::Posix),
         // Native command substitution parses its body as a statement list, so a
         // redirection, a command list, an and-or list and an assignment are all
         // accepted the way POSIX allows.
@@ -1625,7 +1625,7 @@ fn dispatch_cases() -> Vec<Case> {
         .engines(&[Engine::Native]),
         Case::posix("dispatch/printf-format-reuse", "printf '%s\\n' a b c")
             .engines(&[Engine::Native, Engine::Auto])
-            .expect_engine(Engine::Native),
+            .expect_engine(Engine::Posix),
         // The same rule for a command substitution: its bytes are one value in
         // native, and POSIX owns splitting them.
         Case::native(
@@ -1634,7 +1634,7 @@ fn dispatch_cases() -> Vec<Case> {
             "argc=1\narg[0]=\"a b\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["dispatch", "command_substitution"]),
         Case::posix(
@@ -1711,7 +1711,7 @@ fn real_world_cases() -> Vec<Case> {
         .features(&["real_world", "bash_extension"]),
         Case::posix("real_world/process-substitution", "cat <(emit --stdout sub)")
             .bash_only()
-            .expect_engine(Engine::Native)
+            .expect_engine(Engine::Posix)
             .features(&["real_world", "bash_extension", "process_substitution"]),
         Case::posix_only(
             "real_world/conditional-execution",
@@ -1972,7 +1972,7 @@ fn routing_cases() -> Vec<Case> {
             "5\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["routing", "native"]),
         // A native parse failure is a routing decision, not a fallback accident:
@@ -2016,7 +2016,7 @@ fn routing_cases() -> Vec<Case> {
         )
         .compare_stderr()
         .engines(&[Engine::Native, Engine::Auto])
-        .expect_engine(Engine::Native)
+        .expect_engine(Engine::Posix)
         .features(&["routing", "native", "redirect"]),
         Case::posix(
             "routing/high-descriptor-routes-to-posix",
@@ -2055,7 +2055,7 @@ fn routing_cases() -> Vec<Case> {
             "argc=1\narg[0]=\"{HOME}\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["routing", "native", "tilde"]),
         Case::native(
@@ -2064,7 +2064,7 @@ fn routing_cases() -> Vec<Case> {
             "argc=1\narg[0]=\"{HOME}/src\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["routing", "native", "tilde"]),
         Case::native(
@@ -2073,7 +2073,7 @@ fn routing_cases() -> Vec<Case> {
             "argc=1\narg[0]=\"~root\"\n",
             0,
         )
-        .engines(&[Engine::Native, Engine::Auto])
+        .engines(&[Engine::Native])
         .expect_engine(Engine::Native)
         .features(&["routing", "native", "tilde"]),
         // The POSIX frontend's own `~user` defect, pinned so it cannot hide

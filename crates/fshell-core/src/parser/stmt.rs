@@ -453,13 +453,21 @@ impl Parser {
         }
         let word: String = self.input[start..p].iter().collect();
         let native = match word.as_str() {
-            "let" | "local" | "fn" | "match" | "try" | "catch" | "with" | "caps" | "unsafe" => true,
-            "sh" => {
+            "let" | "fn" | "match" | "try" | "catch" | "with" | "caps" | "unsafe" | "every"
+            | "on" => true,
+            "sh" | "posix" | "bash" => {
                 let mut q = p;
                 while q < self.input.len() && self.input[q].is_whitespace() {
                     q += 1;
                 }
                 q < self.input.len() && self.input[q] == '{'
+            }
+            "source" => {
+                let mut q = p;
+                while q < self.input.len() && self.input[q].is_whitespace() {
+                    q += 1;
+                }
+                self.input[q..].starts_with(&['-', '-', 'b', 'a', 's', 'h'])
             }
             _ => false,
         };
@@ -994,6 +1002,7 @@ impl Parser {
             // Check if it's dynamic cell declaration $=
             let temp_pos = self.pos;
             if temp_pos + 1 < self.input.len() && self.input[temp_pos + 1] == '=' {
+                self.saw_native_construct = true;
                 self.pos += 2; // skip $=
                 let name = self.parse_identifier()?;
                 self.expect('=')?;
@@ -1935,6 +1944,7 @@ impl Parser {
             }
         }
         if self.peek() == Some('@') {
+            self.saw_native_construct = true;
             self.next_char();
             let format_name = self.parse_identifier()?;
             let format = match format_name.as_str() {
@@ -2007,10 +2017,12 @@ impl Parser {
             // `map -x`). `hash` is exempt: its own flags (`-a`, `-o`,
             // `--per-record`) are part of the stage.
             "filter" if !has_flag => {
+                self.saw_native_construct = true;
                 let condition = self.parse_expr_with_pipeline_bool(false)?;
                 Ok(PipelineStage::Filter { condition })
             }
             "map" if !has_flag => {
+                self.saw_native_construct = true;
                 let mut projections = Vec::new();
                 loop {
                     self.skip_whitespace();
@@ -2038,6 +2050,7 @@ impl Parser {
                             .is_none_or(|c| c.is_whitespace() || matches!(c, '|' | ';' | ')' | '}'))
                     }) =>
             {
+                self.saw_native_construct = true;
                 self.skip_whitespace();
                 let mut descending = false;
                 let mut col = self.parse_identifier()?;
@@ -2059,12 +2072,20 @@ impl Parser {
                 })
             }
             "mark" if !has_flag => {
+                self.saw_native_construct = true;
                 let pattern = self.parse_command_arg()?;
                 Ok(PipelineStage::Mark { pattern })
             }
-            "count" if !has_flag => Ok(PipelineStage::Count),
-            "hash" if self.is_subsequent_stage => self.parse_hash_stage(),
+            "count" if !has_flag => {
+                self.saw_native_construct = true;
+                Ok(PipelineStage::Count)
+            }
+            "hash" if self.is_subsequent_stage => {
+                self.saw_native_construct = true;
+                self.parse_hash_stage()
+            }
             "limit" if !has_flag => {
+                self.saw_native_construct = true;
                 let saved_redirect = self.redirect_mode;
                 let saved_arg = self.cmd_arg_mode;
                 self.redirect_mode = true;
@@ -2075,6 +2096,7 @@ impl Parser {
                 Ok(PipelineStage::Limit { amount })
             }
             "traverse" if !has_flag => {
+                self.saw_native_construct = true;
                 let saved_redirect = self.redirect_mode;
                 let saved_arg = self.cmd_arg_mode;
                 self.redirect_mode = true;

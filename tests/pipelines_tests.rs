@@ -656,6 +656,7 @@ async fn test_run_script_keeps_native_builtin_authority_over_posix_fallback() {
             Ok(())
         });
 
+    ctx.env.options.write().interp_mode = fshell_engine::frontend::InterpMode::Native;
     fshell_engine::run_script("find . -maxdepth 0 -exec true {} +", &ctx.env)
         .await
         .unwrap();

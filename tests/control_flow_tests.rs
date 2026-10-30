@@ -1234,6 +1234,7 @@ async fn test_logical_or_does_not_swallow_hard_errors() {
 #[tokio::test]
 async fn test_run_script_logical_or_does_not_swallow_hard_errors() {
     let env = setup_test_env();
+    env.options.write().interp_mode = fshell_engine::frontend::InterpMode::Native;
     let error = fshell_engine::run_script("1 / 0 || echo recovered", &env)
         .await
         .unwrap_err();

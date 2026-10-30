@@ -249,6 +249,7 @@ async fn test_integration_json_query_missing_path_is_null() {
 #[tokio::test]
 async fn test_integration_json_invalid_query_fails() {
     let env = setup_test_env();
+    env.options.write().interp_mode = fshell_engine::frontend::InterpMode::Native;
     env.vars
         .write()
         .insert("payload".to_string(), Val::String("{}".into()));

@@ -737,6 +737,7 @@ fn test_multicall_ls_pipe_strips_ansi() {
 #[tokio::test]
 async fn test_config_tui_headless_error() {
     let env = setup_test_env();
+    env.options.write().interp_mode = fshell_engine::frontend::InterpMode::Native;
     // Headless, the command fails with a status; it does not abort the shell.
     fshell_engine::run_script("config tui", &env)
         .await

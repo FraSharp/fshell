@@ -370,7 +370,7 @@ fn posix_fallback_is_decided_before_any_side_effect_executes() -> io::Result<()>
     );
     assert_eq!(
         fixture.read_file("routing")?,
-        b"engine=posix reason=native-parse-failed\n"
+        b"engine=posix reason=shell-syntax\n"
     );
     fixture.close()
 }

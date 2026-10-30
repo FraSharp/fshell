@@ -1756,25 +1756,20 @@ async fn handle_line_generic_inner(
             fshell_engine::trace::SpanOutcome::Error
         });
     }
-    // A line native accepts but cannot give POSIX meaning is handed to POSIX,
-    // exactly as it would be in a script. Decided before the trace so a line
-    // records one decision, and before execution so no side effect can run
-    // twice.
+    // A line the shell grammar accepts and that carries no native-only
+    // construct belongs to the shell engine, even when native also accepts it.
     let mut parsed = parsed;
-    let divert = if force_posix
-        || env.options.read().interp_mode != fshell_engine::frontend::InterpMode::Auto
-    {
-        None
-    } else {
-        parsed
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .and_then(|stmts| fshell_engine::compat::required_posix_semantics(stmts))
-    };
-    if let Some(requirement) = divert {
+    let divert = !force_posix
+        && env.options.read().interp_mode == fshell_engine::frontend::InterpMode::Auto
+        && !parser.saw_native_construct()
+        && matches!(
+            fshell_engine::classify_posix(line_trimmed),
+            Some(fshell_engine::PosixSyntax::Complete)
+        );
+    if divert {
         fshell_engine::frontend::trace_engine(
             "posix",
-            &fshell_engine::frontend::reason::native_incompatible(requirement.label()),
+            fshell_engine::frontend::reason::SHELL_SYNTAX,
         );
         // Executed by the POSIX arm below, as if the native parser had refused.
         parsed = None;

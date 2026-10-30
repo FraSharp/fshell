@@ -125,13 +125,12 @@ pub mod reason {
     pub const EXPLICIT_NATIVE: &str = "explicit-native";
     /// Auto mode, the native parser accepted, and native owns these semantics.
     pub const NATIVE_SAFE: &str = "native-safe";
+    /// Auto mode, the input is valid shell and contains no native-only construct.
+    pub const SHELL_SYNTAX: &str = "shell-syntax";
+    /// Auto mode, the input is native syntax that no shell parser accepts.
+    pub const NATIVE_SYNTAX: &str = "native-syntax";
     /// Auto mode and the native parser rejected the input, so POSIX got it.
     pub const NATIVE_PARSE_FAILED: &str = "native-parse-failed";
-    /// Auto mode, native parsed the input, but the construct needs POSIX
-    /// semantics native deliberately does not provide.
-    pub fn native_incompatible(requirement: &str) -> String {
-        format!("native-incompatible:{requirement}")
-    }
 }
 
 /// Append one routing decision to `$FSH_ENGINE_TRACE`, when that is set.
