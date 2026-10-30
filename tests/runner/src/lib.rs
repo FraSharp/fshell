@@ -140,6 +140,7 @@ pub const SPECIFICATION_TARGETS: &[(&str, Suite)] = &[
     ("search_streams", Suite::Library),
     ("bridge_execution", Suite::Executable),
     ("cli_execution", Suite::Executable),
+    ("auto_compatibility", Suite::Executable),
 ];
 
 /// Crate-local replacement families exercised by the portable library slice.
