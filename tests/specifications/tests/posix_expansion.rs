@@ -347,3 +347,47 @@ fn arithmetic_expansion_updates_shell_bindings_without_textual_coercion() {
     assert_eq!(fields("$((counter += 3))", &env), ["7"]);
     assert_eq!(env.vars.read().get("counter"), Some(&Val::Int(7)));
 }
+
+fn array_environment() -> Env {
+    let env = environment();
+    env.vars.write().insert(
+        "items".into(),
+        Val::List(vec![
+            Val::String("x".into()),
+            Val::String("y z".into()),
+            Val::String("q".into()),
+        ]),
+    );
+    env
+}
+
+#[test]
+fn array_all_indices_preserve_element_boundaries() {
+    let env = array_environment();
+    assert_eq!(fields("\"${items[@]}\"", &env), ["x", "y z", "q"]);
+    assert_eq!(fields("\"${items[*]}\"", &env), ["x y z q"]);
+    assert_eq!(fields("${items[@]}", &env), ["x", "y", "z", "q"]);
+}
+
+#[test]
+fn array_index_length_and_slice_resolve_against_the_value() {
+    let env = array_environment();
+    assert_eq!(fields("\"${items[1]}\"", &env), ["y z"]);
+    assert_eq!(fields("${items[-1]}", &env), ["q"]);
+    assert_eq!(fields("${#items[@]}", &env), ["3"]);
+    assert_eq!(fields("${#items[1]}", &env), ["3"]);
+    assert_eq!(
+        fields("\"${items[@]:1:1}\"", &env),
+        ["y z"],
+        "slice keeps element boundaries"
+    );
+}
+
+#[test]
+fn array_star_join_uses_the_first_ifs_character() {
+    let env = array_environment();
+    env.vars
+        .write()
+        .insert("IFS".into(), Val::String(":".into()));
+    assert_eq!(fields("\"${items[*]}\"", &env), ["x:y z:q"]);
+}

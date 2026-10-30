@@ -168,6 +168,92 @@ pub(crate) fn lookup_var(env: &fshell_engine::Env, name: &str) -> Option<Val> {
     }
 }
 
+/// Expand an assignment value, preserving array structure.
+///
+/// Scalars and indexed arrays are expanded word by word with assignment rules
+/// (no field splitting, no pathname expansion). An element with a key is an
+/// associative array entry and becomes a map.
+pub(crate) fn expand_assignment_value(
+    assign: &brush_parser::ast::Assignment,
+    env: &fshell_engine::Env,
+    positional: &[String],
+) -> Result<Val, fshell_engine::EngineError> {
+    use brush_parser::ast::AssignmentValue;
+
+    match &assign.value {
+        AssignmentValue::Scalar(word) => Ok(Val::String(expand_assignment_word(
+            &word.value,
+            env,
+            positional,
+        )?)),
+        AssignmentValue::Array(elements) => {
+            let associative = elements.iter().any(|(key, _)| key.is_some());
+            if associative {
+                let mut map = fshell_core::FxIndexMap::default();
+                for (key, word) in elements {
+                    let Some(key) = key else { continue };
+                    let key = expand_assignment_word(&key.value, env, positional)?;
+                    let value = expand_assignment_word(&word.value, env, positional)?;
+                    map.insert(ustr::ustr(&key), Val::String(value));
+                }
+                Ok(Val::Map(map))
+            } else {
+                let mut items = Vec::with_capacity(elements.len());
+                for (_, word) in elements {
+                    items.push(Val::String(expand_assignment_word(
+                        &word.value,
+                        env,
+                        positional,
+                    )?));
+                }
+                Ok(Val::List(items))
+            }
+        }
+    }
+}
+
+/// The string elements of an array-like value, in index order.
+fn array_values(value: &Val) -> Vec<String> {
+    match value {
+        Val::List(items) => items.iter().map(Val::to_text).collect(),
+        Val::Map(map) => map.values().map(Val::to_text).collect(),
+        other => vec![other.to_text()],
+    }
+}
+
+/// Resolve one array element.
+///
+/// A map is associative: its index is a string key, expanded as a word. A list
+/// is indexed arithmetically, including bash's negative indices. A scalar is a
+/// one-element indexed array.
+fn array_element(
+    value: &Val,
+    _name: &str,
+    index: &str,
+    env: &fshell_engine::Env,
+    positional: &[String],
+) -> Option<String> {
+    match value {
+        Val::Map(map) => {
+            let key = expand_assignment_word(index, env, positional).ok()?;
+            map.get(&ustr::ustr(&key)).map(Val::to_text)
+        }
+        Val::List(items) => {
+            let index: i64 = eval_arithmetic(index, env, positional).ok()?.parse().ok()?;
+            let length = items.len() as i64;
+            let index = if index < 0 { length + index } else { index };
+            if index < 0 {
+                return None;
+            }
+            items.get(index as usize).map(Val::to_text)
+        }
+        other => {
+            let index: i64 = eval_arithmetic(index, env, positional).ok()?.parse().ok()?;
+            (index == 0).then(|| other.to_text())
+        }
+    }
+}
+
 /// Resolve a Parameter to its string value from Env.
 fn resolve_parameter_with_presence(
     param: &Parameter,
@@ -221,34 +307,42 @@ fn resolve_parameter_with_presence(
                 return (val.to_text(), true);
             }
             lookup_var(env, name.as_str())
-                .map(|v| (v.to_text(), true))
-                .unwrap_or_else(|| (String::new(), false))
-        }
-        Parameter::NamedWithIndex { name, index } => {
-            // Treat as array element — fall back to variable lookup with index suffix
-            let key = format!("{}[{}]", name, index);
-            env.vars
-                .read()
-                .get(&key)
-                .map(|v| (v.to_text(), true))
-                .unwrap_or_else(|| (String::new(), false))
-        }
-        Parameter::NamedWithAllIndices { name, .. } => env
-            .vars
-            .read()
-            .get(name.as_str())
-            .map(|v| {
-                let value = match v {
+                .map(|value| match value {
+                    // A scalar array name expands its first element, exactly as
+                    // bash treats `$array`.
                     Val::List(items) => items
-                        .iter()
-                        .map(|x| x.to_text())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    other => other.to_text(),
-                };
-                (value, true)
-            })
+                        .first()
+                        .map(|item| (item.to_text(), true))
+                        .unwrap_or_default(),
+                    other => (other.to_text(), true),
+                })
+                .unwrap_or_else(|| (String::new(), false))
+        }
+        Parameter::NamedWithIndex { name, index } => lookup_var(env, name.as_str())
+            .and_then(|value| array_element(&value, name, index, env, positional))
+            .map(|value| (value, true))
             .unwrap_or_else(|| (String::new(), false)),
+        Parameter::NamedWithAllIndices { name, concatenate } => {
+            let Some(value) = lookup_var(env, name.as_str()) else {
+                return (String::new(), false);
+            };
+            let values = array_values(&value);
+            let joined = if *concatenate {
+                let ifs = env
+                    .vars
+                    .read()
+                    .get("IFS")
+                    .and_then(|ifs| match ifs {
+                        Val::String(text) => text.chars().next(),
+                        _ => None,
+                    })
+                    .unwrap_or(' ');
+                values.join(&ifs.to_string())
+            } else {
+                values.join(" ")
+            };
+            (joined, true)
+        }
     }
 }
 
@@ -334,6 +428,194 @@ pub(crate) fn expand_word_as_pattern(
     expand_word_internal(word_str, env, cfg, positional, false, true)
 }
 
+/// Expand a word that is exactly an array expansion.
+///
+/// `"${a[@]}"` is the one shell expansion that produces several words from a
+/// single parameter. Handling it only inside the single-string parameter path
+/// would join the elements and force the caller to split them again, losing
+/// element boundaries. Words with prefixes or suffixes still take the normal
+/// string path.
+fn expand_array_word(
+    word_str: &str,
+    env: &fshell_engine::Env,
+    cfg: &ExpansionConfig,
+    positional: &[String],
+) -> Option<Result<Vec<String>, fshell_engine::EngineError>> {
+    use word::ParameterExpr as PE;
+
+    let opts = ParserOptions {
+        enable_extended_globbing: false,
+        posix_mode: true,
+        sh_mode: false,
+        tilde_expansion_at_word_start: true,
+        tilde_expansion_after_colon: true,
+        ..Default::default()
+    };
+    let pieces = word::parse(word_str, &opts).ok()?;
+    let (expr, quoted) = match pieces.as_slice() {
+        [
+            word::WordPieceWithSource {
+                piece: WordPiece::ParameterExpansion(expr),
+                ..
+            },
+        ] => (expr, false),
+        [
+            word::WordPieceWithSource {
+                piece: WordPiece::DoubleQuotedSequence(sequence),
+                ..
+            },
+        ] if sequence.len() == 1 => match &sequence[0].piece {
+            WordPiece::ParameterExpansion(expr) => (expr, true),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match expr {
+        PE::Parameter {
+            parameter: Parameter::NamedWithAllIndices { name, concatenate },
+            indirect: false,
+        } => Some(array_expansion_fields(
+            name,
+            *concatenate,
+            quoted,
+            env,
+            cfg,
+            positional,
+        )),
+        PE::ParameterLength {
+            parameter: Parameter::NamedWithAllIndices { name, .. },
+            ..
+        } => Some(Ok(vec![
+            lookup_var(env, name)
+                .map(|value| array_values(&value).len())
+                .unwrap_or(0)
+                .to_string(),
+        ])),
+        PE::Substring {
+            parameter: Parameter::NamedWithAllIndices { name, concatenate },
+            indirect: false,
+            offset,
+            length,
+        } => Some(array_slice_fields(
+            name,
+            *concatenate,
+            offset,
+            length.as_ref(),
+            quoted,
+            env,
+            cfg,
+            positional,
+        )),
+        _ => None,
+    }
+}
+
+fn split_and_glob(value: &str, env: &fshell_engine::Env, cfg: &ExpansionConfig) -> Vec<String> {
+    let ifs = effective_ifs(cfg, env);
+    let mut fields = Vec::new();
+    for field in split_ifs(value, &ifs) {
+        if cfg.do_glob && field.contains(['*', '?', '[']) {
+            fields.extend(expand_glob(&field, &field, &env.cwd()));
+        } else {
+            fields.push(field);
+        }
+    }
+    fields
+}
+
+fn array_expansion_fields(
+    name: &str,
+    concatenate: bool,
+    quoted: bool,
+    env: &fshell_engine::Env,
+    cfg: &ExpansionConfig,
+    positional: &[String],
+) -> Result<Vec<String>, fshell_engine::EngineError> {
+    let _ = positional;
+    let Some(value) = lookup_var(env, name) else {
+        return Ok(if concatenate {
+            vec![String::new()]
+        } else {
+            Vec::new()
+        });
+    };
+    let values = array_values(&value);
+    if concatenate {
+        let ifs = effective_ifs(cfg, env);
+        let separator = ifs.chars().next().unwrap_or(' ').to_string();
+        let joined = values.join(&separator);
+        return Ok(if quoted {
+            vec![joined]
+        } else {
+            split_and_glob(&joined, env, cfg)
+        });
+    }
+    if quoted {
+        return Ok(values);
+    }
+    let mut fields = Vec::new();
+    for value in values {
+        fields.extend(split_and_glob(&value, env, cfg));
+    }
+    Ok(fields)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn array_slice_fields(
+    name: &str,
+    concatenate: bool,
+    offset: &brush_parser::ast::UnexpandedArithmeticExpr,
+    length: Option<&brush_parser::ast::UnexpandedArithmeticExpr>,
+    quoted: bool,
+    env: &fshell_engine::Env,
+    cfg: &ExpansionConfig,
+    positional: &[String],
+) -> Result<Vec<String>, fshell_engine::EngineError> {
+    use std::cmp::min;
+
+    let mut values = lookup_var(env, name)
+        .map(|value| array_values(&value))
+        .unwrap_or_default();
+    let length_of = values.len() as i64;
+    let offset: i64 = eval_arithmetic(&offset.value, env, positional)?
+        .parse()
+        .unwrap_or(0);
+    let start = if offset < 0 {
+        (length_of + offset).max(0)
+    } else {
+        min(offset, length_of)
+    } as usize;
+    let end = match length {
+        Some(length) => {
+            let length: i64 = eval_arithmetic(&length.value, env, positional)?
+                .parse()
+                .unwrap_or(0);
+            min(start as i64 + length.max(0), length_of) as usize
+        }
+        None => values.len(),
+    };
+    values = values.get(start..end).unwrap_or_default().to_vec();
+
+    if concatenate {
+        let ifs = effective_ifs(cfg, env);
+        let separator = ifs.chars().next().unwrap_or(' ').to_string();
+        let joined = values.join(&separator);
+        return Ok(if quoted {
+            vec![joined]
+        } else {
+            split_and_glob(&joined, env, cfg)
+        });
+    }
+    if quoted {
+        return Ok(values);
+    }
+    let mut fields = Vec::new();
+    for value in values {
+        fields.extend(split_and_glob(&value, env, cfg));
+    }
+    Ok(fields)
+}
+
 fn expand_word_internal(
     word_str: &str,
     env: &fshell_engine::Env,
@@ -342,6 +624,9 @@ fn expand_word_internal(
     do_field_split: bool,
     preserve_pattern_quoting: bool,
 ) -> Result<Vec<String>, fshell_engine::EngineError> {
+    if let Some(fields) = expand_array_word(word_str, env, cfg, positional) {
+        return fields;
+    }
     if word_str == "\"$@\"" || (word_str == "$@" && !do_field_split) {
         return Ok(get_effective_positional(env, positional));
     }
@@ -632,10 +917,21 @@ fn eval_parameter_expr(
     use word::ParameterExpr as PE;
     let value = match expr {
         PE::Parameter { parameter, .. } => resolve_parameter_checked(parameter, env, positional)?,
-        PE::ParameterLength { parameter, .. } => {
-            let val = resolve_parameter_checked(parameter, env, positional)?;
-            val.chars().count().to_string()
-        }
+        PE::ParameterLength { parameter, .. } => match parameter {
+            Parameter::NamedWithAllIndices { name, .. } => lookup_var(env, name.as_str())
+                .map(|value| array_values(&value).len())
+                .unwrap_or(0)
+                .to_string(),
+            Parameter::NamedWithIndex { name, index } => lookup_var(env, name.as_str())
+                .and_then(|value| array_element(&value, name, index, env, positional))
+                .map(|value| value.chars().count())
+                .unwrap_or(0)
+                .to_string(),
+            _ => {
+                let val = resolve_parameter_checked(parameter, env, positional)?;
+                val.chars().count().to_string()
+            }
+        },
         PE::UseDefaultValues {
             parameter,
             default_value,
@@ -1109,7 +1405,7 @@ fn run_command_subst(
 
 /// `$(( … ))`: the body is expanded as if double-quoted — parameters,
 /// command substitutions, quote removal — and the result evaluated.
-fn eval_arithmetic(
+pub(crate) fn eval_arithmetic(
     expr: &str,
     env: &fshell_engine::Env,
     positional: &[String],

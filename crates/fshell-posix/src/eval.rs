@@ -980,6 +980,110 @@ fn static_command_word(word: &str) -> Option<&str> {
     Some(word)
 }
 
+/// Text form of an assignment for a command's environment and prefix list.
+fn assignment_text(value: &Val) -> String {
+    match value {
+        Val::List(items) => items.iter().map(Val::to_text).collect::<Vec<_>>().join(" "),
+        Val::Map(map) => map.values().map(Val::to_text).collect::<Vec<_>>().join(" "),
+        other => other.to_text(),
+    }
+}
+
+fn store_assignment(env: &Env, name: &str, value: Val, append: bool) {
+    let stored = if append {
+        match (env.vars.read().get(name).cloned(), value) {
+            (Some(Val::List(mut existing)), Val::List(mut items)) => {
+                existing.append(&mut items);
+                Val::List(existing)
+            }
+            (Some(Val::Map(mut existing)), Val::Map(items)) => {
+                for (key, value) in items {
+                    existing.insert(key, value);
+                }
+                Val::Map(existing)
+            }
+            (Some(Val::String(existing)), Val::String(value)) => {
+                Val::String(format!("{existing}{value}"))
+            }
+            (Some(Val::List(mut existing)), other) => {
+                let text = existing.first().map(Val::to_text).unwrap_or_default();
+                let appended = format!("{text}{}", other.to_text());
+                if existing.is_empty() {
+                    existing.push(Val::String(appended));
+                } else {
+                    existing[0] = Val::String(appended);
+                }
+                Val::List(existing)
+            }
+            (_, value) => value,
+        }
+    } else {
+        value
+    };
+    env.vars.write().insert(name.to_string(), stored);
+}
+
+fn store_array_element(
+    env: &Env,
+    name: &str,
+    index: &str,
+    value: Val,
+    append: bool,
+    positional: &[String],
+) -> Result<(), fshell_engine::EngineError> {
+    if matches!(env.vars.read().get(name), Some(Val::Map(_))) {
+        let key = crate::expand::expand_assignment_word(index, env, positional)?;
+        let mut vars = env.vars.write();
+        let Some(Val::Map(mut map)) = vars.get(name).cloned() else {
+            return Ok(());
+        };
+        let merged = if append {
+            Val::String(format!(
+                "{}{}",
+                map.get(&ustr::ustr(&key))
+                    .map(Val::to_text)
+                    .unwrap_or_default(),
+                value.to_text()
+            ))
+        } else {
+            value
+        };
+        map.insert(ustr::ustr(&key), merged);
+        vars.insert(name.to_string(), Val::Map(map));
+        return Ok(());
+    }
+
+    let index: i64 = crate::expand::eval_arithmetic(index, env, positional)?
+        .parse()
+        .unwrap_or(0);
+    let mut vars = env.vars.write();
+    let mut items = match vars.get(name).cloned() {
+        Some(Val::List(items)) => items,
+        Some(Val::String(text)) => vec![Val::String(text)],
+        Some(Val::Null) | None => Vec::new(),
+        Some(other) => vec![other],
+    };
+    let length = items.len() as i64;
+    let index = if index < 0 { length + index } else { index };
+    if index < 0 {
+        return Err(fshell_engine::EngineError::Generic {
+            message: format!("{name}[{index}]: array index out of range"),
+            span: None,
+        });
+    }
+    let index = index as usize;
+    while items.len() <= index {
+        items.push(Val::String(String::new()));
+    }
+    if append {
+        items[index] = Val::String(format!("{}{}", items[index].to_text(), value.to_text()));
+    } else {
+        items[index] = value;
+    }
+    vars.insert(name.to_string(), Val::List(items));
+    Ok(())
+}
+
 #[async_recursion]
 async fn eval_simple_command(
     simple: &SimpleCommand,
@@ -1115,34 +1219,39 @@ async fn eval_simple_command(
     // command assigned it, so temporary assignments can be undone.
     let mut prior: Vec<(String, Option<Val>, Option<Val>)> = Vec::new();
     let mut prefix_assignments: Vec<(String, String)> = Vec::new();
+    let mut shell_values: Vec<(String, Val)> = Vec::new();
     let (assigned, substitution_status) = crate::expand::tracking_substitutions(|| {
         for assign in &assignments {
-            let name = match &assign.name {
-                AssignmentName::VariableName(n) => n.clone(),
-                AssignmentName::ArrayElementName(n, idx) => format!("{}[{}]", n, idx),
-            };
-            let value = match &assign.value {
-                AssignmentValue::Scalar(word) => {
-                    expand_assignment_word(&word.value, env, positional)?
+            let (name, index) = match &assign.name {
+                AssignmentName::VariableName(name) => (name.clone(), None),
+                AssignmentName::ArrayElementName(name, index) => {
+                    (name.clone(), Some(index.as_str()))
                 }
-                AssignmentValue::Array(elems) => elems
-                    .iter()
-                    .map(|(_, w)| w.value.clone())
-                    .collect::<Vec<_>>()
-                    .join(" "),
             };
+            let value = crate::expand::expand_assignment_value(assign, env, positional)?;
+            let text = assignment_text(&value);
             // A later value sees an earlier one: `a=1 b=$a`.
-            let mut vars = env.vars.write();
-            if !prior.iter().any(|(n, _, _)| *n == name) {
-                let in_env = match vars.get("env") {
-                    Some(Val::Map(map)) => map.get(&ustr::ustr(&name)).cloned(),
-                    _ => None,
-                };
-                prior.push((name.clone(), vars.get(&name).cloned(), in_env));
+            {
+                let vars = env.vars.read();
+                if !prior.iter().any(|(n, _, _)| *n == name) {
+                    let in_env = match vars.get("env") {
+                        Some(Val::Map(map)) => map.get(&ustr::ustr(&name)).cloned(),
+                        _ => None,
+                    };
+                    prior.push((name.clone(), vars.get(&name).cloned(), in_env));
+                }
             }
-            vars.insert(name.clone(), Val::String(value.clone()));
-            drop(vars);
-            prefix_assignments.push((name, value));
+            match index {
+                Some(index) => {
+                    store_array_element(env, &name, index, value, assign.append, positional)?
+                }
+                None => {
+                    store_assignment(env, &name, value, assign.append);
+                }
+            }
+            let stored = env.vars.read().get(&name).cloned().unwrap_or(Val::Null);
+            shell_values.push((name.clone(), stored));
+            prefix_assignments.push((name, text));
         }
         Ok::<(), PosixError>(())
     });
@@ -1151,8 +1260,8 @@ async fn eval_simple_command(
     // A command word that expands to nothing hands the role to the next field;
     // with no fields at all the assignments stay in this shell.
     if args.is_empty() {
-        for (name, value) in prefix_assignments {
-            env.set_shell_var(&name, Val::String(value));
+        for (name, value) in shell_values {
+            env.set_shell_var(&name, value);
         }
         // The status is that of the last command substitution performed, or
         // zero: `false; x=1` succeeds, `x=$(exit 3)` fails with 3.

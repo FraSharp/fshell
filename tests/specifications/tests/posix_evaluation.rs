@@ -377,3 +377,28 @@ async fn cancellation_of_a_running_loop_stops_its_tail_and_next_iteration() {
     );
     assert_eq!(argument_state(&env), before);
 }
+
+#[tokio::test]
+async fn indexed_array_assignments_and_expansions_keep_their_structure() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"a=(x "y z"); printf '[%s]' "${a[@]}"; printf '|%s' "${#a[@]}" "${a[1]}"; a+=(q); printf '|%s' "${a[@]}"; a[0]=z; printf '|%s' "${a[0]}""#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("array script");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "[x][y z]|2|y z|x|y z|q|z"
+    );
+    assert_eq!(
+        env.vars.read().get("a"),
+        Some(&Val::List(vec![
+            Val::String("z".into()),
+            Val::String("y z".into()),
+            Val::String("q".into())
+        ]))
+    );
+}
