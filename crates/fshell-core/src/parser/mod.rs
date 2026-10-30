@@ -135,10 +135,65 @@ pub struct Parser {
 }
 
 /// A `<<DELIM` / `<<-DELIM` header whose body has not been read yet.
+#[derive(Clone)]
 pub(crate) struct PendingHeredoc {
     delimiter: String,
     strip_tabs: bool,
     quoted: bool,
+}
+
+/// A complete snapshot of the parser's mutable state at a point in the input.
+///
+/// Speculative parsing is unavoidable in a shell grammar (`NAME=value cmd` and
+/// an expression that turns out to be a pipeline both need a decision after
+/// reading ahead). Rewinding only `pos` is never sufficient: parsing can queue
+/// here-document headers, read here-document bodies, flip parse modes and
+/// record native intent. Restoring a checkpoint puts *all* of that back, so a
+/// lookahead can never leak state into the real parse.
+pub(crate) struct ParserCheckpoint {
+    pos: usize,
+    redirect_mode: bool,
+    cmd_arg_mode: bool,
+    is_subsequent_stage: bool,
+    bool_ops: bool,
+    value_context: bool,
+    statement_terminator: char,
+    recursion_depth: usize,
+    pending_heredocs: Vec<PendingHeredoc>,
+    heredoc_bodies: Vec<Expr>,
+    saw_native_construct: bool,
+}
+
+impl Parser {
+    pub(crate) fn checkpoint(&self) -> ParserCheckpoint {
+        ParserCheckpoint {
+            pos: self.pos,
+            redirect_mode: self.redirect_mode,
+            cmd_arg_mode: self.cmd_arg_mode,
+            is_subsequent_stage: self.is_subsequent_stage,
+            bool_ops: self.bool_ops,
+            value_context: self.value_context,
+            statement_terminator: self.statement_terminator,
+            recursion_depth: self.recursion_depth.get(),
+            pending_heredocs: self.pending_heredocs.clone(),
+            heredoc_bodies: self.heredoc_bodies.clone(),
+            saw_native_construct: self.saw_native_construct,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: ParserCheckpoint) {
+        self.pos = checkpoint.pos;
+        self.redirect_mode = checkpoint.redirect_mode;
+        self.cmd_arg_mode = checkpoint.cmd_arg_mode;
+        self.is_subsequent_stage = checkpoint.is_subsequent_stage;
+        self.bool_ops = checkpoint.bool_ops;
+        self.value_context = checkpoint.value_context;
+        self.statement_terminator = checkpoint.statement_terminator;
+        self.recursion_depth.set(checkpoint.recursion_depth);
+        self.pending_heredocs = checkpoint.pending_heredocs;
+        self.heredoc_bodies = checkpoint.heredoc_bodies;
+        self.saw_native_construct = checkpoint.saw_native_construct;
+    }
 }
 
 pub(crate) const MAX_PARSER_RECURSION: usize = 1024;
@@ -4113,6 +4168,192 @@ mod tests {
             Parser::new("echo input | hash -a xof -o -1")
                 .parse_statements()
                 .is_err()
+        );
+    }
+
+    /// Every here-document body reachable from `stmt`, in source order.
+    ///
+    /// The production attach step walks the same AST; having the test walk it
+    /// independently catches a body that production attached to the wrong
+    /// stage, not merely one that failed to attach.
+    fn heredoc_bodies(stmt: &Stmt) -> Vec<String> {
+        let mut out = Vec::new();
+        collect_stmt_heredocs(stmt, &mut out);
+        out
+    }
+
+    fn collect_stmt_heredocs(stmt: &Stmt, out: &mut Vec<String>) {
+        match stmt.unpack() {
+            Stmt::And(lhs, rhs) | Stmt::Or(lhs, rhs) => {
+                collect_stmt_heredocs(lhs, out);
+                collect_stmt_heredocs(rhs, out);
+            }
+            Stmt::Background(inner) => collect_stmt_heredocs(inner, out),
+            Stmt::Expr(expr) => collect_expr_heredocs(expr, out),
+            Stmt::Local {
+                expr: Some(expr), ..
+            }
+            | Stmt::Let { expr, .. }
+            | Stmt::Assign { expr, .. }
+            | Stmt::Update { expr, .. }
+            | Stmt::Source { path: expr, .. }
+            | Stmt::Return(expr) => collect_expr_heredocs(expr, out),
+            Stmt::Exit(Some(expr)) => collect_expr_heredocs(expr, out),
+            Stmt::While { condition, body } => {
+                collect_expr_heredocs(condition, out);
+                for stmt in body {
+                    collect_stmt_heredocs(stmt, out);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                collect_expr_heredocs(iter, out);
+                for stmt in body {
+                    collect_stmt_heredocs(stmt, out);
+                }
+            }
+            Stmt::FnDef { body, .. } | Stmt::Every { body, .. } => {
+                for stmt in body {
+                    collect_stmt_heredocs(stmt, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_expr_heredocs(expr: &Expr, out: &mut Vec<String>) {
+        match expr.unpack() {
+            Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline) => {
+                collect_pipeline_heredocs(pipeline, out);
+            }
+            Expr::ProcessSubst { pipeline, .. } => collect_pipeline_heredocs(pipeline, out),
+            Expr::Substitution(stmts) => {
+                for stmt in stmts {
+                    collect_stmt_heredocs(stmt, out);
+                }
+            }
+            Expr::String(parts) | Expr::MultiLineString { parts, .. } => {
+                for part in parts {
+                    if let StringPart::Expr { expr, .. } = part {
+                        collect_expr_heredocs(expr, out);
+                    }
+                }
+            }
+            Expr::List(items) => {
+                for item in items {
+                    collect_expr_heredocs(item, out);
+                }
+            }
+            Expr::Map(entries) => {
+                for (_, value) in entries {
+                    collect_expr_heredocs(value, out);
+                }
+            }
+            Expr::BinaryOp { lhs, rhs, .. } => {
+                collect_expr_heredocs(lhs, out);
+                collect_expr_heredocs(rhs, out);
+            }
+            Expr::Not(inner)
+            | Expr::MemberAccess { expr: inner, .. }
+            | Expr::ArithmeticExpansion(inner) => collect_expr_heredocs(inner, out),
+            _ => {}
+        }
+    }
+
+    fn collect_pipeline_heredocs(pipeline: &Pipeline, out: &mut Vec<String>) {
+        for stage in &pipeline.stages {
+            match stage {
+                PipelineStage::Heredoc { content, .. } => out.push(heredoc_text(content)),
+                PipelineStage::CommandCall { args, env, .. } => {
+                    for (_, value) in env {
+                        collect_expr_heredocs(value, out);
+                    }
+                    for arg in args {
+                        collect_expr_heredocs(arg, out);
+                    }
+                }
+                PipelineStage::Filter { condition } => collect_expr_heredocs(condition, out),
+                PipelineStage::Map { projections } => {
+                    for projection in projections {
+                        collect_expr_heredocs(projection, out);
+                    }
+                }
+                PipelineStage::Mark { pattern } => collect_expr_heredocs(pattern, out),
+                PipelineStage::Limit { amount } => collect_expr_heredocs(amount, out),
+                PipelineStage::Traverse { edge_label } => collect_expr_heredocs(edge_label, out),
+                PipelineStage::Write { path, .. } | PipelineStage::Read { path } => {
+                    collect_expr_heredocs(path, out);
+                }
+                PipelineStage::HereString { content } => collect_expr_heredocs(content, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn heredoc_text(content: &Expr) -> String {
+        match content {
+            Expr::RawMultiLineString(text) => text.clone(),
+            Expr::MultiLineString { parts, .. } => parts
+                .iter()
+                .map(|part| match part {
+                    StringPart::Lit { text, .. } => text.clone(),
+                    StringPart::Expr { .. } => "<expr>".to_string(),
+                })
+                .collect(),
+            other => panic!("unexpected here-document body: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn assignment_command_substitution_reads_one_heredoc_body() {
+        // The parser first reads `x=$(...)` as an expression, then re-parses it
+        // as a pipeline. The body must be collected once, not once per parse.
+        let stmts = Parser::new("x=$(cat <<EOF\nhi\nEOF\n)")
+            .parse_statements()
+            .expect("valid input");
+        assert_eq!(heredoc_bodies(&stmts[0]), vec!["hi\n".to_string()]);
+    }
+
+    #[test]
+    fn speculative_prefix_assignment_does_not_duplicate_heredoc_bodies() {
+        // `VAR=$(...) command` parses the value while deciding whether a
+        // command follows. That lookahead must not leave a body behind.
+        let stmts = Parser::new("VAR=$(cat <<EOF\nhi\nEOF\n) env")
+            .parse_statements()
+            .expect("valid input");
+        assert_eq!(heredoc_bodies(&stmts[0]), vec!["hi\n".to_string()]);
+    }
+
+    #[test]
+    fn checkpoint_restores_collected_heredoc_state() {
+        // The snapshot is the contract the speculative parses rely on: after a
+        // checkpoint is restored, parsing the same input again behaves as if
+        // the first parse had never happened.
+        let source = "cat <<EOF\nhi\nEOF\n";
+        let mut parser = Parser::new(source);
+        let checkpoint = parser.checkpoint();
+        let first = parser.parse_statements().expect("first parse");
+        assert_eq!(heredoc_bodies(&first[0]), vec!["hi\n".to_string()]);
+        parser.restore(checkpoint);
+        let second = parser.parse_statements().expect("second parse");
+        assert_eq!(heredoc_bodies(&second[0]), vec!["hi\n".to_string()]);
+    }
+
+    #[test]
+    fn heredoc_bodies_stay_with_their_own_statements_after_substitution() {
+        // The body after a speculative lookahead used to shift: the second
+        // here-document received the first body in release builds.
+        let stmts = Parser::new("x=$(cat <<A\none\nA\n)\ncat <<B\ntwo\nB\n")
+            .parse_statements()
+            .expect("valid input");
+        assert_eq!(
+            heredoc_bodies(&stmts[0]),
+            vec!["one\n".to_string()],
+            "substitution body"
+        );
+        assert_eq!(
+            heredoc_bodies(&stmts[1]),
+            vec!["two\n".to_string()],
+            "following command body"
         );
     }
 }

@@ -528,9 +528,14 @@ impl Parser {
                         // spaced `x = value` is always an assignment.
                         let adjacent = !self.input[peek_pos - 1].is_whitespace();
                         let has_command_after = adjacent && {
-                            let saved = self.pos;
+                            // This lookahead parses the value, including any
+                            // command substitution whose here-documents read
+                            // bodies. Restore the complete parser state, not
+                            // just the cursor, or those bodies are collected
+                            // twice and shift onto later commands.
+                            let checkpoint = self.checkpoint();
                             let found = self.prefix_assignment_precedes_command();
-                            self.pos = saved;
+                            self.restore(checkpoint);
                             found
                         };
 

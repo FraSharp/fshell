@@ -395,7 +395,11 @@ impl Parser {
     }
 
     fn parse_expr_with_pipeline_inner(&mut self, allow_pipeline: bool) -> Result<Expr, ParseError> {
-        let start = self.pos;
+        // An expression that turns out to be a pipeline is parsed a second
+        // time. The first parse may have queued here-document headers or read
+        // bodies from a command substitution; the reparse must start from the
+        // same parser state, not merely the same cursor.
+        let checkpoint = self.checkpoint();
 
         self.skip_whitespace();
         if self.is_bracket_command() {
@@ -600,7 +604,7 @@ impl Parser {
         let is_pipe = self.peek() == Some('|')
             && !(self.pos + 1 < self.input.len() && self.input[self.pos + 1] == '|');
         if (is_pipe || is_redirect) && allow_pipeline {
-            self.pos = start;
+            self.restore(checkpoint);
             let pipeline = self.parse_pipeline()?;
             return Ok(Expr::Pipeline(pipeline));
         } else {
