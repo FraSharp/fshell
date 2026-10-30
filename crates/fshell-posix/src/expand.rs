@@ -391,7 +391,243 @@ pub fn expand_word(
     cfg: &ExpansionConfig,
     positional: &[String],
 ) -> Result<Vec<String>, fshell_engine::EngineError> {
-    expand_word_internal(word_str, env, cfg, positional, true, false)
+    let mut fields = Vec::new();
+    for word in brace_expand(word_str) {
+        fields.extend(expand_word_internal(
+            &word, env, cfg, positional, true, false,
+        )?);
+    }
+    Ok(fields)
+}
+
+/// Expand unquoted brace groups into the words they produce.
+///
+/// Brace expansion is textual and happens before every other expansion, so it
+/// works on the raw source word. Quoted and escaped braces are literal. A group
+/// expands only when it contains a top-level comma or a `..` range; `{word}`
+/// stays as written. Prefixes, suffixes and nested groups compose as a
+/// Cartesian product.
+fn brace_expand(word: &str) -> Vec<String> {
+    let chars: Vec<char> = word.chars().collect();
+    let Some((prefix, alternatives, suffix)) = first_brace_group(&chars) else {
+        return vec![word.to_string()];
+    };
+    let mut words = Vec::new();
+    for alternative in alternatives {
+        let candidate = format!("{prefix}{alternative}{suffix}");
+        words.extend(brace_expand(&candidate));
+    }
+    words
+}
+
+/// The first expandable brace group as `(prefix, alternatives, suffix)`.
+fn first_brace_group(chars: &[char]) -> Option<(String, Vec<String>, String)> {
+    let mut index = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' => {
+                index += 2;
+                continue;
+            }
+            '\'' => {
+                index += 1;
+                while index < chars.len() && chars[index] != '\'' {
+                    index += 1;
+                }
+                index += 1;
+                continue;
+            }
+            '"' => {
+                index += 1;
+                while index < chars.len() && chars[index] != '"' {
+                    if chars[index] == '\\' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+                index += 1;
+                continue;
+            }
+            '{' => {}
+            _ => {
+                index += 1;
+                continue;
+            }
+        }
+
+        let start = index;
+        let mut depth = 0usize;
+        let mut end = None;
+        let mut quote = None;
+        let mut position = start;
+        while position < chars.len() {
+            let ch = chars[position];
+            if let Some(active) = quote {
+                if ch == '\\' && active == '"' {
+                    position += 2;
+                    continue;
+                }
+                if ch == active {
+                    quote = None;
+                }
+                position += 1;
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    position += 2;
+                    continue;
+                }
+                '\'' | '"' => quote = Some(ch),
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(position);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            position += 1;
+        }
+        let end = end?;
+        let content: String = chars[start + 1..end].iter().collect();
+        let alternatives = brace_alternatives(&content);
+        if !alternatives.is_empty() {
+            let prefix: String = chars[..start].iter().collect();
+            let suffix: String = chars[end + 1..].iter().collect();
+            return Some((prefix, alternatives, suffix));
+        }
+        index = end + 1;
+    }
+    None
+}
+
+fn brace_alternatives(content: &str) -> Vec<String> {
+    let chars: Vec<char> = content.chars().collect();
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut commas = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(active) = quote {
+            if ch == '\\' && active == '"' {
+                index += 2;
+                continue;
+            }
+            if ch == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match ch {
+            '\\' => index += 2,
+            '\'' | '"' => {
+                quote = Some(ch);
+                index += 1;
+            }
+            '{' => {
+                depth += 1;
+                index += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            ',' if depth == 0 => {
+                commas.push(index);
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    if !commas.is_empty() {
+        let mut alternatives = Vec::new();
+        let mut start = 0usize;
+        for comma in commas {
+            alternatives.push(chars[start..comma].iter().collect());
+            start = comma + 1;
+        }
+        alternatives.push(chars[start..].iter().collect());
+        return alternatives;
+    }
+    brace_range(content)
+}
+
+fn brace_range(content: &str) -> Vec<String> {
+    let parts: Vec<&str> = content.split("..").collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        return Vec::new();
+    }
+    if parts.iter().any(|part| part.is_empty()) {
+        return Vec::new();
+    }
+    let step = parts
+        .get(2)
+        .and_then(|part| part.parse::<i64>().ok())
+        .unwrap_or(1);
+    if step == 0 {
+        return Vec::new();
+    }
+
+    if let (Ok(start), Ok(end)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
+        let padded = parts[0].len() > 1 && parts[0].starts_with('0')
+            || parts[1].len() > 1 && parts[1].starts_with('0');
+        let width = parts[0].len().max(parts[1].len());
+        let step = step.abs();
+        let mut values = Vec::new();
+        let mut value = start;
+        if start <= end {
+            while value <= end {
+                values.push(if padded {
+                    format!("{value:0width$}")
+                } else {
+                    value.to_string()
+                });
+                value += step;
+            }
+        } else {
+            while value >= end {
+                values.push(if padded {
+                    format!("{value:0width$}")
+                } else {
+                    value.to_string()
+                });
+                value -= step;
+            }
+        }
+        return values;
+    }
+
+    let mut start_chars = parts[0].chars();
+    let mut end_chars = parts[1].chars();
+    if let (Some(start), None, Some(end), None) = (
+        start_chars.next(),
+        start_chars.next(),
+        end_chars.next(),
+        end_chars.next(),
+    ) {
+        let step = step.unsigned_abs() as i64;
+        let start = start as i64;
+        let end = end as i64;
+        let mut values = Vec::new();
+        let mut current = start;
+        while (start <= end && current <= end) || (start > end && current >= end) {
+            if let Some(ch) = char::from_u32(current as u32) {
+                values.push(ch.to_string());
+            }
+            if start <= end {
+                current += step;
+            } else {
+                current -= step;
+            }
+        }
+        return values;
+    }
+    Vec::new()
 }
 
 /// Expand a shell assignment value. POSIX assignment values do not undergo

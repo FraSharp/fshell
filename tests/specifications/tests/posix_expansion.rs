@@ -391,3 +391,19 @@ fn array_star_join_uses_the_first_ifs_character() {
         .insert("IFS".into(), Val::String(":".into()));
     assert_eq!(fields("\"${items[*]}\"", &env), ["x:y z:q"]);
 }
+
+#[test]
+fn brace_expansion_composes_alternatives_ranges_and_quoting() {
+    let env = environment();
+    assert_eq!(fields("{a,b}{1,2}", &env), ["a1", "a2", "b1", "b2"]);
+    assert_eq!(fields("a{b,c}d", &env), ["abd", "acd"]);
+    assert_eq!(fields("{a,{b,c}}", &env), ["a", "b", "c"]);
+    assert_eq!(fields("{1..3}", &env), ["1", "2", "3"]);
+    assert_eq!(fields("{3..1}", &env), ["3", "2", "1"]);
+    assert_eq!(fields("{01..03}", &env), ["01", "02", "03"]);
+    assert_eq!(fields("{1..5..2}", &env), ["1", "3", "5"]);
+    assert_eq!(fields("{a..c}", &env), ["a", "b", "c"]);
+    assert_eq!(fields("{x}", &env), ["{x}"]);
+    assert_eq!(fields("\"{a,b}\"", &env), ["{a,b}"]);
+    assert_eq!(fields("\\{a,b\\}", &env), ["{a,b}"]);
+}
