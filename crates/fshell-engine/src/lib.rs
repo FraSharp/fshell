@@ -98,8 +98,11 @@ pub mod prompt;
 pub mod reactive;
 pub mod read_input;
 pub mod scope;
+pub mod stdio;
 pub mod trace;
+
 pub use scope::{ConfigTuiHandler, LocalScope};
+pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;
 
 impl From<EngineError> for ShellError {
@@ -1099,6 +1102,10 @@ pub struct Env {
     pub prompt_config: Arc<RwLock<PromptConfig>>,
     pub is_customizer_active: Arc<AtomicBool>,
     pub is_last_stage: bool,
+    /// Descriptor destinations for an external command stage with output
+    /// redirections. `None` means the stage has no redirections and the
+    /// pipeline's route stage owns its output.
+    pub stdio_plan: Option<StdioPlan>,
     /// The pipeline slot this `Env` records into, when it is a stage of a
     /// pipeline. A stage's status belongs to the stage rather than to shared
     /// state, so nothing another stage does can change it.
@@ -2091,6 +2098,7 @@ impl Env {
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
             is_customizer_active: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            stdio_plan: None,
             stage: None,
             is_captured: false,
             output: None,
@@ -2258,6 +2266,7 @@ impl Env {
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
             is_customizer_active: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            stdio_plan: None,
             stage: None,
             is_captured: false,
             output: None,
@@ -2383,6 +2392,7 @@ impl Env {
             prompt_config: self.prompt_config.clone(),
             is_customizer_active: self.is_customizer_active.clone(),
             is_last_stage: self.is_last_stage,
+            stdio_plan: self.stdio_plan.clone(),
             stage: self.stage.clone(),
             is_captured: self.is_captured,
             output: self.output.clone(),

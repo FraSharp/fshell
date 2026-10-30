@@ -7,10 +7,14 @@ use crate::cmdnotfound::{lookup_cached, spawn_background_search};
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
-use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload, resolve_cached_command_path_at};
+use fshell_engine::{
+    Env, PipeSender, PipeStream, PipelinePayload, StdioTarget, resolve_cached_command_path_at,
+};
 use miette::SourceSpan;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::io::FromRawFd;
+use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +40,84 @@ impl Drop for CursorStateGuard {
     fn drop(&mut self) {
         if self.invalidate_on_drop {
             fshell_tty::mark_cursor_state_unknown();
+        }
+    }
+}
+
+/// Duplicate an already-open descriptor for a child's stdio.
+///
+/// The duplicate shares the open file description, which is exactly what a
+/// shell redirection means: two descriptors writing to one file offset.
+fn duplicate_descriptor(descriptor: i32) -> std::io::Result<Stdio> {
+    // Close-on-exec matters: pipeline stages spawn concurrently, and a plain
+    // `dup` would let a sibling child inherit this descriptor and hold a pipe
+    // open after the owner exits.
+    // SAFETY: `fcntl` only duplicates a live descriptor owned by this process.
+    let duplicated = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 0) };
+    if duplicated < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the successful call returned a new descriptor owned here.
+    Ok(unsafe { Stdio::from_raw_fd(duplicated) })
+}
+
+/// Duplicate a file the planner already opened and capability-checked.
+async fn duplicate_plan_file(
+    file: &Arc<tokio::sync::Mutex<tokio::fs::File>>,
+) -> std::io::Result<Stdio> {
+    let file = file.lock().await;
+    duplicate_descriptor(file.as_raw_fd())
+}
+
+/// Leave a child descriptor closed across `exec`.
+///
+/// `Stdio::null()` would silently discard writes; a shell's `>&-` closes the
+/// descriptor, so a later write fails exactly as it does in a shell.
+fn close_child_descriptor(command: &mut std::process::Command, descriptor: i32) {
+    // SAFETY: the closure runs in the forked child before `exec` and only calls
+    // async-signal-safe `close(2)`.
+    unsafe {
+        command.pre_exec(move || {
+            libc::close(descriptor);
+            Ok(())
+        });
+    }
+}
+
+/// Forward a raw byte reader into a pipeline without framing it as records.
+///
+/// Used for stdout and for any descriptor duplicated onto stdout. Framing here
+/// would add newlines and destroy byte-for-byte output.
+async fn forward_raw_bytes(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    tx: PipeSender,
+    env: Env,
+    pid: i32,
+    output_cancelled: Arc<AtomicBool>,
+) {
+    use tokio::io::AsyncReadExt;
+
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let count = match reader.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(_) => {
+                if !output_cancelled.swap(true, Ordering::AcqRel) {
+                    terminate_process_group(pid);
+                }
+                break;
+            }
+        };
+        let chunk = bytes::Bytes::copy_from_slice(&buffer[..count]);
+        if fshell_engine::send_with_backpressure(&env, &tx, PipelinePayload::Bytes(chunk))
+            .await
+            .is_err()
+        {
+            if !output_cancelled.swap(true, Ordering::AcqRel) {
+                terminate_process_group(pid);
+            }
+            break;
         }
     }
 }
@@ -694,14 +776,75 @@ pub async fn run_external(
         cmd.arg(arg_str);
     }
 
-    // Setup stdio: interactive commands inherit the terminal for TUI support;
-    // piped commands use pipes so the shell can capture their output.
-    if is_interactive {
-        if in_rx.is_some() {
-            cmd.stdin(Stdio::piped());
+    let mut merged_reader = None;
+    let mut merged_writer = None;
+    let mut stderr_is_data = false;
+
+    if in_rx.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else if is_interactive {
+        cmd.stdin(Stdio::inherit());
+    }
+
+    if let Some(plan) = env.stdio_plan.clone() {
+        let wire_error = |error: std::io::Error| {
+            ShellError::new(
+                ErrorCode::CommandFailed,
+                format!("failed to wire child stdio: {error}"),
+            )
+        };
+
+        if plan.stderr_merges_into_stdout() {
+            match plan.stdout {
+                StdioTarget::Pipeline => {
+                    let (reader, writer) = tokio::net::UnixStream::pair().map_err(wire_error)?;
+                    let descriptor = writer.as_raw_fd();
+                    cmd.stdout(duplicate_descriptor(descriptor).map_err(wire_error)?);
+                    cmd.stderr(duplicate_descriptor(descriptor).map_err(wire_error)?);
+                    merged_reader = Some(reader);
+                    merged_writer = Some(writer);
+                }
+                StdioTarget::Diagnostic => {
+                    cmd.stdout(duplicate_descriptor(libc::STDERR_FILENO).map_err(wire_error)?);
+                    cmd.stderr(duplicate_descriptor(libc::STDERR_FILENO).map_err(wire_error)?);
+                }
+                StdioTarget::File(file) => {
+                    cmd.stdout(duplicate_plan_file(&file).await.map_err(wire_error)?);
+                    cmd.stderr(duplicate_plan_file(&file).await.map_err(wire_error)?);
+                }
+                StdioTarget::Closed => {
+                    close_child_descriptor(&mut cmd, libc::STDOUT_FILENO);
+                    close_child_descriptor(&mut cmd, libc::STDERR_FILENO);
+                }
+            }
         } else {
-            cmd.stdin(Stdio::inherit());
+            match plan.stdout {
+                StdioTarget::Pipeline => {
+                    cmd.stdout(Stdio::piped());
+                }
+                StdioTarget::Diagnostic => {
+                    cmd.stdout(duplicate_descriptor(libc::STDERR_FILENO).map_err(wire_error)?);
+                }
+                StdioTarget::File(file) => {
+                    cmd.stdout(duplicate_plan_file(&file).await.map_err(wire_error)?);
+                }
+                StdioTarget::Closed => close_child_descriptor(&mut cmd, libc::STDOUT_FILENO),
+            }
+            match plan.stderr {
+                StdioTarget::Pipeline => {
+                    cmd.stderr(Stdio::piped());
+                    stderr_is_data = true;
+                }
+                StdioTarget::Diagnostic => {
+                    cmd.stderr(Stdio::piped());
+                }
+                StdioTarget::File(file) => {
+                    cmd.stderr(duplicate_plan_file(&file).await.map_err(wire_error)?);
+                }
+                StdioTarget::Closed => close_child_descriptor(&mut cmd, libc::STDERR_FILENO),
+            }
         }
+    } else if is_interactive {
         if has_next {
             cmd.stdout(Stdio::piped());
         } else if let Some(fd) = fshell_engine::orig_stdout_fd() {
@@ -725,9 +868,6 @@ pub async fn run_external(
             cmd.stderr(Stdio::inherit());
         }
     } else {
-        if in_rx.is_some() {
-            cmd.stdin(Stdio::piped());
-        }
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
     }
@@ -853,9 +993,13 @@ pub async fn run_external(
             .maybe_with_span(span));
         }
     };
-    // A child with a controlling terminal can address it through inherited
-    // stderr or `/dev/tty` even when pipeline stdio is redirected. Its cursor
-    // effects therefore invalidate the REPL's known origin as well.
+    // `Command` keeps its stdio handles until it is dropped or replaced, so the
+    // parent's duplicates stay open across the wait unless released here. That
+    // holds a merged pipe's write end open and the reader never sees EOF.
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
+    drop(merged_writer.take());
+
     let _cursor_state_guard = CursorStateGuard::new(has_controlling_terminal);
 
     let pid = child.id() as i32;
@@ -867,6 +1011,15 @@ pub async fn run_external(
     );
     let output_cancelled = Arc::new(AtomicBool::new(false));
     let mut io_tasks = Vec::new();
+    if let Some(reader) = merged_reader.take() {
+        io_tasks.push(tokio::spawn(forward_raw_bytes(
+            reader,
+            tx.clone(),
+            env.clone(),
+            pid,
+            output_cancelled.clone(),
+        )));
+    }
     if debug_fg {
         eprintln!("[FSH_DEBUG_FG] parent: child spawned pid={}", pid);
     }
@@ -1030,38 +1183,17 @@ pub async fn run_external(
         let output_cancelled_clone = output_cancelled.clone();
         io_tasks.push(tokio::spawn(async move {
             use structured::{ParseResult, ParseState};
-            use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+            use tokio::io::AsyncBufReadExt;
 
             if !decode_into_value {
-                let mut buf = vec![0u8; 64 * 1024];
-                loop {
-                    let n = match async_stdout.read(&mut buf).await {
-                        Ok(n) => n,
-                        Err(_) => {
-                            if !output_cancelled_clone.swap(true, Ordering::AcqRel) {
-                                terminate_process_group(pid);
-                            }
-                            break;
-                        }
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    let chunk = bytes::Bytes::copy_from_slice(&buf[..n]);
-                    if fshell_engine::send_with_backpressure(
-                        &env_clone,
-                        &tx_clone,
-                        PipelinePayload::Bytes(chunk),
-                    )
-                    .await
-                    .is_err()
-                    {
-                        if !output_cancelled_clone.swap(true, Ordering::AcqRel) {
-                            terminate_process_group(pid);
-                        }
-                        break;
-                    }
-                }
+                forward_raw_bytes(
+                    async_stdout,
+                    tx_clone,
+                    env_clone,
+                    pid,
+                    output_cancelled_clone,
+                )
+                .await;
             } else {
                 let mut reader = tokio::io::BufReader::new(&mut async_stdout);
                 let mut buf = Vec::new();
@@ -1142,10 +1274,13 @@ pub async fn run_external(
         }));
     }
 
-    // stderr is a byte stream, not an error report held until child exit.
     if let Some(async_stderr) = stderr {
         let tx_diag = tx.clone();
-        let stderr_limit = env.options.read().stderr_max_bytes;
+        let stderr_limit = if stderr_is_data {
+            usize::MAX
+        } else {
+            env.options.read().stderr_max_bytes
+        };
         let output_cancelled_clone = output_cancelled.clone();
         let stderr_env = env.clone();
         io_tasks.push(tokio::spawn(async move {

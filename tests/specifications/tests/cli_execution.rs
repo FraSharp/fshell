@@ -109,6 +109,58 @@ fn posix_errexit_retains_output_and_runs_the_exit_handler_with_failure_status() 
 }
 
 #[test]
+fn native_stderr_duplication_preserves_order_bytes_and_destination() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+
+    let merged = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "sh -c 'echo o; echo e >&2' 2>&1 | cat | cat",
+        ])
+        .run()
+        .expect("merged stderr");
+    assert_output(&merged, 0, b"o\ne\n", b"");
+
+    let original_stdout = command(&fixture)?
+        .args(["--native", "-c", "sh -c 'echo o; echo e >&2' 2>&1 > out"])
+        .run()
+        .expect("stderr before stdout redirect");
+    assert_output(&original_stdout, 0, b"e\n", b"");
+    assert_eq!(fixture.read_file("out")?, b"o\n");
+
+    let separate = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "sh -c 'printf o; printf e >&2' > separate.out 2> separate.err",
+        ])
+        .run()
+        .expect("separate redirects");
+    assert_output(&separate, 0, b"", b"");
+    assert_eq!(fixture.read_file("separate.out")?, b"o");
+    assert_eq!(fixture.read_file("separate.err")?, b"e");
+
+    let stdout_to_stderr = command(&fixture)?
+        .args(["--native", "-c", "sh -c 'printf o' 1>&2; echo done"])
+        .run()
+        .expect("stdout to stderr");
+    assert_output(&stdout_to_stderr, 0, b"done\n", b"o");
+
+    let captured = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "x=$(sh -c 'echo o; echo e >&2' 2>&1); printf '[%s]' \"$x\"",
+        ])
+        .run()
+        .expect("captured merge");
+    assert_output(&captured, 0, b"[o\ne]", b"");
+
+    fixture.close()
+}
+
+#[test]
 fn native_exec_leaves_the_shell_with_the_command_status() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
 

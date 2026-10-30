@@ -422,6 +422,10 @@ enum PlannedStage {
     Ast {
         stage: PipelineStage,
         is_last: bool,
+        /// Wire these destinations into the child's descriptor table when the
+        /// command reaches the external fallback. `None` leaves routing to the
+        /// output-route stage.
+        stdio: Option<crate::stdio::StdioPlan>,
     },
     OutputRoute {
         routes: OutputRoutes,
@@ -449,6 +453,22 @@ fn is_output_redirect(stage: &PipelineStage) -> bool {
         stage,
         PipelineStage::Write { .. } | PipelineStage::FdRedirect { .. }
     )
+}
+
+fn stdio_target(route: &OutputRoute) -> crate::stdio::StdioTarget {
+    match route {
+        OutputRoute::Data => crate::stdio::StdioTarget::Pipeline,
+        OutputRoute::Diagnostic => crate::stdio::StdioTarget::Diagnostic,
+        OutputRoute::File(file) => crate::stdio::StdioTarget::File(file.clone()),
+        OutputRoute::Closed => crate::stdio::StdioTarget::Closed,
+    }
+}
+
+fn stdio_plan(routes: &OutputRoutes) -> crate::stdio::StdioPlan {
+    crate::stdio::StdioPlan {
+        stdout: stdio_target(&routes.stdout),
+        stderr: stdio_target(&routes.stderr),
+    }
 }
 
 /// Why a pipeline could not be planned.
@@ -603,6 +623,7 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
             planned.push(PlannedStage::Ast {
                 stage: input,
                 is_last: false,
+                stdio: None,
             });
         }
 
@@ -669,6 +690,7 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
             None => planned.push(PlannedStage::Ast {
                 stage: operations.into_iter().next().expect("checked above"),
                 is_last,
+                stdio: has_output_route.then(|| stdio_plan(&routes)),
             }),
         }
         if has_output_route {
@@ -738,12 +760,18 @@ async fn write_redirect_file(
             .await
             .map_err(|e| format!("redirect write error: {e}"))?,
         PipelinePayload::Structured(diagnostic) => {
-            file.write_all(diagnostic.to_string().as_bytes())
-                .await
-                .map_err(|e| format!("redirect write error: {e}"))?;
-            file.write_all(b"\n")
-                .await
-                .map_err(|e| format!("redirect write error: {e}"))?;
+            if let Some(bytes) = diagnostic.stderr_bytes() {
+                file.write_all(bytes)
+                    .await
+                    .map_err(|e| format!("redirect write error: {e}"))?;
+            } else {
+                file.write_all(diagnostic.to_string().as_bytes())
+                    .await
+                    .map_err(|e| format!("redirect write error: {e}"))?;
+                file.write_all(b"\n")
+                    .await
+                    .map_err(|e| format!("redirect write error: {e}"))?;
+            }
         }
     }
     Ok(())
@@ -757,9 +785,10 @@ async fn route_payload(
     match route {
         OutputRoute::Data => {
             let payload = match payload {
-                PipelinePayload::Structured(diagnostic) => {
-                    PipelinePayload::Data(Arc::new(Val::String(diagnostic.to_string())))
-                }
+                PipelinePayload::Structured(diagnostic) => match diagnostic.stderr_bytes() {
+                    Some(bytes) => PipelinePayload::Bytes(bytes::Bytes::copy_from_slice(bytes)),
+                    None => PipelinePayload::Data(Arc::new(Val::String(diagnostic.to_string()))),
+                },
                 other => other,
             };
             out_tx
@@ -854,8 +883,26 @@ async fn execute_output_route(
         let payload = match next {
             RouteInput::Payload(payload) => payload,
             RouteInput::DataClosed => {
-                data = None;
-                continue;
+                // Everything upstream has finished: its fork tasks dropped
+                // their diagnostic senders before closing the data stream.
+                // Drain what they queued and stop. Waiting for the shared
+                // channel to close would deadlock against every downstream
+                // non-last stage, whose fork holds another sender while it
+                // waits for this route's output.
+                if let Some(diagnostics_rx) = diagnostics.as_mut() {
+                    while let Ok(payload) = diagnostics_rx.try_recv() {
+                        if let Err(error) = route_payload(payload, &routes.stderr, &out_tx).await {
+                            let diag = FshDiag::from(fshell_core::ShellError::new(
+                                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                                error,
+                            ));
+                            env.record_stage_failure(diag.clone());
+                            let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+                            break;
+                        }
+                    }
+                }
+                break;
             }
             RouteInput::DiagnosticsClosed => {
                 diagnostics = None;
@@ -1156,8 +1203,19 @@ async fn execute_pipeline_inner(
                 .copied()
                 .unwrap_or_default(),
         );
+        // A plan belongs to one command stage. Nested pipelines must not inherit
+        // the redirections of the statement that contains them.
+        env_clone.stdio_plan = None;
+        let stage_is_output_route = matches!(&planned_stage, PlannedStage::OutputRoute { .. });
         let (stage_clone, is_last) = match planned_stage {
-            PlannedStage::Ast { stage, is_last } => (Some(stage), is_last),
+            PlannedStage::Ast {
+                stage,
+                is_last,
+                stdio,
+            } => {
+                env_clone.stdio_plan = stdio;
+                (Some(stage), is_last)
+            }
             PlannedStage::Failure { message } => {
                 // The command never starts. Its diagnostic still travels through
                 // the following route stage, so redirection decides where it is
@@ -3639,20 +3697,41 @@ async fn execute_pipeline_inner(
         // goes — at the route stage — but never whether the failure happened.
         if !is_last {
             let (data_tx, data_rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
-            let fork_diag_tx = diag_tx.clone();
-            spawn_stage!(async move {
-                while let Some(payload) = stage_rx.recv().await {
-                    let sent = match payload {
-                        PipelinePayload::Structured(diag) => {
-                            fork_diag_tx.send(PipelinePayload::Structured(diag)).await
+            if stage_is_output_route {
+                // The route already consumed everything upstream could report.
+                // Its own diagnostics go to the statement boundary; cloning the
+                // diagnostics channel here would make the route wait for a
+                // sender it is itself keeping alive.
+                let boundary_tx = tx.clone();
+                spawn_stage!(async move {
+                    while let Some(payload) = stage_rx.recv().await {
+                        let sent = match payload {
+                            PipelinePayload::Structured(diag) => {
+                                boundary_tx.send(PipelinePayload::Structured(diag)).await
+                            }
+                            data => data_tx.send(data).await,
+                        };
+                        if sent.is_err() {
+                            break;
                         }
-                        data => data_tx.send(data).await,
-                    };
-                    if sent.is_err() {
-                        break;
                     }
-                }
-            });
+                });
+            } else {
+                let fork_diag_tx = diag_tx.clone();
+                spawn_stage!(async move {
+                    while let Some(payload) = stage_rx.recv().await {
+                        let sent = match payload {
+                            PipelinePayload::Structured(diag) => {
+                                fork_diag_tx.send(PipelinePayload::Structured(diag)).await
+                            }
+                            data => data_tx.send(data).await,
+                        };
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
             current_rx = Some(data_rx);
         } else {
             current_rx = Some(stage_rx);
