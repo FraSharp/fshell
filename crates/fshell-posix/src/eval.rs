@@ -569,6 +569,18 @@ async fn eval_command(cmd: &Command, env: &Env, cfg: &EvalConfig) -> Result<i32,
     }
 }
 
+fn test_operand(word: &brush_parser::ast::Word, env: &Env) -> Result<String, PosixError> {
+    crate::expand::expand_assignment_word(&word.value, env, &[]).map_err(PosixError::Engine)
+}
+
+fn test_pattern(word: &brush_parser::ast::Word, env: &Env) -> Result<String, PosixError> {
+    let config = ExpansionConfig {
+        do_glob: false,
+        ..Default::default()
+    };
+    Ok(crate::expand::expand_word_as_pattern(&word.value, env, &config, &[])?.join(" "))
+}
+
 fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, PosixError> {
     match expr {
         ExtendedTestExpr::And(a, b) => {
@@ -580,15 +592,47 @@ fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, PosixE
         ExtendedTestExpr::Not(inner) => Ok(!eval_extended_test(inner, env)?),
         ExtendedTestExpr::Parenthesized(inner) => eval_extended_test(inner, env),
         ExtendedTestExpr::UnaryTest(op, word) => {
-            let val = expand_word(&word.value, env, &ExpansionConfig::default(), &[])?.join(" ");
+            let val = test_operand(word, env)?;
             Ok(eval_unary_extended(op, &val, env))
         }
         ExtendedTestExpr::BinaryTest(op, left, right) => {
-            let lv = expand_word(&left.value, env, &ExpansionConfig::default(), &[])?.join(" ");
-            let rv = expand_word(&right.value, env, &ExpansionConfig::default(), &[])?.join(" ");
+            use brush_parser::ast::BinaryPredicate;
+            let lv = test_operand(left, env)?;
+            let rv = match op {
+                BinaryPredicate::StringExactlyMatchesPattern
+                | BinaryPredicate::StringDoesNotExactlyMatchPattern => test_pattern(right, env)?,
+                _ => test_operand(right, env)?,
+            };
             Ok(eval_binary_extended(op, &lv, &rv, env)?)
         }
     }
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn file_type_is(path: &std::path::Path, kind: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.mode() & libc::S_IFMT as u32 == kind)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn file_type_is(_path: &std::path::Path, _kind: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn mode_is(path: &std::path::Path, bit: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.mode() & bit != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn mode_is(_path: &std::path::Path, _bit: u32) -> bool {
+    false
 }
 
 fn eval_unary_extended(op: &brush_parser::ast::UnaryPredicate, val: &str, env: &Env) -> bool {
@@ -620,6 +664,52 @@ fn eval_unary_extended(op: &brush_parser::ast::UnaryPredicate, val: &str, env: &
                 false
             }
         }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsSymlink => path().is_symlink(),
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsNotZeroLength => {
+            std::fs::metadata(path())
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsFifo => {
+            file_type_is(&path(), libc::S_IFIFO as u32)
+        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsSocket => {
+            file_type_is(&path(), libc::S_IFSOCK as u32)
+        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsBlockSpecialFile => {
+            file_type_is(&path(), libc::S_IFBLK as u32)
+        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsCharSpecialFile => {
+            file_type_is(&path(), libc::S_IFCHR as u32)
+        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsSetuid => {
+            mode_is(&path(), libc::S_ISUID as u32)
+        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsSetgid => {
+            mode_is(&path(), libc::S_ISGID as u32)
+        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndHasStickyBit => {
+            mode_is(&path(), libc::S_ISVTX as u32)
+        }
+        brush_parser::ast::UnaryPredicate::FdIsOpenTerminal => val
+            .parse::<i32>()
+            .is_ok_and(|fd| unsafe { libc::isatty(fd) == 1 }),
+        brush_parser::ast::UnaryPredicate::ShellVariableIsSetAndAssigned => {
+            crate::expand::lookup_var(env, val).is_some()
+        }
+        brush_parser::ast::UnaryPredicate::ShellOptionEnabled => {
+            let options = env.options.read();
+            match val {
+                "errexit" => options.errexit,
+                "nounset" => options.nounset,
+                "xtrace" => options.xtrace,
+                "verbose" => options.verbose,
+                "noglob" => options.noglob,
+                "noclobber" => options.noclobber,
+                "pipefail" => options.pipefail,
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
@@ -631,10 +721,42 @@ fn eval_binary_extended(
     env: &Env,
 ) -> Result<bool, PosixError> {
     match op {
-        brush_parser::ast::BinaryPredicate::StringExactlyMatchesString
-        | brush_parser::ast::BinaryPredicate::StringExactlyMatchesPattern => Ok(left == right),
-        brush_parser::ast::BinaryPredicate::StringDoesNotExactlyMatchString
-        | brush_parser::ast::BinaryPredicate::StringDoesNotExactlyMatchPattern => Ok(left != right),
+        brush_parser::ast::BinaryPredicate::StringExactlyMatchesPattern => {
+            Ok(pattern_matches(right, left))
+        }
+        brush_parser::ast::BinaryPredicate::StringDoesNotExactlyMatchPattern => {
+            Ok(!pattern_matches(right, left))
+        }
+        brush_parser::ast::BinaryPredicate::StringExactlyMatchesString => Ok(left == right),
+        brush_parser::ast::BinaryPredicate::StringDoesNotExactlyMatchString => Ok(left != right),
+        brush_parser::ast::BinaryPredicate::StringMatchesRegex
+        | brush_parser::ast::BinaryPredicate::StringContainsSubstring => {
+            let regex = regex::Regex::new(right).map_err(|error| {
+                PosixError::Engine(EngineError::Generic {
+                    message: format!("invalid regular expression: {error}"),
+                    span: None,
+                })
+            })?;
+            match regex.captures(left) {
+                Some(captures) => {
+                    let groups = (0..captures.len())
+                        .map(|index| {
+                            Val::String(
+                                captures
+                                    .get(index)
+                                    .map(|group| group.as_str().to_string())
+                                    .unwrap_or_default(),
+                            )
+                        })
+                        .collect();
+                    env.vars
+                        .write()
+                        .insert("BASH_REMATCH".to_string(), Val::List(groups));
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
+        }
         brush_parser::ast::BinaryPredicate::ArithmeticEqualTo => {
             Ok(parse_test_int_for_extended(left)? == parse_test_int_for_extended(right)?)
         }
@@ -676,7 +798,6 @@ fn eval_binary_extended(
                 &env.resolve_path(right),
             ))
         }
-        _ => Ok(false),
     }
 }
 

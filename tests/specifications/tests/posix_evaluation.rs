@@ -419,3 +419,30 @@ async fn arithmetic_for_clause_runs_initializer_condition_updater_and_body() {
         "02|3"
     );
 }
+
+#[tokio::test]
+async fn extended_tests_match_patterns_regex_and_variable_presence() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"present=1
+[[ foobar = foo* ]]; printf '%s' "$?"
+[[ foobar != foo* ]]; printf '%s' "$?"
+[[ "foobar" = "foo*" ]]; printf '%s' "$?"
+[[ abc123 =~ ^[a-z]+[0-9]+$ ]]; printf '%s' "$?"
+[[ abc123 =~ ([a-z]+)([0-9]+) ]]; printf '%s' "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
+[[ -v present ]]; printf '%s' "$?"
+[[ -v absent_value ]]; printf '%s' "$?"
+[[ 3 -gt 2 && 1 -eq 1 ]]; printf '%s' "$?"
+[[ abc < abd ]]; printf '%s' "$?"
+"#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("extended tests");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "0110abc-1230100"
+    );
+}

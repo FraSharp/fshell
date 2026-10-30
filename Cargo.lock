@@ -1594,6 +1594,7 @@ dependencies = [
  "glob",
  "globset",
  "libc",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
