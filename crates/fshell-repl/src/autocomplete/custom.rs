@@ -15,6 +15,8 @@ struct ExternalCache {
     loaded_at: Instant,
 }
 struct GitTagsCache {
+    /// The directory the tags were listed in.
+    cwd: std::path::PathBuf,
     tags: Vec<String>,
     loaded_at: Instant,
     head_mtime: SystemTime,
@@ -89,11 +91,6 @@ pub fn git_branches_for_path(pwd: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-pub fn git_branches() -> Vec<String> {
-    let pwd = std::env::current_dir().unwrap_or_default();
-    git_branches_for_path(&pwd)
-}
-
 pub fn git_branches_cached(env: &fshell_engine::Env) -> Vec<String> {
     let cwd = env.cwd();
     let head_path = cwd.join(".git/HEAD");
@@ -127,9 +124,13 @@ pub fn git_branches_cached(env: &fshell_engine::Env) -> Vec<String> {
     branches
 }
 
-pub fn git_tags() -> Vec<String> {
+/// The newest tags of the repository at `dir`.
+pub fn git_tags(dir: &std::path::Path) -> Vec<String> {
     let output = std::process::Command::new("git")
         .args(["tag", "--sort=-version:refname"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .output();
     match output {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
@@ -142,36 +143,37 @@ pub fn git_tags() -> Vec<String> {
     }
 }
 
-pub fn git_tags_cached() -> Vec<String> {
-    let (needs_update, cached_val) = {
+/// Tags of the repository at the shell's working directory: the cached list
+/// while it is fresh, refreshed in the background when it is not.
+pub fn git_tags_cached(env: &fshell_engine::Env) -> Vec<String> {
+    let cwd = env.cwd();
+    let head_mtime = || {
+        std::fs::metadata(cwd.join(".git/HEAD"))
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    };
+    let cached = {
         let cache = GIT_TAGS_CACHE.lock();
-        if let Some(ref c) = *cache {
-            let matches_mtime = std::fs::metadata(".git/HEAD")
-                .and_then(|m| m.modified())
-                .map(|current_mtime| current_mtime == c.head_mtime)
-                .unwrap_or(false);
-            if matches_mtime && c.loaded_at.elapsed() < Duration::from_secs(30) {
-                return c.tags.clone();
-            } else {
-                (true, Some(c.tags.clone()))
+        match cache.as_ref() {
+            Some(c) if c.cwd == cwd => {
+                if c.head_mtime == head_mtime() && c.loaded_at.elapsed() < Duration::from_secs(30) {
+                    return c.tags.clone();
+                }
+                Some(c.tags.clone())
             }
-        } else {
-            (true, None)
+            _ => None,
         }
     };
 
-    if needs_update
-        && GIT_TAGS_UPDATING
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+    if GIT_TAGS_UPDATING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
     {
+        let head_mtime = head_mtime();
         std::thread::spawn(move || {
-            let tags = git_tags();
-            let head_mtime = std::fs::metadata(".git/HEAD")
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            let mut cache = GIT_TAGS_CACHE.lock();
-            *cache = Some(GitTagsCache {
+            let tags = git_tags(&cwd);
+            *GIT_TAGS_CACHE.lock() = Some(GitTagsCache {
+                cwd,
                 tags,
                 loaded_at: Instant::now(),
                 head_mtime,
@@ -180,7 +182,7 @@ pub fn git_tags_cached() -> Vec<String> {
         });
     }
 
-    cached_val.unwrap_or_default()
+    cached.unwrap_or_default()
 }
 
 pub fn git_branch_context(words: &[&str]) -> bool {
@@ -498,7 +500,7 @@ pub(crate) fn get_custom_completions_cancellable(
                 let sub = words[1];
                 if ["checkout", "switch", "merge", "rebase", "branch"].contains(&sub) {
                     let branches = git_branches_cached(env);
-                    let tags = git_tags_cached();
+                    let tags = git_tags_cached(env);
                     add_dynamic_suggestions(
                         branches,
                         CompletionKind::GitBranch,
@@ -1018,7 +1020,7 @@ mod tests {
 
     #[test]
     fn test_git_branches() {
-        let branches = git_branches();
+        let branches = git_branches_for_path(std::path::Path::new("."));
         let _ = branches;
     }
 

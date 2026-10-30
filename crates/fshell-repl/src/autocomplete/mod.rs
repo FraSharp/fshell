@@ -562,7 +562,7 @@ impl FshellCompleter {
         // Git branch/tag completions
         if git_branch_context(stmt) {
             let branches = git_branches_cached(&self.env);
-            let tags = git_tags_cached();
+            let tags = git_tags_cached(&self.env);
             let mut count = 0;
             for branch in branches.iter().chain(tags.iter()) {
                 if last_word.is_empty() || fuzzy::is_subsequence_case_insensitive(last_word, branch)

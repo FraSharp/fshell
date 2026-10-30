@@ -163,15 +163,10 @@ pub fn complete_files_at(
                 .to_string();
             (parent.to_path_buf(), prefix)
         } else {
-            (std::path::PathBuf::from("."), expanded.clone())
+            (cwd.to_path_buf(), expanded.clone())
         }
     };
-
-    let dir_to_read = if search_dir.as_os_str().is_empty() {
-        std::path::PathBuf::from(".")
-    } else {
-        search_dir
-    };
+    let dir_to_read = search_dir;
 
     let perform_read = move || {
         if cancel.is_some_and(|c| c.is_cancelled()) {
@@ -261,18 +256,18 @@ pub fn complete_files_at(
 /// Visit every entry, caching only complete small snapshots. Large directories
 /// stream through the visitor instead of allocating or caching an unbounded list.
 /// False means cancellation or an incomplete read; never publish that snapshot.
+///
+/// `dir` is absolute: the shell's working directory is not the process's.
 fn visit_directory(
     dir: &std::path::Path,
     cancel: Option<&CompletionCancel>,
     mut visit: impl FnMut(&str, bool, fuzzy::FuzzyKind),
 ) -> bool {
-    let cache_key = if dir.is_absolute() {
-        dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(dir))
-            .unwrap_or_else(|_| dir.to_path_buf())
-    };
+    debug_assert!(
+        dir.is_absolute(),
+        "completion reads {dir:?} relative to nothing"
+    );
+    let cache_key = dir.to_path_buf();
     let cached = DIRECTORY_SNAPSHOTS.lock().ok().and_then(|cache| {
         cache
             .get(&cache_key)
