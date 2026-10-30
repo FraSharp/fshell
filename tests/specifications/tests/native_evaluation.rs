@@ -109,3 +109,35 @@ async fn declaration_and_assignment_update_the_same_runtime_binding() {
     }
     assert_eq!(env.vars.read().get("counter"), Some(&Val::Int(7)));
 }
+
+/// The expression bound by `let v = <source>`, a value context.
+fn bound_value(source: &str) -> Expr {
+    let statements = Parser::new(&format!("let v = {source}"))
+        .parse_statements()
+        .expect("valid declaration");
+    let [Stmt::Let { expr, .. }] = statements.iter().map(Stmt::unpack).collect::<Vec<_>>()[..]
+    else {
+        unreachable!("value fixture must be one declaration")
+    };
+    expr.clone()
+}
+
+#[tokio::test]
+async fn ordering_compares_integers_exactly_and_lists_concatenate() {
+    let env = Env::for_command();
+    for (source, expected) in [
+        ("9007199254740993 > 9007199254740992", Val::Bool(true)),
+        ("2 <= 2.5", Val::Bool(true)),
+        ("\"b\" < \"a\"", Val::Bool(false)),
+        (
+            "[1, 2] + [3]",
+            Val::List(vec![Val::Int(1), Val::Int(2), Val::Int(3)]),
+        ),
+    ] {
+        assert_eq!(
+            eval_expr(&bound_value(source), &env).await.expect("value"),
+            expected,
+            "{source}"
+        );
+    }
+}

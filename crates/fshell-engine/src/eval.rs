@@ -1698,16 +1698,25 @@ fn values_equal(l: &Val, r: &Val) -> bool {
     }
 }
 
-pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> {
-    // Helper: coerce Int to Float when one side is Float.
-    fn to_float(v: &Val) -> Option<f64> {
-        match v {
-            Val::Float(f) => Some(*f),
-            Val::Int(i) => Some(*i as f64),
-            _ => None,
-        }
+/// How two values order under `<`, `<=`, `>` and `>=`: two Ints exactly, a
+/// number pair otherwise as Floats, strings lexically. `None` is unordered
+/// (a NaN), which makes every comparison false.
+fn order(l: &Val, r: &Val) -> Result<Option<std::cmp::Ordering>, EngineError> {
+    match (l, r) {
+        (Val::Int(a), Val::Int(b)) => Ok(Some(a.cmp(b))),
+        (Val::Int(a), Val::Float(b)) => Ok((*a as f64).partial_cmp(b)),
+        (Val::Float(a), Val::Int(b)) => Ok(a.partial_cmp(&(*b as f64))),
+        (Val::Float(a), Val::Float(b)) => Ok(a.partial_cmp(b)),
+        (Val::String(a), Val::String(b)) => Ok(Some(a.cmp(b))),
+        _ => Err(EngineError::TypeMismatch {
+            expected: "Comparable types (Int, Float, or String)".to_string(),
+            found: format!("{l:?}, {r:?}"),
+            span: None,
+        }),
     }
+}
 
+pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> {
     match op {
         BinOp::Add => match (l, r) {
             (Val::Int(a), Val::Int(b)) => a
@@ -1719,8 +1728,12 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
             (Val::Int(a), Val::Float(b)) => Ok(Val::Float(a as f64 + b)),
             (Val::Float(a), Val::Int(b)) => Ok(Val::Float(a + b as f64)),
             (Val::String(a), Val::String(b)) => Ok(Val::String(a + &b)),
+            (Val::List(mut a), Val::List(b)) => {
+                a.extend(b);
+                Ok(Val::List(a))
+            }
             other => Err(EngineError::TypeMismatch {
-                expected: "Int, Float, or String".to_string(),
+                expected: "Int, Float, String, or List".to_string(),
                 found: format!("{:?}", other),
                 span: None,
             }),
@@ -1792,58 +1805,10 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
         },
         BinOp::Eq => Ok(Val::Bool(values_equal(&l, &r))),
         BinOp::Neq => Ok(Val::Bool(!values_equal(&l, &r))),
-        BinOp::Lt => {
-            if let (Some(a), Some(b)) = (to_float(&l), to_float(&r)) {
-                return Ok(Val::Bool(a < b));
-            }
-            match (&l, &r) {
-                (Val::String(a), Val::String(b)) => Ok(Val::Bool(a < b)),
-                _ => Err(EngineError::TypeMismatch {
-                    expected: "Comparable types (Int, Float, or String)".to_string(),
-                    found: format!("{:?}, {:?}", l, r),
-                    span: None,
-                }),
-            }
-        }
-        BinOp::Lte => {
-            if let (Some(a), Some(b)) = (to_float(&l), to_float(&r)) {
-                return Ok(Val::Bool(a <= b));
-            }
-            match (&l, &r) {
-                (Val::String(a), Val::String(b)) => Ok(Val::Bool(a <= b)),
-                _ => Err(EngineError::TypeMismatch {
-                    expected: "Comparable types (Int, Float, or String)".to_string(),
-                    found: format!("{:?}, {:?}", l, r),
-                    span: None,
-                }),
-            }
-        }
-        BinOp::Gt => {
-            if let (Some(a), Some(b)) = (to_float(&l), to_float(&r)) {
-                return Ok(Val::Bool(a > b));
-            }
-            match (&l, &r) {
-                (Val::String(a), Val::String(b)) => Ok(Val::Bool(a > b)),
-                _ => Err(EngineError::TypeMismatch {
-                    expected: "Comparable types (Int, Float, or String)".to_string(),
-                    found: format!("{:?}, {:?}", l, r),
-                    span: None,
-                }),
-            }
-        }
-        BinOp::Gte => {
-            if let (Some(a), Some(b)) = (to_float(&l), to_float(&r)) {
-                return Ok(Val::Bool(a >= b));
-            }
-            match (&l, &r) {
-                (Val::String(a), Val::String(b)) => Ok(Val::Bool(a >= b)),
-                _ => Err(EngineError::TypeMismatch {
-                    expected: "Comparable types (Int, Float, or String)".to_string(),
-                    found: format!("{:?}, {:?}", l, r),
-                    span: None,
-                }),
-            }
-        }
+        BinOp::Lt => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_lt()))),
+        BinOp::Lte => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_le()))),
+        BinOp::Gt => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_gt()))),
+        BinOp::Gte => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_ge()))),
         BinOp::ReMatch => {
             let lhs_str = l.to_text();
             let pattern_str = r.to_text();
