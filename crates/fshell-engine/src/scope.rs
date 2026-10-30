@@ -74,15 +74,20 @@ impl LocalScope {
     /// Update the innermost frame that already holds `name`. Returns `false` if
     /// no frame holds it.
     pub fn update(&self, name: &str, val: Val) -> bool {
-        let here = self.frame.read().contains_key(name);
-        if here {
-            self.frame.write().insert(name.to_string(), val);
-            true
-        } else if let Some(p) = &self.parent {
-            p.update(name, val)
-        } else {
-            false
+        let mut val = Some(val);
+        self.with_binding_mut(name, |slot| {
+            *slot = val.take().expect("the binding is replaced once");
+        })
+        .is_some()
+    }
+
+    /// Run `f` on the binding of `name` in the innermost frame that holds it,
+    /// in place. `None` if no frame holds it.
+    pub fn with_binding_mut<R>(&self, name: &str, f: impl FnOnce(&mut Val) -> R) -> Option<R> {
+        if let Some(slot) = self.frame.write().get_mut(name) {
+            return Some(f(slot));
         }
+        self.parent.as_ref()?.with_binding_mut(name, f)
     }
 
     /// Flatten the whole chain outermost-first, so inner bindings win when

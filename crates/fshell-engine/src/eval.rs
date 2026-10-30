@@ -974,6 +974,44 @@ fn lookup_variable_fallback(name: &str, env: &Env) -> Result<Val, EngineError> {
     }
 }
 
+/// `name op= val`: update the innermost binding of `name`, or start an unset
+/// one from `""` for a string append and `0` otherwise, as bash does.
+fn update_variable(env: &Env, name: &str, op: BinOp, val: Val) -> Result<(), EngineError> {
+    let mut val = Some(val);
+    if let Some(locals) = &env.local_vars
+        && let Some(result) = locals.with_binding_mut(name, |slot| {
+            update_in_place(slot, op, val.take().expect("the update applies once"))
+        })
+    {
+        return result;
+    }
+    let val = val.expect("no local binding took the value");
+    let mut vars = env.vars.write();
+    if let Some(slot) = vars.get_mut(name) {
+        return update_in_place(slot, op, val);
+    }
+    let base = match (&val, op) {
+        (Val::String(_), BinOp::Add) => Val::String(String::new()),
+        _ => Val::Int(0),
+    };
+    vars.insert(name.to_string(), eval_binop(op, base, val)?);
+    drop(vars);
+    warn_auto_declare(env, name);
+    Ok(())
+}
+
+/// Apply `slot op= val`. Appending to a string or a list extends it where it
+/// is, so building one in a loop is linear rather than a copy per step; the
+/// other operators work on scalars, which copy cheaply.
+fn update_in_place(slot: &mut Val, op: BinOp, val: Val) -> Result<(), EngineError> {
+    match (op, &mut *slot, val) {
+        (BinOp::Add, Val::String(s), Val::String(t)) => s.push_str(&t),
+        (BinOp::Add, Val::List(items), Val::List(more)) => items.extend(more),
+        (op, current, val) => *current = eval_binop(op, current.clone(), val)?,
+    }
+    Ok(())
+}
+
 /// One-time nudge, in an interactive session, the first time a bare
 /// assignment auto-declares a variable. A script or `-c` command is not the
 /// place for style advice: its stderr is its caller's.
@@ -1975,45 +2013,11 @@ fn try_eval_stmt_sync_inner(
             Some(Ok(Flow::Normal))
         }
         Stmt::Update { name, op, expr } => {
-            let val_res = try_eval_sync(expr, env)?;
-            let val = match val_res {
+            let val = match try_eval_sync(expr, env)? {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
-            if let Some(ref locals) = env.local_vars
-                && let Some(current) = locals.get(name)
-            {
-                let new_val = match eval_binop(*op, current, val) {
-                    Ok(nv) => nv,
-                    Err(e) => return Some(Err(e)),
-                };
-                locals.update(name, new_val);
-                return Some(Ok(Flow::Normal));
-            }
-            let mut vars = env.vars.write();
-            if let Some(entry) = vars.get_mut(name) {
-                let new_val = match eval_binop(*op, entry.clone(), val) {
-                    Ok(nv) => nv,
-                    Err(e) => return Some(Err(e)),
-                };
-                *entry = new_val;
-                Some(Ok(Flow::Normal))
-            } else {
-                // bash: `x+=…` on an unset variable starts from "" (string
-                // append) or 0 (arithmetic).
-                let base = match (&val, *op) {
-                    (Val::String(_), BinOp::Add) => Val::String(String::new()),
-                    _ => Val::Int(0),
-                };
-                let new_val = match eval_binop(*op, base, val) {
-                    Ok(nv) => nv,
-                    Err(e) => return Some(Err(e)),
-                };
-                vars.insert(name.clone(), new_val);
-                drop(vars);
-                warn_auto_declare(env, name);
-                Some(Ok(Flow::Normal))
-            }
+            Some(update_variable(env, name, *op, val).map(|()| Flow::Normal))
         }
         Stmt::Break => Some(Ok(Flow::Break)),
         Stmt::Continue => Some(Ok(Flow::Continue)),
@@ -2370,30 +2374,8 @@ async fn eval_stmt_inner(
         }
         Stmt::Update { name, op, expr } => {
             let val = eval_rhs!(expr, env);
-            if let Some(ref locals) = env.local_vars
-                && let Some(current) = locals.get(name)
-            {
-                let new_val = eval_binop(*op, current, val)?;
-                locals.update(name, new_val);
-                return Ok(Flow::Normal);
-            }
-            let mut vars = env.vars.write();
-            if let Some(entry) = vars.get_mut(name) {
-                let new_val = eval_binop(*op, entry.clone(), val)?;
-                *entry = new_val;
-                Ok(Flow::Normal)
-            } else {
-                // bash: `x+=…` on an unset variable starts from "" or 0.
-                let base = match (&val, *op) {
-                    (Val::String(_), BinOp::Add) => Val::String(String::new()),
-                    _ => Val::Int(0),
-                };
-                let new_val = eval_binop(*op, base, val)?;
-                vars.insert(name.clone(), new_val);
-                drop(vars);
-                warn_auto_declare(env, name);
-                Ok(Flow::Normal)
-            }
+            update_variable(env, name, *op, val)?;
+            Ok(Flow::Normal)
         }
         Stmt::FnDef {
             name,

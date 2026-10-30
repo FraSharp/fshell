@@ -141,3 +141,20 @@ async fn ordering_compares_integers_exactly_and_lists_concatenate() {
         );
     }
 }
+
+#[tokio::test]
+async fn compound_append_extends_strings_and_lists_and_starts_unset_names() {
+    let env = Env::for_command();
+    let script = "let s = \"a\"; s += \"b\"; let l = [1]; l += [2]; n += 3; t += \"x\"";
+    for stmt in Parser::new(script).parse_statements().expect("updates") {
+        eval_stmt(&stmt, &env, false).await.expect("update");
+    }
+    let vars = env.vars.read();
+    assert_eq!(vars.get("s"), Some(&Val::String("ab".into())));
+    assert_eq!(
+        vars.get("l"),
+        Some(&Val::List(vec![Val::Int(1), Val::Int(2)]))
+    );
+    assert_eq!(vars.get("n"), Some(&Val::Int(3)));
+    assert_eq!(vars.get("t"), Some(&Val::String("x".into())));
+}
