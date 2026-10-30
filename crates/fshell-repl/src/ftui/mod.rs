@@ -647,18 +647,17 @@ pub async fn run_ftui_repl(
                             && !text_buf.is_empty()
                             && let Some(sel) = comp_mgr.get_selected_suggestion()
                         {
+                            // Ghost text continues exactly what was typed; a
+                            // candidate that differs in case shows in the menu.
                             let query = comp_mgr.filter_query();
-                            let val = &sel.value;
                             if !query.is_empty()
-                                && val.to_lowercase().starts_with(&query.to_lowercase())
+                                && let Some(suffix) = sel.value.strip_prefix(query)
+                                && !suffix.is_empty()
                             {
-                                let suffix = &val[query.len()..];
-                                if !suffix.is_empty() {
-                                    text_line_spans.push(Span::styled(
-                                        suffix.to_string(),
-                                        theme.status.muted.to_style_dim(),
-                                    ));
-                                }
+                                text_line_spans.push(Span::styled(
+                                    suffix.to_string(),
+                                    theme.status.muted.to_style_dim(),
+                                ));
                             }
                         }
                     } else if !in_continuation
