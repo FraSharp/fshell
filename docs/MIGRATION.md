@@ -30,7 +30,7 @@ traditional shells treat all command I/O as flat, untyped byte streams. getting 
 in fshell:
 - **commands yield structured records**: `ps` and `ls` return streams of typed `Val::Map` objects (`pid: Int`, `size: Int`, `modified: DateTime`).
 - **pipeline stages are language keywords**: `filter`, `map`, `sort`, `count`, and `limit` execute in-process without spawning external subprocesses.
-- **polyglot posix engine**: you do not need to rewrite existing Bash scripts or virtualenv hooks — run them unchanged via `sh { ... }`, `source --bash`, `--posix`, or a POSIX shebang. in auto mode a script that contains a native-only construct (`let`, `fn`, `match`, `sh { ... }`, …) is never reinterpreted as POSIX, so wrap the POSIX part in `sh { ... }` or run the whole file with `--posix`.
+- **compatibility-first dispatch**: ordinary shell syntax is owned by the POSIX/Bash engine. A line containing a native-only construct (`let`, `fn`, `match`, `sh { ... }`, a native pipeline stage, `@json`, …) runs natively, and so does a command that only fsh provides (`intent`, `config`, `json`, …). Everything else — `ls -la | head`, `for`, `case`, `[[ ]]`, arrays, `command -v`, `eval`, `set -euo`, pipelines and redirections — behaves like the shell. Use `sh { ... }` inside native code to return to shell semantics explicitly.
 
 ---
 

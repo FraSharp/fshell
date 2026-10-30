@@ -90,7 +90,8 @@ when POSIX commands feed into fsh stages (e.g. `sh { cat log; } | filter ...`), 
 the POSIX engine operates directly on the caller's `Env`:
 - `$VAR = val` in POSIX writes to `env.vars`.
 - `export VAR` synchronizes with the system environment map.
-- POSIX functions register in `env.fns`.
+- POSIX functions register in `env.posix_fns`, separately from native functions in `env.fns`.
+- Native pipeline values render as JSON objects (maps) or newline-separated elements (lists) when they cross a process or file boundary; the tagged serde form never leaves the shell.
 - working directory changes (`cd`) update `env.pwd`.
 
 ---
@@ -101,7 +102,8 @@ the POSIX engine operates directly on the caller's `Env`:
 
 when executing a file via `fsh script` or `source script`, fshell inspects the file header:
 - if the script starts with `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env sh`, or `#!/usr/bin/env bash`, it routes directly to `fshell-posix`.
-- if the script starts with `#!/usr/bin/env fsh` or has no POSIX shebang, it parses as native `.fsh`.
+- a script with no POSIX shebang follows the same construct-ownership decision as inline input: native-only syntax (or a fsh-only command) runs natively; valid shell syntax runs on `fshell-posix`.
+- a `#!/usr/bin/env fsh` script is native by intent, but its `sh { ... }` blocks still use the POSIX engine.
 
 ### inline posix blocks (`sh`, `posix`, `bash`)
 
@@ -148,6 +150,28 @@ fsh --posix -c 'for i in 1 2 3; do echo "item: $i"; done'
 fsh --posix deploy.sh arg1 arg2
 ```
 
+
+### auto mode (default)
+
+auto mode assigns each input to one engine instead of trying native first:
+
+1. If the input contains a native-only construct, the native engine owns it. Native-only includes
+   `let`, `fn`, `match`, `try`, `with caps`, `unsafe`, `every`, `on`, reactive `$=`, `sh { ... }`,
+   native pipeline stages (`filter`, `map`, `count`, `limit`, `mark`, `traverse`, native `sort`),
+   and boundary operators (`@json`, `@yaml`, …).
+2. If any command word names a registered fsh builtin or function with no shell counterpart
+   (`intent`, `config`, `json`, `csv`, `session`, `theme`, …), the native engine owns it.
+3. Otherwise, valid shell input runs on `fshell-posix`.
+4. Input the shell grammar rejects but the native grammar accepts is native syntax (for example
+   `for x in [1, 2] { ... }`).
+
+This makes shared syntax predictable: an `echo`, assignment, loop, conditional, array, `[[ ]]`,
+redirection or pipeline uses shell semantics regardless of what the native parser could also read.
+`--native` and `--posix` remain explicit overrides.
+
+external commands from both engines pass one preflight: destructive patterns, `ProcessSpawn`, and
+network capabilities are checked before path lookup. A piped stage that reads `/dev/tty` stays in
+the shell's foreground process group; only an interactive stage takes a new group and the terminal.
 ---
 
 ## word expansion pipeline
