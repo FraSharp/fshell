@@ -102,6 +102,7 @@ pub mod scope;
 pub mod stdio;
 pub mod trace;
 
+pub use eval::external_text;
 pub use scope::{ConfigTuiHandler, LocalScope};
 pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;

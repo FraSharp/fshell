@@ -745,7 +745,7 @@ async fn write_redirect_file(
                     .map_err(|e| format!("redirect write error: {e}"))?;
                 return Ok(());
             }
-            let text = value.to_text();
+            let text = crate::eval::external_text(value);
             file.write_all(text.as_bytes())
                 .await
                 .map_err(|e| format!("redirect write error: {e}"))?;

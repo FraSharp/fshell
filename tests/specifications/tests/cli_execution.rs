@@ -126,6 +126,24 @@ fn assignment_publishes_the_substitution_status() -> io::Result<()> {
 }
 
 #[test]
+fn native_structured_output_uses_json_at_process_boundaries() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("a.txt", b"")?;
+
+    for script in ["ls > out; /usr/bin/head -1 out", "ls | /usr/bin/head -1"] {
+        let output = command(&fixture)?
+            .args(["--native", "-c", script])
+            .run()
+            .expect("structured boundary");
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.capture.stdout);
+        assert!(stdout.contains("\"name\""), "{output:?}");
+        assert!(!stdout.contains("\"type\":\"Map\""), "{output:?}");
+    }
+    fixture.close()
+}
+
+#[test]
 fn captured_diagnostics_are_not_coloured() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     for script in ["no_such_command_xyz", "let x ="] {

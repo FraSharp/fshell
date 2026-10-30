@@ -2105,7 +2105,7 @@ fn substitution_text(v: &Val) -> String {
 /// `Val::to_text()` is the *display* rendering and emits fsh's tagged serde form
 /// for maps, which no other program can consume — so a value crossing this
 /// boundary must not use it.
-fn external_text(v: &Val) -> String {
+pub fn external_text(v: &Val) -> String {
     match v {
         Val::Map(map) => json_object(map),
         Val::List(items) => items

@@ -210,11 +210,8 @@ fn write_val_to_bytes(val: &Val, buf: &mut Vec<u8>) {
                 }
             }
         }
-        Val::Map(_) => {
-            buf.extend_from_slice(&serde_json::to_vec(val).unwrap_or_default());
-        }
         other => {
-            buf.extend_from_slice(&serde_json::to_vec(other).unwrap_or_default());
+            buf.extend_from_slice(fshell_engine::external_text(other).as_bytes());
         }
     }
 }
@@ -224,17 +221,13 @@ pub fn coerce_val_to_bytes_for_cmd(val: &Val, cmd: &str) -> Vec<u8> {
     if let Val::Blob(bytes) = val {
         return bytes.clone();
     }
-    match cmd {
-        "jq" | "curl" | "http" => serde_json::to_vec(val).unwrap_or_default(),
-        _ => {
-            let s = val.to_text();
-            let mut bytes = s.into_bytes();
-            if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-                bytes.push(b'\n');
-            }
-            bytes
-        }
+    let _ = cmd;
+    let text = fshell_engine::external_text(val);
+    let mut bytes = text.into_bytes();
+    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+        bytes.push(b'\n');
     }
+    bytes
 }
 
 /// Convert a Val to a string for use as an external command argument or env var.
