@@ -465,3 +465,44 @@ echo -e 'a\tb'; echo -E 'a\tb'; echo -n hi"#,
         "[a-b]a\\ b|a\tb\na\\tb\nhi"
     );
 }
+
+#[tokio::test]
+async fn pipestatus_reports_each_stage_and_nullglob_changes_array_expansion() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"false | true; printf '%s%s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}"
+shopt -s nullglob
+items=(definitely-no-match-*.zzz)
+printf '|%s' "${#items[@]}""#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("pipestatus and nullglob");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "10|0"
+    );
+}
+
+#[tokio::test]
+async fn mapfile_reads_lines_into_an_array() {
+    let env = environment();
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("lines.txt");
+    std::fs::write(&path, "alpha\nbeta\n").expect("fixture");
+    let script = format!(
+        r#"mapfile -t lines < "{}"
+printf '%s:%s:%s' "${{#lines[@]}}" "${{lines[0]}}" "${{lines[1]}}""#,
+        path.display()
+    );
+    let (code, output) = capture(&script, &env, &EvalConfig::default())
+        .await
+        .expect("mapfile");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "2:alpha:beta"
+    );
+}

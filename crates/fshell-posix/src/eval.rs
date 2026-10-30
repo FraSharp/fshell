@@ -457,9 +457,14 @@ async fn eval_pipeline(
     env: &Env,
     cfg: &EvalConfig,
 ) -> Result<i32, PosixError> {
+    let mut statuses: Vec<i32> = Vec::new();
     let mut code = match pipeline.seq.as_slice() {
         [] => 0,
-        [single] => eval_command(single, env, cfg).await?,
+        [single] => {
+            let code = eval_command(single, env, cfg).await?;
+            statuses.push(code);
+            code
+        }
         stages => {
             // Every stage is a subshell running concurrently; adjacent stages are
             // joined by a pipe, exactly as in any shell, so external stages
@@ -503,6 +508,7 @@ async fn eval_pipeline(
                 if stage_code != 0 {
                     rightmost_failure = Some(stage_code);
                 }
+                statuses.push(stage_code);
                 last = stage_code;
             }
             match rightmost_failure {
@@ -511,6 +517,15 @@ async fn eval_pipeline(
             }
         }
     };
+    env.vars.write().insert(
+        "PIPESTATUS".to_string(),
+        Val::List(
+            statuses
+                .into_iter()
+                .map(|status| Val::Int(status as i64))
+                .collect(),
+        ),
+    );
     if pipeline.bang {
         code = if code == 0 { 1 } else { 0 };
     }
@@ -1794,6 +1809,106 @@ async fn eval_simple_command_inner(
                 },
             );
         }
+        "mapfile" | "readarray" => {
+            let mut strip_newline = false;
+            let mut array_name = "MAPFILE".to_string();
+            let mut count: Option<usize> = None;
+            let mut skip = 0usize;
+            let mut descriptor_number = 0i32;
+            let mut origin = 0usize;
+            let mut index = 0usize;
+            while index < args.len() {
+                let argument = &args[index];
+                if argument == "--" {
+                    index += 1;
+                    break;
+                }
+                if !argument.starts_with('-') || argument == "-" {
+                    break;
+                }
+                let mut position = 1usize;
+                while position < argument.len() {
+                    let option = argument[position..]
+                        .chars()
+                        .next()
+                        .expect("position is inside the argument");
+                    position += option.len_utf8();
+                    let takes_value = matches!(option, 'n' | 's' | 'u' | 'O' | 'd' | 'C' | 'c');
+                    let value = if takes_value {
+                        if position < argument.len() {
+                            let attached = argument[position..].to_string();
+                            position = argument.len();
+                            attached
+                        } else {
+                            index += 1;
+                            args.get(index).cloned().unwrap_or_default()
+                        }
+                    } else {
+                        String::new()
+                    };
+                    match option {
+                        't' => strip_newline = true,
+                        'n' => count = value.parse().ok(),
+                        's' => skip = value.parse().unwrap_or(0),
+                        'u' => descriptor_number = value.parse().unwrap_or(0),
+                        'O' => origin = value.parse().unwrap_or(0),
+                        'd' | 'C' | 'c' => {}
+                        _ => {
+                            report(env, &format!("{cmd_name}: -{option}: invalid option")).await;
+                            return Ok(2);
+                        }
+                    }
+                }
+                index += 1;
+            }
+            if let Some(name) = args.get(index) {
+                array_name = name.clone();
+            }
+            let Some(descriptor) = env.descriptor(descriptor_number) else {
+                report(
+                    env,
+                    &format!("{cmd_name}: {descriptor_number}: Bad file descriptor"),
+                )
+                .await;
+                return Ok(1);
+            };
+            for _ in 0..skip {
+                if fshell_engine::descriptors::read_line(&descriptor)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_none()
+                {
+                    break;
+                }
+            }
+            let mut items = vec![Val::String(String::new()); origin];
+            loop {
+                if count.is_some_and(|limit| items.len().saturating_sub(origin) >= limit) {
+                    break;
+                }
+                match fshell_engine::descriptors::read_line(&descriptor).await {
+                    Ok(Some(mut line)) => {
+                        if strip_newline {
+                            if line.last() == Some(&b'\n') {
+                                line.pop();
+                                if line.last() == Some(&b'\r') {
+                                    line.pop();
+                                }
+                            }
+                        }
+                        items.push(Val::String(String::from_utf8_lossy(&line).into_owned()));
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        report(env, &format!("{cmd_name}: read error: {error}")).await;
+                        return Ok(1);
+                    }
+                }
+            }
+            env.set_shell_var(&array_name, Val::List(items));
+            return Ok(0);
+        }
         "printf" => {
             let mut arguments = args;
             let mut target = None;
@@ -1931,6 +2046,61 @@ async fn eval_simple_command_inner(
                 }
             };
             return Ok(code);
+        }
+        "shopt" => {
+            let mut enable = true;
+            let mut quiet = false;
+            let mut names = Vec::new();
+            for argument in args {
+                match argument.as_str() {
+                    "-s" => enable = true,
+                    "-u" => enable = false,
+                    "-q" => quiet = true,
+                    "-p" => {}
+                    other if other.starts_with('-') && other.len() > 1 => {
+                        report(env, &format!("shopt: {other}: invalid option")).await;
+                        return Ok(2);
+                    }
+                    name => names.push(name.to_string()),
+                }
+            }
+            if names.is_empty() {
+                let values = {
+                    let options = env.options.read();
+                    [
+                        ("nullglob", options.nullglob),
+                        ("nocaseglob", options.nocaseglob),
+                    ]
+                };
+                for (name, value) in values {
+                    if !quiet {
+                        let _ = emit(
+                            env,
+                            cmd_name,
+                            &format!(
+                                "{name}\t{}
+",
+                                if value { "on" } else { "off" }
+                            ),
+                        )
+                        .await?;
+                    }
+                }
+                return Ok(0);
+            }
+            for name in names {
+                match name.as_str() {
+                    "nullglob" => env.options.write().nullglob = enable,
+                    "nocaseglob" => env.options.write().nocaseglob = enable,
+                    other => {
+                        if !quiet {
+                            report(env, &format!("shopt: {other}: unsupported option")).await;
+                        }
+                        return Ok(1);
+                    }
+                }
+            }
+            return Ok(0);
         }
         "echo" => {
             let mut no_newline = false;

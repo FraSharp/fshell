@@ -198,13 +198,14 @@ pub(crate) fn expand_assignment_value(
                 }
                 Ok(Val::Map(map))
             } else {
-                let mut items = Vec::with_capacity(elements.len());
+                let mut items = Vec::new();
                 for (_, word) in elements {
-                    items.push(Val::String(expand_assignment_word(
-                        &word.value,
-                        env,
-                        positional,
-                    )?));
+                    let expanded = if env.options.read().noglob {
+                        vec![expand_assignment_word(&word.value, env, positional)?]
+                    } else {
+                        expand_word(&word.value, env, &ExpansionConfig::default(), positional)?
+                    };
+                    items.extend(expanded.into_iter().map(Val::String));
                 }
                 Ok(Val::List(items))
             }
@@ -751,7 +752,12 @@ fn split_and_glob(value: &str, env: &fshell_engine::Env, cfg: &ExpansionConfig) 
     let mut fields = Vec::new();
     for field in split_ifs(value, &ifs) {
         if cfg.do_glob && field.contains(['*', '?', '[']) {
-            fields.extend(expand_glob(&field, &field, &env.cwd()));
+            fields.extend(expand_glob(
+                &field,
+                &field,
+                &env.cwd(),
+                env.options.read().nullglob,
+            ));
         } else {
             fields.push(field);
         }
@@ -875,7 +881,12 @@ fn expand_word_internal(
             }
             for field in split_ifs(&arg, &ifs) {
                 if cfg.do_glob && field.contains(['*', '?', '[']) {
-                    fields.extend(expand_glob(&field, &field, &env.cwd()));
+                    fields.extend(expand_glob(
+                        &field,
+                        &field,
+                        &env.cwd(),
+                        env.options.read().nullglob,
+                    ));
                 } else {
                     fields.push(field);
                 }
@@ -1096,14 +1107,24 @@ fn expand_word_internal(
     if cfg.do_glob && has_glob {
         let mut result = Vec::new();
         if fields.len() == 1 {
-            result.extend(expand_glob(&glob_pattern, &expanded, &env.cwd()));
+            result.extend(expand_glob(
+                &glob_pattern,
+                &expanded,
+                &env.cwd(),
+                env.options.read().nullglob,
+            ));
         } else {
             // Unquoted field splitting can produce multiple independent
             // pathname patterns.  Expand only fields that still contain
             // wildcard syntax.
             for field in fields {
                 if field.contains('*') || field.contains('?') || field.contains('[') {
-                    result.extend(expand_glob(&field, &field, &env.cwd()));
+                    result.extend(expand_glob(
+                        &field,
+                        &field,
+                        &env.cwd(),
+                        env.options.read().nullglob,
+                    ));
                 } else {
                     result.push(field);
                 }
@@ -1527,7 +1548,12 @@ fn eval_parameter_expr(
 /// silently fail to expand.  Building an absolute search pattern from the
 /// shell's logical cwd keeps this function correct for both ordinary commands
 /// and environments whose cwd differs from the process cwd.
-fn expand_glob(pattern: &str, fallback: &str, cwd: &std::path::Path) -> Vec<String> {
+fn expand_glob(
+    pattern: &str,
+    fallback: &str,
+    cwd: &std::path::Path,
+    nullglob: bool,
+) -> Vec<String> {
     // POSIX has no recursive globstar: `**` is two stars and therefore one run
     // of any characters, exactly like `*`.
     let normalized: String = pattern
@@ -1547,6 +1573,9 @@ fn expand_glob(pattern: &str, fallback: &str, cwd: &std::path::Path) -> Vec<Stri
     )
     .unwrap_or_default();
     if matches.is_empty() {
+        if nullglob {
+            return Vec::new();
+        }
         // POSIX leaves an unmatched pathname pattern unchanged.
         return vec![fallback.to_string()];
     }
