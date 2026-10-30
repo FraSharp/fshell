@@ -1889,7 +1889,11 @@ async fn execute_pipeline_inner(
                                                         *env_clone
                                                             .job_control
                                                             .exit_request
-                                                            .lock() = Some(code);
+                                                            .lock() = Some(
+                                                            crate::job_control::ExitRequest::Code(
+                                                                code,
+                                                            ),
+                                                        );
                                                         return;
                                                     }
                                                     Ok((flow, _)) => {
@@ -1928,7 +1932,11 @@ async fn execute_pipeline_inner(
                                                         *env_clone
                                                             .job_control
                                                             .exit_request
-                                                            .lock() = Some(code);
+                                                            .lock() = Some(
+                                                            crate::job_control::ExitRequest::Code(
+                                                                code,
+                                                            ),
+                                                        );
                                                         return;
                                                     }
                                                     Ok(flow) => {
@@ -1967,7 +1975,9 @@ async fn execute_pipeline_inner(
                                                             *env_clone
                                                                 .job_control
                                                                 .exit_request
-                                                                .lock() = Some(code);
+                                                                .lock() = Some(
+                                                                crate::job_control::ExitRequest::Code(code),
+                                                            );
                                                             return;
                                                         }
                                                         flow => {
@@ -1999,8 +2009,9 @@ async fn execute_pipeline_inner(
                                             Ok(Flow::ConditionFalse) => {}
                                             Ok(Flow::Exit(code)) => {
                                                 // `exit` inside a function ends the script.
-                                                *env_clone.job_control.exit_request.lock() =
-                                                    Some(code);
+                                                *env_clone.job_control.exit_request.lock() = Some(
+                                                    crate::job_control::ExitRequest::Code(code),
+                                                );
                                                 return;
                                             }
                                             Ok(flow) => {
@@ -3984,15 +3995,23 @@ pub(crate) async fn run_pipeline_statement(
             }
         }
     }
-    // A spawned stage (e.g. a user function) may have called `exit`; it cannot
-    // return `Flow::Exit` itself, so honour its request now.
-    if let Some(code) = env.job_control.exit_request.lock().take() {
+    let pipefail = env.options.read().pipefail;
+    let outcome = crate::pipeline_finalize(&outcomes, failures, pipefail);
+    let flow = crate::apply_pipeline_outcome(env, outcome);
+
+    // A spawned stage (e.g. a user function or `exec`) may have asked the shell
+    // to leave; it cannot return `Flow::Exit` itself. The finalized status is
+    // available only now, so a stage-status request is resolved here rather
+    // than guessed while the stage is still running.
+    if let Some(request) = env.job_control.exit_request.lock().take() {
+        let code = match request {
+            crate::job_control::ExitRequest::Code(code) => code,
+            crate::job_control::ExitRequest::StageStatus => env.exit_code() as i32,
+        };
         env.set_exit_code(code as i64);
         return Ok(Flow::Exit(code));
     }
-    let pipefail = env.options.read().pipefail;
-    let outcome = crate::pipeline_finalize(&outcomes, failures, pipefail);
-    crate::apply_pipeline_outcome(env, outcome)
+    flow
 }
 
 pub(crate) fn run_script_stmt<'a>(

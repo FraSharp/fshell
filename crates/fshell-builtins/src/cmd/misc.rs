@@ -1571,17 +1571,23 @@ pub async fn exec_builtin(
         // `exec` with no arguments is a no-op (handles fd manipulation in bash).
         return Ok(());
     }
-    // `exec cmd args...` — run the command via the fallback handler.
-    // Unlike a native shell's exec(2), the process is NOT replaced; the
-    // command runs as a regular external job and its exit code becomes $?.
+    // An in-process interpreter cannot replace its own process image: doing so
+    // would abandon the evaluator, the runtime and any enclosing subshell. The
+    // observable contract is still that the current shell leaves with the
+    // command's status and never runs the rest of the script. Express it as an
+    // exit request, but only when this is a standalone command; in a pipeline
+    // or a capture the stage is conceptually a subshell, so the parent keeps
+    // running exactly as it does in a shell.
+    let standalone =
+        in_rx.is_none() && env.is_last_stage && !env.is_captured && env.pipeline_job.is_none();
     let cmd_name = args[0].to_text();
     let cmd_args: Vec<Val> = args[1..].to_vec();
     if let Some(handler) = env.get_async_fallback_handler() {
-        return handler(&cmd_name, cmd_args, in_rx, env, tx, false, span).await;
-    }
-    if let Some(handler) = env.get_fallback_handler() {
-        return tokio::task::spawn_blocking(move || {
-            handler(&cmd_name, cmd_args, in_rx, &env, tx, false, span)
+        handler(&cmd_name, cmd_args, in_rx, env.clone(), tx, false, span).await?;
+    } else if let Some(handler) = env.get_fallback_handler() {
+        let handler_env = env.clone();
+        tokio::task::spawn_blocking(move || {
+            handler(&cmd_name, cmd_args, in_rx, &handler_env, tx, false, span)
         })
         .await
         .map_err(|error| {
@@ -1589,9 +1595,15 @@ pub async fn exec_builtin(
                 fshell_core::diagnostic::ErrorCode::CommandFailed,
                 format!("exec fallback failed: {error}"),
             )
-        })?;
+        })??;
+    } else {
+        return Err("exec: no fallback handler available".into());
     }
-    Err("exec: no fallback handler available".into())
+    if standalone {
+        *env.job_control.exit_request.lock() =
+            Some(fshell_engine::job_control::ExitRequest::StageStatus);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -109,6 +109,73 @@ fn posix_errexit_retains_output_and_runs_the_exit_handler_with_failure_status() 
 }
 
 #[test]
+fn native_exec_leaves_the_shell_with_the_command_status() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+
+    let replaced = command(&fixture)?
+        .args(["--native", "-c", "exec sh -c 'exit 5'; echo after"])
+        .run()
+        .expect("exec replacement");
+    assert_eq!(replaced.status.code(), Some(5), "{replaced:?}");
+    assert_eq!(replaced.capture.stdout, b"");
+    assert_eq!(replaced.capture.stderr, b"");
+
+    let piped = command(&fixture)?
+        .args(["--native", "-c", "exec echo hi | cat; echo after"])
+        .run()
+        .expect("exec in a pipeline");
+    assert_eq!(piped.status.code(), Some(0), "{piped:?}");
+    assert_eq!(piped.capture.stdout, b"hi\nafter\n");
+
+    let captured = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "x=$(exec sh -c 'exit 5'); echo \"sub:$?\"",
+        ])
+        .run()
+        .expect("exec in a capture");
+    assert_eq!(captured.status.code(), Some(0), "{captured:?}");
+    assert_eq!(captured.capture.stdout, b"sub:5\n");
+
+    fixture.close()
+}
+
+#[test]
+fn native_source_failure_is_a_status_not_a_fatal_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("empty.fsh", b"")?;
+
+    let failed = command(&fixture)?
+        .args(["--native", "-c", "source missing; echo \"after:$?\""])
+        .run()
+        .expect("source failure");
+    assert_eq!(failed.status.code(), Some(0), "{failed:?}");
+    assert_eq!(failed.capture.stdout, b"after:1\n");
+    assert!(
+        String::from_utf8_lossy(&failed.capture.stderr).contains("missing"),
+        "{failed:?}"
+    );
+
+    let recovered = command(&fixture)?
+        .args(["--native", "-c", "source missing || echo fallback"])
+        .run()
+        .expect("source recovery");
+    assert_eq!(recovered.status.code(), Some(0), "{recovered:?}");
+    assert_eq!(recovered.capture.stdout, b"fallback\n");
+
+    let empty = command(&fixture)?
+        .args(["--native", "-c", "source ./empty.fsh; echo \"after:$?\""])
+        .run()
+        .expect("empty source");
+    assert_eq!(empty.status.code(), Some(0), "{empty:?}");
+    assert_eq!(empty.capture.stdout, b"after:0\n");
+    assert_eq!(empty.capture.stderr, b"");
+
+    fixture.close()
+}
+
+#[test]
 fn native_math_error_has_a_structured_diagnostic_and_nonzero_status() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?

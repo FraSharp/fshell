@@ -1072,7 +1072,8 @@ pub fn eval_expr<'a>(
         match eval_expr_flow(expr, env).await? {
             ExprOutcome::Value(v) => Ok(v),
             ExprOutcome::Exit(code) => {
-                *env.job_control.exit_request.lock() = Some(code);
+                *env.job_control.exit_request.lock() =
+                    Some(crate::job_control::ExitRequest::Code(code));
                 Ok(Val::Null)
             }
             ExprOutcome::Return(_) | ExprOutcome::Break | ExprOutcome::Continue => {

@@ -177,6 +177,20 @@ impl Drop for PipelineJobBarrierGuard {
 }
 
 /// Job management, foreground process tracking, and signal flags.
+/// Why a pipeline task asked the statement driver to leave the shell.
+///
+/// Most requests carry the status directly (`exit 3`). A stage that finishes a
+/// command on behalf of the shell, such as `exec cmd`, only learns the status
+/// after the pipeline finalizer has collected it, so it asks for the finalized
+/// status instead of guessing from the environment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitRequest {
+    /// Leave with this status.
+    Code(i32),
+    /// Leave with the status the pipeline finalizer assigns to this statement.
+    StageStatus,
+}
+
 #[derive(Default)]
 pub struct JobControl {
     pub jobs: Arc<RwLock<fshell_hash::FxHashMap<i32, Job>>>,
@@ -189,7 +203,7 @@ pub struct JobControl {
     /// which runs in a spawned task and cannot return `Flow::Exit` directly).
     /// The statement driver observes it after the pipeline completes and turns
     /// it into `Flow::Exit`.
-    pub exit_request: Arc<Mutex<Option<i32>>>,
+    pub exit_request: Arc<Mutex<Option<ExitRequest>>>,
     /// Exit statuses of background jobs that finished, by pid, kept until a
     /// `wait` collects them — what makes `wait $!` report the job's status.
     pub finished: Arc<Mutex<fshell_hash::FxHashMap<i32, i32>>>,
