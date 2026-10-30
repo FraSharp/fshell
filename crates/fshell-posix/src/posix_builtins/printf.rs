@@ -118,6 +118,7 @@ fn render_format_pass(
                 if matches!(
                     nc,
                     's' | 'b'
+                        | 'q'
                         | 'c'
                         | 'd'
                         | 'i'
@@ -218,6 +219,9 @@ fn render_format_pass(
                             diagnostics,
                         });
                     }
+                }
+                Some('q') => {
+                    out.push_str(&shell_quote(next_arg));
                 }
                 Some('c') => {
                     let ch = next_arg.chars().next().unwrap_or('\0').to_string();
@@ -469,6 +473,28 @@ fn apply_formatting(val_str: &str, spec: &FormatSpec, is_number: bool) -> String
         }
     }
     s
+}
+
+/// Quote a value so a shell reads it back as one literal word.
+fn shell_quote(value: &str) -> String {
+    if value.is_empty() {
+        return "''".to_string();
+    }
+    let mut quoted = String::new();
+    for character in value.chars() {
+        if character.is_ascii_alphanumeric()
+            || matches!(
+                character,
+                '_' | '.' | '/' | '-' | ':' | ',' | '+' | '@' | '%' | '^' | '=' | '~'
+            )
+        {
+            quoted.push(character);
+        } else {
+            quoted.push('\\');
+            quoted.push(character);
+        }
+    }
+    quoted
 }
 
 fn parse_printf_int(s: &str) -> Result<i64, String> {

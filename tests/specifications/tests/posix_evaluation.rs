@@ -446,3 +446,22 @@ async fn extended_tests_match_patterns_regex_and_variable_presence() {
         "0110abc-1230100"
     );
 }
+
+#[tokio::test]
+async fn printf_and_echo_implement_their_bash_options() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"printf -v value '%s-%s' a b; printf '[%s]' "$value"
+printf '%q' 'a b'; printf '|'
+echo -e 'a\tb'; echo -E 'a\tb'; echo -n hi"#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("printf and echo");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "[a-b]a\\ b|a\tb\na\\tb\nhi"
+    );
+}

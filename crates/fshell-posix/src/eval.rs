@@ -1131,6 +1131,77 @@ fn static_command_word(word: &str) -> Option<&str> {
     Some(word)
 }
 
+/// Split `name[index]` into its storage name and index expression.
+fn split_array_element(target: &str) -> Option<(String, &str)> {
+    let open = target.find('[')?;
+    if !target.ends_with(']') {
+        return None;
+    }
+    let name = target[..open].to_string();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, &target[open + 1..target.len() - 1]))
+}
+
+/// Decode the escape sequences `echo -e` understands.
+fn decode_echo_escapes(text: &str) -> (String, bool) {
+    let mut output = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            output.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some('a') => output.push('\x07'),
+            Some('b') => output.push('\x08'),
+            Some('c') => return (output, true),
+            Some('e') => output.push('\x1b'),
+            Some('f') => output.push('\x0c'),
+            Some('n') => output.push('\n'),
+            Some('r') => output.push('\r'),
+            Some('t') => output.push('\t'),
+            Some('v') => output.push('\x0b'),
+            Some('\\') => output.push('\\'),
+            Some('0') => {
+                let mut digits = String::new();
+                while digits.len() < 3
+                    && chars
+                        .peek()
+                        .is_some_and(|digit| ('0'..='7').contains(digit))
+                {
+                    if let Some(digit) = chars.next() {
+                        digits.push(digit);
+                    }
+                }
+                if let Ok(byte) = u8::from_str_radix(&digits, 8) {
+                    output.push(byte as char);
+                }
+            }
+            Some('x') => {
+                let mut digits = String::new();
+                while digits.len() < 2
+                    && chars.peek().is_some_and(|digit| digit.is_ascii_hexdigit())
+                {
+                    if let Some(digit) = chars.next() {
+                        digits.push(digit);
+                    }
+                }
+                if let Ok(byte) = u8::from_str_radix(&digits, 16) {
+                    output.push(byte as char);
+                }
+            }
+            Some(other) => {
+                output.push('\\');
+                output.push(other);
+            }
+            None => output.push('\\'),
+        }
+    }
+    (output, false)
+}
+
 /// Text form of an assignment for a command's environment and prefix list.
 fn assignment_text(value: &Val) -> String {
     match value {
@@ -1724,9 +1795,23 @@ async fn eval_simple_command_inner(
             );
         }
         "printf" => {
+            let mut arguments = args;
+            let mut target = None;
+            if arguments.first().map(String::as_str) == Some("-v") {
+                if arguments.len() < 3 {
+                    report(env, "printf: -v requires a variable name and a format").await;
+                    return Ok(2);
+                }
+                target = Some(arguments[1].clone());
+                arguments = &arguments[2..];
+            }
             let result = crate::posix_builtins::printf::format_printf_with_status(
-                args.first().map(|s| s.as_str()).unwrap_or(""),
-                if args.len() > 1 { &args[1..] } else { &[] },
+                arguments.first().map(|s| s.as_str()).unwrap_or(""),
+                if arguments.len() > 1 {
+                    &arguments[1..]
+                } else {
+                    &[]
+                },
             )
             .map_err(|e| {
                 PosixError::Engine(EngineError::Generic {
@@ -1736,6 +1821,21 @@ async fn eval_simple_command_inner(
             })?;
             for diagnostic in &result.diagnostics {
                 report(env, diagnostic).await;
+            }
+            if let Some(target) = target {
+                if let Some((name, index)) = split_array_element(&target) {
+                    store_array_element(
+                        env,
+                        &name,
+                        index,
+                        Val::String(result.output),
+                        false,
+                        &cfg.positional,
+                    )?;
+                } else {
+                    env.set_shell_var(&target, Val::String(result.output));
+                }
+                return Ok(result.status);
             }
             let written = emit(env, cmd_name, &result.output).await?;
             return Ok(if written != 0 { written } else { result.status });
@@ -1834,13 +1934,33 @@ async fn eval_simple_command_inner(
         }
         "echo" => {
             let mut no_newline = false;
+            let mut interpret_escapes = false;
             let mut start = 0;
-            if args.first().map(|s| s.as_str()) == Some("-n") {
-                no_newline = true;
-                start = 1;
+            for argument in args {
+                if argument.len() < 2 || !argument.starts_with('-') {
+                    break;
+                }
+                if !argument[1..].chars().all(|c| matches!(c, 'n' | 'e' | 'E')) {
+                    break;
+                }
+                for option in argument[1..].chars() {
+                    match option {
+                        'n' => no_newline = true,
+                        'e' => interpret_escapes = true,
+                        'E' => interpret_escapes = false,
+                        _ => {}
+                    }
+                }
+                start += 1;
             }
             let mut text = args[start..].join(" ");
-            if !no_newline {
+            let mut stopped = false;
+            if interpret_escapes {
+                let decoded = decode_echo_escapes(&text);
+                text = decoded.0;
+                stopped = decoded.1;
+            }
+            if !no_newline && !stopped {
                 text.push('\n');
             }
             let written = emit(env, cmd_name, &text).await?;
