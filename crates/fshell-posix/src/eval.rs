@@ -1217,6 +1217,275 @@ fn decode_echo_escapes(text: &str) -> (String, bool) {
     (output, false)
 }
 
+/// Quote one value so the declaration parser can read it back as one word.
+fn quote_shell_word(value: &str) -> String {
+    if value.is_empty() {
+        return "''".to_string();
+    }
+    let mut quoted = String::from("'");
+    for character in value.chars() {
+        if character == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(character);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// Split a declaration's parenthesized array body into words.
+fn split_shell_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut started = false;
+    for character in input.chars() {
+        if escaped {
+            current.push(character);
+            escaped = false;
+            started = true;
+            continue;
+        }
+        if let Some(active) = quote {
+            if character == active {
+                quote = None;
+            } else if character == '\\' && active == '"' {
+                escaped = true;
+            } else {
+                current.push(character);
+            }
+            started = true;
+            continue;
+        }
+        match character {
+            '\\' => {
+                escaped = true;
+                started = true;
+            }
+            '\'' | '"' => {
+                quote = Some(character);
+                started = true;
+            }
+            character if character.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            character => {
+                current.push(character);
+                started = true;
+            }
+        }
+    }
+    if started || !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// Build a value from a declaration operand's source text.
+fn parse_declared_value(
+    raw: &str,
+    integer: bool,
+    env: &Env,
+    positional: &[String],
+) -> Result<Val, fshell_engine::EngineError> {
+    if raw.starts_with('(') && raw.ends_with(')') {
+        let body = &raw[1..raw.len() - 1];
+        let words = split_shell_words(body);
+        let associative = words
+            .iter()
+            .any(|word| word.starts_with('[') && word.contains("]="));
+        if associative {
+            let mut map = fshell_core::FxIndexMap::default();
+            for word in words {
+                let Some(rest) = word.strip_prefix('[') else {
+                    continue;
+                };
+                let Some((key, value)) = rest.split_once("]=") else {
+                    continue;
+                };
+                map.insert(ustr::ustr(key), Val::String(value.to_string()));
+            }
+            return Ok(Val::Map(map));
+        }
+        return Ok(Val::List(words.into_iter().map(Val::String).collect()));
+    }
+    if integer {
+        let value = crate::expand::eval_arithmetic(raw, env, positional)?;
+        return Ok(Val::Int(value.parse().unwrap_or(0)));
+    }
+    Ok(Val::String(raw.to_string()))
+}
+
+fn declaration_text(name: &str, value: &Val) -> String {
+    match value {
+        Val::List(items) => {
+            let body = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| format!("[{index}]={:?}", item.to_text()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("declare -a {name}=({body})")
+        }
+        Val::Map(map) => {
+            let body = map
+                .iter()
+                .map(|(key, value)| format!("[{key}]={:?}", value.to_text()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("declare -A {name}=({body})")
+        }
+        other => format!("declare -- {name}={:?}", other.to_text()),
+    }
+}
+
+async fn declaration_builtin(
+    command: &str,
+    args: &[String],
+    env: &Env,
+    positional: &[String],
+    readonly_default: bool,
+) -> Result<i32, PosixError> {
+    use std::io::Write;
+    let mut array = false;
+    let mut associative = false;
+    let mut integer = false;
+    let mut readonly = readonly_default;
+    let mut exported = false;
+    let mut print = false;
+    let mut global = false;
+    let mut functions = false;
+    let mut operands = Vec::new();
+
+    let mut index = 0usize;
+    while index < args.len() {
+        let argument = &args[index];
+        if argument == "--" {
+            operands.extend(args[index + 1..].iter().cloned());
+            break;
+        }
+        if !argument.starts_with('-') {
+            operands.push(argument.clone());
+            index += 1;
+            continue;
+        }
+        for option in argument[1..].chars() {
+            match option {
+                'a' => array = true,
+                'A' => associative = true,
+                'i' => integer = true,
+                'r' => readonly = true,
+                'x' => exported = true,
+                'p' => print = true,
+                'g' => global = true,
+                'f' | 'F' => functions = true,
+                _ => {
+                    report(env, &format!("{command}: -{option}: invalid option")).await;
+                    return Ok(2);
+                }
+            }
+        }
+        index += 1;
+    }
+
+    if functions {
+        let names = if operands.is_empty() {
+            env.posix_fns.read().keys().cloned().collect::<Vec<_>>()
+        } else {
+            operands.clone()
+        };
+        let mut rendered = String::new();
+        for name in names {
+            if env.posix_fns.read().contains_key(&name) {
+                rendered.push_str(&format!("{name} ()\n{{\n}}\n"));
+            }
+        }
+        let written = emit(env, command, &rendered).await?;
+        return Ok(if written != 0 { written } else { 0 });
+    }
+
+    if print || operands.is_empty() {
+        let names = if operands.is_empty() {
+            env.vars.read().keys().cloned().collect::<Vec<_>>()
+        } else {
+            operands.clone()
+        };
+        let mut rendered = String::new();
+        for name in names {
+            let value = env
+                .local_vars
+                .as_ref()
+                .and_then(|locals| locals.get(&name))
+                .or_else(|| env.vars.read().get(&name).cloned());
+            if let Some(value) = value {
+                rendered.push_str(&declaration_text(&name, &value));
+                rendered.push('\n');
+            }
+        }
+        let written = emit(env, command, &rendered).await?;
+        return Ok(if written != 0 { written } else { 0 });
+    }
+
+    for operand in operands {
+        let (name, raw) = match operand.split_once('=') {
+            Some(parts) => parts,
+            None => {
+                if readonly {
+                    env.posix_readonly.write().insert(operand.clone());
+                }
+                if env.local_vars.is_some() && command != "readonly" && !global {
+                    if let Some(locals) = &env.local_vars {
+                        locals.declare(&operand, Val::Null);
+                    }
+                } else if exported {
+                    env.export_existing_var(&operand);
+                }
+                continue;
+            }
+        };
+        let mut value = match parse_declared_value(raw, integer, env, positional) {
+            Ok(value) => value,
+            Err(error) => {
+                report(env, &format!("{command}: {name}: {error}")).await;
+                return Ok(1);
+            }
+        };
+        if associative {
+            if let Val::List(items) = value {
+                let mut map = fshell_core::FxIndexMap::default();
+                for (position, item) in items.into_iter().enumerate() {
+                    map.insert(ustr::ustr(&position.to_string()), item);
+                }
+                value = Val::Map(map);
+            }
+        } else if array {
+            if let Val::String(text) = value {
+                value = Val::List(vec![Val::String(text)]);
+            }
+        }
+        if readonly {
+            env.posix_readonly.write().insert(name.to_string());
+        }
+        let local_scope = env.local_vars.is_some() && command != "readonly" && !global;
+        if local_scope {
+            if let Some(locals) = &env.local_vars {
+                locals.declare(name, value);
+            }
+        } else if exported {
+            env.set_exported_var(name, value);
+        } else {
+            env.set_shell_var(name, value);
+        }
+    }
+    let _ = std::io::stdout().flush();
+    Ok(0)
+}
+
 /// Text form of an assignment for a command's environment and prefix list.
 fn assignment_text(value: &Val) -> String {
     match value {
@@ -1226,7 +1495,18 @@ fn assignment_text(value: &Val) -> String {
     }
 }
 
-fn store_assignment(env: &Env, name: &str, value: Val, append: bool) {
+fn store_assignment(
+    env: &Env,
+    name: &str,
+    value: Val,
+    append: bool,
+) -> Result<(), fshell_engine::EngineError> {
+    if env.posix_readonly.read().contains(name) {
+        return Err(fshell_engine::EngineError::Generic {
+            message: format!("{name}: readonly variable"),
+            span: None,
+        });
+    }
     let stored = if append {
         match (env.vars.read().get(name).cloned(), value) {
             (Some(Val::List(mut existing)), Val::List(mut items)) => {
@@ -1257,7 +1537,13 @@ fn store_assignment(env: &Env, name: &str, value: Val, append: bool) {
     } else {
         value
     };
+    if let Some(locals) = &env.local_vars {
+        if locals.update(name, stored.clone()) {
+            return Ok(());
+        }
+    }
     env.vars.write().insert(name.to_string(), stored);
+    Ok(())
 }
 
 fn store_array_element(
@@ -1268,6 +1554,12 @@ fn store_array_element(
     append: bool,
     positional: &[String],
 ) -> Result<(), fshell_engine::EngineError> {
+    if env.posix_readonly.read().contains(name) {
+        return Err(fshell_engine::EngineError::Generic {
+            message: format!("{name}: readonly variable"),
+            span: None,
+        });
+    }
     if matches!(env.vars.read().get(name), Some(Val::Map(_))) {
         let key = crate::expand::expand_assignment_word(index, env, positional)?;
         let mut vars = env.vars.write();
@@ -1394,11 +1686,28 @@ async fn eval_simple_command(
                             AssignmentValue::Scalar(word) => {
                                 expand_assignment_word(&word.value, env, positional)?
                             }
-                            AssignmentValue::Array(elems) => elems
-                                .iter()
-                                .map(|(_, word)| word.value.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" "),
+                            AssignmentValue::Array(elements) => {
+                                let mut parts = Vec::new();
+                                for (key, word) in elements {
+                                    let element =
+                                        expand_assignment_word(&word.value, env, positional)?;
+                                    let quoted = quote_shell_word(&element);
+                                    match key {
+                                        Some(key) => {
+                                            let key = expand_assignment_word(
+                                                &key.value, env, positional,
+                                            )?;
+                                            parts.push(format!(
+                                                "[{}]={}",
+                                                quote_shell_word(&key),
+                                                quoted
+                                            ));
+                                        }
+                                        None => parts.push(quoted),
+                                    }
+                                }
+                                format!("({})", parts.join(" "))
+                            }
                         };
                         args.push(format!("{name}={value}"));
                         continue;
@@ -1483,7 +1792,7 @@ async fn eval_simple_command(
                     store_array_element(env, &name, index, value, assign.append, positional)?
                 }
                 None => {
-                    store_assignment(env, &name, value, assign.append);
+                    store_assignment(env, &name, value, assign.append)?;
                 }
             }
             let stored = env.vars.read().get(&name).cloned().unwrap_or(Val::Null);
@@ -1620,15 +1929,17 @@ async fn eval_simple_command_inner(
         && let Some(func_body) = get_posix_function(env, cmd_name)
     {
         let positional_scope = crate::positional::Scope::new(env, args);
+        let frame = std::sync::Arc::new(fshell_core::RwLock::new(Default::default()));
+        let fn_env = env.push_scope(frame);
         let fn_cfg = EvalConfig {
             positional: args.to_vec(),
             errexit: cfg.errexit,
         };
-        let result = match Redirected::apply(env, &redirect_items(&func_body.1), &fn_cfg.positional)
-        {
-            Ok(_redirected) => eval_compound_command(&func_body.0, env, &fn_cfg).await,
-            Err(error) => redirection_failed(env, cfg, None, error).await,
-        };
+        let result =
+            match Redirected::apply(&fn_env, &redirect_items(&func_body.1), &fn_cfg.positional) {
+                Ok(_redirected) => eval_compound_command(&func_body.0, &fn_env, &fn_cfg).await,
+                Err(error) => redirection_failed(env, cfg, None, error).await,
+            };
         drop(positional_scope);
         // `return` ends the function, not the script that called it: a caller sees
         // the status the function returned with and carries on.
@@ -1674,22 +1985,17 @@ async fn eval_simple_command_inner(
             return Err(PosixError::Return(code));
         }
         "local" => {
-            // A declaration builtin: its operands name shell variables. A
-            // function-local *scope* is not implemented yet, so a name declared
-            // this way outlives the call — the `compose/local-does-not-leak` case
-            // pins that gap.
-            let mut vars = env.vars.write();
-            for arg in args {
-                match arg.split_once('=') {
-                    Some((name, value)) => {
-                        vars.insert(name.to_string(), Val::String(value.to_string()));
-                    }
-                    None => {
-                        vars.entry(arg.to_string()).or_insert(Val::Null);
-                    }
-                }
+            if env.local_vars.is_none() {
+                report(env, "local: can only be used in a function").await;
+                return Ok(1);
             }
-            return Ok(0);
+            return declaration_builtin(cmd_name, args, env, &cfg.positional, false).await;
+        }
+        "declare" | "typeset" => {
+            return declaration_builtin(cmd_name, args, env, &cfg.positional, false).await;
+        }
+        "readonly" => {
+            return declaration_builtin(cmd_name, args, env, &cfg.positional, true).await;
         }
         "break" => return Err(PosixError::Break),
         "continue" => return Err(PosixError::Continue),
@@ -1748,6 +2054,10 @@ async fn eval_simple_command_inner(
                 }
             }
             for name in names {
+                if !unset_fns_only && env.posix_readonly.read().contains(&name) {
+                    report(env, &format!("unset: {name}: readonly variable")).await;
+                    return Ok(1);
+                }
                 if unset_fns_only {
                     env.posix_fns.write().remove(&name);
                     {

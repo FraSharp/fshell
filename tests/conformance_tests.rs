@@ -498,20 +498,12 @@ fn composition_cases() -> Vec<Case> {
         )
         .compare_stderr()
         .features(&["compose", "function"]),
-        // `local` declares a shell variable; POSIX shells scope it to the call it
-        // was declared in. fsh declares it without a function-local scope, so the
-        // name is still set once the function returns.
+        // `local` declares a shell variable scoped to the call it was declared in.
         Case::posix_only(
             "compose/local-does-not-leak-out-of-the-function",
             "f() { local x=1; }; f; argvdump \"${x-unset}\"",
         )
-        .features(&["compose", "function", "scope"])
-        .known_failure(
-            "posix-local-has-no-function-scope",
-            "`local` declares a shell variable but does not scope it to the call, so \
-             the name is still set after the function returns",
-            &[Engine::Posix],
-        ),
+        .features(&["compose", "function", "scope"]),
         Case::posix_only(
             "compose/while-read-loop",
             "while read -r line; do emit --stdout \"[$line]\"; done < a.txt",

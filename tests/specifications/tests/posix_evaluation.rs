@@ -525,3 +525,39 @@ read -r -d : third <<< "q:r"; printf '|%s' "$third""#,
         "ab|3:y|q"
     );
 }
+
+#[tokio::test]
+async fn declarations_support_arrays_integers_and_function_local_scope() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"declare -a a=(x "y z"); printf '%s:%s' "${#a[@]}" "${a[1]}"
+declare -A m=([a]=1 [b]=2); printf '|%s%s' "${m[a]}" "${m[b]}"
+declare -i n=1+2; printf '|%s' "$n"
+f() { local x=1; printf '|%s' "$x"; }
+f
+printf '|%s' "${x-unset}""#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("declarations");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "2:y z|12|3|1|unset"
+    );
+}
+
+#[tokio::test]
+async fn readonly_rejects_reassignment() {
+    let env = environment();
+    let error = capture(
+        "readonly value=1; value=2; printf '%s' unreachable",
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect_err("readonly assignment must fail");
+    assert!(error.to_string().contains("readonly"), "{error}");
+    assert!(env.posix_readonly.read().contains("value"));
+}

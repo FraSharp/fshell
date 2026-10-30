@@ -1134,6 +1134,8 @@ pub struct Env {
     /// default is native's: a POSIX script starts with `-u` off and turns it on
     /// with `set -u`, whatever native's configuration says.
     pub posix_nounset: Arc<AtomicBool>,
+    /// Names marked `readonly` by the POSIX engine.
+    pub posix_readonly: Arc<RwLock<fshell_hash::FxHashSet<String>>>,
     pub posix_fns: Arc<RwLock<FxHashMap<String, Arc<dyn std::any::Any + Send + Sync>>>>,
     /// This shell execution environment's descriptor table. Clones of an `Env`
     /// share it; a subshell gets a copy (see [`Env::with_descriptors`]).
@@ -2111,6 +2113,7 @@ impl Env {
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
             posix_exit_trap: Arc::new(RwLock::new(None)),
             posix_nounset: Arc::new(AtomicBool::new(false)),
+            posix_readonly: Arc::new(RwLock::new(Default::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
             theme: Arc::new(RwLock::new(Arc::new(
@@ -2279,6 +2282,7 @@ impl Env {
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
             posix_exit_trap: Arc::new(RwLock::new(None)),
             posix_nounset: Arc::new(AtomicBool::new(false)),
+            posix_readonly: Arc::new(RwLock::new(Default::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
             theme: Arc::new(RwLock::new(Arc::new(
@@ -2405,6 +2409,7 @@ impl Env {
             posix_traps: self.posix_traps.clone(),
             posix_exit_trap: self.posix_exit_trap.clone(),
             posix_nounset: self.posix_nounset.clone(),
+            posix_readonly: self.posix_readonly.clone(),
             posix_fns: self.posix_fns.clone(),
             descriptors: self.descriptors.clone(),
             theme: self.theme.clone(),

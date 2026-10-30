@@ -158,6 +158,11 @@ pub(crate) fn get_effective_positional(
 /// `Env::unset_var` removes from both stores, so an unset variable does not
 /// resurface through this fallback.
 pub(crate) fn lookup_var(env: &fshell_engine::Env, name: &str) -> Option<Val> {
+    if let Some(locals) = &env.local_vars
+        && let Some(value) = locals.get(name)
+    {
+        return Some(value);
+    }
     let vars = env.vars.read();
     if let Some(val) = vars.get(name) {
         return Some(val.clone());
