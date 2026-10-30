@@ -171,7 +171,7 @@ pub fn here_document(bytes: &[u8]) -> io::Result<File> {
 }
 
 /// Duplicate `fd` close-on-exec, at or above `minimum`.
-fn duplicate_raw(fd: RawFd, minimum: RawFd) -> io::Result<OwnedFd> {
+pub(crate) fn duplicate_raw(fd: RawFd, minimum: RawFd) -> io::Result<OwnedFd> {
     // SAFETY: F_DUPFD_CLOEXEC creates a fresh descriptor owned by the result.
     let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, minimum) };
     if duplicate < 0 {

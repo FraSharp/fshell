@@ -506,3 +506,22 @@ printf '%s:%s:%s' "${{#lines[@]}}" "${{lines[0]}}" "${{lines[1]}}""#,
         "2:alpha:beta"
     );
 }
+
+#[tokio::test]
+async fn read_supports_char_limits_delimiters_and_arrays() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"read -n 2 first <<< "abcdef"; printf '%s' "$first"
+read -a fields <<< "x y z"; printf '|%s:%s' "${#fields[@]}" "${fields[1]}"
+read -r -d : third <<< "q:r"; printf '|%s' "$third""#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("read options");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.expect("captured output")).expect("utf-8"),
+        "ab|3:y|q"
+    );
+}

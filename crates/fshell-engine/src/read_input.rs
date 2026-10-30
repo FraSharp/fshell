@@ -8,10 +8,11 @@
 //! and status 1 at end of input.
 
 use crate::Env;
-use crate::descriptors::{Descriptor, read_line};
+use crate::descriptors::{Descriptor, duplicate_raw, read_line};
 use fshell_core::Val;
 use std::future::Future;
 use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 
 /// Where `read` takes physical lines from: each call yields the next line
 /// including its newline, if it has one, or `None` at end of input.
@@ -74,6 +75,87 @@ pub async fn read_logical_line(source: &mut impl LineSource, raw: bool) -> io::R
     }
 }
 
+/// Read until a delimiter byte, a character limit, or end of input.
+///
+/// Reads one byte at a time so a pipe is not consumed past the requested
+/// boundary; the next `read` sees the remainder. `-n` counts characters, not
+/// bytes, by ignoring UTF-8 continuation bytes.
+pub async fn read_until(
+    descriptor: &Descriptor,
+    delimiter: Option<u8>,
+    max_chars: Option<usize>,
+    raw: bool,
+) -> io::Result<LogicalLine> {
+    let owned = duplicate_raw(descriptor.as_raw_fd(), 0)?;
+    tokio::task::spawn_blocking(move || read_until_fd(owned.as_raw_fd(), delimiter, max_chars, raw))
+        .await
+        .map_err(io::Error::other)?
+}
+
+fn read_until_fd(
+    fd: RawFd,
+    delimiter: Option<u8>,
+    max_chars: Option<usize>,
+    raw: bool,
+) -> io::Result<LogicalLine> {
+    let delimiter = delimiter.unwrap_or(b'\n');
+    let mut bytes = Vec::new();
+    let mut characters = 0usize;
+    let mut terminated = false;
+
+    loop {
+        if max_chars.is_some_and(|limit| characters >= limit) {
+            terminated = true;
+            break;
+        }
+        let mut byte = [0u8; 1];
+        // SAFETY: one byte from a live descriptor into a valid buffer.
+        let count = unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if count == 0 {
+            break;
+        }
+        let byte = byte[0];
+        if byte == delimiter {
+            terminated = true;
+            break;
+        }
+        if !raw && byte == b'\\' {
+            let mut escaped = [0u8; 1];
+            // SAFETY: same one-byte read as above.
+            let count = unsafe { libc::read(fd, escaped.as_mut_ptr().cast(), 1) };
+            if count <= 0 {
+                bytes.push(b'\\');
+                continue;
+            }
+            let escaped = escaped[0];
+            if escaped == b'\n' && delimiter == b'\n' {
+                continue;
+            }
+            bytes.push(escaped);
+            if escaped & 0xC0 != 0x80 {
+                characters += 1;
+            }
+            continue;
+        }
+        bytes.push(byte);
+        if byte & 0xC0 != 0x80 {
+            characters += 1;
+        }
+    }
+
+    Ok(LogicalLine {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        terminated,
+    })
+}
+
 /// Assign a logical line to `names` (or `REPLY`) and return `read`'s status.
 pub fn assign_read_line(env: &Env, names: &[String], line: LogicalLine) -> i32 {
     if !line.terminated && line.text.is_empty() {
@@ -105,7 +187,7 @@ fn ends_with_unescaped_backslash(text: &str) -> bool {
 
 /// Retain field spans so the final name receives the original remainder,
 /// including intervening delimiters, rather than reconstructed words.
-fn read_fields<'a>(line: &'a str, ifs: &str, names: usize) -> Vec<&'a str> {
+pub fn read_fields<'a>(line: &'a str, ifs: &str, names: usize) -> Vec<&'a str> {
     let whitespace = |c: char| matches!(c, ' ' | '\t' | '\n') && ifs.contains(c);
     let line = line.trim_matches(whitespace);
     let mut chars = line.char_indices().peekable();
