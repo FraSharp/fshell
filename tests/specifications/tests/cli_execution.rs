@@ -455,3 +455,31 @@ fn each_command_sees_its_own_inherited_environment() -> io::Result<()> {
     }
     fixture.close()
 }
+
+#[test]
+fn a_function_call_used_as_a_value_yields_the_returned_value() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let script = r#"
+fn inc(x) { $x + 1 }
+fn pair() { return [1, 2] }
+fn noisy() { echo body; 5 }
+let i = 0
+while $i < 3 { i = inc($i) }
+let n = inc 3
+let p = pair
+let v = noisy
+let captured = $| noisy |
+echo "i={i} n={n} sum={n + 1} p={p} v={v} captured={captured}"
+"#;
+    let output = command(&fixture)?
+        .args(["--native", "-c", script])
+        .run()
+        .expect("function values");
+    assert_output(
+        &output,
+        0,
+        b"body\ni=3 n=4 sum=5 p=1\n2 v=5 captured=body\n5\n",
+        b"",
+    );
+    fixture.close()
+}

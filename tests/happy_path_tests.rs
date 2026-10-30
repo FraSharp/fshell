@@ -141,9 +141,8 @@ async fn test_happy_try_catch_recovers() {
 #[tokio::test]
 async fn test_happy_fn_double() {
     let env = setup_test_env();
-    // let r = double(21) captures pipeline output as List([42])
     let res = get_var("fn double(x) { $x * 2 }; let r = double(21)", "r", &env).await;
-    assert_eq!(res, Some(Val::List(vec![Val::Int(42)])));
+    assert_eq!(res, Some(Val::Int(42)));
 }
 
 #[tokio::test]

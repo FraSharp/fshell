@@ -24,8 +24,8 @@ let vol2 = compute_volume 10 2 3
     run_script(script, &env).await.unwrap();
 
     let vars = env.vars.read();
-    assert_eq!(vars.get("vol1"), Some(&Val::List(vec![Val::Int(60)])));
-    assert_eq!(vars.get("vol2"), Some(&Val::List(vec![Val::Int(60)])));
+    assert_eq!(vars.get("vol1"), Some(&Val::Int(60)));
+    assert_eq!(vars.get("vol2"), Some(&Val::Int(60)));
 }
 
 #[tokio::test]
@@ -81,10 +81,7 @@ fn g() {
 let r = g
 "#;
     run_script(script, &env).await.unwrap();
-    assert_eq!(
-        env.vars.read().get("r").cloned(),
-        Some(Val::List(vec![Val::Int(7)]))
-    );
+    assert_eq!(env.vars.read().get("r").cloned(), Some(Val::Int(7)));
 }
 
 #[tokio::test]
@@ -98,10 +95,7 @@ fn g() {
 let r = g
 "#;
     run_script(script, &env).await.unwrap();
-    assert_eq!(
-        env.vars.read().get("r").cloned(),
-        Some(Val::List(vec![Val::Int(41)]))
-    );
+    assert_eq!(env.vars.read().get("r").cloned(), Some(Val::Int(41)));
 }
 
 #[tokio::test]
@@ -330,15 +324,13 @@ let artifact = process_artifact "MyDocument" "PDF"
     run_script(script, &env).await.unwrap();
 
     let vars = env.vars.read();
-    if let Some(Val::List(items)) = vars.get("artifact")
-        && let Some(Val::Map(m)) = items.first()
-    {
+    if let Some(Val::Map(m)) = vars.get("artifact") {
         assert_eq!(
             m.get(&ustr("output_file")),
             Some(&Val::String("mydocument_processed.pdf".to_string()))
         );
     } else {
-        panic!("Expected Map artifact result in list");
+        panic!("Expected the returned Map artifact");
     }
 }
 

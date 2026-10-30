@@ -1345,7 +1345,7 @@ async fn test_integration_funcsave_builtin() {
     eval_stmt(&stmts4[0], &env2, false).await.unwrap();
     {
         let vars = env2.vars.read();
-        assert_eq!(vars.get("res"), Some(&Val::List(vec![Val::Int(42)])));
+        assert_eq!(vars.get("res"), Some(&Val::Int(42)));
     }
 
     if let Some(o) = orig {

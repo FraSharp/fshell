@@ -80,6 +80,61 @@ impl ExprOutcome {
     }
 }
 
+/// The native function a value-position pipeline calls, when the pipeline is
+/// exactly one plain call to it: `let x = f $a` is a call expression whose
+/// value is the function's, not a capture of the function's output.
+fn called_function<'a>(
+    pipeline: &'a Pipeline,
+    env: &Env,
+) -> Option<(&'a str, &'a [Expr], Arc<crate::FnDef>)> {
+    let [
+        PipelineStage::CommandCall {
+            name,
+            args,
+            env: inline_env,
+            ..
+        },
+    ] = pipeline.stages.as_slice()
+    else {
+        return None;
+    };
+    // Inline variables, a POSIX function and a shadowed alias keep the
+    // command path, which implements them.
+    if !inline_env.is_empty()
+        || env.posix_fns.read().contains_key(name)
+        || env.get_alias(name).is_some()
+    {
+        return None;
+    }
+    let def = env.fns.read().get(name).cloned()?;
+    Some((name, args, def))
+}
+
+/// Call a native function for its value. The body's output goes where a bare
+/// call's would; the call's status is the body's last command's.
+async fn call_for_value(
+    name: &str,
+    args: &[Expr],
+    def: &crate::FnDef,
+    env: &Env,
+) -> Result<ExprOutcome, EngineError> {
+    let args = crate::pipeline::expand_command_args(args, env).await?;
+    match crate::function::call(name, def, args, env).await {
+        Ok(crate::function::Call {
+            end: crate::function::CallEnd::Exit(code),
+            ..
+        }) => Ok(ExprOutcome::Exit(code)),
+        Ok(crate::function::Call {
+            end: crate::function::CallEnd::Value(value),
+            status,
+        }) => {
+            env.record_stage_status(status);
+            Ok(ExprOutcome::Value(value.unwrap_or(Val::Null)))
+        }
+        Err(diag) => Err(crate::engine_error_from_diag(&diag)),
+    }
+}
+
 /// Lift a statement `Flow` into the expression evaluator's outcome. Callers only
 /// reach this for unwinding flows; `Normal`/`ConditionFalse` carry no transfer.
 fn flow_into_outcome(flow: Flow) -> ExprOutcome {
@@ -1188,6 +1243,9 @@ pub fn eval_expr_flow<'a>(
                 member_access_dispatch(val, member).map(ExprOutcome::Value)
             }
             Expr::Pipeline(pipeline) => {
+                if let Some((name, args, def)) = called_function(pipeline, env) {
+                    return call_for_value(name, args, &def, env).await;
+                }
                 let results = collect_pipeline(pipeline, env).await?;
                 Ok(ExprOutcome::Value(Val::List(results)))
             }

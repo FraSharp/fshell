@@ -101,5 +101,5 @@ let sum = (add 10 20)
     run_script(script, &env).await.unwrap();
 
     let vars = env.vars.read();
-    assert_eq!(vars.get("sum"), Some(&Val::List(vec![Val::Int(30)])));
+    assert_eq!(vars.get("sum"), Some(&Val::Int(30)));
 }
