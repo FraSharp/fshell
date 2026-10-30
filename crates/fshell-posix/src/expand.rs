@@ -1753,6 +1753,7 @@ mod tests {
             "no_such_file_zzz_12345",
             "no_such_file_zzz_12345",
             std::path::Path::new("."),
+            false,
         );
         assert_eq!(r, vec!["no_such_file_zzz_12345"]);
     }
