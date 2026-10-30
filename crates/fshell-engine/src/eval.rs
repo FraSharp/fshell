@@ -1221,7 +1221,14 @@ pub fn eval_expr_flow<'a>(
                             ) =>
                         {
                             match eval_expr_flow(e, &sub_env).await? {
-                                ExprOutcome::Value(v) => results.push_value(v),
+                                ExprOutcome::Value(v) => {
+                                    sub_env.set_exit_code(if matches!(v, Val::Bool(false)) {
+                                        1
+                                    } else {
+                                        0
+                                    });
+                                    results.push_value(v);
+                                }
                                 other => return Ok(other),
                             }
                         }

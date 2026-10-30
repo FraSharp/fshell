@@ -109,6 +109,23 @@ fn posix_errexit_retains_output_and_runs_the_exit_handler_with_failure_status() 
 }
 
 #[test]
+fn assignment_publishes_the_substitution_status() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (script, expected) in [
+        ("x=$(false); echo $?", b"1\n".as_slice()),
+        ("x=$(true); echo $?", b"0\n".as_slice()),
+        ("x=$(sh -c 'exit 3'); echo $?", b"3\n".as_slice()),
+    ] {
+        let output = command(&fixture)?
+            .args(["--native", "-c", script])
+            .run()
+            .expect("substitution status");
+        assert_output(&output, 0, expected, b"");
+    }
+    fixture.close()
+}
+
+#[test]
 fn captured_diagnostics_are_not_coloured() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     for script in ["no_such_command_xyz", "let x ="] {
