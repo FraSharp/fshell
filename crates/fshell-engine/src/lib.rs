@@ -1173,6 +1173,8 @@ pub struct Env {
     /// pipeline. A stage's status belongs to the stage rather than to shared
     /// state, so nothing another stage does can change it.
     stage: Option<StageSlot>,
+    /// How many native function calls enclose this environment.
+    pub(crate) call_depth: usize,
     pub is_captured: bool,
     /// When set, a statement's pipeline output is sent here instead of being
     /// written to process stdout. Used to capture the output of a
@@ -2165,6 +2167,7 @@ impl Env {
             is_last_stage: false,
             stdio_plan: None,
             stage: None,
+            call_depth: 0,
             is_captured: false,
             output: None,
             completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
@@ -2334,6 +2337,7 @@ impl Env {
             is_last_stage: false,
             stdio_plan: None,
             stage: None,
+            call_depth: 0,
             is_captured: false,
             output: None,
             completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
@@ -2461,6 +2465,7 @@ impl Env {
             is_last_stage: self.is_last_stage,
             stdio_plan: self.stdio_plan.clone(),
             stage: self.stage.clone(),
+            call_depth: self.call_depth,
             is_captured: self.is_captured,
             output: self.output.clone(),
             completions: self.completions.clone(),

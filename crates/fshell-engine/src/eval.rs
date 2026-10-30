@@ -80,42 +80,12 @@ impl ExprOutcome {
     }
 }
 
-/// The native function a value-position pipeline calls, when the pipeline is
-/// exactly one plain call to it: `let x = f $a` is a call expression whose
-/// value is the function's, not a capture of the function's output.
-fn called_function<'a>(
-    pipeline: &'a Pipeline,
-    env: &Env,
-) -> Option<(&'a str, &'a [Expr], Arc<crate::FnDef>)> {
-    let [
-        PipelineStage::CommandCall {
-            name,
-            args,
-            env: inline_env,
-            ..
-        },
-    ] = pipeline.stages.as_slice()
-    else {
-        return None;
-    };
-    // Inline variables, a POSIX function and a shadowed alias keep the
-    // command path, which implements them.
-    if !inline_env.is_empty()
-        || env.posix_fns.read().contains_key(name)
-        || env.get_alias(name).is_some()
-    {
-        return None;
-    }
-    let def = env.fns.read().get(name).cloned()?;
-    Some((name, args, def))
-}
-
 /// Call a native function for its value. The body's output goes where a bare
 /// call's would; the call's status is the body's last command's.
 async fn call_for_value(
     name: &str,
     args: &[Expr],
-    def: &crate::FnDef,
+    def: &Arc<crate::FnDef>,
     env: &Env,
 ) -> Result<ExprOutcome, EngineError> {
     let args = crate::pipeline::expand_command_args(args, env).await?;
@@ -1277,7 +1247,7 @@ pub fn eval_expr_flow<'a>(
                 member_access_dispatch(val, member).map(ExprOutcome::Value)
             }
             Expr::Pipeline(pipeline) => {
-                if let Some((name, args, def)) = called_function(pipeline, env) {
+                if let Some((name, args, def)) = crate::function::called_function(pipeline, env) {
                     return call_for_value(name, args, &def, env).await;
                 }
                 let results = collect_pipeline(pipeline, env).await?;

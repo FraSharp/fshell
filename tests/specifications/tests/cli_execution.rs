@@ -503,3 +503,27 @@ fn a_filter_command_first_in_a_pipeline_reads_the_shells_standard_input() -> io:
     }
     fixture.close()
 }
+
+#[test]
+fn deep_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "fn r(n) { if $n == 0 { return 0 }; let m = r ($n - 1); return $m + 1 }\nlet x = r 3000\necho $x",
+        ])
+        .run()
+        .expect("deep recursion");
+    assert_output(&output, 0, b"3000\n", b"");
+    let output = command(&fixture)?
+        .args(["--native", "-c", "fn r(n) { r ($n + 1) }\nr 0"])
+        .run()
+        .expect("runaway recursion");
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.capture.stderr).contains("nested more than"),
+        "{output:?}"
+    );
+    fixture.close()
+}

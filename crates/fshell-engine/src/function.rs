@@ -12,9 +12,42 @@ use crate::eval::{ExprOutcome, eval_expr_flow, eval_if_stmt, eval_stmt};
 use crate::pipeline::{check_type_constraint, run_pipeline_statement};
 use crate::{Env, Flow, FnDef};
 use fshell_core::diagnostic::{ErrorCode, FshDiag};
-use fshell_core::{Expr, ShellError, Stmt, TypeConstraint, Val};
+use fshell_core::{Expr, Pipeline, PipelineStage, ShellError, Stmt, TypeConstraint, Val};
 use fshell_hash::FxHashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+
+/// The native function a pipeline calls, when the pipeline is exactly one
+/// plain call to it. Such a call needs no stage: in value position (`let x =
+/// f $a`) it yields the function's value, and as a statement it runs the body
+/// in place, its output going where the statement's would.
+pub(crate) fn called_function<'a>(
+    pipeline: &'a Pipeline,
+    env: &Env,
+) -> Option<(&'a str, &'a [Expr], Arc<FnDef>)> {
+    let [
+        PipelineStage::CommandCall {
+            name,
+            args,
+            env: inline_env,
+            ..
+        },
+    ] = pipeline.stages.as_slice()
+    else {
+        return None;
+    };
+    // Inline variables, a POSIX function and a shadowed alias keep the
+    // command path, which implements them.
+    if !inline_env.is_empty()
+        || env.posix_fns.read().contains_key(name)
+        || env.get_alias(name).is_some()
+    {
+        return None;
+    }
+    let def = env.fns.read().get(name).cloned()?;
+    Some((name, args, def))
+}
 
 /// How a function body ended.
 pub(crate) enum CallEnd {
@@ -30,12 +63,50 @@ pub(crate) struct Call {
     pub status: i64,
 }
 
+/// Calls nested deeper than this fail rather than exhaust memory.
+const MAX_CALL_DEPTH: usize = 10_000;
+
+/// Every this many nested calls, the body runs as a task of its own. A task
+/// is polled from the runtime, not from inside its caller's poll, so deep
+/// recursion costs heap rather than native stack.
+const CALLS_PER_TASK: usize = 16;
+
 /// Call `def` as `name` with `args`, in a new local scope of `env`.
-pub(crate) async fn call(
+pub(crate) fn call<'a>(
+    name: &'a str,
+    def: &'a Arc<FnDef>,
+    args: Vec<Val>,
+    env: &'a Env,
+) -> Pin<Box<dyn Future<Output = Result<Call, FshDiag>> + Send + 'a>> {
+    Box::pin(async move {
+        let depth = env.call_depth + 1;
+        if depth > MAX_CALL_DEPTH {
+            return Err(FshDiag::from(ShellError::new(
+                ErrorCode::InvalidArgument,
+                format!("function `{name}`: calls nested more than {MAX_CALL_DEPTH} deep"),
+            )));
+        }
+        if depth.is_multiple_of(CALLS_PER_TASK) {
+            let (task_name, def, env) = (name.to_string(), Arc::clone(def), env.clone());
+            return tokio::spawn(async move { run(&task_name, &def, args, &env, depth).await })
+                .await
+                .map_err(|error| {
+                    FshDiag::from(ShellError::new(
+                        ErrorCode::InternalError,
+                        format!("function `{name}`: {error}"),
+                    ))
+                })?;
+        }
+        run(name, def, args, env, depth).await
+    })
+}
+
+async fn run(
     name: &str,
     def: &FnDef,
     args: Vec<Val>,
     env: &Env,
+    depth: usize,
 ) -> Result<Call, FshDiag> {
     let _profile = crate::profiler::ProfilerState::guard(
         &env.profiler,
@@ -60,7 +131,8 @@ pub(crate) async fn call(
         check_type_constraint(&arg, &param.constraint)?;
         frame.insert(param.name.clone(), arg);
     }
-    let fn_env = env.push_scope(Arc::new(fshell_core::RwLock::new(frame)));
+    let mut fn_env = env.push_scope(Arc::new(fshell_core::RwLock::new(frame)));
+    fn_env.call_depth = depth;
 
     let mut value = None;
     for stmt in &def.body {
