@@ -407,3 +407,16 @@ all standard POSIX control structures execute natively:
 | `umask` | yes | yes | query and set |
 | `alias` / `unalias` | yes | yes | in-process (registered on the fsh alias table) |
 | `ulimit` | yes | yes | query/set (`-f`, `-n`, `-c`, `-s`, `-v`) |
+
+
+---
+
+## known limits
+
+these are explicit gaps, not silent fallbacks:
+
+- `select` is not accepted by the shell parser; use a `while read` loop.
+- `trap ERR` is not implemented. `trap ... EXIT` and signal traps are.
+- `shopt` implements `nullglob`, `nocaseglob` and `globstar`. `dotglob`, `extglob`, `failglob` and `lastpipe` are reported as unsupported rather than accepted as no-ops.
+- `kill -l` prints signal names; bash's numbered table format is not reproduced.
+- `$-` reports `hB` plus enabled flags but does not include bash's `c` command-string marker.

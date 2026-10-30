@@ -749,13 +749,15 @@ the two engines are not meant to behave identically, and these are the places wh
 
 so `argvdump $BAR` with `BAR="a b"` is one argument in native and two under POSIX, and `true | cat` emits the value `true` in native while POSIX runs the command and emits nothing. if you need splitting in a native script, be explicit: iterate the list, or format it, rather than relying on a word-level split that would make a typed pipeline stringly.
 
-still open: what a *structured* value interpolates to. `"$map"` currently yields the tagged native representation (`{"type":"Map",...}`) rather than JSON, on the view that interpolation should be a canonical native text form and JSON should be asked for with `@json`. that choice is not final.
+inside native code, interpolation of a structured value is still the canonical native text form; requesting JSON is explicit (`@json`). at a process or file boundary, a map is rendered as a JSON object and a list as newline-separated elements, never as the tagged serde encoding.
 
 ---
 
 ## posix blocks & interop
 
-fshell integrates a polyglot posix engine (`fshell-posix`). native fsh is the host language: POSIX code runs through `sh { ... }`, `source --bash`, `--posix`, or a POSIX shebang. auto-detection never reinterprets input that contains a native-only construct (`let`, `fn`, `match`, `sh { ... }`, …), even where a POSIX parser would accept the same words as command names.
+fshell integrates a polyglot posix engine (`fshell-posix`). in auto mode, construct ownership decides: input containing a native-only construct (`let`, `fn`, `match`, `sh { ... }`, a native pipeline stage, `@json`, …) or a command only fsh provides (`intent`, `config`, `json`, …) runs natively; everything valid in the shell grammar runs on the POSIX/Bash engine. `--native` and `--posix` remain explicit overrides.
+
+native syntax is a typed extension, not a replacement for POSIX word rules. a native command word keeps native argument semantics (typed values, no implicit splitting or globbing); when a native script needs the shell's expansion rules, make the boundary explicit with `sh { ... }`, `source --bash`, or a POSIX script file.
 
 ### inline blocks (`sh { ... }`)
 
@@ -790,7 +792,7 @@ source ./lib/helpers.fsh
 source --bash .venv/bin/activate
 ```
 
-when sourcing files, fshell inspects shebang lines and syntax automatically. if a sourced file is detected as posix/bash, it routes through the posix engine automatically even without the `--bash` flag.
+when sourcing files, fshell inspects the shebang. a POSIX/Bash shebang routes through the POSIX engine; a file without one follows the same construct-ownership decision as inline input. `source --bash` forces the shell engine.
 
 ---
 
