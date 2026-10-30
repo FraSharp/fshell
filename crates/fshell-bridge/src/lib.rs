@@ -1477,19 +1477,19 @@ mod tests {
     #[test]
     fn test_coerce_null() {
         let bytes = coerce_val_to_bytes(&Val::Null);
-        assert_eq!(bytes, fixture_json(&Val::Null));
+        assert_eq!(bytes, b"");
     }
 
     #[test]
     fn test_coerce_bool_true() {
         let bytes = coerce_val_to_bytes(&Val::Bool(true));
-        assert_eq!(bytes, fixture_json(&Val::Bool(true)));
+        assert_eq!(bytes, b"true");
     }
 
     #[test]
     fn test_coerce_bool_false() {
         let bytes = coerce_val_to_bytes(&Val::Bool(false));
-        assert_eq!(bytes, fixture_json(&Val::Bool(false)));
+        assert_eq!(bytes, b"false");
     }
 
     #[test]
@@ -1562,15 +1562,7 @@ mod tests {
         ]);
         let bytes = coerce_val_to_bytes(&list);
         // Null and Bool go through the "other" branch (serde_json), Int and String have dedicated arms
-        let null_json = fixture_json(&Val::Null);
-        let bool_json = fixture_json(&Val::Bool(true));
-        let mut expected = Vec::new();
-        expected.extend_from_slice(&null_json);
-        expected.push(b'\n');
-        expected.extend_from_slice(&bool_json);
-        expected.push(b'\n');
-        expected.extend_from_slice(b"5\nhi\n"); // Int is "5\n", String is "hi" + appended "\n"
-        assert_eq!(bytes, expected);
+        assert_eq!(bytes, b"\ntrue\n5\nhi\n");
     }
 
     #[test]
@@ -1596,7 +1588,7 @@ mod tests {
     #[test]
     fn test_coerce_map_empty() {
         let map = Val::Map(FxIndexMap::with_hasher(FxBuildHasher::default()));
-        assert_eq!(coerce_val_to_bytes(&map), fixture_json(&map));
+        assert_eq!(coerce_val_to_bytes(&map), b"{}");
     }
 
     #[test]
@@ -1604,7 +1596,7 @@ mod tests {
         let mut m = FxIndexMap::with_hasher(FxBuildHasher::default());
         m.insert(ustr("x"), Val::Int(10));
         let val = Val::Map(m);
-        assert_eq!(coerce_val_to_bytes(&val), fixture_json(&val));
+        assert_eq!(coerce_val_to_bytes(&val), b"{\"x\":10}");
     }
 
     #[test]
@@ -1613,7 +1605,7 @@ mod tests {
         m.insert(ustr("a"), Val::Int(1));
         m.insert(ustr("b"), Val::String("hello".into()));
         let val = Val::Map(m);
-        assert_eq!(coerce_val_to_bytes(&val), fixture_json(&val));
+        assert_eq!(coerce_val_to_bytes(&val), b"{\"a\":1,\"b\":\"hello\"}");
     }
 
     #[test]
@@ -1623,21 +1615,24 @@ mod tests {
         m.insert(ustr("flag"), Val::Bool(true));
         m.insert(ustr("pi"), Val::Float(3.14));
         let val = Val::Map(m);
-        assert_eq!(coerce_val_to_bytes(&val), fixture_json(&val));
+        assert_eq!(
+            coerce_val_to_bytes(&val),
+            b"{\"null\":null,\"flag\":true,\"pi\":3.14}"
+        );
     }
 
     #[test]
     fn test_coerce_blob() {
         let blob = Val::Blob(vec![65, 66, 67]);
         let bytes = coerce_val_to_bytes(&blob);
-        assert_eq!(bytes, fixture_json(&blob));
+        assert_eq!(bytes, b"ABC");
     }
 
     #[test]
     fn test_coerce_blob_empty() {
         let blob = Val::Blob(vec![]);
         let bytes = coerce_val_to_bytes(&blob);
-        assert_eq!(bytes, fixture_json(&blob));
+        assert_eq!(bytes, b"");
     }
 
     #[test]
@@ -1645,7 +1640,7 @@ mod tests {
         let dt: Val = serde_json::from_str(r#"{"type":"DateTime","value":"2024-06-15T10:30:00Z"}"#)
             .expect("DateTime fixture must deserialize");
         let bytes = coerce_val_to_bytes(&dt);
-        assert_eq!(bytes, fixture_json(&dt));
+        assert_eq!(bytes, dt.to_text().as_bytes());
     }
 
     #[test]
@@ -1653,7 +1648,7 @@ mod tests {
         let cap: Val = serde_json::from_str(r#"{"type":"Capability","value":{"ReadDir":"/tmp"}}"#)
             .expect("Capability fixture must deserialize");
         let bytes = coerce_val_to_bytes(&cap);
-        assert_eq!(bytes, fixture_json(&cap));
+        assert_eq!(bytes, cap.to_text().as_bytes());
     }
 
     #[test]
@@ -1663,7 +1658,7 @@ mod tests {
         )
         .expect("ObjectGraph fixture must deserialize");
         let bytes = coerce_val_to_bytes(&og);
-        assert_eq!(bytes, fixture_json(&og));
+        assert_eq!(bytes, b"ObjectGraph(0)");
     }
     // parse_json_value (private helper)
     #[test]
@@ -1822,10 +1817,7 @@ mod tests {
         let inner_map = Val::Map(inner);
         let list = Val::List(vec![inner_map.clone(), Val::String("end".into())]);
         let bytes = coerce_val_to_bytes(&list);
-        let mut expected = fixture_json(&inner_map);
-        expected.push(b'\n');
-        expected.extend_from_slice(b"end\n");
-        assert_eq!(bytes, expected);
+        assert_eq!(bytes, b"{\"k\":99}\nend\n");
     }
 
     #[test]
@@ -1833,7 +1825,7 @@ mod tests {
         let mut m = FxIndexMap::with_hasher(FxBuildHasher::default());
         m.insert(ustr("nums"), Val::List(vec![Val::Int(1), Val::Int(2)]));
         let val = Val::Map(m);
-        assert_eq!(coerce_val_to_bytes(&val), fixture_json(&val));
+        assert_eq!(coerce_val_to_bytes(&val), b"{\"nums\":[1,2]}");
     }
 
     #[test]
@@ -1856,10 +1848,7 @@ mod tests {
         let map_val = Val::Map(m);
         let list = Val::List(vec![Val::Int(7), map_val.clone()]);
         let bytes = coerce_val_to_bytes(&list);
-        let mut expected = b"7\n".to_vec();
-        expected.extend_from_slice(&fixture_json(&map_val));
-        expected.push(b'\n');
-        assert_eq!(bytes, expected);
+        assert_eq!(bytes, b"7\n{\"key\":false}\n");
     }
 
     #[test]
@@ -1877,13 +1866,13 @@ mod tests {
     fn test_coerce_val_to_bytes_for_cmd_json() {
         let val = Val::Int(42);
         let bytes_jq = coerce_val_to_bytes_for_cmd(&val, "jq");
-        assert_eq!(bytes_jq, fixture_json(&val));
+        assert_eq!(bytes_jq, b"42\n");
 
         let mut map_inner = FxIndexMap::with_hasher(FxBuildHasher::default());
         map_inner.insert(ustr("key"), Val::String("val".into()));
         let map_val = Val::Map(map_inner);
         let bytes_curl = coerce_val_to_bytes_for_cmd(&map_val, "curl");
-        assert_eq!(bytes_curl, fixture_json(&map_val));
+        assert_eq!(bytes_curl, b"{\"key\":\"val\"}\n");
     }
 
     #[test]
