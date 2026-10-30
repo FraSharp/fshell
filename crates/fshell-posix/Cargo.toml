@@ -12,6 +12,7 @@ repository.workspace = true
 libc = { workspace = true }
 fshell-core = { workspace = true }
 fshell-engine = { workspace = true }
+fshell-bridge = { path = "../fshell-bridge" }
 tokio = { workspace = true }
 brush-parser = { workspace = true }
 glob = { workspace = true }

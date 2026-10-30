@@ -324,7 +324,7 @@ impl Drop for InteractiveTerminalGuard {
 }
 
 /// Checks if a command matches catastrophic destructive patterns (e.g. `rm -rf /` or raw disk writes).
-fn check_destructive_command(
+pub fn check_destructive_command(
     name: &str,
     args: &[Val],
     env: &Env,
@@ -469,6 +469,65 @@ fn check_destructive_command(
 }
 
 /// Spawns external shell commands executing legacy binaries securely.
+/// Policy checks every external command must pass before it may launch.
+///
+/// Both the native bridge and the POSIX engine call this, so a command cannot
+/// avoid the destructive guard or process/network capabilities by arriving
+/// through a different shell grammar.
+pub fn preflight_external(
+    name: &str,
+    args: &[Val],
+    env: &Env,
+    span: Option<SourceSpan>,
+) -> Result<(), ShellError> {
+    check_destructive_command(name, args, env, span)?;
+    env.enforce_capability(name, fshell_engine::CapAction::ProcessSpawn)
+        .map_err(ShellError::from)?;
+
+    let is_net_cmd = matches!(
+        name,
+        "curl"
+            | "wget"
+            | "ping"
+            | "ssh"
+            | "dig"
+            | "host"
+            | "nslookup"
+            | "nc"
+            | "telnet"
+            | "ftp"
+            | "sftp"
+            | "scp"
+            | "rsync"
+    );
+    let is_git_remote = name == "git"
+        && args.iter().any(|arg| {
+            if let Val::String(text) = arg {
+                matches!(
+                    text.as_str(),
+                    "clone" | "fetch" | "pull" | "push" | "remote"
+                )
+            } else {
+                false
+            }
+        });
+    let mut checked_net = false;
+    for arg in args {
+        if let Val::String(text) = arg
+            && let Some(host) = extract_host_from_arg(text)
+        {
+            env.enforce_capability(name, fshell_engine::CapAction::Network(host))
+                .map_err(ShellError::from)?;
+            checked_net = true;
+        }
+    }
+    if (is_net_cmd || is_git_remote) && !checked_net {
+        env.enforce_capability(name, fshell_engine::CapAction::Network("any".to_string()))
+            .map_err(ShellError::from)?;
+    }
+    Ok(())
+}
+
 pub async fn run_external(
     name: &str,
     mut args: Vec<Val>,
@@ -504,10 +563,7 @@ pub async fn run_external(
         env.trace_mode,
         serde_json::Map::new(),
     );
-    let preflight = check_destructive_command(name, &args, env, span).and_then(|()| {
-        env.enforce_capability(name, fshell_engine::CapAction::ProcessSpawn)
-            .map_err(ShellError::from)
-    });
+    let preflight = preflight_external(name, &args, env, span);
     if let Some(trace_span) = capability_span.take() {
         trace_span.finish(if preflight.is_ok() {
             fshell_engine::trace::SpanOutcome::Ok
@@ -613,64 +669,6 @@ pub async fn run_external(
                 .map_err(ShellError::from);
         }
     }
-
-    // 1b. Verify network capability if this is a network command or an argument contains a host
-    let is_net_cmd = matches!(
-        name,
-        "curl"
-            | "wget"
-            | "ping"
-            | "ssh"
-            | "dig"
-            | "host"
-            | "nslookup"
-            | "nc"
-            | "telnet"
-            | "ftp"
-            | "sftp"
-            | "scp"
-            | "rsync"
-    );
-    // Git: only require network cap when args include remote ops.
-    let is_git_remote = name == "git"
-        && args.iter().any(|a| {
-            if let Val::String(s) = a {
-                matches!(s.as_str(), "clone" | "fetch" | "pull" | "push" | "remote")
-            } else {
-                false
-            }
-        });
-    let mut network_span = env.trace.span(
-        env.trace_context,
-        "external.network_capability_checks",
-        env.trace_mode,
-        serde_json::Map::new(),
-    );
-    let network_result = (|| -> Result<(), ShellError> {
-        let mut checked_net = false;
-        for arg in &args {
-            if let Val::String(s) = arg
-                && let Some(host) = extract_host_from_arg(s)
-            {
-                env.enforce_capability(name, fshell_engine::CapAction::Network(host))
-                    .map_err(ShellError::from)?;
-                checked_net = true;
-            }
-        }
-        if (is_net_cmd || is_git_remote) && !checked_net {
-            env.enforce_capability(name, fshell_engine::CapAction::Network("any".to_string()))
-                .map_err(ShellError::from)?;
-        }
-        Ok(())
-    })();
-    if let Some(trace_span) = network_span.take() {
-        trace_span.finish(if network_result.is_ok() {
-            fshell_engine::trace::SpanOutcome::Ok
-        } else {
-            fshell_engine::trace::SpanOutcome::Error
-        });
-    }
-    network_result?;
 
     // 2a. Build command
     let mut cmd = std::process::Command::new(&resolved_name);

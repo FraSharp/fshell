@@ -2625,6 +2625,17 @@ async fn run_external_command(
     env: &Env,
     search_path_override: Option<&str>,
 ) -> Result<i32, PosixError> {
+    let preflight_args: Vec<Val> = args
+        .iter()
+        .map(|argument| Val::String(argument.clone()))
+        .collect();
+    if let Err(error) = fshell_bridge::preflight_external(cmd_name, &preflight_args, env, None) {
+        return Err(PosixError::Engine(EngineError::Generic {
+            message: error.message,
+            span: None,
+        }));
+    }
+
     // Resolve against the shell's PATH here rather than letting `execvp` search:
     // the shell variable, not the process environment, is authoritative, and a
     // resolved program lets std launch with `posix_spawn` instead of `fork`.
@@ -2800,7 +2811,9 @@ fn launch_supervised(
 ) -> Result<tokio::process::Child, SpawnError> {
     let child_fds = ChildDescriptors::prepare(&env.descriptors.read().clone()).map_err(io_error)?;
     child_fds.attach(&mut cmd).map_err(io_error)?;
-    fshell_engine::job_control::configure_child_launch(&mut cmd, 0, is_interactive);
+    if is_interactive {
+        fshell_engine::job_control::configure_child_launch(&mut cmd, 0, true);
+    }
 
     let mut cmd = tokio::process::Command::from(cmd);
     let spawned = {
