@@ -77,6 +77,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "bridge_execution",
                 "cli_execution",
                 "auto_compatibility",
+                "complex_commands",
             ]
             .into_iter()
             .map(|name| json!({"name":name,"kind":["test"]}))

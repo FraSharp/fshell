@@ -1,0 +1,263 @@
+===== case: commands/engine-core-conformance mode:auto
+cd /Users/francesco/dev/fshell-public && cargo fmt && cargo test -p fshell-engine --lib 2>&1 | grep -E "^test result|^error" -A 4 | head -20; echo "=== core ==="; cargo test -p fshell-core --lib 2>&1 | grep -E "^test result"; echo "=== no-run ==="; cargo test --no-run 2>&1 | grep -cE "^error"; echo "=== conformance ==="; cargo test --test conformance_tests -- --nocapture 2>&1 | grep -E "unexpected|^test result" | tail -3; echo "=== native swallowed-diag probe ==="; B=target/debug/fsh; D=$(mktemp -d); cp target/debug/argvdump target/debug/emit "$D/" 2>/dev/null; probe() { local out rc; out=$(env -i PATH="$D:/usr/bin:/bin" HOME="$D" "$B" --no-color --no-dym --native -c "$1" 2>&1); rc=$?; out=${out//$'\n'/|}; printf '%-58s => rc=%-4s %s\n' "$1" "$rc" "$out"; }; probe 'emit --stdout 1 | filter { 1 } | emit --stdout done'; probe 'emit --stdout 1 | filter { 1 }; emit --stdout after'; probe 'filter { 1 } | emit --stdout done'; rm -rf "$D"; cargo fmt --check && echo FMT_CLEAN; cargo clippy --all-targets -- -D warnings 2>&1 | grep -cE "^(error|warning)"
+
+===== case: commands/after-channel mode:auto
+cd /Users/francesco/dev/fshell-public && cargo build --bin fsh 2>&1 | grep -E "^error" -A 8 | head -30; echo "=== build errors: $(cargo build --bin fsh 2>&1 | grep -cE '^error') ==="; B=target/debug/fsh; D=$(mktemp -d); cp target/debug/argvdump target/debug/emit "$D/" 2>/dev/null; probe() { local out rc; out=$(env -i PATH="$D:/usr/bin:/bin" HOME="$D" "$B" --no-color --no-dym "$2" -c "$1" 2>&1); rc=$?; out=${out//$'\n'/|}; printf '%-58s => rc=%-4s %s\n' "$1" "$rc" "$out"; }; echo "--- 8A.1 after the channel ---"; probe 'nosuchcmd | emit --stdout x' --native; probe 'emit --stdout a | filter "a" + "b" | emit --stdout done' --native; probe 'emit --stdout a | filter "a" + "b"; emit --stdout after' --native; echo "--- redirection still routes text ---"; probe 'emit --stdout a | filter "a" + "b" 2>/dev/null; emit --stdout after' --native; probe 'nosuchcmd | emit --stdout x 2>/dev/null' --native; probe 'nosuchcmd 2>&1 | emit --stdout y' --native; echo "--- regressions ---"; probe 'nosuchcmd 2>/dev/null; echo $?' --native; probe 'set -o pipefail; nosuchcmd | true; echo $?' --native; probe 'cd /nonexistent | emit --stdout piped; emit --stdout no' --native; probe 'false | true; echo $?' --native; rm -rf "$D"
+
+===== case: commands/surviving-diagnostics mode:auto
+cd /Users/francesco/dev/fshell-public && cargo build --bin fsh 2>&1 | grep -E "^error" -A 8 | head -40; echo "=== build errors: $(cargo build --bin fsh 2>&1 | grep -cE '^error') ==="; B=target/debug/fsh; D=$(mktemp -d); cp target/debug/argvdump target/debug/emit "$D/" 2>/dev/null; probe() { local out rc; out=$(env -i PATH="$D:/usr/bin:/bin" HOME="$D" "$B" --no-color --no-dym "$2" -c "$1" 2>&1); rc=$?; out=${out//$'\n'/|}; printf '%-58s => rc=%-4s %s\n' "$1" "$rc" "$out"; }; echo "--- 8A.1: diagnostic text now survives a swallowing stage ---"; probe 'emit --stdout x | nosuchcmd' --native; probe 'nosuchcmd | emit --stdout x' --native; probe 'emit --stdout a | filter "a" + "b" | emit --stdout done' --native; probe 'emit --stdout a | filter "a" + "b"; emit --stdout after' --native; echo "--- regressions ---"; probe 'nosuchcmd 2>/dev/null; echo $?' --native; probe 'nosuchcmd 2>&1 | emit --stdout y' --native; probe 'cd /nonexistent | emit --stdout piped; emit --stdout no' --native; probe 'set -o pipefail; nosuchcmd | true; echo $?' --native; rm -rf "$D"
+
+===== case: commands/determinism-loops mode:auto
+cd /Users/francesco/dev/fshell-public && cargo fmt && cargo build --bin fsh 2>&1 | grep -cE "^error"; D=$(mktemp -d); cp target/debug/argvdump target/debug/emit "$D/" 2>/dev/null; for c in 'false | cat' 'false | emit --stdout hi' 'true | cat' 'false; emit --stdout "rc=$?"'; do printf '%-34s' "$c"; for i in 1 2 3 4 5; do out=$(env -i FSH_TEST_ENV=1 PATH="$D:/usr/bin:/bin" HOME="$D" target/debug/fsh --no-color --no-dym --native -c "$c" 2>&1); printf '%s ' "$?|$(echo "$out" | tr '\n' '~')"; done; echo; done; rm -rf "$D"
+
+===== case: commands/conformance-only mode:auto
+cd /Users/francesco/dev/fshell-public && cargo test --test conformance_tests 2>&1 | grep -E "^conformance:|^test result|unexpected|case      :" | tail -12
+
+===== case: commands/grep-pipelines mode:auto
+cd /Users/francesco/dev/fshell-public && grep -n "fn plan_stages\|fn plan(\|Ok(planned)\|return Err\|Err(format!\|Err(e)" crates/fshell-engine/src/pipeline.rs | sed -n '1,25p'; echo "=== planner signature + err sites ==="; sed -n '396,470p' crates/fshell-engine/src/pipeline.rs | grep -n "async fn\|Err("; echo "=== how planner is called ==="; grep -n -B 3 -A 10 "let planned" crates/fshell-engine/src/pipeline.rs | head -30; grep -n -B 4 -A 12 "File::create\|OpenOptions::new" crates/fshell-engine/src/pipeline.rs | head -50
+
+===== case: native/filter-literal-pipeline mode:native
+emit --stdout 1 | filter { 1 } | emit --stdout done
+
+===== case: native/filter-literal-continue mode:native
+emit --stdout 1 | filter { 1 }; emit --stdout after
+
+===== case: native/filter-literal-no-input mode:native
+filter { 1 } | emit --stdout done
+
+===== case: native/emit-before-missing-command mode:native
+emit --stdout x | nosuchcmd
+
+===== case: native/pipeline-before mode:native
+emit --stdout before | filter "before" | emit --stdout after
+
+===== case: native/pipeline-filtered mode:native
+emit --stdout before | filter "missing" | emit --stdout after
+
+===== case: native/pipeline-stderr mode:native
+emit --stderr warning | filter "warning" | emit --stdout after
+
+===== case: native/pipeline-missing-middle mode:native
+emit --stdout before | nosuchcmd | emit --stdout after
+
+===== case: native/pipeline-missing-first mode:native
+nosuchcmd | filter "anything" | emit --stdout after
+
+===== case: native/pipeline-missing-continues mode:native
+nosuchcmd | filter "anything"; emit --stdout continued
+
+===== case: native/missing-and mode:native
+nosuchcmd && emit --stdout unexpected
+
+===== case: native/missing-or mode:native
+nosuchcmd || emit --stdout recovered
+
+===== case: native/missing-status mode:native
+nosuchcmd; echo $?
+
+===== case: native/false-true-status mode:native
+false | true; echo $?
+
+===== case: native/true-false-status mode:native
+true | false; echo $?
+
+===== case: native/pipefail-false-true mode:native
+set -o pipefail; false | true; echo $?
+
+===== case: native/pipefail-true-false mode:native
+set -o pipefail; true | false; echo $?
+
+===== case: native/filter-missing-status mode:native
+emit --stdout before | filter "missing" 2>/dev/null; echo $?
+
+===== case: native/missing-silenced mode:native
+nosuchcmd 2>/dev/null; echo $?
+
+===== case: native/missing-merged mode:native
+nosuchcmd 2>&1; echo $?
+
+===== case: native/missing-after-filter mode:native
+emit --stdout before | nosuchcmd 2>/dev/null; echo $?
+
+===== case: native/missing-after-pipe mode:native
+nosuchcmd | emit --stdout after 2>/dev/null
+
+===== case: native/and-or-recovery mode:native
+false && emit --stdout unexpected || emit --stdout recovered
+
+===== case: native/substitution-status mode:native
+emit --stdout "$(false; echo $?)"
+
+===== case: native/three-stage-failure mode:native
+false | false | true; echo $?
+
+===== case: native/diagnostic-through-filter mode:native
+nosuchcmd 2>&1 | filter "FSH-" | emit --stdout survived; echo $?
+
+===== case: native/function-status mode:native
+fn inner() { false }; fn outer() { inner }; outer; echo $?
+
+===== case: native/if-body-status mode:native
+if true { emit --exit 4 }; echo $?
+
+===== case: native/if-two-commands mode:native
+if true { emit --exit 4; emit --exit 5 }; echo $?
+
+===== case: native/if-false-status mode:native
+if false { emit --exit 4 }; echo $?
+
+===== case: native/if-else-status mode:native
+if false { emit --exit 4 } else { emit --exit 5 }; echo $?
+
+===== case: native/nested-if-status mode:native
+if true { if true { emit --exit 10 } }; echo $?
+
+===== case: native/if-assignment-status mode:native
+if true { x = 1 }; echo $?
+
+===== case: native/unsafe-status mode:native
+unsafe { emit --exit 9 }; echo $?
+
+===== case: native/while-break-status mode:native
+while true { emit --exit 6; break }; echo $?
+
+===== case: native/while-never-status mode:native
+while false { emit --exit 6 }; echo $?
+
+===== case: native/for-status mode:native
+for x in "1" { emit --exit 7 }; echo $?
+
+===== case: native/try-status mode:native
+try { emit --exit 8 } catch |e| { }; echo $?
+
+===== case: native/function-exit-status mode:native
+fn f() { emit --exit 3 }; f; echo $?
+
+===== case: native/function-value-status mode:native
+fn f() { if true { 42 } }; f; echo $?
+
+===== case: native/emit-before-after-filter mode:native
+emit --stdout a | filter "a" + "b" | emit --stdout done
+
+===== case: native/emit-before-after-continue mode:native
+emit --stdout a | filter "a" + "b"; emit --stdout after
+
+===== case: native/emit-filter-silenced mode:native
+emit --stdout a | filter "a" + "b" 2>/dev/null; emit --stdout after
+
+===== case: native/true-pipe mode:native
+true | true
+
+===== case: native/missing-alone mode:native
+nosuchcmd
+
+===== case: native/emit-alone mode:native
+emit --stdout x
+
+===== case: native/missing-pipe-emit mode:native
+nosuchcmd | emit --stdout x
+
+===== case: native/missing-status-silenced mode:native
+nosuchcmd 2>/dev/null; echo $?
+
+===== case: native/missing-merged-emit mode:native
+nosuchcmd 2>&1 | emit --stdout y
+
+===== case: native/pipefail-missing-pipe mode:native
+set -o pipefail; nosuchcmd | true; echo $?
+
+===== case: native/cd-failure-pipe mode:native
+cd /nonexistent | emit --stdout piped; emit --stdout no
+
+===== case: native/emit-redirect-null mode:native
+emit --stdout x > /dev/null; echo $?
+
+===== case: native/block-function-status mode:native
+fn f() { emit --exit 3 }; f; emit --stdout "rc=$?"
+
+===== case: native/block-if-status mode:native
+if true { emit --exit 4 }; emit --stdout "rc=$?"
+
+===== case: native/block-if-false mode:native
+if false { emit --exit 4 }; emit --stdout "rc=$?"
+
+===== case: native/block-if-else mode:native
+if false { emit --exit 4 } else { emit --exit 5 }; emit --stdout "rc=$?"
+
+===== case: native/block-nested-if mode:native
+if true { if true { emit --exit 10 } }; emit --stdout "rc=$?"
+
+===== case: native/block-while-break mode:native
+while true { emit --exit 6; break }; emit --stdout "rc=$?"
+
+===== case: native/block-while-never mode:native
+while false { emit --exit 6 }; emit --stdout "rc=$?"
+
+===== case: native/block-unsafe mode:native
+unsafe { emit --exit 9 }; emit --stdout "rc=$?"
+
+===== case: native/block-try mode:native
+try { emit --exit 8 } catch |e| { }; emit --stdout "rc=$?"
+
+===== case: native/block-if-false-only mode:native
+if true { false }; emit --stdout "rc=$?"
+
+===== case: native/determinism-false-cat mode:native
+false | cat
+
+===== case: native/determinism-false-emit mode:native
+false | emit --stdout hi
+
+===== case: native/determinism-true-cat mode:native
+true | cat
+
+===== case: native/determinism-status mode:native
+false; emit --stdout "rc=$?"
+
+===== case: native/determinism-emit-emit mode:native
+emit --stdout a | emit --stdout b
+
+===== case: native/notexec-status mode:native
+notexec; echo "rc=$?"
+
+===== case: native/hosts-status mode:native
+/etc/hosts; echo "rc=$?"
+
+===== case: native/missing-input-status mode:native
+emit --stdout x < /nonexistent; echo "rc=$?"
+
+===== case: native/missing-output-status mode:native
+emit --stdout x > /nonexistent/dir/f; echo "rc=$?"
+
+===== case: native/hosts-pipe-status mode:native
+emit --stdout y | /etc/hosts; echo "rc=$?"
+
+===== case: native/dot-notexec-status mode:native
+./notexec; echo "rc=$?"
+
+===== case: native/emit-z-status mode:native
+emit --stdout z; echo "rc=$?"
+
+===== case: native/missing-command-status mode:native
+nosuchcmd; echo "rc=$?"
+
+===== case: native/pipefail-notexec mode:native
+set -o pipefail; notexec | emit --exit 0; echo "rc=$?"
+
+===== case: posix/tilde-root mode:posix
+echo ~root
+
+===== case: posix/tilde-home mode:posix
+echo ~
+
+===== case: posix/tilde-unknown-user mode:posix
+echo ~nosuchuser99
+
+===== case: posix/function-return-before mode:posix
+f() { emit --stdout before; return 7; emit --stdout after; }; f; emit --stdout "rc=$?"
+
+===== case: posix/function-return-status mode:posix
+f() { return 3; }; f; emit --stdout "rc=$?"; emit --stdout done
+
+===== case: posix/function-return-empty mode:posix
+f() { emit --stdout a; return; emit --stdout b; }; f; emit --stdout c
