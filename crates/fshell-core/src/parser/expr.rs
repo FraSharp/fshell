@@ -1462,6 +1462,37 @@ impl Parser {
                 self.next_char();
                 let mut pairs = Vec::new();
                 self.skip_whitespace();
+                if self.peek() == Some('}') {
+                    self.next_char();
+                    return Ok(Expr::Map(Vec::new()));
+                }
+                let map_literal = match self.peek() {
+                    Some('"') => true,
+                    Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                        let mut lookahead = self.pos;
+                        while lookahead < self.input.len()
+                            && (self.input[lookahead].is_alphanumeric()
+                                || self.input[lookahead] == '_')
+                        {
+                            lookahead += 1;
+                        }
+                        while lookahead < self.input.len() && self.input[lookahead].is_whitespace()
+                        {
+                            lookahead += 1;
+                        }
+                        self.input.get(lookahead) == Some(&':')
+                    }
+                    _ => false,
+                };
+                if !map_literal {
+                    let saved_arg = self.cmd_arg_mode;
+                    self.cmd_arg_mode = false;
+                    let expression = self.parse_expr()?;
+                    self.cmd_arg_mode = saved_arg;
+                    self.skip_whitespace();
+                    self.expect('}')?;
+                    return Ok(expression);
+                }
                 if self.peek() != Some('}') {
                     loop {
                         self.skip_whitespace();
