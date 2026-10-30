@@ -426,3 +426,24 @@ async fn function_input_redirection_reaches_builtin_read_and_preserves_raw_bytes
     assert_eq!(fixture.read_file("input")?, b"a b\\c\n");
     fixture.close()
 }
+#[tokio::test]
+async fn reads_from_a_regular_file_consume_only_their_own_bytes() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file(
+        "input",
+        "one\\\ntwo\nthree:four\nfive\nsix\nrest".as_bytes(),
+    )?;
+    let env = fixture_environment(&fixture);
+    assert_output(
+        capture(
+            "{ read a; read -d : b; read -n 2 c; read d; read e; status=$?; cat; } < input
+printf '[%s][%s][%s][%s][%s]%s' \"$a\" \"$b\" \"$c\" \"$d\" \"$e\" \"$status\"",
+            &env,
+        )
+        .await
+        .expect("reads"),
+        0,
+        b"six\nrest[onetwo][three][fo][ur][five]0",
+    );
+    fixture.close()
+}

@@ -222,50 +222,130 @@ pub async fn write_all(descriptor: &Descriptor, bytes: &[u8]) -> io::Result<()> 
         .map_err(io::Error::other)?
 }
 
-/// Read one line, including its newline when there is one. `None` is end of
-/// input with nothing read.
+/// A reader that stops at a byte boundary of its own choosing.
 ///
-/// Consumes exactly the line, so the rest stays readable by the next command:
-/// a seekable input is read in blocks and the overshoot seeked back, anything
-/// else a byte at a time — the only way not to consume past the line.
-pub async fn read_line(descriptor: &Descriptor) -> io::Result<Option<Vec<u8>>> {
-    let owned = duplicate_raw(descriptor.as_raw_fd(), 0)?;
-    tokio::task::spawn_blocking(move || read_line_fd(owned.as_raw_fd()))
-        .await
-        .map_err(io::Error::other)?
+/// `read` must leave everything after its line for the next command, so input
+/// is consumed through a scan that decides, byte by byte, where to stop.
+pub trait ByteScan: Send + 'static {
+    /// Take one byte of input.
+    fn push(&mut self, byte: u8);
+    /// True once the scan wants no more input.
+    fn complete(&self) -> bool;
 }
 
-fn read_line_fd(fd: RawFd) -> io::Result<Option<Vec<u8>>> {
-    // SAFETY: lseek on a valid descriptor; failure only reports non-seekable.
-    let seekable = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) } >= 0;
-    let block = if seekable { 4096 } else { 1 };
-    let mut line = Vec::new();
-    let mut buf = vec![0u8; block];
-    loop {
-        // SAFETY: `buf` is valid for `block` bytes.
-        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), block) };
-        if n < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
+/// Feed `descriptor` to `scan` until it completes or input ends, consuming
+/// exactly the bytes it took. Returns the scan and whether input ended.
+///
+/// A regular file never blocks, so it is read in blocks on the calling worker
+/// and the overshoot seeked back. Anything else is read a byte at a time — the
+/// only way not to consume past the boundary — inline while a byte is already
+/// available, and on the blocking pool once a read would wait.
+pub async fn scan<S: ByteScan>(descriptor: &Descriptor, mut scan: S) -> io::Result<(S, bool)> {
+    let fd = descriptor.as_raw_fd();
+    if is_regular_file(fd) {
+        let ended = scan_file(fd, &mut scan)?;
+        return Ok((scan, ended));
+    }
+    while !scan.complete() {
+        if !readable_now(fd) {
+            let owned = duplicate_raw(fd, 0)?;
+            return tokio::task::spawn_blocking(move || {
+                let ended = scan_bytes(owned.as_raw_fd(), &mut scan)?;
+                Ok((scan, ended))
+            })
+            .await
+            .map_err(io::Error::other)?;
+        }
+        match read_byte(fd)? {
+            Some(byte) => scan.push(byte),
+            None => return Ok((scan, true)),
+        }
+    }
+    Ok((scan, false))
+}
+
+fn scan_file(fd: RawFd, scan: &mut impl ByteScan) -> io::Result<bool> {
+    let mut buf = [0u8; 4096];
+    while !scan.complete() {
+        let n = read_raw(fd, &mut buf)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        for (taken, &byte) in buf[..n].iter().enumerate() {
+            scan.push(byte);
+            if scan.complete() {
+                let overshoot = (n - taken - 1) as libc::off_t;
+                if overshoot > 0 {
+                    // SAFETY: seeking back over bytes this call just read.
+                    unsafe { libc::lseek(fd, -overshoot, libc::SEEK_CUR) };
+                }
+                return Ok(false);
             }
+        }
+    }
+    Ok(false)
+}
+
+fn scan_bytes(fd: RawFd, scan: &mut impl ByteScan) -> io::Result<bool> {
+    while !scan.complete() {
+        match read_byte(fd)? {
+            Some(byte) => scan.push(byte),
+            None => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+/// True when a read on `fd` would return without waiting: data, end of
+/// input or an error is pending.
+fn readable_now(fd: RawFd) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd and a zero timeout.
+    let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+    ready > 0 && poll.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
+fn read_raw(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        // SAFETY: `buf` is valid for `buf.len()` bytes.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
-        let n = n as usize;
-        if n == 0 {
-            return Ok((!line.is_empty()).then_some(line));
-        }
-        if let Some(newline) = buf[..n].iter().position(|&b| b == b'\n') {
-            line.extend_from_slice(&buf[..=newline]);
-            let overshoot = (n - newline - 1) as libc::off_t;
-            if overshoot > 0 {
-                // SAFETY: seeking back over bytes this call just read.
-                unsafe { libc::lseek(fd, -overshoot, libc::SEEK_CUR) };
-            }
-            return Ok(Some(line));
-        }
-        line.extend_from_slice(&buf[..n]);
     }
+}
+
+fn read_byte(fd: RawFd) -> io::Result<Option<u8>> {
+    let mut byte = [0u8; 1];
+    Ok((read_raw(fd, &mut byte)? == 1).then_some(byte[0]))
+}
+
+struct LineScan(Vec<u8>);
+
+impl ByteScan for LineScan {
+    fn push(&mut self, byte: u8) {
+        self.0.push(byte);
+    }
+
+    fn complete(&self) -> bool {
+        self.0.last() == Some(&b'\n')
+    }
+}
+
+/// Read one line, including its newline when there is one. `None` is end of
+/// input with nothing read. Consumes exactly the line, so the rest stays
+/// readable by the next command.
+pub async fn read_line(descriptor: &Descriptor) -> io::Result<Option<Vec<u8>>> {
+    let (LineScan(line), _) = scan(descriptor, LineScan(Vec::new())).await?;
+    Ok((!line.is_empty()).then_some(line))
 }
 
 /// Read a pipe's read end to end of file without blocking an async worker.
