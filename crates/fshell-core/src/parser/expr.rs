@@ -522,14 +522,13 @@ impl Parser {
                     // value on the left (`$a - $b`, `1 - 2`, `$((...))`) or a value
                     // context (condition, interpolation, parenthesized expression).
                     Some('-') => false,
+                    // A `/` that starts a word is a path argument — `ls /`,
+                    // `cd /tmp`, `ls /$dir` — so it divides only when spaced
+                    // like an infix operator, the same rule as `*` and `+`.
                     Some('/') => {
-                        // /<alpha> or /<digit> or // is a path, not division
-                        if next_pos + 1 < self.input.len() {
-                            let nc = self.input[next_pos + 1];
-                            !(nc.is_ascii_alphabetic() || nc.is_ascii_digit() || nc == '/')
-                        } else {
-                            false
-                        }
+                        next_pos + 1 < self.input.len()
+                            && self.input[next_pos + 1].is_whitespace()
+                            && self.infix_operand_follows(next_pos + 1)
                     }
                     _ => {
                         let mut temp_pos = next_pos;

@@ -461,3 +461,33 @@ fn missing_declaration_value_is_an_eof_error_at_the_input_boundary() {
         }
     );
 }
+
+#[test]
+fn a_lone_slash_after_a_command_word_is_a_path_argument_not_division() {
+    let source = "ls / | count";
+    let Stmt::Expr(expr) = Parser::new(source).parse_statements().expect("pipeline")[0]
+        .unpack()
+        .clone()
+    else {
+        unreachable!("a command line is an expression statement")
+    };
+    let Expr::Pipeline(parsed) = expr.unpack().clone() else {
+        unreachable!("a command line parses as a pipeline")
+    };
+    assert_eq!(
+        parsed.stages,
+        [
+            command("ls", vec![literal("/", QuoteKind::Unquoted)], 0..5),
+            PipelineStage::Count
+        ]
+    );
+
+    let source = "total / 2";
+    assert_eq!(
+        Parser::new(source).parse_statements().expect("division"),
+        [expression_statement(
+            binary(BinOp::Div, Expr::Ident("total".into()), Expr::Int(2)),
+            0..source.len()
+        )]
+    );
+}
