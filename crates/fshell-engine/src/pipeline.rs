@@ -3889,10 +3889,14 @@ async fn run_script_inner(input: &str, env: &Env) -> Result<Flow, EngineError> {
         return run_native_statements(&stmts, input, env).await;
     }
 
-    // A native-only construct is the one thing that takes input away from the
-    // shell engine. Everything the shell grammar can express belongs to the
-    // shell, even when native also accepts it with different semantics.
-    if native_intent {
+    // A native-only construct, or a command only fsh provides, takes input
+    // away from the shell engine. Everything else the shell grammar can
+    // express belongs to the shell, even when native also accepts it.
+    if native_intent
+        || parsed
+            .as_ref()
+            .is_ok_and(|stmts| crate::dispatch::uses_native_command(stmts, env))
+    {
         let stmts = parsed.map_err(EngineError::from)?;
         crate::frontend::trace_engine("native", crate::frontend::reason::NATIVE_SAFE);
         return run_native_statements(&stmts, input, env).await;

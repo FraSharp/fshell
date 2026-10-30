@@ -88,6 +88,7 @@ pub mod frontend;
 pub mod login;
 pub use completions::{load_completions, save_completions};
 pub mod descriptors;
+pub mod dispatch;
 pub mod exe;
 pub mod hooks;
 pub mod job_control;

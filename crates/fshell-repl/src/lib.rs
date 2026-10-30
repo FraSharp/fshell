@@ -1759,9 +1759,14 @@ async fn handle_line_generic_inner(
     // A line the shell grammar accepts and that carries no native-only
     // construct belongs to the shell engine, even when native also accepts it.
     let mut parsed = parsed;
+    let native_command = parsed
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|stmts| fshell_engine::dispatch::uses_native_command(stmts, env));
     let divert = !force_posix
         && env.options.read().interp_mode == fshell_engine::frontend::InterpMode::Auto
         && !parser.saw_native_construct()
+        && !native_command
         && matches!(
             fshell_engine::classify_posix(line_trimmed),
             Some(fshell_engine::PosixSyntax::Complete)
