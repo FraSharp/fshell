@@ -494,12 +494,7 @@ fn a_lone_slash_after_a_command_word_is_a_path_argument_not_division() {
 
 #[test]
 fn statements_on_one_line_need_a_separator_unless_a_block_closes_the_first() {
-    for source in [
-        "let a = 1 2",
-        "b = 1 2",
-        "x = f(3)",
-        "let m = {a: 1} echo b",
-    ] {
+    for source in ["let a = 1 2", "b = 1 2", "let m = {a: 1} echo b"] {
         assert!(
             matches!(
                 Parser::new(source).parse_statements(),
@@ -522,4 +517,30 @@ fn statements_on_one_line_need_a_separator_unless_a_block_closes_the_first() {
             "{source:?} is separated"
         );
     }
+}
+
+#[test]
+fn spaced_assignment_takes_the_declaration_value_grammar() {
+    let value = |source: &str| match Parser::new(source).parse_statements().expect("binding")[..] {
+        [ref stmt] => match stmt.unpack() {
+            Stmt::Let { expr, .. } | Stmt::Assign { expr, .. } => {
+                serde_json::to_value(expr).expect("serializable expression")
+            }
+            other => unreachable!("not a binding: {other:?}"),
+        },
+        ref other => unreachable!("one statement expected: {other:?}"),
+    };
+    // Serialization omits source spans, which differ with the prefix.
+    for rhs in ["f $i", "f(3)", "$a + 1 > 2 && true"] {
+        assert_eq!(
+            value(&format!("x = {rhs}")),
+            value(&format!("let x = {rhs}")),
+            "{rhs:?}"
+        );
+    }
+    assert_eq!(
+        value("PATH=/tmp"),
+        serde_json::to_value(literal("/tmp", QuoteKind::Unquoted)).expect("serializable"),
+        "an adjacent assignment's value is one shell word"
+    );
 }

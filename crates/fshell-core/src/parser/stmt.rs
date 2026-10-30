@@ -634,7 +634,15 @@ impl Parser {
                             }
                             let name = self.parse_identifier()?;
                             self.expect('=')?;
-                            let expr = self.parse_expr_with_pipeline(false)?;
+                            // `NAME=value` is shell syntax and its value one
+                            // shell word; spaced `name = value` takes the same
+                            // value grammar as `let`.
+                            let expr = if adjacent {
+                                self.parse_assignment_value()?
+                            } else {
+                                self.skip_horizontal_whitespace();
+                                self.parse_expr_bool()?
+                            };
                             return Ok(Stmt::Assign { name, expr });
                         }
                     }
