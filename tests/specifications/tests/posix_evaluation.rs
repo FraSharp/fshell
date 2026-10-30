@@ -561,3 +561,28 @@ async fn readonly_rejects_reassignment() {
     assert!(error.to_string().contains("readonly"), "{error}");
     assert!(env.posix_readonly.read().contains("value"));
 }
+
+#[tokio::test]
+async fn let_quoted_type_flags_export_print_and_option_flags() {
+    let env = environment();
+    let (code, output) = capture(
+        r#"let "x = 1 + 2"; printf '%s' "$x"
+type -t sh; type -p sh
+export FOO=bar; export -p | grep "FOO="
+printf '%s' "$-""#,
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("shell builtins");
+    assert_eq!(code, 0);
+    let output = String::from_utf8(output.expect("captured output")).expect("utf-8");
+    assert!(
+        output.starts_with("3file\n/bin/sh\ndeclare -x FOO=\"bar\"\n"),
+        "{output}"
+    );
+    assert!(
+        !output.ends_with("i"),
+        "non-interactive flags must not include i: {output}"
+    );
+}

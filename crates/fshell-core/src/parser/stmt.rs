@@ -453,8 +453,36 @@ impl Parser {
         }
         let word: String = self.input[start..p].iter().collect();
         let native = match word.as_str() {
-            "let" | "fn" | "match" | "try" | "catch" | "with" | "caps" | "unsafe" | "every"
-            | "on" => true,
+            "let" => {
+                // Native `let name = value` / `let name: Type = value`; bash
+                // `let "expr"` and `let name=expr` are shell arithmetic.
+                let mut q = p;
+                while q < self.input.len() && self.input[q].is_whitespace() {
+                    q += 1;
+                }
+                if matches!(self.input.get(q), Some('\'' | '"')) {
+                    false
+                } else {
+                    let ident_start = q;
+                    while q < self.input.len()
+                        && (self.input[q].is_alphanumeric() || self.input[q] == '_')
+                    {
+                        q += 1;
+                    }
+                    if q == ident_start {
+                        false
+                    } else if self.input.get(q) == Some(&':') {
+                        true
+                    } else {
+                        let after_ident = q;
+                        while q < self.input.len() && self.input[q].is_whitespace() {
+                            q += 1;
+                        }
+                        self.input.get(q) == Some(&'=') && q > after_ident
+                    }
+                }
+            }
+            "fn" | "match" | "try" | "catch" | "with" | "caps" | "unsafe" | "every" | "on" => true,
             "sh" | "posix" | "bash" => {
                 let mut q = p;
                 while q < self.input.len() && self.input[q].is_whitespace() {

@@ -90,6 +90,30 @@ const CASES: &[Case] = &[
         known_failure: None,
     },
     Case {
+        id: "let/quoted-arithmetic",
+        script: r#"let "x = 1 + 2"; echo "$x""#,
+        files: &[],
+        known_failure: None,
+    },
+    Case {
+        id: "type/short-file",
+        script: "type -t sh",
+        files: &[],
+        known_failure: None,
+    },
+    Case {
+        id: "type/path",
+        script: "type -p sh",
+        files: &[],
+        known_failure: None,
+    },
+    Case {
+        id: "export/print",
+        script: r#"export FOO=bar; export -p | grep "FOO=""#,
+        files: &[],
+        known_failure: None,
+    },
+    Case {
         id: "command-v",
         script: "command -v sh > /dev/null && echo found",
         files: &[],

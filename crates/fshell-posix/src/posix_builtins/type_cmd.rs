@@ -32,11 +32,48 @@ pub fn type_posix(
         return Ok((0, String::new()));
     }
 
+    let mut short_type = false;
+    let mut path_only = false;
+    let mut names = Vec::new();
+    for argument in args {
+        match argument.as_str() {
+            "-t" => short_type = true,
+            "-p" => path_only = true,
+            "-a" | "-P" => {}
+            "--" => {}
+            other if other.starts_with('-') && other.len() > 1 => {
+                return Err(format!("type: {other}: invalid option"));
+            }
+            _ => names.push(argument.clone()),
+        }
+    }
+
     let mut exit_code = 0;
     let mut out = String::new();
 
-    for name in args {
-        match resolve_command(name, env, None) {
+    for name in names {
+        let resolution = resolve_command(&name, env, None);
+        if short_type {
+            match resolution {
+                CommandResolution::Keyword => out.push_str("keyword\n"),
+                CommandResolution::Alias(_) => out.push_str("alias\n"),
+                CommandResolution::SpecialBuiltin | CommandResolution::Builtin => {
+                    out.push_str("builtin\n")
+                }
+                CommandResolution::Function => out.push_str("function\n"),
+                CommandResolution::Path(_) => out.push_str("file\n"),
+                CommandResolution::NotFound => exit_code = 1,
+            }
+            continue;
+        }
+        if path_only {
+            match resolution {
+                CommandResolution::Path(path) => out.push_str(&format!("{path}\n")),
+                _ => exit_code = 1,
+            }
+            continue;
+        }
+        match resolution {
             CommandResolution::Keyword => out.push_str(&format!("{name} is a shell keyword\n")),
             CommandResolution::Alias(alias) => {
                 out.push_str(&format!("{name} is an alias for {alias}\n"));

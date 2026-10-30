@@ -285,7 +285,29 @@ fn resolve_parameter_with_presence(
             SpecialParameter::AllPositionalParameters { .. } => (eff_pos.join(" "), true),
             SpecialParameter::PositionalParameterCount => (eff_pos.len().to_string(), true),
             SpecialParameter::LastExitStatus => (env.exit_code().to_string(), true),
-            SpecialParameter::CurrentOptionFlags => (String::new(), true),
+            SpecialParameter::CurrentOptionFlags => {
+                let options = env.options.read();
+                let mut flags = String::from("hB");
+                if options.interactive {
+                    flags.push('i');
+                }
+                if options.errexit {
+                    flags.push('e');
+                }
+                if env.posix_nounset.load(std::sync::atomic::Ordering::Relaxed) {
+                    flags.push('u');
+                }
+                if options.xtrace {
+                    flags.push('x');
+                }
+                if options.verbose {
+                    flags.push('v');
+                }
+                if options.noglob {
+                    flags.push('f');
+                }
+                (flags, true)
+            }
             SpecialParameter::ProcessId => {
                 (fshell_engine::background::shell_pid().to_string(), true)
             }

@@ -2069,11 +2069,57 @@ async fn eval_simple_command_inner(
             return Ok(0);
         }
         "export" => {
+            let mut print = false;
+            let mut unexport = false;
+            let mut operands = Vec::new();
+            for argument in args {
+                match argument.as_str() {
+                    "-p" => print = true,
+                    "-n" => unexport = true,
+                    "--" => {}
+                    other if other.starts_with('-') && other.len() > 1 => {
+                        report(env, &format!("export: {other}: invalid option")).await;
+                        return Ok(2);
+                    }
+                    _ => operands.push(argument.clone()),
+                }
+            }
+            if print {
+                let rendered = {
+                    let mut rendered = String::new();
+                    let vars = env.vars.read();
+                    if let Some(Val::Map(environment)) = vars.get("env") {
+                        for name in environment.keys() {
+                            let value = vars
+                                .get(name.as_str())
+                                .cloned()
+                                .unwrap_or(Val::String(String::new()));
+                            rendered.push_str(&format!(
+                                "declare -x {}=\"{}\"\n",
+                                name,
+                                value.to_text().replace('"', "\\\"")
+                            ));
+                        }
+                    }
+                    rendered
+                };
+                let written = emit(env, cmd_name, &rendered).await?;
+                return Ok(if written != 0 { written } else { 0 });
+            }
+            if unexport {
+                let mut vars = env.vars.write();
+                if let Some(Val::Map(environment)) = vars.get_mut("env") {
+                    for name in &operands {
+                        environment.shift_remove(&ustr::ustr(name));
+                    }
+                }
+                return Ok(0);
+            }
             let mut exports = Vec::new();
             for (name, val) in prefix_assignments {
                 exports.push(format!("{}={}", name, val));
             }
-            exports.extend(args.iter().cloned());
+            exports.extend(operands);
             if exports.is_empty() {
                 let mut rendered = String::new();
                 {
@@ -2396,6 +2442,16 @@ async fn eval_simple_command_inner(
                 }
             }
             return Ok(0);
+        }
+        "let" => {
+            let mut status = 0;
+            for expression in args {
+                match eval_arithmetic_command(expression, env) {
+                    Ok(value) => status = if value != 0 { 0 } else { 1 },
+                    Err(error) => return Err(error),
+                }
+            }
+            return Ok(status);
         }
         "echo" => {
             let mut no_newline = false;
