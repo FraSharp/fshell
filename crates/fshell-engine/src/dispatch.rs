@@ -46,6 +46,7 @@ const SHELL_COMMANDS: &[&str] = &[
     "ls",
     "mapfile",
     "mkdir",
+    "printf",
     "pwd",
     "read",
     "readarray",
