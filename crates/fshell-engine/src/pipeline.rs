@@ -3759,30 +3759,30 @@ async fn execute_pipeline_inner(
     join_pipeline_stages(stage_tasks, env, pipeline_job.as_ref()).await
 }
 
-fn get_path_helper_paths() -> Vec<String> {
-    #[cfg(target_os = "macos")]
-    {
-        if std::path::Path::new("/usr/libexec/path_helper").exists()
-            && let Ok(output) = std::process::Command::new("/usr/libexec/path_helper")
-                .arg("-s")
-                .output()
-            && output.status.success()
-        {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if let Some(start) = text.find("PATH=\"") {
-                let rest = &text[start + 6..];
-                if let Some(end) = rest.find('"') {
-                    let path_str = &rest[..end];
-                    return path_str
-                        .split(':')
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                        .collect();
-                }
-            }
-        }
+/// The system's default search directories as macOS's `path_helper` lists
+/// them — `/etc/paths`, then every file in `/etc/paths.d` in name order, one
+/// directory per line — read directly instead of running it on every start.
+fn system_paths() -> Vec<String> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
     }
-    Vec::new()
+    let mut files = vec![std::path::PathBuf::from("/etc/paths")];
+    if let Ok(entries) = std::fs::read_dir("/etc/paths.d") {
+        let mut listed: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+        listed.sort();
+        files.extend(listed);
+    }
+    files
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .flat_map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Add the conventional tool directories to `PATH` without reordering what the
@@ -3816,9 +3816,9 @@ fn enrich_path(existing_path: &str) -> String {
         candidates.push(format!("{h}/.cargo/bin"));
     }
 
-    for ph_path in get_path_helper_paths() {
-        if !candidates.contains(&ph_path) {
-            candidates.push(ph_path);
+    for system_path in system_paths() {
+        if !candidates.contains(&system_path) {
+            candidates.push(system_path);
         }
     }
 
