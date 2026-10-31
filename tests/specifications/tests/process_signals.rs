@@ -78,7 +78,7 @@ fn wait_does_not_wait_for_a_disowned_job() -> io::Result<()> {
         // The shell writes to a file, so only its own run is timed: the
         // disowned job may outlive it.
         let launcher = format!(
-            "'{}' --no-color {engine} -c '/bin/sleep 5 & disown; wait; echo done' > out.txt 2>&1",
+            "'{}' --no-color {engine} -c '/bin/sleep 5 & disown; wait; echo done' > out.txt 2> err.txt",
             shell.display()
         );
         let started = std::time::Instant::now();
@@ -91,8 +91,9 @@ fn wait_does_not_wait_for_a_disowned_job() -> io::Result<()> {
             started.elapsed() < std::time::Duration::from_secs(4),
             "{engine}: waited for the disowned job: {output:?}"
         );
-        let written = String::from_utf8(fixture.read_file("out.txt")?).unwrap_or_default();
-        assert!(written.ends_with("done\n"), "{engine}: {written}");
+        let stdout = String::from_utf8_lossy(&fixture.read_file("out.txt")?).into_owned();
+        let stderr = String::from_utf8_lossy(&fixture.read_file("err.txt")?).into_owned();
+        assert_eq!(stdout, "done\n", "{engine}: {stderr}");
     }
     fixture.close()
 }

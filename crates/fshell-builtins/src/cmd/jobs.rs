@@ -522,21 +522,15 @@ pub fn disown_builtin(
     _tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let (job_id, pgid, cmd) = resolve_job(&args, env, "disown")?;
+    let (job_id, pgid, _) = resolve_job(&args, env, "disown")?;
     // The job table is keyed by pid and a pipeline contributes one entry per
     // stage pid, so mark every entry that belongs to this job rather than a
     // single lookup by the (pgid-named) id.
-    let mut jobs = env.job_control.jobs.write();
-    let mut marked = false;
-    for job in jobs.values_mut() {
+    // Like every shell's, `disown` is silent.
+    for job in env.job_control.jobs.write().values_mut() {
         if job.id == job_id || job.pgid == pgid {
             job.disowned = true;
-            marked = true;
         }
-    }
-    drop(jobs);
-    if marked {
-        println!("[{}]  disowned  {}", job_id, cmd);
     }
     Ok(())
 }

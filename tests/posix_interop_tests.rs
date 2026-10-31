@@ -161,9 +161,9 @@ fn posix_disown_removes_the_job_from_jobs() {
         .cmd("sleep 1 & disown; jobs; echo done")
         .run()
         .unwrap();
+    // `disown` is silent and `jobs` no longer lists the job.
     out.assert_success();
-    out.assert_stdout_contains("disowned");
-    out.assert_stdout_contains("done");
+    assert_eq!(out.stdout.trim(), "done");
 }
 
 #[test]
