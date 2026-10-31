@@ -529,6 +529,31 @@ fn deep_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()
 }
 
 #[test]
+fn deep_posix_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--posix",
+            "-c",
+            "i=0; f() { i=$((i + 1)); [ $i -lt 2000 ] && f; }; f; echo $i",
+        ])
+        .run()
+        .expect("deep POSIX recursion");
+    assert_output(&output, 0, b"2000\n", b"");
+    let output = command(&fixture)?
+        .args(["--posix", "-c", "f() { f; }; f; echo after"])
+        .run()
+        .expect("runaway POSIX recursion");
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.capture.stderr).contains("nested more than"),
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+#[test]
 fn a_non_utf8_argument_is_a_usage_error() -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let fixture = ShellFixture::new()?;

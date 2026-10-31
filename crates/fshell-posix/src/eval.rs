@@ -10,6 +10,7 @@ use brush_parser::ast::*;
 use fshell_core::Val;
 use fshell_engine::descriptors::{self, ChildDescriptors, Descriptor};
 use fshell_engine::{EngineError, Env, Signal};
+use std::sync::Arc;
 
 use crate::expand::{
     ExpansionConfig, expand_assignment_word, expand_word, expand_word_as_pattern, pattern_matches,
@@ -826,15 +827,35 @@ fn parse_test_int_for_extended(s: &str) -> Result<i64, PosixError> {
 // Registry for POSIX functions scoped to Env (name -> compound command)
 fn register_posix_function(env: &Env, name: &str, body: FunctionBody) {
     let mut m = env.posix_fns.write();
-    m.insert(name.to_string(), std::sync::Arc::new(body));
+    m.insert(name.to_string(), Arc::new(body));
+}
+
+/// Function calls nested deeper than this fail rather than exhaust memory.
+const MAX_CALL_DEPTH: usize = 10_000;
+
+/// Every this many nested calls, the body runs as a task of its own. A task
+/// is polled from the runtime, not from inside its caller's poll, so deep
+/// recursion costs heap rather than native stack.
+const CALLS_PER_TASK: usize = 16;
+
+async fn run_function_body(
+    body: &FunctionBody,
+    fn_env: &Env,
+    fn_cfg: &EvalConfig,
+    caller: &Env,
+    caller_cfg: &EvalConfig,
+) -> Result<i32, PosixError> {
+    match Redirected::apply(fn_env, &redirect_items(&body.1), &fn_cfg.positional) {
+        Ok(_redirected) => eval_compound_command(&body.0, fn_env, fn_cfg).await,
+        Err(error) => redirection_failed(caller, caller_cfg, None, error).await,
+    }
 }
 
 /// A function's body with the redirections written after it in the
 /// definition, which apply on every call.
-pub fn get_posix_function(env: &Env, name: &str) -> Option<FunctionBody> {
-    let m = env.posix_fns.read();
-    m.get(name)
-        .and_then(|arc| arc.downcast_ref::<FunctionBody>().cloned())
+pub fn get_posix_function(env: &Env, name: &str) -> Option<Arc<FunctionBody>> {
+    let body = env.posix_fns.read().get(name).cloned()?;
+    body.downcast::<FunctionBody>().ok()
 }
 
 #[async_recursion]
@@ -1864,18 +1885,36 @@ async fn eval_simple_command_inner(
         && !crate::posix_builtins::type_cmd::is_special_builtin(cmd_name)
         && let Some(func_body) = get_posix_function(env, cmd_name)
     {
+        let depth = env.call_depth + 1;
+        if depth > MAX_CALL_DEPTH {
+            return Err(PosixError::Engine(EngineError::Generic {
+                message: format!("{cmd_name}: calls nested more than {MAX_CALL_DEPTH} deep"),
+                span: None,
+            }));
+        }
         let positional_scope = crate::positional::Scope::new(env, args);
-        let frame = std::sync::Arc::new(fshell_core::RwLock::new(Default::default()));
-        let fn_env = env.push_scope(frame);
+        let frame = Arc::new(fshell_core::RwLock::new(Default::default()));
+        let mut fn_env = env.push_scope(frame);
+        fn_env.call_depth = depth;
         let fn_cfg = EvalConfig {
             positional: args.to_vec(),
             errexit: cfg.errexit,
         };
-        let result =
-            match Redirected::apply(&fn_env, &redirect_items(&func_body.1), &fn_cfg.positional) {
-                Ok(_redirected) => eval_compound_command(&func_body.0, &fn_env, &fn_cfg).await,
-                Err(error) => redirection_failed(env, cfg, None, error).await,
-            };
+        let result = if depth.is_multiple_of(CALLS_PER_TASK) {
+            let caller = (env.clone(), cfg.clone());
+            tokio::spawn(async move {
+                run_function_body(&func_body, &fn_env, &fn_cfg, &caller.0, &caller.1).await
+            })
+            .await
+            .map_err(|error| {
+                PosixError::Engine(EngineError::Generic {
+                    message: format!("{cmd_name}: {error}"),
+                    span: None,
+                })
+            })?
+        } else {
+            run_function_body(&func_body, &fn_env, &fn_cfg, env, cfg).await
+        };
         drop(positional_scope);
         // `return` ends the function, not the script that called it: a caller sees
         // the status the function returned with and carries on.

@@ -1176,8 +1176,8 @@ pub struct Env {
     /// pipeline. A stage's status belongs to the stage rather than to shared
     /// state, so nothing another stage does can change it.
     stage: Option<StageSlot>,
-    /// How many native function calls enclose this environment.
-    pub(crate) call_depth: usize,
+    /// How many function calls, native or POSIX, enclose this environment.
+    pub call_depth: usize,
     pub is_captured: bool,
     /// When set, a statement's pipeline output is sent here instead of being
     /// written to process stdout. Used to capture the output of a
