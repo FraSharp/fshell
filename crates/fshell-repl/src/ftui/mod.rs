@@ -145,6 +145,9 @@ fn log_repl_exit(context: &str, error: &dyn std::fmt::Display) {
     ftui_debug_log(format_args!("repl_loop exit: {context}: {error}"));
 }
 
+/// Resizes closer together than this redraw once, at the end of the burst.
+const RESIZE_DEBOUNCE: Duration = Duration::from_millis(80);
+
 async fn poll_terminal_event(
     source: Arc<std::sync::Mutex<dyn EventSource>>,
     timeout: Duration,
@@ -356,6 +359,9 @@ pub async fn run_ftui_repl(
         let mut current_viewport_width = 0u16;
         let mut resized = false;
         let mut last_resize = std::time::Instant::now();
+        // A resize that arrived within the debounce window of the last one
+        // applied; it is applied when the window closes.
+        let mut resize_pending = false;
 
         let mut redraw = true;
         let mut command_to_execute = None;
@@ -1748,8 +1754,14 @@ pub async fn run_ftui_repl(
                         .suggestions
                         .iter()
                         .any(|s| s.description.as_ref().is_some_and(|d| d.contains('\t'))));
-            let poll_timeout =
+            let mut poll_timeout =
                 render_scheduler.poll_timeout(&prompt_mgr, status_bar.visible, external_busy);
+            if resize_pending {
+                poll_timeout = poll_timeout.min(
+                    (last_resize + RESIZE_DEBOUNCE)
+                        .saturating_duration_since(std::time::Instant::now()),
+                );
+            }
 
             // Also try idle-based auto-commit for undo granularity (Bug 6.2)
             text_buf.try_idle_commit();
@@ -1779,6 +1791,13 @@ pub async fn run_ftui_repl(
                 }
             };
 
+            if resize_pending && last_resize.elapsed() >= RESIZE_DEBOUNCE {
+                resize_pending = false;
+                last_resize = std::time::Instant::now();
+                redraw = true;
+                resized = true;
+            }
+
             if polled.is_none() {
                 #[cfg(unix)]
                 if raw::SignalGuard::hup_received() {
@@ -1799,14 +1818,16 @@ pub async fn run_ftui_repl(
                     break 'repl_loop;
                 }
 
+                // A burst of resizes redraws at its first and its last: the
+                // stream-relative surface must be reanchored at the final width.
                 if let InputEvent::Resize { .. } = event {
-                    let now = std::time::Instant::now();
-                    if now.duration_since(last_resize) > Duration::from_millis(80) {
+                    if last_resize.elapsed() > RESIZE_DEBOUNCE {
                         redraw = true;
                         resized = true;
-                        // The stream-relative surface must be reanchored after
-                        // a resize because its terminal-cell width changed.
-                        last_resize = now;
+                        last_resize = std::time::Instant::now();
+                        resize_pending = false;
+                    } else {
+                        resize_pending = true;
                     }
                     continue;
                 }
