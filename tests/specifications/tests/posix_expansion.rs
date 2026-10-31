@@ -232,6 +232,138 @@ fn required_parameters_report_typed_errors_without_assigning_a_value() {
 }
 
 #[test]
+fn operator_words_are_expanded_with_the_quoting_of_their_context() {
+    let env = environment();
+    env.vars.write().insert("y".into(), Val::String("2".into()));
+    for (word, expected) in [
+        ("${unset-$y}", vec!["2"]),
+        ("${unset:-$((y + 1))}", vec!["3"]),
+        ("${unset:-$(printf s)}", vec!["s"]),
+        ("${unset:-\"a  b\"}", vec!["a  b"]),
+        ("${unset:-a b}", vec!["a", "b"]),
+        ("\"${unset:-a b}\"", vec!["a b"]),
+        ("\"${unset:-a\"b c\"d}\"", vec!["ab cd"]),
+        ("${y:+\"$y z\"}", vec!["2 z"]),
+        ("${y:+$y z}", vec!["2", "z"]),
+    ] {
+        assert_eq!(fields(word, &env), expected, "{word}");
+    }
+    assert_eq!(fields("${assigned:=$y}", &env), ["2"]);
+    assert_eq!(
+        env.vars.read().get("assigned"),
+        Some(&Val::String("2".into()))
+    );
+}
+
+#[test]
+fn only_the_unquoted_parts_of_a_word_are_split() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("pair".into(), Val::String("a b".into()));
+    assert_eq!(fields("\"x\"$pair", &env), ["xa", "b"]);
+    assert_eq!(fields("$pair\"x\"", &env), ["a", "bx"]);
+    assert_eq!(fields("\"$pair\"$pair", &env), ["a ba", "b"]);
+    let args = vec!["a".into(), "b".into()];
+    assert_eq!(
+        expand_word("\"pre$@post\"", &env, &ExpansionConfig::default(), &args)
+            .expect("embedded positional"),
+        ["prea", "bpost"]
+    );
+}
+
+#[test]
+fn quoted_star_joins_positionals_with_the_first_ifs_character() {
+    let env = environment();
+    let args = vec!["a".into(), "b c".into()];
+    let mut cfg = ExpansionConfig::default();
+    assert_eq!(
+        expand_word("\"$*\"", &env, &cfg, &args).expect("default join"),
+        ["a b c"]
+    );
+    cfg.ifs = Some("-".into());
+    assert_eq!(
+        expand_word("\"$*\"", &env, &cfg, &args).expect("dash join"),
+        ["a-b c"]
+    );
+    cfg.ifs = Some(String::new());
+    assert_eq!(
+        expand_word("\"$*\"", &env, &cfg, &args).expect("empty join"),
+        ["ab c"]
+    );
+    assert_eq!(
+        expand_word("$*", &env, &cfg, &args).expect("unquoted star"),
+        ["a", "b c"]
+    );
+}
+
+#[test]
+fn quoted_pattern_characters_match_themselves() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("value".into(), Val::String("a*b".into()));
+    env.vars
+        .write()
+        .insert("slash".into(), Val::String("a\\b".into()));
+    for (word, expected) in [
+        ("${value#\"a*\"}", "b"),
+        ("${value#a\\*}", "b"),
+        ("${value#a*}", "*b"),
+        ("\"${value##a*}\"", ""),
+        ("\"${slash#a\\\\}\"", "b"),
+    ] {
+        assert_eq!(fields(word, &env), [expected], "{word}");
+    }
+}
+
+#[test]
+fn replacement_patterns_and_replacements_are_expanded() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("value".into(), Val::String("hello".into()));
+    env.vars
+        .write()
+        .insert("letter".into(), Val::String("l".into()));
+    for (word, expected) in [
+        ("${value/l/L}", "heLlo"),
+        ("${value//l/L}", "heLLo"),
+        ("${value/#h/H}", "Hello"),
+        ("${value/%o/O}", "hellO"),
+        ("${value//[lo]/_}", "he___"),
+        ("${value//$letter/$letter$letter}", "hellllo"),
+        ("${value/l*/!}", "he!"),
+    ] {
+        assert_eq!(fields(word, &env), [expected], "{word}");
+    }
+}
+
+#[test]
+fn substrings_count_characters_and_a_negative_length_counts_from_the_end() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("value".into(), Val::String("a🦀cdef".into()));
+    for (word, expected) in [
+        ("${value:1:2}", "🦀c"),
+        ("${value: -2}", "ef"),
+        ("${value:1:-1}", "🦀cde"),
+    ] {
+        assert_eq!(fields(word, &env), [expected], "{word}");
+    }
+    let args = vec!["a".into(), "b".into(), "c".into()];
+    assert_eq!(
+        expand_word("${@:2}", &env, &ExpansionConfig::default(), &args).expect("positional slice"),
+        ["b", "c"]
+    );
+    assert!(matches!(
+        expand_word("${@:1:-1}", &env, &ExpansionConfig::default(), &args),
+        Err(EngineError::Generic { .. })
+    ));
+}
+
+#[test]
 fn prefix_and_suffix_patterns_select_shortest_or_longest_matches() {
     let env = environment();
     env.vars

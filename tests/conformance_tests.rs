@@ -193,25 +193,12 @@ fn word_model_cases() -> Vec<Case> {
             "word/mixed-quoted-prefix-still-splits",
             "BAR='a b'; argvdump \"x\"$BAR",
         )
-        .features(&["word", "field_split", "mixed"])
-        .known_failure(
-            "posix-split-mixed-quoting",
-            "field splitting is gated on the whole word; any quoting anywhere \
-             suppresses splitting of the unquoted parts too, so `\"x\"$BAR` stays \
-             one field instead of becoming `xa` and `b`",
-            &[Engine::Posix],
-        ),
+        .features(&["word", "field_split", "mixed"]),
         Case::posix_only(
             "word/mixed-quoted-suffix-still-splits",
             "BAR='a b'; argvdump $BAR\"x\"",
         )
-        .features(&["word", "field_split", "mixed"])
-        .known_failure(
-            "posix-split-mixed-quoting",
-            "field splitting is gated on the whole word; quoting anywhere \
-             suppresses splitting of the unquoted parts too",
-            &[Engine::Posix],
-        ),
+        .features(&["word", "field_split", "mixed"]),
         // --- the inherited environment ---------------------------------------
         // A variable inherited from the process environment is readable, exactly
         // as it is in a POSIX shell; a variable fsh never learned about stays
@@ -280,13 +267,7 @@ fn word_model_cases() -> Vec<Case> {
             "word/at-embedded-in-word-yields-per-field",
             "set -- a b; argvdump \"pre$@post\"",
         )
-        .features(&["word", "special_parameter", "mixed"])
-        .known_failure(
-            "posix-dollar-at-embedded",
-            "`$@` is joined with a space inside a larger word instead of producing \
-             one field per positional parameter",
-            &[Engine::Posix],
-        ),
+        .features(&["word", "special_parameter", "mixed"]),
         // --- `name=value` as an ordinary argument ---------------------------
         // POSIX treats `name=value` as an assignment only *before* the command
         // word; after it the word is an ordinary argument whose shape is

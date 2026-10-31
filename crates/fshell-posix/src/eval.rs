@@ -11,7 +11,9 @@ use fshell_core::Val;
 use fshell_engine::descriptors::{self, ChildDescriptors, Descriptor};
 use fshell_engine::{EngineError, Env, Signal};
 
-use crate::expand::{ExpansionConfig, expand_assignment_word, expand_word, expand_word_as_pattern};
+use crate::expand::{
+    ExpansionConfig, expand_assignment_word, expand_word, expand_word_as_pattern, pattern_matches,
+};
 use crate::parser::ParsedScript;
 use crate::redirect::Redirected;
 
@@ -589,11 +591,7 @@ fn test_operand(word: &brush_parser::ast::Word, env: &Env) -> Result<String, Pos
 }
 
 fn test_pattern(word: &brush_parser::ast::Word, env: &Env) -> Result<String, PosixError> {
-    let config = ExpansionConfig {
-        do_glob: false,
-        ..Default::default()
-    };
-    Ok(crate::expand::expand_word_as_pattern(&word.value, env, &config, &[])?.join(" "))
+    Ok(expand_word_as_pattern(&word.value, env, &[])?)
 }
 
 fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, PosixError> {
@@ -940,48 +938,15 @@ async fn eval_compound_command(
             Ok(last)
         }
         CompoundCommand::CaseClause(case_clause) => {
-            let value_expanded = expand_word(
-                &case_clause.value.value,
-                env,
-                &ExpansionConfig {
-                    do_glob: false,
-                    ..Default::default()
-                },
-                &cfg.positional,
-            )?
-            .join(" ");
+            let subject = expand_assignment_word(&case_clause.value.value, env, &cfg.positional)?;
             for item in &case_clause.cases {
-                let mut matched = false;
-                for pat in &item.patterns {
-                    let pat_raw = &pat.value;
-                    if pattern_matches(pat_raw, &value_expanded) {
-                        matched = true;
-                        break;
-                    }
-                    let expanded_pats = expand_word_as_pattern(
-                        &pat.value,
-                        env,
-                        &ExpansionConfig {
-                            do_glob: false,
-                            ..Default::default()
-                        },
-                        &cfg.positional,
-                    )?;
-                    for pat_str in expanded_pats {
-                        if pattern_matches(&pat_str, &value_expanded) {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    if matched {
-                        break;
-                    }
-                }
-                if matched {
-                    if let Some(cmd_list) = &item.cmd {
-                        return eval_compound_list(cmd_list, env, cfg).await;
-                    } else {
-                        return Ok(0);
+                for pattern in &item.patterns {
+                    let pattern = expand_word_as_pattern(&pattern.value, env, &cfg.positional)?;
+                    if pattern_matches(&pattern, &subject) {
+                        return match &item.cmd {
+                            Some(commands) => eval_compound_list(commands, env, cfg).await,
+                            None => Ok(0),
+                        };
                     }
                 }
             }
@@ -1029,25 +994,6 @@ async fn eval_compound_command(
             .await;
             Ok(2)
         }
-    }
-}
-
-fn pattern_matches(pattern: &str, value: &str) -> bool {
-    if pattern == "*" || pattern == value {
-        return true;
-    }
-    if pattern == "\\?" {
-        return value == "?";
-    }
-    if pattern == "\\*" {
-        return value == "*";
-    }
-    if pattern.starts_with('\\') && &pattern[1..] == value {
-        return true;
-    }
-    match glob::Pattern::new(pattern) {
-        Ok(p) => p.matches(value),
-        Err(_) => pattern == value,
     }
 }
 
@@ -1491,7 +1437,7 @@ fn assignment_text(value: &Val) -> String {
     }
 }
 
-fn store_assignment(
+pub(crate) fn store_assignment(
     env: &Env,
     name: &str,
     value: Val,

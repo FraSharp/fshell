@@ -150,8 +150,12 @@ async fn test_posix_param_expansion_substring_and_slicing() {
     let (_, out) = run_posix_capture(r#"STR="abcdefghij"; echo ${STR: -2}"#, &env).await;
     assert_eq!(out.trim(), "ij");
 
-    // Negative lengths are invalid instead of silently becoming an unbounded slice.
-    let parsed = parse_posix_script(r#"STR="abcdefghij"; echo ${STR:2:-1}; AFTER=ran"#)
+    // A negative length counts back from the end of a string, as in bash, and
+    // is invalid for a list of elements.
+    let (_, out) = run_posix_capture(r#"STR="abcdefghij"; echo ${STR:2:-1}"#, &env).await;
+    assert_eq!(out.trim(), "cdefghi");
+
+    let parsed = parse_posix_script(r#"set -- a b c; echo ${@:1:-1}; AFTER=ran"#)
         .expect("failed to parse negative substring length script");
     let result = eval_source(&parsed, &env, &EvalConfig::default()).await;
     assert!(matches!(

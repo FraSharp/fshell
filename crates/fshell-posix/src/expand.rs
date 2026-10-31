@@ -9,6 +9,11 @@ use fshell_core::Val;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
+mod fields;
+
+pub use fields::split_ifs;
+use fields::{Field, Fields, Ifs};
+
 /// A word's parsed pieces, shared by every expansion of that word.
 type Pieces = Arc<[word::WordPieceWithSource]>;
 
@@ -83,93 +88,8 @@ fn user_home(user: &str) -> Option<String> {
     }
 }
 
-fn effective_ifs(cfg: &ExpansionConfig, env: &fshell_engine::Env) -> String {
-    if let Some(s) = &cfg.ifs {
-        return s.clone();
-    }
-    // Check $IFS in env.vars
-    if let Some(v) = env.vars.read().get("IFS") {
-        return match v {
-            Val::String(s) => s.clone(),
-            other => other.to_text(),
-        };
-    }
-    " \t\n".to_string()
-}
-
-/// Split a string according to POSIX $IFS rules.
-///
-/// IFS whitespace chars (space, tab, newline) and non-whitespace IFS chars
-/// have distinct collapsing semantics.
-pub fn split_ifs(s: &str, ifs: &str) -> Vec<String> {
-    if ifs.is_empty() {
-        return vec![s.to_string()];
-    }
-    let ifs_ws: Vec<char> = ifs
-        .chars()
-        .filter(|c| *c == ' ' || *c == '\t' || *c == '\n')
-        .collect();
-    let ifs_nws: Vec<char> = ifs
-        .chars()
-        .filter(|c| !(*c == ' ' || *c == '\t' || *c == '\n'))
-        .collect();
-
-    // Fast path: default IFS whitespace
-    if ifs_nws.is_empty() {
-        // Sequences of IFS whitespace collapse to one delimiter; leading/trailing trimmed.
-        let parts: Vec<String> = s
-            .split(|c| ifs_ws.contains(&c))
-            .filter(|p| !p.is_empty())
-            .map(|p| p.to_string())
-            .collect();
-        return parts;
-    }
-
-    // POSIX 2.6.5 Mixed IFS splitting:
-    // IFS whitespace is ignored at the beginning and end of input.
-    // Each non-whitespace IFS char, along with any adjacent IFS whitespace, delimits a field.
-    let mut fields: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut chars = s.chars().peekable();
-
-    // 1. Skip leading IFS whitespace
-    while matches!(chars.peek(), Some(&c) if ifs_ws.contains(&c)) {
-        chars.next();
-    }
-
-    while let Some(c) = chars.next() {
-        if ifs_nws.contains(&c) {
-            // Non-whitespace IFS delimiter: push current field
-            fields.push(std::mem::take(&mut cur));
-            // Skip any following IFS whitespace adjacent to this delimiter
-            while matches!(chars.peek(), Some(&nc) if ifs_ws.contains(&nc)) {
-                chars.next();
-            }
-        } else if ifs_ws.contains(&c) {
-            // IFS whitespace: skip additional whitespace
-            while matches!(chars.peek(), Some(&nc) if ifs_ws.contains(&nc)) {
-                chars.next();
-            }
-            // If immediately followed by a non-whitespace IFS delimiter,
-            // that delimiter will handle the split; otherwise this whitespace is a delimiter.
-            if matches!(chars.peek(), Some(&nc) if ifs_nws.contains(&nc)) {
-                // let next iteration handle the nws delimiter
-            } else if chars.peek().is_some() {
-                // Not trailing whitespace -> delimits field
-                fields.push(std::mem::take(&mut cur));
-            }
-        } else {
-            cur.push(c);
-        }
-    }
-
-    // A delimiter terminates its preceding field, not an extra final field.
-    if !cur.is_empty() {
-        fields.push(cur);
-    }
-
-    fields
-}
+/// The IFS a shell starts with, and the one in effect while IFS is unset.
+const DEFAULT_IFS: &str = " \t\n";
 
 pub(crate) fn get_effective_positional(
     env: &fshell_engine::Env,
@@ -442,26 +362,32 @@ fn resolve_parameter_checked(
     Ok(value)
 }
 
-/// Expand a single POSIX word into zero or more expanded strings.
+/// Expand a single POSIX word into zero or more fields.
 ///
-/// Implements the 4-phase expansion:
-///   1. tilde / parameter / command substitution / arithmetic
-///   2. field splitting (IFS)
-///   3. pathname expansion (glob)
-///   4. quote removal (handled by brush-parser word pieces)
+/// Brace expansion works on the source text first; each resulting word then
+/// undergoes tilde, parameter, command and arithmetic expansion, field
+/// splitting, pathname expansion and quote removal.
 pub fn expand_word(
     word_str: &str,
     env: &fshell_engine::Env,
     cfg: &ExpansionConfig,
     positional: &[String],
 ) -> Result<Vec<String>, fshell_engine::EngineError> {
-    let mut fields = Vec::new();
+    let expander = Expander {
+        env,
+        cfg,
+        positional,
+    };
+    let ifs = expander.ifs();
+    let mut words = Vec::new();
     for word in brace_expand(word_str) {
-        fields.extend(expand_word_internal(
-            &word, env, cfg, positional, true, false,
-        )?);
+        let mut fields = Fields::splitting(Ifs::new(ifs.as_deref().unwrap_or(DEFAULT_IFS)));
+        expander.word(&word, Quoting::Word, &mut fields)?;
+        for field in fields.finish() {
+            words.extend(expander.pathnames(field));
+        }
     }
-    Ok(fields)
+    Ok(words)
 }
 
 /// Expand unquoted brace groups into the words they produce.
@@ -697,898 +623,712 @@ fn brace_range(content: &str) -> Vec<String> {
     Vec::new()
 }
 
-/// Expand a shell assignment value. POSIX assignment values do not undergo
-/// field splitting or pathname expansion, even when their expansions contain
-/// IFS whitespace or glob characters.
+/// Expand a word to one string with no field splitting or pathname
+/// expansion: assignment values, `case` subjects, here-document words.
 pub(crate) fn expand_assignment_word(
     word_str: &str,
     env: &fshell_engine::Env,
     positional: &[String],
 ) -> Result<String, fshell_engine::EngineError> {
-    let values = expand_word_internal(
-        word_str,
+    Expander {
         env,
-        &ExpansionConfig {
-            do_glob: false,
-            ..Default::default()
-        },
+        cfg: &ExpansionConfig::default(),
         positional,
-        false,
-        false,
-    )?;
-    Ok(values.join(" "))
+    }
+    .text(word_str)
 }
 
-/// Expand a shell word for a `case` pattern.  Quoted and escaped wildcard
-/// characters are retained as literal glob syntax (for example `[*]`) so the
-/// pattern matcher cannot accidentally turn them back into wildcards.
+/// Expand a word to a shell pattern for `case`, `[[ == ]]` and the
+/// `${x#pattern}` family: quoted characters match themselves.
 pub(crate) fn expand_word_as_pattern(
     word_str: &str,
     env: &fshell_engine::Env,
-    cfg: &ExpansionConfig,
-    positional: &[String],
-) -> Result<Vec<String>, fshell_engine::EngineError> {
-    expand_word_internal(word_str, env, cfg, positional, false, true)
-}
-
-/// Expand a word that is exactly an array expansion.
-///
-/// `"${a[@]}"` is the one shell expansion that produces several words from a
-/// single parameter. Handling it only inside the single-string parameter path
-/// would join the elements and force the caller to split them again, losing
-/// element boundaries. Words with prefixes or suffixes still take the normal
-/// string path.
-fn expand_array_word(
-    word_str: &str,
-    env: &fshell_engine::Env,
-    cfg: &ExpansionConfig,
-    positional: &[String],
-) -> Option<Result<Vec<String>, fshell_engine::EngineError>> {
-    use word::ParameterExpr as PE;
-
-    let pieces = parse_word(word_str)?;
-    let (expr, quoted) = match &pieces[..] {
-        [
-            word::WordPieceWithSource {
-                piece: WordPiece::ParameterExpansion(expr),
-                ..
-            },
-        ] => (expr, false),
-        [
-            word::WordPieceWithSource {
-                piece: WordPiece::DoubleQuotedSequence(sequence),
-                ..
-            },
-        ] if sequence.len() == 1 => match &sequence[0].piece {
-            WordPiece::ParameterExpansion(expr) => (expr, true),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    match expr {
-        PE::Parameter {
-            parameter: Parameter::NamedWithAllIndices { name, concatenate },
-            indirect: false,
-        } => Some(array_expansion_fields(
-            name,
-            *concatenate,
-            quoted,
-            env,
-            cfg,
-            positional,
-        )),
-        PE::ParameterLength {
-            parameter: Parameter::NamedWithAllIndices { name, .. },
-            ..
-        } => Some(Ok(vec![
-            lookup_var(env, name)
-                .map(|value| array_values(&value).len())
-                .unwrap_or(0)
-                .to_string(),
-        ])),
-        PE::Substring {
-            parameter: Parameter::NamedWithAllIndices { name, concatenate },
-            indirect: false,
-            offset,
-            length,
-        } => Some(array_slice_fields(
-            name,
-            *concatenate,
-            offset,
-            length.as_ref(),
-            quoted,
-            env,
-            cfg,
-            positional,
-        )),
-        _ => None,
-    }
-}
-
-fn split_and_glob(value: &str, env: &fshell_engine::Env, cfg: &ExpansionConfig) -> Vec<String> {
-    let ifs = effective_ifs(cfg, env);
-    let mut fields = Vec::new();
-    for field in split_ifs(value, &ifs) {
-        if cfg.do_glob && field.contains(['*', '?', '[']) {
-            fields.extend(expand_glob(
-                &field,
-                &field,
-                &env.cwd(),
-                env.options.read().nullglob,
-                env.options.read().globstar,
-            ));
-        } else {
-            fields.push(field);
-        }
-    }
-    fields
-}
-
-fn array_expansion_fields(
-    name: &str,
-    concatenate: bool,
-    quoted: bool,
-    env: &fshell_engine::Env,
-    cfg: &ExpansionConfig,
-    positional: &[String],
-) -> Result<Vec<String>, fshell_engine::EngineError> {
-    let _ = positional;
-    let Some(value) = lookup_var(env, name) else {
-        return Ok(if concatenate {
-            vec![String::new()]
-        } else {
-            Vec::new()
-        });
-    };
-    let values = array_values(&value);
-    if concatenate {
-        let ifs = effective_ifs(cfg, env);
-        let separator = ifs.chars().next().unwrap_or(' ').to_string();
-        let joined = values.join(&separator);
-        return Ok(if quoted {
-            vec![joined]
-        } else {
-            split_and_glob(&joined, env, cfg)
-        });
-    }
-    if quoted {
-        return Ok(values);
-    }
-    let mut fields = Vec::new();
-    for value in values {
-        fields.extend(split_and_glob(&value, env, cfg));
-    }
-    Ok(fields)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn array_slice_fields(
-    name: &str,
-    concatenate: bool,
-    offset: &brush_parser::ast::UnexpandedArithmeticExpr,
-    length: Option<&brush_parser::ast::UnexpandedArithmeticExpr>,
-    quoted: bool,
-    env: &fshell_engine::Env,
-    cfg: &ExpansionConfig,
-    positional: &[String],
-) -> Result<Vec<String>, fshell_engine::EngineError> {
-    use std::cmp::min;
-
-    let mut values = lookup_var(env, name)
-        .map(|value| array_values(&value))
-        .unwrap_or_default();
-    let length_of = values.len() as i64;
-    let offset: i64 = eval_arithmetic(&offset.value, env, positional)?
-        .parse()
-        .unwrap_or(0);
-    let start = if offset < 0 {
-        (length_of + offset).max(0)
-    } else {
-        min(offset, length_of)
-    } as usize;
-    let end = match length {
-        Some(length) => {
-            let length: i64 = eval_arithmetic(&length.value, env, positional)?
-                .parse()
-                .unwrap_or(0);
-            min(start as i64 + length.max(0), length_of) as usize
-        }
-        None => values.len(),
-    };
-    values = values.get(start..end).unwrap_or_default().to_vec();
-
-    if concatenate {
-        let ifs = effective_ifs(cfg, env);
-        let separator = ifs.chars().next().unwrap_or(' ').to_string();
-        let joined = values.join(&separator);
-        return Ok(if quoted {
-            vec![joined]
-        } else {
-            split_and_glob(&joined, env, cfg)
-        });
-    }
-    if quoted {
-        return Ok(values);
-    }
-    let mut fields = Vec::new();
-    for value in values {
-        fields.extend(split_and_glob(&value, env, cfg));
-    }
-    Ok(fields)
-}
-
-fn expand_word_internal(
-    word_str: &str,
-    env: &fshell_engine::Env,
-    cfg: &ExpansionConfig,
-    positional: &[String],
-    do_field_split: bool,
-    preserve_pattern_quoting: bool,
-) -> Result<Vec<String>, fshell_engine::EngineError> {
-    if let Some(fields) = expand_array_word(word_str, env, cfg, positional) {
-        return fields;
-    }
-    if word_str == "\"$@\"" || (word_str == "$@" && !do_field_split) {
-        return Ok(get_effective_positional(env, positional));
-    }
-    if word_str == "$@" {
-        let ifs = effective_ifs(cfg, env);
-        let mut fields = Vec::new();
-        for arg in get_effective_positional(env, positional) {
-            if arg.is_empty() {
-                continue;
-            }
-            for field in split_ifs(&arg, &ifs) {
-                if cfg.do_glob && field.contains(['*', '?', '[']) {
-                    fields.extend(expand_glob(
-                        &field,
-                        &field,
-                        &env.cwd(),
-                        env.options.read().nullglob,
-                        env.options.read().globstar,
-                    ));
-                } else {
-                    fields.push(field);
-                }
-            }
-        }
-        return Ok(fields);
-    }
-
-    let Some(pieces) = parse_word(word_str) else {
-        return Ok(vec![word_str.to_string()]);
-    };
-
-    // Phase 1: build the expanded value and a parallel glob pattern.  The
-    // value is what the command receives; the pattern escapes wildcard
-    // characters originating in quotes or backslash escapes, while leaving
-    // unquoted text and unquoted expansions eligible for pathname expansion.
-    let mut expanded = String::new();
-    let mut glob_pattern = String::new();
-    let mut has_glob = false;
-    let mut had_quoted = false;
-
-    for wp in pieces.iter() {
-        match &wp.piece {
-            WordPiece::Text(t) => {
-                append_unquoted(&mut expanded, &mut glob_pattern, &mut has_glob, t)
-            }
-            WordPiece::SingleQuotedText(t) => {
-                append_literal(
-                    &mut expanded,
-                    &mut glob_pattern,
-                    t,
-                    preserve_pattern_quoting,
-                );
-                had_quoted = true;
-            }
-            WordPiece::DoubleQuotedSequence(seq) => {
-                had_quoted = true;
-                for inner in seq {
-                    match &inner.piece {
-                        WordPiece::Text(t) => append_literal(
-                            &mut expanded,
-                            &mut glob_pattern,
-                            t,
-                            preserve_pattern_quoting,
-                        ),
-                        WordPiece::ParameterExpansion(pe) => {
-                            let val = eval_parameter_expr(pe, env, positional)?;
-                            append_literal(
-                                &mut expanded,
-                                &mut glob_pattern,
-                                &val,
-                                preserve_pattern_quoting,
-                            );
-                        }
-                        WordPiece::CommandSubstitution(cmd)
-                        | WordPiece::BackquotedCommandSubstitution(cmd) => {
-                            let out = run_command_subst(cmd, env)?;
-                            append_literal(
-                                &mut expanded,
-                                &mut glob_pattern,
-                                &out,
-                                preserve_pattern_quoting,
-                            );
-                        }
-                        WordPiece::ArithmeticExpression(expr) => {
-                            let out = eval_arithmetic(&expr.value, env, positional)?;
-                            append_literal(
-                                &mut expanded,
-                                &mut glob_pattern,
-                                &out,
-                                preserve_pattern_quoting,
-                            );
-                        }
-                        WordPiece::EscapeSequence(s) => append_literal(
-                            &mut expanded,
-                            &mut glob_pattern,
-                            unescape_word_piece(s),
-                            preserve_pattern_quoting,
-                        ),
-                        // Nothing else is expanded inside double quotes: these
-                        // are literal text there, spelled as written.
-                        WordPiece::SingleQuotedText(t) => append_literal(
-                            &mut expanded,
-                            &mut glob_pattern,
-                            &format!("'{t}'"),
-                            preserve_pattern_quoting,
-                        ),
-                        WordPiece::AnsiCQuotedText(t) => append_literal(
-                            &mut expanded,
-                            &mut glob_pattern,
-                            &format!("$'{t}'"),
-                            preserve_pattern_quoting,
-                        ),
-                        WordPiece::TildeExpansion(te) => {
-                            let text = match te {
-                                word::TildeExpr::Home => "~".to_string(),
-                                word::TildeExpr::UserHome(user) => format!("~{user}"),
-                                word::TildeExpr::WorkingDir => "~+".to_string(),
-                                word::TildeExpr::OldWorkingDir => "~-".to_string(),
-                                word::TildeExpr::NthDirFromTopOfDirStack { n, plus_used } => {
-                                    format!("~{}{n}", if *plus_used { "+" } else { "" })
-                                }
-                                word::TildeExpr::NthDirFromBottomOfDirStack { n } => {
-                                    format!("~-{n}")
-                                }
-                            };
-                            append_literal(
-                                &mut expanded,
-                                &mut glob_pattern,
-                                &text,
-                                preserve_pattern_quoting,
-                            );
-                        }
-                        WordPiece::DoubleQuotedSequence(_)
-                        | WordPiece::GettextDoubleQuotedSequence(_) => {
-                            return Err(fshell_engine::EngineError::Generic {
-                                message: "double quotes cannot nest directly".to_string(),
-                                span: None,
-                            });
-                        }
-                    }
-                }
-            }
-            WordPiece::ParameterExpansion(pe) => {
-                let val = eval_parameter_expr(pe, env, positional)?;
-                append_unquoted(&mut expanded, &mut glob_pattern, &mut has_glob, &val);
-            }
-            WordPiece::TildeExpansion(te) => {
-                let home = match te {
-                    // POSIX: `~user` is that user's home directory, not the current
-                    // shell's, and a user with no entry leaves the word untouched.
-                    word::TildeExpr::UserHome(user) => match user_home(user) {
-                        Some(home) => home,
-                        None => format!("~{user}"),
-                    },
-                    _ => env.home_dir().to_string_lossy().into_owned(),
-                };
-                append_literal(
-                    &mut expanded,
-                    &mut glob_pattern,
-                    &home,
-                    preserve_pattern_quoting,
-                );
-            }
-            WordPiece::CommandSubstitution(cmd) => {
-                let out = run_command_subst(cmd, env)?;
-                append_unquoted(&mut expanded, &mut glob_pattern, &mut has_glob, &out);
-            }
-            WordPiece::BackquotedCommandSubstitution(cmd) => {
-                let out = run_command_subst(cmd, env)?;
-                append_unquoted(&mut expanded, &mut glob_pattern, &mut has_glob, &out);
-            }
-            WordPiece::ArithmeticExpression(expr) => {
-                let out = eval_arithmetic(&expr.value, env, positional)?;
-                append_unquoted(&mut expanded, &mut glob_pattern, &mut has_glob, &out);
-            }
-            WordPiece::AnsiCQuotedText(t) => {
-                let value = unescape_ansi_c(t);
-                append_literal(
-                    &mut expanded,
-                    &mut glob_pattern,
-                    &value,
-                    preserve_pattern_quoting,
-                );
-                had_quoted = true;
-            }
-            WordPiece::EscapeSequence(s) => append_literal(
-                &mut expanded,
-                &mut glob_pattern,
-                unescape_word_piece(s),
-                preserve_pattern_quoting,
-            ),
-            _ => {}
-        }
-    }
-
-    // Phase 2: field splitting (only if not quoted)
-    let fields = if had_quoted {
-        vec![expanded.clone()]
-    } else {
-        let ifs = effective_ifs(cfg, env);
-        // If expansion came from unquoted parameter/command substitution, split.
-        // For simplicity, split the whole word — quoted segments already guarded.
-        // The pieces-level quoted tracking is coarse; this matches common POSIX behavior.
-        let contains_expansion = pieces.iter().any(|wp| {
-            matches!(
-                wp.piece,
-                WordPiece::ParameterExpansion(_)
-                    | WordPiece::CommandSubstitution(_)
-                    | WordPiece::BackquotedCommandSubstitution(_)
-            )
-        });
-        if contains_expansion && do_field_split {
-            if expanded.is_empty() {
-                Vec::new()
-            } else {
-                split_ifs(&expanded, &ifs)
-            }
-        } else if expanded.contains(' ') || expanded.contains('\t') || expanded.contains('\n') {
-            // No expansion but word contains IFS whitespace? Don't split bare words like "hello world" from quoted source — but unquoted "a  b" should? Keep as single field to avoid breaking simple args.
-            vec![expanded.clone()]
-        } else {
-            vec![expanded.clone()]
-        }
-    };
-
-    // Phase 3: pathname expansion
-    if cfg.do_glob && has_glob {
-        let mut result = Vec::new();
-        if fields.len() == 1 {
-            result.extend(expand_glob(
-                &glob_pattern,
-                &expanded,
-                &env.cwd(),
-                env.options.read().nullglob,
-                env.options.read().globstar,
-            ));
-        } else {
-            // Unquoted field splitting can produce multiple independent
-            // pathname patterns.  Expand only fields that still contain
-            // wildcard syntax.
-            for field in fields {
-                if field.contains('*') || field.contains('?') || field.contains('[') {
-                    result.extend(expand_glob(
-                        &field,
-                        &field,
-                        &env.cwd(),
-                        env.options.read().nullglob,
-                        env.options.read().globstar,
-                    ));
-                } else {
-                    result.push(field);
-                }
-            }
-        }
-        Ok(result)
-    } else {
-        Ok(fields)
-    }
-}
-
-fn append_literal(
-    expanded: &mut String,
-    glob_pattern: &mut String,
-    value: &str,
-    preserve_pattern_quoting: bool,
-) {
-    let escaped = glob::Pattern::escape(value);
-    if preserve_pattern_quoting {
-        expanded.push_str(&escaped);
-    } else {
-        expanded.push_str(value);
-    }
-    glob_pattern.push_str(&escaped);
-}
-
-fn append_unquoted(
-    expanded: &mut String,
-    glob_pattern: &mut String,
-    has_glob: &mut bool,
-    value: &str,
-) {
-    expanded.push_str(value);
-    glob_pattern.push_str(value);
-    *has_glob |= value.contains('*') || value.contains('?') || value.contains('[');
-}
-
-fn unescape_word_piece(value: &str) -> &str {
-    value.strip_prefix('\\').unwrap_or(value)
-}
-
-fn eval_parameter_expr(
-    expr: &word::ParameterExpr,
-    env: &fshell_engine::Env,
     positional: &[String],
 ) -> Result<String, fshell_engine::EngineError> {
-    use word::ParameterExpr as PE;
-    let value = match expr {
-        PE::Parameter { parameter, .. } => resolve_parameter_checked(parameter, env, positional)?,
-        PE::ParameterLength { parameter, .. } => match parameter {
-            Parameter::NamedWithAllIndices { name, .. } => lookup_var(env, name.as_str())
-                .map(|value| array_values(&value).len())
-                .unwrap_or(0)
-                .to_string(),
-            Parameter::NamedWithIndex { name, index } => lookup_var(env, name.as_str())
-                .and_then(|value| array_element(&value, name, index, env, positional))
-                .map(|value| value.chars().count())
-                .unwrap_or(0)
-                .to_string(),
-            _ => {
-                let val = resolve_parameter_checked(parameter, env, positional)?;
-                val.chars().count().to_string()
+    Expander {
+        env,
+        cfg: &ExpansionConfig::default(),
+        positional,
+    }
+    .pattern(word_str)
+}
+
+/// Whether `value` matches the shell pattern `pattern` as a whole.
+pub(crate) fn pattern_matches(pattern: &str, value: &str) -> bool {
+    fshell_core::shell_glob::component_matches(pattern, value, false)
+}
+
+/// The quoting a piece of a word is expanded under.
+#[derive(Clone, Copy, PartialEq)]
+enum Quoting {
+    /// Unquoted text of the word itself: not split.
+    Word,
+    /// The unquoted word of `${x:-word}` and its kin: part of an expansion's
+    /// result, so its text is split like the rest of it.
+    Operand,
+    /// Inside double quotes.
+    Double,
+}
+
+struct Expander<'a> {
+    env: &'a fshell_engine::Env,
+    cfg: &'a ExpansionConfig,
+    positional: &'a [String],
+}
+
+impl Expander<'_> {
+    /// `$IFS` as the shell sees it, `None` when unset. The inherited
+    /// environment is not consulted: a shell starts with the default IFS.
+    fn ifs(&self) -> Option<String> {
+        if let Some(ifs) = &self.cfg.ifs {
+            return Some(ifs.clone());
+        }
+        if let Some(locals) = &self.env.local_vars
+            && let Some(value) = locals.get("IFS")
+        {
+            return Some(value.to_text());
+        }
+        self.env.vars.read().get("IFS").map(Val::to_text)
+    }
+
+    /// The separator `"$*"` joins with: the first character of IFS, a space
+    /// when IFS is unset, nothing when it is empty.
+    fn join_separator(&self) -> String {
+        match self.ifs() {
+            Some(ifs) => ifs.chars().next().map(String::from).unwrap_or_default(),
+            None => " ".to_string(),
+        }
+    }
+
+    fn text(&self, word: &str) -> Result<String, fshell_engine::EngineError> {
+        let mut fields = Fields::unsplit();
+        self.word(word, Quoting::Word, &mut fields)?;
+        Ok(fields
+            .finish()
+            .pop()
+            .map(|field| field.text)
+            .unwrap_or_default())
+    }
+
+    fn pattern(&self, word: &str) -> Result<String, fshell_engine::EngineError> {
+        let mut fields = Fields::unsplit();
+        self.word(word, Quoting::Word, &mut fields)?;
+        Ok(fields
+            .finish()
+            .pop()
+            .map(|field| field.pattern)
+            .unwrap_or_default())
+    }
+
+    fn pathnames(&self, field: Field) -> Vec<String> {
+        if !(self.cfg.do_glob && field.wildcard) {
+            return vec![field.text];
+        }
+        let (nullglob, globstar) = {
+            let options = self.env.options.read();
+            (options.nullglob, options.globstar)
+        };
+        expand_glob(
+            &field.pattern,
+            &field.text,
+            &self.env.cwd(),
+            nullglob,
+            globstar,
+        )
+    }
+
+    /// Expand `word` into `out` with the quoting of its context: a default
+    /// value inside double quotes is itself double-quoted.
+    fn word(
+        &self,
+        word: &str,
+        quoting: Quoting,
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        match parse_word(word) {
+            Some(pieces) => self.pieces(&pieces, quoting, out),
+            None if quoting == Quoting::Double => {
+                out.quoted(word);
+                Ok(())
             }
-        },
-        PE::UseDefaultValues {
-            parameter,
-            default_value,
-            test_type,
-            ..
-        } => {
-            let (val, is_set) = resolve_parameter_with_presence(parameter, env, positional);
-            let should_use_default = match test_type {
-                word::ParameterTestType::UnsetOrNull => !is_set || val.is_empty(),
-                word::ParameterTestType::Unset => !is_set,
-            };
-            if should_use_default {
-                default_value.clone().unwrap_or_default()
-            } else {
-                val
+            None => {
+                out.unquoted(word);
+                Ok(())
             }
         }
-        PE::AssignDefaultValues {
-            parameter,
-            default_value,
-            test_type,
-            ..
-        } => {
-            let (val, is_set) = resolve_parameter_with_presence(parameter, env, positional);
-            let should_assign = match test_type {
-                word::ParameterTestType::UnsetOrNull => !is_set || val.is_empty(),
-                word::ParameterTestType::Unset => !is_set,
-            };
-            if should_assign {
-                let default = default_value.clone().unwrap_or_default();
-                if let Parameter::Named(name) = parameter {
-                    env.vars
-                        .write()
-                        .insert(name.clone(), Val::String(default.clone()));
+    }
+
+    fn pieces(
+        &self,
+        pieces: &[word::WordPieceWithSource],
+        quoting: Quoting,
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        for piece in pieces {
+            self.piece(&piece.piece, quoting, out)?;
+        }
+        Ok(())
+    }
+
+    fn piece(
+        &self,
+        piece: &WordPiece,
+        quoting: Quoting,
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        let quoted = quoting == Quoting::Double;
+        match piece {
+            WordPiece::Text(text) if quoted => out.quoted(text),
+            WordPiece::Text(text) if quoting == Quoting::Operand => out.expanded(text, false),
+            WordPiece::Text(text) => out.unquoted(text),
+            // Inside double quotes a single quote is an ordinary character.
+            WordPiece::SingleQuotedText(text) if quoted => out.quoted(&format!("'{text}'")),
+            WordPiece::SingleQuotedText(text) => out.quoted(text),
+            WordPiece::AnsiCQuotedText(text) if quoted => out.quoted(&format!("$'{text}'")),
+            WordPiece::AnsiCQuotedText(text) => out.quoted(&unescape_ansi_c(text)),
+            WordPiece::DoubleQuotedSequence(sequence)
+            | WordPiece::GettextDoubleQuotedSequence(sequence) => {
+                // `""` is an empty field; `"$@"` with no parameters is none.
+                if !sequence
+                    .iter()
+                    .any(|piece| expands_to_elements(&piece.piece))
+                {
+                    out.quoted("");
                 }
-                default
-            } else {
-                val
+                self.pieces(sequence, Quoting::Double, out)?;
             }
+            WordPiece::EscapeSequence(sequence) => out.quoted(unescape(sequence, quoted)),
+            WordPiece::TildeExpansion(tilde) => out.quoted(&self.tilde(tilde, quoted)),
+            WordPiece::ParameterExpansion(expr) => self.parameter(expr, quoted, out)?,
+            WordPiece::CommandSubstitution(command)
+            | WordPiece::BackquotedCommandSubstitution(command) => {
+                out.expanded(&run_command_subst(command, self.env)?, quoted)
+            }
+            WordPiece::ArithmeticExpression(expr) => out.expanded(
+                &eval_arithmetic(&expr.value, self.env, self.positional)?,
+                quoted,
+            ),
         }
-        PE::IndicateErrorIfNullOrUnset {
-            parameter,
-            error_message,
-            test_type,
-            ..
-        } => {
-            let (val, is_set) = resolve_parameter_with_presence(parameter, env, positional);
-            let should_error = match test_type {
-                word::ParameterTestType::UnsetOrNull => !is_set || val.is_empty(),
-                word::ParameterTestType::Unset => !is_set,
-            };
-            if should_error {
-                let message = match error_message {
-                    Some(raw) => expand_word_internal(
-                        raw,
-                        env,
-                        &ExpansionConfig {
-                            do_glob: false,
-                            ..Default::default()
+        Ok(())
+    }
+
+    fn tilde(&self, tilde: &word::TildeExpr, quoted: bool) -> String {
+        let spelled = || match tilde {
+            word::TildeExpr::Home => "~".to_string(),
+            word::TildeExpr::UserHome(user) => format!("~{user}"),
+            word::TildeExpr::WorkingDir => "~+".to_string(),
+            word::TildeExpr::OldWorkingDir => "~-".to_string(),
+            word::TildeExpr::NthDirFromTopOfDirStack { n, plus_used } => {
+                format!("~{}{n}", if *plus_used { "+" } else { "" })
+            }
+            word::TildeExpr::NthDirFromBottomOfDirStack { n } => format!("~-{n}"),
+        };
+        if quoted {
+            return spelled();
+        }
+        let variable = |name| lookup_var(self.env, name).map(|value| value.to_text());
+        match tilde {
+            word::TildeExpr::Home => Some(self.env.home_dir().to_string_lossy().into_owned()),
+            // `~user` is that user's home; a user with no entry leaves the
+            // word as written.
+            word::TildeExpr::UserHome(user) => user_home(user),
+            word::TildeExpr::WorkingDir => variable("PWD"),
+            word::TildeExpr::OldWorkingDir => variable("OLDPWD"),
+            _ => None,
+        }
+        .unwrap_or_else(spelled)
+    }
+
+    /// Append a parameter's value: an array or `$@` keeps its elements
+    /// apart, anything else is one string.
+    fn value(
+        &self,
+        parameter: &Parameter,
+        value: String,
+        quoted: bool,
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        match self.elements(parameter) {
+            Some((elements, concatenate)) => {
+                self.append_elements(elements, concatenate, quoted, out)
+            }
+            None => out.expanded(&value, quoted),
+        }
+        Ok(())
+    }
+
+    /// The elements of `$@`, `$*`, `${a[@]}` and `${a[*]}`, and whether the
+    /// form joins them into one string when quoted.
+    fn elements(&self, parameter: &Parameter) -> Option<(Vec<String>, bool)> {
+        match parameter {
+            Parameter::Special(SpecialParameter::AllPositionalParameters { concatenate }) => {
+                Some((
+                    get_effective_positional(self.env, self.positional),
+                    *concatenate,
+                ))
+            }
+            Parameter::NamedWithAllIndices { name, concatenate } => Some((
+                lookup_var(self.env, name)
+                    .map(|value| array_values(&value))
+                    .unwrap_or_default(),
+                *concatenate,
+            )),
+            _ => None,
+        }
+    }
+
+    fn append_elements(
+        &self,
+        elements: Vec<String>,
+        concatenate: bool,
+        quoted: bool,
+        out: &mut Fields,
+    ) {
+        if quoted && concatenate {
+            return out.quoted(&elements.join(&self.join_separator()));
+        }
+        for (index, element) in elements.iter().enumerate() {
+            if index > 0 {
+                if quoted {
+                    out.element_break();
+                } else {
+                    out.unquoted_element_break();
+                }
+            }
+            out.expanded(element, quoted);
+        }
+    }
+
+    /// The value a test-type operator inspects, and whether it counts as
+    /// set: `:-` treats a null value as unset.
+    fn tested(&self, parameter: &Parameter, test_type: &word::ParameterTestType) -> (String, bool) {
+        let (value, is_set) = resolve_parameter_with_presence(parameter, self.env, self.positional);
+        let present = match test_type {
+            word::ParameterTestType::UnsetOrNull => is_set && !value.is_empty(),
+            word::ParameterTestType::Unset => is_set,
+        };
+        (value, present)
+    }
+
+    fn parameter(
+        &self,
+        expr: &word::ParameterExpr,
+        quoted: bool,
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        use word::ParameterExpr as PE;
+        match expr {
+            PE::Parameter { parameter, .. } => {
+                let value = resolve_parameter_checked(parameter, self.env, self.positional)?;
+                self.value(parameter, value, quoted, out)
+            }
+            PE::UseDefaultValues {
+                parameter,
+                test_type,
+                default_value,
+                ..
+            } => match self.tested(parameter, test_type) {
+                (value, true) => self.value(parameter, value, quoted, out),
+                (_, false) => self.optional_word(default_value.as_deref(), quoted, out),
+            },
+            PE::AssignDefaultValues {
+                parameter,
+                test_type,
+                default_value,
+                ..
+            } => match self.tested(parameter, test_type) {
+                (value, true) => self.value(parameter, value, quoted, out),
+                (_, false) => {
+                    let Parameter::Named(name) = parameter else {
+                        return Err(fshell_engine::EngineError::ParameterExpansion {
+                            parameter: parameter.to_string(),
+                            message: format!("{parameter}: cannot assign in this way"),
+                            span: None,
+                        });
+                    };
+                    let value = match default_value {
+                        Some(word) => self.text(word)?,
+                        None => String::new(),
+                    };
+                    crate::eval::store_assignment(
+                        self.env,
+                        name,
+                        Val::String(value.clone()),
+                        false,
+                    )?;
+                    out.expanded(&value, quoted);
+                    Ok(())
+                }
+            },
+            PE::UseAlternativeValue {
+                parameter,
+                test_type,
+                alternative_value,
+                ..
+            } => match self.tested(parameter, test_type) {
+                (_, true) => self.optional_word(alternative_value.as_deref(), quoted, out),
+                (_, false) => Ok(()),
+            },
+            PE::IndicateErrorIfNullOrUnset {
+                parameter,
+                test_type,
+                error_message,
+                ..
+            } => match self.tested(parameter, test_type) {
+                (value, true) => self.value(parameter, value, quoted, out),
+                (_, false) => {
+                    let message = match error_message {
+                        Some(word) => self.text(word)?,
+                        None => match test_type {
+                            word::ParameterTestType::UnsetOrNull => {
+                                format!("parameter {parameter} is unset or null")
+                            }
+                            word::ParameterTestType::Unset => {
+                                format!("parameter {parameter} is unset")
+                            }
                         },
-                        positional,
-                        false,
-                        false,
-                    )?
-                    .join(""),
-                    None => match test_type {
-                        word::ParameterTestType::UnsetOrNull => {
-                            format!("parameter {parameter} is unset or null")
-                        }
-                        word::ParameterTestType::Unset => {
-                            format!("parameter {parameter} is unset")
-                        }
-                    },
-                };
-                return Err(fshell_engine::EngineError::ParameterExpansion {
-                    parameter: parameter.to_string(),
-                    message,
-                    span: None,
-                });
-            }
-            val
-        }
-        PE::UseAlternativeValue {
-            parameter,
-            alternative_value,
-            test_type,
-            ..
-        } => {
-            let (val, is_set) = resolve_parameter_with_presence(parameter, env, positional);
-            let should_use_alternative = match test_type {
-                word::ParameterTestType::UnsetOrNull => !is_set || val.is_empty(),
-                word::ParameterTestType::Unset => !is_set,
-            };
-            if should_use_alternative {
-                String::new()
-            } else {
-                alternative_value.clone().unwrap_or_default()
-            }
-        }
-        PE::RemoveSmallestPrefixPattern {
-            parameter, pattern, ..
-        } => {
-            let val = resolve_parameter(parameter, env, positional);
-            if let Some(pat) = pattern {
-                let no_glob_cfg = ExpansionConfig {
-                    do_glob: false,
-                    ..Default::default()
-                };
-                let pat_expanded =
-                    expand_word_internal(pat, env, &no_glob_cfg, positional, false, false)?
-                        .join("");
-                if let Ok(g) = globset::Glob::new(&pat_expanded) {
-                    let matcher = g.compile_matcher();
-                    for (idx, _) in val.char_indices() {
-                        let prefix = &val[..idx];
-                        if matcher.is_match(prefix) {
-                            return Ok(val[idx..].to_string());
-                        }
-                    }
-                    if matcher.is_match(&val) {
-                        return Ok(String::new());
-                    }
+                    };
+                    Err(fshell_engine::EngineError::ParameterExpansion {
+                        parameter: parameter.to_string(),
+                        message,
+                        span: None,
+                    })
                 }
-                val
-            } else {
-                val
-            }
-        }
-        PE::RemoveLargestPrefixPattern {
-            parameter, pattern, ..
-        } => {
-            let val = resolve_parameter(parameter, env, positional);
-            if let Some(pat) = pattern {
-                let no_glob_cfg = ExpansionConfig {
-                    do_glob: false,
-                    ..Default::default()
-                };
-                let pat_expanded =
-                    expand_word_internal(pat, env, &no_glob_cfg, positional, false, false)?
-                        .join("");
-                if let Ok(g) = globset::Glob::new(&pat_expanded) {
-                    let matcher = g.compile_matcher();
-                    if matcher.is_match(&val) {
-                        return Ok(String::new());
+            },
+            PE::Substring {
+                parameter,
+                offset,
+                length,
+                ..
+            } => {
+                if let Some((mut elements, concatenate)) = self.elements(parameter) {
+                    // `${@:n}` counts from `$0`.
+                    if matches!(
+                        parameter,
+                        Parameter::Special(SpecialParameter::AllPositionalParameters { .. })
+                    ) {
+                        let zero = Parameter::Positional(0);
+                        elements.insert(0, resolve_parameter(&zero, self.env, self.positional));
                     }
-                    for (idx, _) in val.char_indices().rev() {
-                        let prefix = &val[..idx];
-                        if matcher.is_match(prefix) {
-                            return Ok(val[idx..].to_string());
-                        }
-                    }
+                    let elements = self.slice(elements, offset, length.as_ref(), true)?;
+                    self.append_elements(elements, concatenate, quoted, out);
+                } else {
+                    let value = resolve_parameter_checked(parameter, self.env, self.positional)?;
+                    let chars: Vec<String> = value.chars().map(String::from).collect();
+                    let sliced = self.slice(chars, offset, length.as_ref(), false)?;
+                    out.expanded(&sliced.concat(), quoted);
                 }
-                val
-            } else {
-                val
+                Ok(())
+            }
+            other => {
+                out.expanded(&self.scalar(other)?, quoted);
+                Ok(())
             }
         }
-        PE::RemoveSmallestSuffixPattern {
-            parameter, pattern, ..
-        } => {
-            let val = resolve_parameter(parameter, env, positional);
-            if let Some(pat) = pattern {
-                let no_glob_cfg = ExpansionConfig {
-                    do_glob: false,
-                    ..Default::default()
+    }
+
+    /// Expand the word of `${x:-word}` and its kin in the context's quoting.
+    fn optional_word(
+        &self,
+        word: Option<&str>,
+        quoted: bool,
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        match word {
+            Some(word) => {
+                let quoting = if quoted {
+                    Quoting::Double
+                } else {
+                    Quoting::Operand
                 };
-                let pat_expanded =
-                    expand_word_internal(pat, env, &no_glob_cfg, positional, false, false)?
-                        .join("");
-                if let Ok(g) = globset::Glob::new(&pat_expanded) {
-                    let matcher = g.compile_matcher();
-                    for (idx, _) in val.char_indices().rev() {
-                        let suffix = &val[idx..];
-                        if matcher.is_match(suffix) {
-                            return Ok(val[..idx].to_string());
-                        }
-                    }
-                    if matcher.is_match(&val) {
-                        return Ok(String::new());
-                    }
-                }
-                val
-            } else {
-                val
+                self.word(word, quoting, out)
             }
+            None => Ok(()),
         }
-        PE::RemoveLargestSuffixPattern {
-            parameter, pattern, ..
-        } => {
-            let val = resolve_parameter(parameter, env, positional);
-            if let Some(pat) = pattern {
-                let no_glob_cfg = ExpansionConfig {
-                    do_glob: false,
-                    ..Default::default()
-                };
-                let pat_expanded =
-                    expand_word_internal(pat, env, &no_glob_cfg, positional, false, false)?
-                        .join("");
-                if let Ok(g) = globset::Glob::new(&pat_expanded) {
-                    let matcher = g.compile_matcher();
-                    if matcher.is_match(&val) {
-                        return Ok(String::new());
-                    }
-                    for (idx, _) in val.char_indices() {
-                        let suffix = &val[idx..];
-                        if matcher.is_match(suffix) {
-                            return Ok(val[..idx].to_string());
-                        }
-                    }
-                }
-                val
-            } else {
-                val
-            }
-        }
-        PE::Substring {
-            parameter,
-            offset,
-            length,
-            ..
-        } => {
-            let val = resolve_parameter(parameter, env, positional);
-            let no_glob_cfg = ExpansionConfig {
-                do_glob: false,
-                ..Default::default()
-            };
-            let offset_str =
-                expand_word_internal(&offset.value, env, &no_glob_cfg, positional, false, false)?
-                    .join("");
-            let off = crate::arithmetic::eval_arithmetic_expr(offset_str.trim(), env)
-                .map_err(crate::arithmetic::to_engine_error)?;
-            let chars: Vec<char> = val.chars().collect();
-            let len = chars.len() as i64;
-            let start = if off < 0 {
-                (len + off).max(0) as usize
-            } else {
-                usize::try_from(off).unwrap_or(usize::MAX).min(chars.len())
-            };
-            let end = if let Some(len_expr) = length {
-                let len_str = expand_word_internal(
-                    &len_expr.value,
-                    env,
-                    &no_glob_cfg,
-                    positional,
-                    false,
-                    false,
-                )?
-                .join("");
-                let l = crate::arithmetic::eval_arithmetic_expr(len_str.trim(), env)
-                    .map_err(crate::arithmetic::to_engine_error)?;
-                if l < 0 {
+    }
+
+    /// `${x:offset:length}` over characters or elements. A negative length
+    /// counts back from the end for a string and is an error for elements.
+    fn slice(
+        &self,
+        items: Vec<String>,
+        offset: &brush_parser::ast::UnexpandedArithmeticExpr,
+        length: Option<&brush_parser::ast::UnexpandedArithmeticExpr>,
+        elements: bool,
+    ) -> Result<Vec<String>, fshell_engine::EngineError> {
+        let count = items.len() as i64;
+        let arithmetic = |expr: &str| -> Result<i64, fshell_engine::EngineError> {
+            Ok(eval_arithmetic(expr, self.env, self.positional)?
+                .parse()
+                .unwrap_or(0))
+        };
+        let offset = arithmetic(&offset.value)?;
+        let start = if offset < 0 {
+            (count + offset).max(0)
+        } else {
+            offset.min(count)
+        };
+        let end = match length {
+            None => count,
+            Some(length) => {
+                let length = arithmetic(&length.value)?;
+                if length >= 0 {
+                    start.saturating_add(length).min(count)
+                } else if elements {
                     return Err(fshell_engine::EngineError::Generic {
                         message: "substring expression < 0".to_string(),
                         span: None,
                     });
                 } else {
-                    start
-                        .saturating_add(usize::try_from(l).unwrap_or(usize::MAX))
-                        .min(chars.len())
+                    (count + length).max(start)
                 }
-            } else {
-                chars.len()
+            }
+        };
+        Ok(items
+            .into_iter()
+            .skip(start as usize)
+            .take((end - start).max(0) as usize)
+            .collect())
+    }
+
+    /// Operators whose result is one string.
+    fn scalar(&self, expr: &word::ParameterExpr) -> Result<String, fshell_engine::EngineError> {
+        use word::ParameterExpr as PE;
+        let value = |parameter| resolve_parameter_checked(parameter, self.env, self.positional);
+        Ok(match expr {
+            PE::ParameterLength { parameter, .. } => match self.elements(parameter) {
+                Some((elements, _)) => elements.len().to_string(),
+                None => value(parameter)?.chars().count().to_string(),
+            },
+            PE::RemoveSmallestPrefixPattern {
+                parameter, pattern, ..
+            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Prefix, false)?,
+            PE::RemoveLargestPrefixPattern {
+                parameter, pattern, ..
+            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Prefix, true)?,
+            PE::RemoveSmallestSuffixPattern {
+                parameter, pattern, ..
+            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Suffix, false)?,
+            PE::RemoveLargestSuffixPattern {
+                parameter, pattern, ..
+            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Suffix, true)?,
+            PE::ReplaceSubstring {
+                parameter,
+                pattern,
+                replacement,
+                match_kind,
+                ..
+            } => {
+                let value = value(parameter)?;
+                let pattern = self.pattern(pattern)?;
+                let replacement = match replacement {
+                    Some(word) => self.text(word)?,
+                    None => String::new(),
+                };
+                replace_matches(&value, &pattern, &replacement, match_kind)
+            }
+            PE::UppercaseFirstChar { parameter, .. } => {
+                let value = value(parameter)?;
+                let mut chars = value.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+            PE::LowercaseFirstChar { parameter, .. } => {
+                let value = value(parameter)?;
+                let mut chars = value.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_lowercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+            PE::UppercasePattern { parameter, .. } => value(parameter)?.to_uppercase(),
+            PE::LowercasePattern { parameter, .. } => value(parameter)?.to_lowercase(),
+            PE::Transform { parameter, op, .. } => {
+                let value = value(parameter)?;
+                match op {
+                    word::ParameterTransformOp::ToUpperCase => value.to_uppercase(),
+                    word::ParameterTransformOp::ToLowerCase => value.to_lowercase(),
+                    _ => value,
+                }
+            }
+            // Bash introspection forms the POSIX engine does not model.
+            _ => String::new(),
+        })
+    }
+
+    /// Remove the shortest or longest prefix or suffix of `value` matching
+    /// the pattern word.
+    fn trim(
+        &self,
+        value: String,
+        pattern: Option<&str>,
+        side: Trim,
+        longest: bool,
+    ) -> Result<String, fshell_engine::EngineError> {
+        let Some(pattern) = pattern else {
+            return Ok(value);
+        };
+        let pattern = self.pattern(pattern)?;
+        let mut cuts: Vec<usize> = value
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(value.len()))
+            .collect();
+        // Shortest first: a prefix grows from the start, a suffix from the end.
+        if matches!(side, Trim::Suffix) {
+            cuts.reverse();
+        }
+        if longest {
+            cuts.reverse();
+        }
+        for cut in cuts {
+            let (removed, kept) = match side {
+                Trim::Prefix => (&value[..cut], &value[cut..]),
+                Trim::Suffix => (&value[cut..], &value[..cut]),
             };
-            chars[start..end.min(chars.len())].iter().collect()
-        }
-        PE::ReplaceSubstring {
-            parameter,
-            pattern,
-            replacement,
-            match_kind,
-            ..
-        } => {
-            let val = resolve_parameter(parameter, env, positional);
-            let no_glob_cfg = ExpansionConfig {
-                do_glob: false,
-                ..Default::default()
-            };
-            let pat = expand_word_internal(pattern, env, &no_glob_cfg, positional, false, false)?
-                .join("");
-            let repl = replacement.clone().unwrap_or_default();
-            match match_kind {
-                word::SubstringMatchKind::FirstOccurrence => {
-                    if let Some(pos) = val.find(&pat) {
-                        format!("{}{}{}", &val[..pos], repl, &val[pos + pat.len()..])
-                    } else {
-                        val
-                    }
-                }
-                word::SubstringMatchKind::Anywhere => val.replace(&pat, &repl),
-                word::SubstringMatchKind::Prefix => {
-                    if val.starts_with(&pat) {
-                        format!("{}{}", repl, &val[pat.len()..])
-                    } else {
-                        val
-                    }
-                }
-                word::SubstringMatchKind::Suffix => {
-                    if val.ends_with(&pat) {
-                        format!("{}{}", &val[..val.len() - pat.len()], repl)
-                    } else {
-                        val
-                    }
-                }
+            if pattern_matches(&pattern, removed) {
+                return Ok(kept.to_string());
             }
         }
-        PE::UppercaseFirstChar { parameter, .. } => {
-            let mut val = resolve_parameter(parameter, env, positional);
-            if let Some(first) = val.get_mut(0..1) {
-                first.make_ascii_uppercase();
-            } else {
-                let mut chars = val.chars();
-                if let Some(c) = chars.next() {
-                    val = c.to_uppercase().to_string() + chars.as_str();
-                }
-            }
-            val
-        }
-        PE::UppercasePattern { parameter, .. } => {
-            resolve_parameter(parameter, env, positional).to_uppercase()
-        }
-        PE::LowercaseFirstChar { parameter, .. } => {
-            let mut val = resolve_parameter(parameter, env, positional);
-            if let Some(first) = val.get_mut(0..1) {
-                first.make_ascii_lowercase();
-            } else {
-                let mut chars = val.chars();
-                if let Some(c) = chars.next() {
-                    val = c.to_lowercase().to_string() + chars.as_str();
-                }
-            }
-            val
-        }
-        PE::LowercasePattern { parameter, .. } => {
-            resolve_parameter(parameter, env, positional).to_lowercase()
-        }
-        PE::Transform { parameter, op, .. } => {
-            let val = resolve_parameter(parameter, env, positional);
-            match op {
-                word::ParameterTransformOp::ToUpperCase => val.to_uppercase(),
-                word::ParameterTransformOp::ToLowerCase => val.to_lowercase(),
-                _ => val,
-            }
-        }
-        // Unhandled parameter-expression forms resolve to empty rather than
-        // being misinterpreted as a variable name.
-        _ => String::new(),
+        Ok(value)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Trim {
+    Prefix,
+    Suffix,
+}
+
+/// Whether a piece of a double-quoted sequence expands to separate elements.
+fn expands_to_elements(piece: &WordPiece) -> bool {
+    use word::ParameterExpr as PE;
+    let WordPiece::ParameterExpansion(expr) = piece else {
+        return false;
     };
-    Ok(value)
+    let parameter = match expr {
+        PE::Parameter { parameter, .. }
+        | PE::UseDefaultValues { parameter, .. }
+        | PE::AssignDefaultValues { parameter, .. }
+        | PE::IndicateErrorIfNullOrUnset { parameter, .. }
+        | PE::Substring { parameter, .. } => parameter,
+        _ => return false,
+    };
+    matches!(
+        parameter,
+        Parameter::Special(SpecialParameter::AllPositionalParameters { concatenate: false })
+            | Parameter::NamedWithAllIndices {
+                concatenate: false,
+                ..
+            }
+    )
+}
+
+/// The text a backslash escape stands for. Inside double quotes a backslash
+/// quotes only `$`, `` ` ``, `"`, `\` and newline, and is kept before
+/// anything else.
+fn unescape(sequence: &str, quoted: bool) -> &str {
+    let escaped = sequence.strip_prefix('\\').unwrap_or(sequence);
+    if quoted && !escaped.starts_with(['$', '`', '"', '\\', '\n']) {
+        sequence
+    } else if escaped == "\n" {
+        ""
+    } else {
+        escaped
+    }
+}
+
+/// The text a pattern matches when it has no wildcard.
+fn literal_pattern(pattern: &str) -> Option<String> {
+    let mut literal = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => literal.push(chars.next().unwrap_or('\\')),
+            '*' | '?' | '[' => return None,
+            c => literal.push(c),
+        }
+    }
+    Some(literal)
+}
+
+/// `${x/pattern/replacement}` and its anchored and global forms; the
+/// longest match wins at each position.
+fn replace_matches(
+    value: &str,
+    pattern: &str,
+    replacement: &str,
+    kind: &word::SubstringMatchKind,
+) -> String {
+    if let Some(literal) = literal_pattern(pattern) {
+        return match kind {
+            _ if literal.is_empty() => value.to_string(),
+            word::SubstringMatchKind::Prefix => match value.strip_prefix(&literal) {
+                Some(rest) => format!("{replacement}{rest}"),
+                None => value.to_string(),
+            },
+            word::SubstringMatchKind::Suffix => match value.strip_suffix(&literal) {
+                Some(rest) => format!("{rest}{replacement}"),
+                None => value.to_string(),
+            },
+            word::SubstringMatchKind::FirstOccurrence => value.replacen(&literal, replacement, 1),
+            word::SubstringMatchKind::Anywhere => value.replace(&literal, replacement),
+        };
+    }
+    let bounds: Vec<usize> = value
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(value.len()))
+        .collect();
+    let longest_at = |start: usize, anchored_end: bool| {
+        bounds
+            .iter()
+            .rev()
+            .copied()
+            .filter(|end| *end >= start && (!anchored_end || *end == value.len()))
+            .find(|end| pattern_matches(pattern, &value[start..*end]))
+    };
+    match kind {
+        word::SubstringMatchKind::Prefix => match longest_at(0, false) {
+            Some(end) => format!("{replacement}{}", &value[end..]),
+            None => value.to_string(),
+        },
+        word::SubstringMatchKind::Suffix => bounds
+            .iter()
+            .copied()
+            .find(|start| longest_at(*start, true).is_some())
+            .map(|start| format!("{}{replacement}", &value[..start]))
+            .unwrap_or_else(|| value.to_string()),
+        word::SubstringMatchKind::FirstOccurrence | word::SubstringMatchKind::Anywhere => {
+            let global = matches!(kind, word::SubstringMatchKind::Anywhere);
+            let mut result = String::new();
+            let mut position = 0;
+            let mut index = 0;
+            while index < bounds.len() {
+                let start = bounds[index];
+                if start < position {
+                    index += 1;
+                    continue;
+                }
+                // An empty match replaces nothing.
+                match longest_at(start, false).filter(|end| *end > start) {
+                    Some(end) => {
+                        result.push_str(&value[position..start]);
+                        result.push_str(replacement);
+                        position = end;
+                        if !global {
+                            break;
+                        }
+                    }
+                    None => index += 1,
+                }
+            }
+            result.push_str(&value[position..]);
+            result
+        }
+    }
 }
 
 /// Expand a POSIX pathname pattern against an explicit logical cwd.

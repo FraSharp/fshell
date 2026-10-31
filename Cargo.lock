@@ -1592,8 +1592,6 @@ dependencies = [
  "fshell-bridge",
  "fshell-core",
  "fshell-engine",
- "glob",
- "globset",
  "libc",
  "regex",
  "serde",
