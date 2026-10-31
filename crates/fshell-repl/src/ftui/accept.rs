@@ -86,7 +86,12 @@ pub(crate) fn accept_line(text_buf: &mut TextBuffer, in_continuation: &mut bool)
 
     match classify_input(&command_line) {
         // Incomplete input continues. This is the only place that decides it.
+        // On the last line it continues after the line's end, wherever the
+        // cursor is; on an earlier line Enter splits that line.
         InputClass::Incomplete { hint } => {
+            if is_last_line {
+                text_buf.set_cursor(text_buf.len());
+            }
             insert_newline_and_indent(text_buf);
             *in_continuation = true;
             AcceptOutcome::Continue { hint }
@@ -128,6 +133,19 @@ mod tests {
         assert_eq!(outcome, AcceptOutcome::Continue { hint: "brace" });
         assert!(in_continuation);
         assert_eq!(buf.text(), "if true {\n    ");
+    }
+
+    #[test]
+    fn incomplete_input_continues_after_the_line_wherever_the_cursor_is() {
+        let mut buf = buffer("if true {");
+        buf.set_cursor(0);
+        let mut in_continuation = false;
+
+        let outcome = accept_line(&mut buf, &mut in_continuation);
+
+        assert_eq!(outcome, AcceptOutcome::Continue { hint: "brace" });
+        assert_eq!(buf.text(), "if true {\n    ");
+        assert_eq!(buf.cursor(), buf.len());
     }
 
     #[test]
