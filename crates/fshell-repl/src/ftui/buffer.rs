@@ -38,25 +38,27 @@ impl Default for TextBuffer {
     }
 }
 
-/// Normalize clipboard and editor line endings to `\n`.
+/// Normalize clipboard and editor text into what the editor can show.
 ///
 /// Shell input is line-oriented: a carriage return from a CRLF clipboard is a
-/// line ending, not data. `$'\r'` and `printf '\r'` remain the ways to embed a
-/// literal carriage return in a command.
-fn normalize_newlines(text: &str) -> String {
-    if !text.contains('\r') {
-        return text.to_string();
-    }
+/// line ending, not data. Other control characters are dropped: the editor
+/// cannot display them, yet echoing the command would hand them to the
+/// terminal, so a pasted escape sequence could hide part of what runs.
+/// `$'\r'`, `$'\e'` and `printf` remain the ways to put them in a command.
+fn normalize_input(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
             }
-            out.push('\n');
-        } else {
-            out.push(c);
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
         }
     }
     out
@@ -129,7 +131,7 @@ impl TextBuffer {
     }
 
     pub fn replace_content(&mut self, s: &str) {
-        let s = normalize_newlines(s);
+        let s = normalize_input(s);
         let old_text = self.text();
         if old_text == s {
             return;
@@ -593,7 +595,7 @@ impl TextBuffer {
     /// "close the net-unclosed delimiters" heuristic appended a stray `]` to
     /// `sed 's/\x1b\[[0-9;]*m//g'` and silently broke it.
     pub fn insert_str(&mut self, s: &str) {
-        let s = normalize_newlines(s);
+        let s = normalize_input(s);
         if s.is_empty() {
             return;
         }
@@ -793,10 +795,17 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_newlines_leaves_lf_alone() {
-        assert_eq!(normalize_newlines("a\nb\n"), "a\nb\n");
-        assert_eq!(normalize_newlines("a\r\nb\r\n"), "a\nb\n");
-        assert_eq!(normalize_newlines("a\rb"), "a\nb");
+    fn inserted_text_drops_control_characters_it_cannot_show() {
+        let mut buf = TextBuffer::new();
+        buf.insert_str("echo hi\x1b[8m; rm x\x07\tend");
+        assert_eq!(buf.text(), "echo hi[8m; rm x\tend");
+    }
+
+    #[test]
+    fn test_normalize_input_leaves_lf_alone() {
+        assert_eq!(normalize_input("a\nb\n"), "a\nb\n");
+        assert_eq!(normalize_input("a\r\nb\r\n"), "a\nb\n");
+        assert_eq!(normalize_input("a\rb"), "a\nb");
     }
 
     #[test]
