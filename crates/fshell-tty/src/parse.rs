@@ -98,7 +98,17 @@ pub(crate) enum Parse {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct AnsiParser {
     buf: Vec<u8>,
+    /// How much of a pending paste has been searched for its terminator, so
+    /// each read searches only what it added.
+    paste_scanned: usize,
 }
+
+/// A paste longer than this without its terminator is delivered as it
+/// stands rather than buffered without bound.
+const MAX_PASTE: usize = 64 * 1024 * 1024;
+
+/// An SGR mouse report longer than this is not one.
+const MAX_SGR_MOUSE: usize = 32;
 
 impl AnsiParser {
     pub fn new() -> Self {
@@ -236,6 +246,7 @@ impl AnsiParser {
         // sequences never validly follow a bare ESC, so only keys qualify.
         let mut inner = AnsiParser {
             buf: self.buf[1..].to_vec(),
+            ..AnsiParser::default()
         };
         let before = inner.buf.len();
         match inner.try_parse() {
@@ -519,21 +530,26 @@ impl AnsiParser {
     /// marker alone waits for the terminator; the text decodes lossily, so
     /// invalid bytes become replacement characters.
     fn parse_paste(&mut self) -> Parse {
+        const START: usize = 6;
         let terminator = b"\x1B[201~";
-        let end = self
-            .buf
+        let from = self.paste_scanned.max(START);
+        let found = self.buf[from..]
             .windows(terminator.len())
             .position(|window| window == terminator)
-            .map(|index| index + terminator.len());
-        match end {
-            Some(end) => {
-                let text =
-                    String::from_utf8_lossy(&self.buf[6..end - terminator.len()]).into_owned();
-                self.buf.drain(..end);
-                Parse::Event(RawEvent::Paste(text))
+            .map(|index| from + index);
+        let (text_end, consumed) = match found {
+            Some(index) => (index, index + terminator.len()),
+            None if self.buf.len() > MAX_PASTE => (self.buf.len(), self.buf.len()),
+            None => {
+                // A terminator may straddle this read and the next.
+                self.paste_scanned = self.buf.len().saturating_sub(terminator.len() - 1);
+                return Parse::NeedMore;
             }
-            None => Parse::NeedMore,
-        }
+        };
+        let text = String::from_utf8_lossy(&self.buf[START..text_end]).into_owned();
+        self.buf.drain(..consumed);
+        self.paste_scanned = 0;
+        Parse::Event(RawEvent::Paste(text))
     }
 
     /// Parse X10 mouse (`ESC [ M Cb Cx Cy`, six raw bytes).
@@ -566,13 +582,19 @@ impl AnsiParser {
 
     /// Parse SGR mouse (`ESC [ < Cb ; Cx ; Cy M|m`, lowercase `m` on release).
     fn parse_sgr_mouse(&mut self) -> Parse {
-        let end = match self
-            .buf
+        // The report is digits and `;` up to its final `M` or `m`. Anything
+        // else, or a report too long to be one, is not a mouse report: drop
+        // the `ESC [ <` so the rest parses as what it is.
+        let body = self.buf[3..]
             .iter()
-            .position(|byte| *byte == b'm' || *byte == b'M')
-        {
-            Some(index) if index >= 6 => index + 1,
-            _ => return Parse::NeedMore,
+            .position(|byte| !matches!(byte, b'0'..=b'9' | b';'));
+        let end = match body.map(|offset| (3 + offset, self.buf[3 + offset])) {
+            Some((index, b'M' | b'm')) if index >= 6 => index + 1,
+            None if self.buf.len() < MAX_SGR_MOUSE => return Parse::NeedMore,
+            _ => {
+                self.buf.drain(..3);
+                return Parse::Again;
+            }
         };
         let release = self.buf[end - 1] == b'm';
         let seq = self.buf[..end].to_vec();
@@ -1230,6 +1252,41 @@ mod tests {
             parser.try_parse(),
             Parse::Event(RawEvent::Paste("hello ".into()))
         );
+    }
+
+    #[test]
+    fn a_paste_terminator_split_across_reads_is_found() {
+        let mut parser = AnsiParser::new();
+        parser.push(b"\x1B[200~hello\x1B[2");
+        assert_eq!(parser.try_parse(), Parse::NeedMore);
+        parser.push(b"01~rest");
+        assert_eq!(
+            parser.try_parse(),
+            Parse::Event(RawEvent::Paste("hello".into()))
+        );
+        assert_eq!(
+            parser.try_parse(),
+            Parse::Event(key_event(RawKey::Char('r')))
+        );
+    }
+
+    #[test]
+    fn an_sgr_prefix_that_is_not_a_mouse_report_does_not_stall_input() {
+        let mut parser = AnsiParser::new();
+        parser.push(b"\x1B[<m");
+        assert_eq!(parser.try_parse(), Parse::Again);
+        assert_eq!(
+            parser.try_parse(),
+            Parse::Event(key_event(RawKey::Char('m')))
+        );
+        let mut parser = AnsiParser::new();
+        parser.push(b"\x1B[<0;1");
+        assert_eq!(parser.try_parse(), Parse::NeedMore);
+        parser.push(b";1M");
+        assert!(matches!(
+            parser.try_parse(),
+            Parse::Event(RawEvent::Mouse(_))
+        ));
     }
 
     #[test]
