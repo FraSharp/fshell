@@ -443,6 +443,39 @@ fn lower_dispatches_by_target() {
 }
 
 #[test]
+fn user_operands_never_read_as_options_or_code() {
+    let platform = linux_platform();
+    let delete = Action::DeletePath(DeletePath {
+        path: Some("-old.txt".to_string()),
+        ..Default::default()
+    });
+    assert_eq!(lower_posix(&delete, &platform).unwrap(), "rm './-old.txt'");
+    assert_eq!(render_fsh(&delete, &platform).unwrap(), "rm \"./-old.txt\"");
+
+    let signal = Action::SignalProcess(SignalProcess {
+        target: Some(ProcessTarget::Name {
+            name: "-9".to_string(),
+        }),
+        signal: Some(Signal::Term),
+    });
+    assert_eq!(lower_posix(&signal, &platform).unwrap(), "pkill -- '-9'");
+
+    let processes = Action::ListProcesses(ListProcesses {
+        filter: Some(ProcessFilter {
+            name_contains: Some("a.b".to_string()),
+            user: Some("root".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let posix = lower_posix(&processes, &platform).unwrap();
+    assert!(posix.contains("grep -F -e 'a.b'"), "{posix}");
+    assert!(posix.contains("awk -v user='root' '$1 == user'"), "{posix}");
+    let native = render_fsh(&processes, &platform).unwrap();
+    assert!(native.contains(r#"~ "a\.b""#), "{native}");
+}
+
+#[test]
 fn unused_lower_helpers_stay_exercised() {
     // Guard against dead lowering paths when the action set changes.
     let platform = linux_platform();

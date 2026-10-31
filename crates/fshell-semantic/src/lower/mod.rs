@@ -79,6 +79,16 @@ pub fn lower_posix(action: &Action, platform: &Platform) -> Result<String, Lower
     posix::lower(action, platform)
 }
 
+/// A path as a command operand: a relative path starting with `-` gets a
+/// `./` so no command reads it as an option, whatever its option syntax.
+pub(crate) fn path_operand(path: &str) -> String {
+    if path.starts_with('-') {
+        format!("./{path}")
+    } else {
+        path.to_string()
+    }
+}
+
 pub(crate) fn required_str(
     value: &Option<String>,
     kind: &str,

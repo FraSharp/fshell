@@ -15,7 +15,7 @@ use miette::SourceSpan;
 use crate::action::{
     Action, DirSortBy, DiskMode, FileType, ListProcesses, ServiceAction, Signal, Transport,
 };
-use crate::lower::{LowerError, required_str};
+use crate::lower::{LowerError, path_operand, required_str};
 use crate::platform::{Os, Platform};
 
 fn span() -> SourceSpan {
@@ -112,7 +112,7 @@ fn list_processes(query: &ListProcesses) -> Vec<PipelineStage> {
         if let Some(name) = &filter.name_contains {
             condition = Some(combine(
                 condition,
-                compare(BinOp::ReMatch, col("command"), lit(name.clone())),
+                compare(BinOp::ReMatch, col("command"), lit(regex::escape(name))),
             ));
         }
         if let Some(user) = &filter.user {
@@ -192,6 +192,7 @@ fn signal_process(action: &crate::action::SignalProcess) -> Result<PipelineStage
             if !is_term {
                 args.push(lit(format!("-{}", signal.name())));
             }
+            args.push(lit("--"));
             args.push(lit(name.clone()));
             call("pkill", args)
         }
@@ -209,7 +210,7 @@ fn memory_info(platform: &Platform) -> PipelineStage {
 fn disk_usage(action: &crate::action::DiskUsage) -> PipelineStage {
     let mut args = vec![lit("-h")];
     if let Some(path) = &action.path {
-        args.push(lit(path.clone()));
+        args.push(lit(path_operand(path)));
     }
     match action.mode.unwrap_or_default() {
         DiskMode::Summary => call("df", args),
@@ -223,7 +224,7 @@ fn find_files(action: &crate::action::FindFiles) -> Result<Vec<PipelineStage>, L
         .clone()
         .filter(|r| !r.trim().is_empty())
         .unwrap_or_else(|| ".".to_string());
-    let mut args = vec![lit(root)];
+    let mut args = vec![lit(path_operand(&root))];
 
     if let Some(depth) = action.max_depth {
         args.push(lit("--depth"));
@@ -363,13 +364,14 @@ fn search_text(
         if let Some(glob) = &action.file_glob {
             args.push(lit(format!("--include={glob}")));
         }
+        args.push(lit("-e"));
         args.push(lit(pattern));
     }
     if action.paths.is_empty() {
         args.push(lit("."));
     } else {
         for path in &action.paths {
-            args.push(lit(path.clone()));
+            args.push(lit(path_operand(path)));
         }
     }
 
@@ -423,7 +425,7 @@ fn delete_path(action: &crate::action::DeletePath) -> Result<PipelineStage, Lowe
     if action.force {
         args.push(lit("-f"));
     }
-    args.push(lit(path));
+    args.push(lit(path_operand(&path)));
     Ok(call("rm", args))
 }
 

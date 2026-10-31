@@ -11,7 +11,7 @@
 use crate::action::{
     Action, DirSortBy, DiskMode, FileType, ProcessSortBy, ServiceAction, Transport,
 };
-use crate::lower::{LowerError, required_str};
+use crate::lower::{LowerError, path_operand, required_str};
 use crate::platform::{Os, Platform};
 
 /// Single-quote a value for safe inclusion in a POSIX script.
@@ -78,10 +78,10 @@ fn list_processes(action: &crate::action::ListProcesses) -> String {
     let mut words = vec!["ps aux".to_string()];
     if let Some(filter) = &action.filter {
         if let Some(name) = &filter.name_contains {
-            words.push(format!("grep {}", shq(name)));
+            words.push(format!("grep -F -e {}", shq(name)));
         }
         if let Some(user) = &filter.user {
-            words.push(format!("awk '$1 == {}'", shq(user)));
+            words.push(format!("awk -v user={} '$1 == user'", shq(user)));
         }
         if let Some(memory) = filter.min_memory {
             // `ps aux` column 6 is RSS in KiB.
@@ -146,9 +146,9 @@ fn signal_process(action: &crate::action::SignalProcess) -> Result<String, Lower
         }
         ProcessTarget::Name { name } => {
             if is_term {
-                format!("pkill {}", shq(name))
+                format!("pkill -- {}", shq(name))
             } else {
-                format!("pkill -{} {}", signal.name(), shq(name))
+                format!("pkill -{} -- {}", signal.name(), shq(name))
             }
         }
     })
@@ -160,7 +160,7 @@ fn disk_usage(action: &crate::action::DiskUsage) -> String {
         DiskMode::PerDirectory => "du -h",
     };
     match &action.path {
-        Some(path) => format!("{tool} {}", shq(path)),
+        Some(path) => format!("{tool} {}", shq(&path_operand(path))),
         None => tool.to_string(),
     }
 }
@@ -171,7 +171,7 @@ fn find_files(action: &crate::action::FindFiles) -> Result<String, LowerError> {
         .clone()
         .filter(|r| !r.trim().is_empty())
         .unwrap_or_else(|| ".".to_string());
-    let mut words = vec!["find".to_string(), shq(&root)];
+    let mut words = vec!["find".to_string(), shq(&path_operand(&root))];
 
     if let Some(depth) = action.max_depth {
         words.push("-maxdepth".to_string());
@@ -255,12 +255,13 @@ fn search_text(
             words.push(format!("--include={}", shq(glob)));
         }
     }
+    words.push("-e".to_string());
     words.push(shq(&pattern));
     if action.paths.is_empty() {
         words.push(".".to_string());
     } else {
         for path in &action.paths {
-            words.push(shq(path));
+            words.push(shq(&path_operand(path)));
         }
     }
 
@@ -292,7 +293,7 @@ fn list_directory(action: &crate::action::ListDirectory) -> String {
             words.push("-r".to_string());
         }
     }
-    words.push(shq(action.path.as_deref().unwrap_or(".")));
+    words.push(shq(&path_operand(action.path.as_deref().unwrap_or("."))));
 
     let mut script = join(&words);
     if let Some(limit) = action.limit {
@@ -310,7 +311,7 @@ fn delete_path(action: &crate::action::DeletePath) -> Result<String, LowerError>
     if action.force {
         words.push("-f".to_string());
     }
-    words.push(shq(&path));
+    words.push(shq(&path_operand(&path)));
     Ok(join(&words))
 }
 
