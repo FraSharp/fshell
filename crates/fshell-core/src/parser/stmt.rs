@@ -239,7 +239,10 @@ fn assign_expr_heredocs(expr: &mut Expr, bodies: &mut impl Iterator<Item = Expr>
                 assign_stmt_heredocs(stmt, bodies);
             }
         }
-        Expr::Spanned { expr, .. } | Expr::Not(expr) | Expr::ArithmeticExpansion(expr) => {
+        Expr::Spanned { expr, .. }
+        | Expr::Not(expr)
+        | Expr::Neg(expr)
+        | Expr::ArithmeticExpansion(expr) => {
             assign_expr_heredocs(expr, bodies);
         }
         Expr::MemberAccess { expr, .. } => assign_expr_heredocs(expr, bodies),

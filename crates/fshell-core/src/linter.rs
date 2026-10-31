@@ -237,7 +237,7 @@ fn check_expr(expr: &Expr, source: &str, diagnostics: &mut Vec<LintDiagnostic>) 
             check_expr(lhs, source, diagnostics);
             check_expr(rhs, source, diagnostics);
         }
-        Expr::Not(inner) => check_expr(inner, source, diagnostics),
+        Expr::Not(inner) | Expr::Neg(inner) => check_expr(inner, source, diagnostics),
         Expr::MemberAccess { expr, .. } => check_expr(expr, source, diagnostics),
         Expr::List(items) => {
             for item in items {

@@ -180,6 +180,7 @@ fn expr_uses_native_command(expr: &Expr, env: &Env) -> bool {
             expr_uses_native_command(lhs, env) || expr_uses_native_command(rhs, env)
         }
         Expr::Not(inner)
+        | Expr::Neg(inner)
         | Expr::MemberAccess { expr: inner, .. }
         | Expr::ArithmeticExpansion(inner) => expr_uses_native_command(inner, env),
         Expr::If {

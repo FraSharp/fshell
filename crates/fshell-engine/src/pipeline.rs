@@ -302,7 +302,7 @@ fn collect_expr_idents(expr: &Expr, idents: &mut FxHashSet<String>) {
             collect_expr_idents(lhs, idents);
             collect_expr_idents(rhs, idents);
         }
-        Expr::Not(inner) => collect_expr_idents(inner, idents),
+        Expr::Not(inner) | Expr::Neg(inner) => collect_expr_idents(inner, idents),
         Expr::MemberAccess { expr, .. } => collect_expr_idents(expr, idents),
         Expr::List(items) => {
             for item in items {

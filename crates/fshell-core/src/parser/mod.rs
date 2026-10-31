@@ -4253,6 +4253,7 @@ mod tests {
                 collect_expr_heredocs(rhs, out);
             }
             Expr::Not(inner)
+            | Expr::Neg(inner)
             | Expr::MemberAccess { expr: inner, .. }
             | Expr::ArithmeticExpansion(inner) => collect_expr_heredocs(inner, out),
             _ => {}

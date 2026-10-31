@@ -22,6 +22,8 @@ pub enum Expr {
     },
     /// Unary boolean negation: `!expr`
     Not(Box<Expr>),
+    /// Unary arithmetic negation: `-expr`
+    Neg(Box<Expr>),
     MemberAccess {
         expr: Box<Expr>,
         member: String,

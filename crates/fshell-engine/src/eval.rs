@@ -188,6 +188,7 @@ fn expr_label(expr: &Expr) -> String {
         Expr::Ident(name) => name.clone(),
         Expr::BinaryOp { op, .. } => format!("binop {op:?}"),
         Expr::Not(_) => "!expr".into(),
+        Expr::Neg(_) => "-expr".into(),
         Expr::MemberAccess { member, .. } => format!(".{member}"),
         Expr::If { .. } => "if".into(),
         Expr::List(_) => "list".into(),
@@ -600,6 +601,10 @@ fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, EngineError
             let r = eval_sync_val!(rhs, env);
             Some(eval_binop(*op, l, r))
         }
+        Expr::Neg(inner) => {
+            let v = eval_sync_val!(inner, env);
+            Some(negate(v))
+        }
         Expr::Not(inner) => {
             let old_errexit = env.options.read().errexit;
             if old_errexit {
@@ -834,6 +839,22 @@ async fn apply_modifier_async(
         bail_async
     );
     Ok(Val::String(result))
+}
+
+/// `-x`: a number's negation, refusing the one integer with no negation.
+fn negate(value: Val) -> Result<Val, EngineError> {
+    match value {
+        Val::Int(number) => number
+            .checked_neg()
+            .map(Val::Int)
+            .ok_or_else(|| EngineError::from(format!("cannot negate {number}: integer overflow"))),
+        Val::Float(number) => Ok(Val::Float(-number)),
+        other => Err(EngineError::TypeMismatch {
+            expected: "Int or Float".to_string(),
+            found: other.type_name().to_string(),
+            span: None,
+        }),
+    }
 }
 
 fn resolve_ident_value(name: &str, env: &Env) -> Val {
@@ -1180,6 +1201,10 @@ pub fn eval_expr_flow<'a>(
                 } else {
                     lookup_variable_fallback(name, env).map(ExprOutcome::Value)
                 }
+            }
+            Expr::Neg(inner) => {
+                let v = eval_async_flow!(inner, env);
+                negate(v).map(ExprOutcome::Value)
             }
             // Unary boolean negation `!expr`
             Expr::Not(inner) => {

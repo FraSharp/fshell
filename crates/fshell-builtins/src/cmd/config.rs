@@ -1481,6 +1481,7 @@ pub fn format_expr(expr: &fshell_core::Expr) -> String {
             format!("{} {op_str} {}", format_expr(lhs), format_expr(rhs))
         }
         fshell_core::Expr::Not(e) => format!("!{}", format_expr(e)),
+        fshell_core::Expr::Neg(e) => format!("-{}", format_expr(e)),
         fshell_core::Expr::MemberAccess { expr, member } => {
             format!("{}.{}", format_expr(expr), member)
         }

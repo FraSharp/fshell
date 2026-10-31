@@ -292,6 +292,7 @@ pub fn format_expr(expr: &Expr) -> String {
             s
         }
         Expr::Not(inner) => format!("!{}", format_expr(inner)),
+        Expr::Neg(inner) => format!("-{}", format_expr(inner)),
         Expr::ArithmeticExpansion(inner) => format!("$(({}))", format_expr(inner)),
         Expr::AnsiCQuote(s) => format!("$'{}'", s),
         Expr::RawMultiLineString(s) => {

@@ -411,6 +411,8 @@ impl Parser {
             self.skip_whitespace();
             // Check if it starts with a bare identifier (representing a command call pipeline stage)
             if let Some(ident) = self.peek_identifier()
+                // `-x` begins a negation, never a command.
+                && !ident.starts_with('-')
                 && ident != "null"
                 && ident != "true"
                 && ident != "false"
@@ -1547,6 +1549,18 @@ impl Parser {
                 Ok(Expr::Map(pairs))
             }
             Some('/') | Some('~') | Some('.') => self.parse_bare_path_or_string(),
+            // In a value, `-` before a variable, a name or a parenthesis
+            // negates it; as a command argument it starts a flag.
+            Some('-')
+                if !self.cmd_arg_mode
+                    && self.input.get(self.pos + 1).is_some_and(|c| {
+                        *c == '(' || *c == '$' || c.is_alphabetic() || *c == '_'
+                    }) =>
+            {
+                self.next_char();
+                let operand = self.parse_primary_expr()?;
+                Ok(Expr::Neg(Box::new(operand)))
+            }
             Some(c) if c.is_ascii_digit() || c == '-' => {
                 if c == '-'
                     && (self.pos + 1 >= self.input.len()

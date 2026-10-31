@@ -753,3 +753,18 @@ fn native_operator_patterns_and_replacements_are_expanded_words() -> io::Result<
     assert_output(&output, 0, b"b X bar ffooo bar a.b a a-b-c b b *b\n", b"");
     fixture.close()
 }
+
+#[test]
+fn a_leading_minus_in_a_value_negates_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "let y = 3\nlet a = -y\nlet b = -(5)\nlet c = -$y\nlet d = -(2.5)\necho $a $b $c $d (2 * -y)\nls -d /",
+        ])
+        .run()
+        .expect("negation");
+    assert_output(&output, 0, b"-3 -5 -3 -2.5 -6\n/\n", b"");
+    fixture.close()
+}
