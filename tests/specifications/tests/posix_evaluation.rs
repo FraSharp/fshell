@@ -662,3 +662,77 @@ async fn export_stores_its_operands_without_expanding_them_again() {
         b"$(printf injected)|$(printf injected)",
     );
 }
+
+#[tokio::test]
+async fn set_groups_flags_and_takes_the_first_operand_as_positional() {
+    let env = environment();
+    assert_capture(
+        capture(
+            "set -fC a 'b c'; printf '%s|%s|%s|' $# \"$2\" \"$-\"",
+            &env,
+            &EvalConfig::default(),
+        )
+        .await
+        .expect("set flags and operands"),
+        0,
+        b"2|b c|hBfC|",
+    );
+    assert!(env.options.read().noglob);
+    assert!(env.options.read().noclobber);
+}
+
+#[tokio::test]
+async fn set_rejects_an_unknown_flag_and_restores_with_plus_o() {
+    let env = environment();
+    let (code, output) = capture("set -Z", &env, &EvalConfig::default())
+        .await
+        .expect("set -Z");
+    assert_eq!((code, output), (2, Some(Vec::new())));
+    let (_, output) = capture("set -e; set +o", &env, &EvalConfig::default())
+        .await
+        .expect("set +o");
+    let listing = String::from_utf8(output.unwrap_or_default()).expect("utf-8");
+    assert!(listing.contains("set -o errexit\n"), "{listing}");
+    assert!(listing.contains("set +o nounset\n"), "{listing}");
+}
+
+#[tokio::test]
+async fn set_x_traces_expanded_commands_and_set_n_stops_execution() {
+    let env = environment();
+    let parsed = parse_posix_script(
+        "exec 2>&1; set -x; v='a b'; printf '%s\\n' \"$v\" x; set -n; printf no",
+    )
+    .expect("trace script");
+    let (code, output) = bounded(eval_source_stream(
+        &parsed,
+        &env,
+        &EvalConfig::default(),
+        true,
+    ))
+    .await
+    .expect("trace");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(output.unwrap_or_default()).expect("utf-8"),
+        "+ v='a b'\n+ printf '%s\\n' 'a b' x\na b\nx\n+ set -n\n"
+    );
+}
+
+#[tokio::test]
+async fn set_a_exports_every_assignment() {
+    let env = environment();
+    capture(
+        "set -a; exported=1; read -r line <<EOF\nvalue\nEOF\n",
+        &env,
+        &EvalConfig::default(),
+    )
+    .await
+    .expect("allexport");
+    let exported: Vec<String> = match env.vars.read().get("env") {
+        Some(Val::Map(environment)) => environment.keys().map(|name| name.to_string()).collect(),
+        _ => Vec::new(),
+    };
+    for name in ["exported", "line"] {
+        assert!(exported.iter().any(|exported| exported == name), "{name}");
+    }
+}

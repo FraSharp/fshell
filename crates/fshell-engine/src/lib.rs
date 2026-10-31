@@ -840,6 +840,9 @@ pub struct ShellOptions {
     pub noexec: bool,
     pub xtrace: bool,
     pub verbose: bool,
+    /// POSIX `set -a`: every variable assigned is also exported.
+    #[serde(default)]
+    pub allexport: bool,
     pub ignoreeof: bool,
     pub autopushd: bool,
     pub histignoredups: bool,
@@ -900,6 +903,7 @@ impl Default for ShellOptions {
             noexec: false,
             xtrace: false,
             verbose: false,
+            allexport: false,
             ignoreeof: false,
             autopushd: false,
             histignoredups: false,
@@ -4025,6 +4029,9 @@ impl Env {
 
     /// Set a shell variable without exporting to the environment.
     pub fn set_shell_var(&self, key: &str, val: Val) {
+        if self.options.read().allexport {
+            return self.set_exported_var(key, val);
+        }
         if let Some(ref locals) = self.local_vars {
             locals.declare(key, val.clone());
         }

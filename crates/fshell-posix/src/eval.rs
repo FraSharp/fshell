@@ -297,6 +297,13 @@ async fn eval_program(program: &Program, env: &Env, cfg: &EvalConfig) -> Result<
     Ok(last_code)
 }
 
+/// `set -n`: a non-interactive shell reads the rest of its input without
+/// executing it.
+fn skips_execution(env: &Env) -> bool {
+    let options = env.options.read();
+    options.noexec && !options.interactive
+}
+
 #[async_recursion]
 async fn eval_compound_list(
     list: &CompoundList,
@@ -305,6 +312,9 @@ async fn eval_compound_list(
 ) -> Result<i32, PosixError> {
     let mut last = 0;
     for item in &list.0 {
+        if skips_execution(env) {
+            break;
+        }
         check_cancelled(env)?;
         // `cmd &` — run the and-or list in a child process and continue.
         if matches!(item.1, SeparatorOperator::Async) {
@@ -1205,6 +1215,41 @@ fn decode_echo_escapes(text: &str) -> (String, bool) {
 }
 
 /// Quote one value so the declaration parser can read it back as one word.
+/// `set -x`: write a simple command, after expansion, to standard error,
+/// preceded by the expansion of `$PS4` (`+ ` when unset).
+async fn trace_command(
+    env: &Env,
+    assignments: &[(String, String)],
+    args: &[String],
+    positional: &[String],
+) {
+    let ps4 = match crate::expand::lookup_var(env, "PS4") {
+        Some(value) => expand_assignment_word(&value.to_text(), env, positional)
+            .unwrap_or_else(|_| value.to_text()),
+        None => "+ ".to_string(),
+    };
+    let words = assignments
+        .iter()
+        .map(|(name, value)| format!("{name}={}", trace_word(value)))
+        .chain(args.iter().map(|arg| trace_word(arg)))
+        .collect::<Vec<_>>();
+    report(env, &format!("{ps4}{}", words.join(" "))).await;
+}
+
+/// A traced word, quoted only when it would not read back as itself.
+fn trace_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '-' | '.' | '/' | ',' | ':' | '@' | '%' | '+' | '=')
+        });
+    if plain {
+        word.to_string()
+    } else {
+        quote_shell_word(word)
+    }
+}
+
 fn quote_shell_word(value: &str) -> String {
     if value.is_empty() {
         return "''".to_string();
@@ -1525,7 +1570,11 @@ pub(crate) fn store_assignment(
     {
         return Ok(());
     }
-    env.vars.write().insert(name.to_string(), stored);
+    if env.options.read().allexport {
+        env.set_exported_var(name, stored);
+    } else {
+        env.vars.write().insert(name.to_string(), stored);
+    }
     Ok(())
 }
 
@@ -1782,6 +1831,9 @@ async fn eval_simple_command(
         Ok::<(), PosixError>(())
     });
     assigned?;
+    if env.options.read().xtrace {
+        trace_command(env, &prefix_assignments, &args, positional).await;
+    }
 
     // A command word that expands to nothing hands the role to the next field;
     // with no fields at all the assignments stay in this shell.

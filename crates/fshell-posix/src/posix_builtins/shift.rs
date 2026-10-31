@@ -25,78 +25,113 @@ pub fn shift_posix(env: &Env, n: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// POSIX `set -- args` / `set -e` / `set +e` — set positional params and shell flags.
+/// POSIX `set`: change shell options, replace the positional parameters, or
+/// with no operands list the shell's variables.
+///
+/// Options come first, as `-` or `+` followed by one or more letters, and
+/// `-o name`; the first operand that is not an option, or everything after
+/// `--`, becomes the positional parameters. `set -` ends the options and
+/// turns off `-x` and `-v`.
 pub fn set_posix(env: &Env, args: &[String]) -> Result<Option<String>, String> {
-    let mut vars = env.vars.write();
-    let mut opts = env.options.write();
-
     if args.is_empty() {
-        return Ok(None);
+        return Ok(Some(list_variables(env)));
     }
-
-    // If first arg is "--", the rest are positional params
-    if args[0] == "--" {
-        let positional: Vec<fshell_core::Val> = args[1..]
-            .iter()
-            .map(|s| fshell_core::Val::String(s.clone()))
-            .collect();
-        crate::positional::replace(&mut vars, positional);
-        return Ok(None);
-    }
-
-    // Handle set -e / set +e etc. (errexit, nounset, xtrace, etc.)
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-e" => opts.errexit = true,
-            "+e" => opts.errexit = false,
-            "-u" => env
-                .posix_nounset
-                .store(true, std::sync::atomic::Ordering::Relaxed),
-            "+u" => env
-                .posix_nounset
-                .store(false, std::sync::atomic::Ordering::Relaxed),
-            "-x" => opts.xtrace = true,
-            "+x" => opts.xtrace = false,
-            "-n" => opts.noexec = true,
-            "+n" => opts.noexec = false,
-            "-f" => opts.noglob = true,
-            "+f" => opts.noglob = false,
-            "-C" => opts.noclobber = true,
-            "+C" => opts.noclobber = false,
-            "--" => {
-                // Remaining are positional
-                let positional: Vec<fshell_core::Val> = args[i + 1..]
-                    .iter()
-                    .map(|s| fshell_core::Val::String(s.clone()))
-                    .collect();
-                crate::positional::replace(&mut vars, positional);
+    let mut index = 0;
+    let mut positional = None;
+    while index < args.len() {
+        let argument = &args[index];
+        if argument == "--" {
+            positional = Some(&args[index + 1..]);
+            break;
+        }
+        if argument == "-" {
+            let mut opts = env.options.write();
+            opts.xtrace = false;
+            opts.verbose = false;
+            positional = (index + 1 < args.len()).then(|| &args[index + 1..]);
+            break;
+        }
+        let enable = match argument.chars().next() {
+            Some('-') => true,
+            Some('+') => false,
+            _ => {
+                positional = Some(&args[index..]);
                 break;
             }
-            "-o" | "+o" => {
-                let enable = args[i] == "-o";
-                match args.get(i + 1).map(String::as_str) {
-                    Some(name) if set_named_option(name, enable, env, &mut opts) => {
-                        i += 1;
+        };
+        for letter in argument[1..].chars() {
+            if letter == 'o' {
+                index += 1;
+                match args.get(index) {
+                    Some(name) => {
+                        if !set_named_option(name, enable, env, &mut env.options.write()) {
+                            return Err(format!("set: {name}: invalid option name"));
+                        }
                     }
-                    // `set -o` with no name prints the options; an unrecognised
-                    // name is a usage error rather than a silent success, so a
-                    // script cannot believe an option is on when it is not.
+                    // `set -o` prints the options; `set +o` prints commands that
+                    // restore them.
                     None => {
                         let nounset = env.posix_nounset.load(std::sync::atomic::Ordering::Relaxed);
-                        return Ok(Some(list_named_options(&opts, nounset, enable)));
+                        return Ok(Some(list_named_options(
+                            &env.options.read(),
+                            nounset,
+                            !enable,
+                        )));
                     }
-                    Some(name) => return Err(format!("set: unknown option name '{name}'")),
                 }
+                continue;
             }
-            other if other.starts_with('-') || other.starts_with('+') => {
-                // Unknown flag — ignore for compatibility
-            }
-            _ => break,
+            let name = match letter {
+                'a' => "allexport",
+                'C' => "noclobber",
+                'e' => "errexit",
+                'f' => "noglob",
+                // Commands are always looked up through the hashed PATH.
+                'h' => continue,
+                'n' => "noexec",
+                'u' => "nounset",
+                'v' => "verbose",
+                'x' => "xtrace",
+                other => {
+                    let sign = if enable { '-' } else { '+' };
+                    return Err(format!("set: {sign}{other}: invalid option"));
+                }
+            };
+            set_named_option(name, enable, env, &mut env.options.write());
         }
-        i += 1;
+        index += 1;
+    }
+    if let Some(arguments) = positional {
+        let values = arguments
+            .iter()
+            .map(|argument| fshell_core::Val::String(argument.clone()))
+            .collect();
+        crate::positional::replace(&mut env.vars.write(), values);
     }
     Ok(None)
+}
+
+/// Every shell variable as `name='value'`, sorted by name, in a form that
+/// can be read back.
+fn list_variables(env: &Env) -> String {
+    let mut variables = std::collections::BTreeMap::new();
+    let vars = env.vars.read();
+    if let Some(fshell_core::Val::Map(environment)) = vars.get("env") {
+        for (name, value) in environment {
+            variables.insert(name.to_string(), value.to_text());
+        }
+    }
+    for (name, value) in vars.iter() {
+        let identifier = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if identifier && name != "env" {
+            variables.insert(name.clone(), value.to_text());
+        }
+    }
+    variables
+        .into_iter()
+        .map(|(name, value)| format!("{name}='{}'\n", value.replace('\'', "'\\''")))
+        .collect()
 }
 
 /// Set one named shell option (`set -o name` / `set +o name`).
@@ -118,6 +153,8 @@ fn set_named_option(
             env.posix_nounset
                 .store(enable, std::sync::atomic::Ordering::Relaxed);
         }
+        "allexport" => opts.allexport = enable,
+        "verbose" => opts.verbose = enable,
         "xtrace" => opts.xtrace = enable,
         "noexec" => opts.noexec = enable,
         "noglob" => opts.noglob = enable,
@@ -136,6 +173,7 @@ fn list_named_options(
     as_commands: bool,
 ) -> String {
     let options = [
+        ("allexport", opts.allexport),
         ("errexit", opts.errexit),
         ("nounset", nounset),
         ("xtrace", opts.xtrace),
@@ -143,6 +181,7 @@ fn list_named_options(
         ("noglob", opts.noglob),
         ("noclobber", opts.noclobber),
         ("pipefail", opts.pipefail),
+        ("verbose", opts.verbose),
     ];
     let mut out = String::new();
     for (name, enabled) in options {

@@ -262,6 +262,15 @@ fn resolve_parameter_with_presence(
                 if options.noglob {
                     flags.push('f');
                 }
+                if options.allexport {
+                    flags.push('a');
+                }
+                if options.noclobber {
+                    flags.push('C');
+                }
+                if options.noexec {
+                    flags.push('n');
+                }
                 (flags, true)
             }
             SpecialParameter::ProcessId => {
