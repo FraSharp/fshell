@@ -573,7 +573,7 @@ impl Parser {
                                 // Check if next token is another VAR=value or a command
                                 let saved = self.pos;
                                 if let Some(next_ident) = self.peek_identifier() {
-                                    let mut peek = self.pos + next_ident.len();
+                                    let mut peek = self.pos + next_ident.chars().count();
                                     while peek < self.input.len()
                                         && self.input[peek].is_whitespace()
                                     {
@@ -1996,7 +1996,7 @@ impl Parser {
         loop {
             let saved_pos = self.pos;
             if let Some(ident) = self.peek_identifier() {
-                let ident_len = ident.len();
+                let ident_len = ident.chars().count();
                 let mut peek_pos = self.pos + ident_len;
                 while peek_pos < self.input.len() && self.input[peek_pos].is_whitespace() {
                     peek_pos += 1;
@@ -2126,7 +2126,7 @@ impl Parser {
                 if !has_flag
                     && self.peek_identifier().is_some_and(|column| {
                         self.input
-                            .get(self.pos + column.len())
+                            .get(self.pos + column.chars().count())
                             .is_none_or(|c| c.is_whitespace() || matches!(c, '|' | ';' | ')' | '}'))
                     }) =>
             {

@@ -436,7 +436,7 @@ impl Parser {
                 while next_pos < self.input.len() && self.input[next_pos].is_whitespace() {
                     next_pos += 1;
                 }
-                next_pos += ident.len();
+                next_pos += ident.chars().count();
                 let ident_end = next_pos;
                 while next_pos < self.input.len() && self.input[next_pos].is_whitespace() {
                     next_pos += 1;
@@ -1569,7 +1569,7 @@ impl Parser {
                 // `parse_command_arg`, which does not use this branch.
                 let ident = self.peek_identifier();
                 if let Some(name) = &ident {
-                    let end = self.pos + name.len();
+                    let end = self.pos + name.chars().count();
                     if !self.cmd_arg_mode
                         && end + 1 < self.input.len()
                         && self.input[end] == '.'
@@ -1581,7 +1581,7 @@ impl Parser {
                 }
                 // Check if it is an identifier followed by path/glob/KV chars
                 let is_path_or_kv = if let Some(ident) = &ident {
-                    let next_pos = self.pos + ident.len();
+                    let next_pos = self.pos + ident.chars().count();
                     next_pos < self.input.len()
                         && (self.input[next_pos] == '/'
                             || self.input[next_pos] == '.'

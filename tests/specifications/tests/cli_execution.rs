@@ -706,3 +706,18 @@ fn every_runs_its_body_as_a_loop_body() -> io::Result<()> {
     );
     fixture.close()
 }
+
+#[test]
+fn non_ascii_identifiers_are_values_not_commands() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "let 日本 = 2\nlet x = 日本 * 3\nlet é = {a: 5}\nlet y = é.a\necho $x $y",
+        ])
+        .run()
+        .expect("non-ASCII identifiers");
+    assert_output(&output, 0, b"6 5\n", b"");
+    fixture.close()
+}
