@@ -124,6 +124,14 @@ fn apply_cli_render_options(env: &fshell_engine::Env, cli: &Cli) {
     }
 }
 
+/// `-s`: enforce capabilities strictly, holding only the grants the user
+/// saved with "grant always".
+fn apply_strict_mode(env: &fshell_engine::Env, cli: &Cli) {
+    if cli.strict {
+        env.caps.caps.write().enter_strict_mode();
+    }
+}
+
 fn trace_span(
     trace: &Arc<TraceSink>,
     name: &str,
@@ -262,6 +270,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         );
 
         apply_cli_render_options(&env, &cli);
+        apply_strict_mode(&env, &cli);
 
         // POSIX mode: evaluate via fshell-posix engine
         if cli.posix {
@@ -374,11 +383,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         }
     }
 
-    if cli.strict {
-        let mut caps = env.caps.caps.write();
-        caps.strict_mode = true;
-        caps.held.clear();
-    }
+    apply_strict_mode(&env, &cli);
 
     // A subshell process runs exactly the program its parent handed over, in
     // the parent's restored state: no login, profile or host re-population.

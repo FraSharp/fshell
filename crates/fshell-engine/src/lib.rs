@@ -131,7 +131,6 @@ impl From<EngineError> for ShellError {
 }
 use fshell_core::RwLock;
 use fshell_core::lock::{Condvar, Mutex};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1395,6 +1394,23 @@ impl Env {
     }
 
     /// Check if strict capability enforcement mode is active.
+    /// Whether a traversal may enter `path` without asking. A walk skips what
+    /// it may not read rather than prompting for every directory: in strict
+    /// mode that is anything not held, otherwise only what is denied.
+    pub fn may_read_dir(&self, path: &std::path::Path) -> bool {
+        let canonical = path.canonicalize().ok();
+        let strict = self.is_strict_mode();
+        let caps = lock_caps!(self.caps.caps.read());
+        let mut candidates = std::iter::once(path).chain(canonical.as_deref());
+        if strict {
+            candidates.any(|path| caps.check_read_dir(path))
+        } else {
+            candidates.all(|path| {
+                !caps.is_denied(&fshell_core::ResourceHandle::ReadDir(path.to_path_buf()))
+            })
+        }
+    }
+
     pub fn is_strict_mode(&self) -> bool {
         self.caps.caps.read().strict_mode
             || self
@@ -1828,12 +1844,6 @@ impl Env {
                     )));
                 }
             }
-            {
-                let mut caps = self.caps.caps.write(); // Re-check under write lock — another thread may have already granted
-                if !is_action_allowed(&action, cmd_name, &caps) {
-                    caps.grant(action.to_resource_handle());
-                }
-            }
             self.log_audit(format!("{} -> AUTO_GRANTED", audit_msg));
             return Ok(());
         }
@@ -1865,15 +1875,9 @@ impl Env {
                             }
                         }
                         CapPromptResponse::GrantAlways => {
-                            {
-                                let mut caps = self.caps.caps.write(); // Re-check under write lock
-                                if !is_action_allowed(&action, cmd_name, &caps) {
-                                    caps.grant(action.to_resource_handle());
-                                }
-                                self.log_audit(format!("{} -> GRANTED_ALWAYS (TUI)", audit_msg));
-                                self.persist_caps(&caps);
-                                return Ok(());
-                            }
+                            self.grant_always(&action, cmd_name);
+                            self.log_audit(format!("{} -> GRANTED_ALWAYS (TUI)", audit_msg));
+                            return Ok(());
                         }
                         CapPromptResponse::Deny => {
                             self.log_audit(format!("{} -> DENIED (TUI)", audit_msg));
@@ -1905,14 +1909,8 @@ impl Env {
                         eprintln!("\x1b[1;32mGranted once for this session.\x1b[0m");
                         return Ok(());
                     } else if choice == "a" {
-                        let mut caps = self.caps.caps.write();
-                        // Re-check under write lock
-                        if !is_action_allowed(&action, cmd_name, &caps) {
-                            caps.grant(action.to_resource_handle());
-                        }
+                        self.grant_always(&action, cmd_name);
                         eprintln!("\x1b[1;32mGranted always and saved persistently.\x1b[0m");
-
-                        self.persist_caps(&caps);
                         return Ok(());
                     }
                 }
@@ -2014,54 +2012,18 @@ impl Env {
     }
 
     /// Persist capabilities atomically with restricted permissions.
-    fn persist_caps(&self, caps: &fshell_capabilities::CapsRegistry) {
-        let home = match std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-            Ok(h) => h,
-            Err(_) => return,
-        };
-        let path = std::path::PathBuf::from(home).join(".config/fsh/caps.json");
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-
-        let lock_path = path.with_extension("lock");
-        use std::os::unix::io::AsRawFd;
-        if let Ok(lock_file) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&lock_path)
+    /// Hold `action` for this session and persist exactly that grant. The
+    /// file is written after the registry lock is released.
+    fn grant_always(&self, action: &CapAction, cmd_name: &str) {
+        let handle = action.to_resource_handle();
         {
-            let fd = lock_file.as_raw_fd();
-            unsafe {
-                libc::flock(fd, libc::LOCK_EX);
+            let mut caps = self.caps.caps.write();
+            if !is_action_allowed(action, cmd_name, &caps) {
+                caps.grant(handle.clone());
             }
-
-            // Read existing caps from disk to merge
-            let mut merged_held = caps.held.clone();
-            if let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(saved) = serde_json::from_str::<
-                    std::collections::HashSet<fshell_core::ResourceHandle>,
-                >(&content)
-            {
-                for h in saved {
-                    merged_held.insert(h);
-                }
-            }
-
-            if let Ok(content) = serde_json::to_string(&merged_held) {
-                let tmp_path = path.with_extension("json.tmp");
-                if std::fs::write(&tmp_path, &content).is_ok() {
-                    let _ =
-                        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-                    let _ = std::fs::rename(&tmp_path, &path);
-                }
-            }
-
-            unsafe {
-                libc::flock(fd, libc::LOCK_UN);
-            }
+        }
+        if let Err(error) = fshell_capabilities::persisted::add(&handle) {
+            eprintln!("fsh: could not save the grant: {error}");
         }
     }
 
@@ -2782,18 +2744,7 @@ impl Env {
     }
 }
 
-pub fn resolve_config_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("FSH_CONFIG_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(xdg).join("fsh"));
-    }
-    let home = std::env::var("FSH_HOME")
-        .ok()
-        .or_else(|| std::env::var("HOME").ok())?;
-    Some(PathBuf::from(home).join(".config").join("fsh"))
-}
+pub use fshell_core::env_utils::resolve_config_dir;
 
 pub fn ensure_config_dir() -> Option<PathBuf> {
     let dir = resolve_config_dir()?;

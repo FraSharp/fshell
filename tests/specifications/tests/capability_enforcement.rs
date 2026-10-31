@@ -1,0 +1,102 @@
+//! Strict mode (`-s`) holds only the grants the user saved with "grant
+//! always", for every way a program can reach a file: either engine, `-c` or
+//! a script, a redirection or `source`.
+
+use fshell_core::ResourceHandle;
+use fshell_specifications::shell_executable;
+use fshell_test_support::fixture::ShellFixture;
+use fshell_test_support::process::ProcessCommand;
+use std::io;
+
+fn command(fixture: &ShellFixture) -> io::Result<ProcessCommand> {
+    Ok(fixture
+        .command(shell_executable()?)
+        .args(["--no-color", "--no-dym"]))
+}
+
+fn secret(fixture: &ShellFixture) -> io::Result<std::path::PathBuf> {
+    let path = fixture.root().join("secret.txt");
+    std::fs::write(&path, "secret\n")?;
+    Ok(path)
+}
+
+#[test]
+fn strict_command_denies_reads_outside_the_grants_in_both_engines() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let secret = secret(&fixture)?;
+    for (engine, program) in [
+        (
+            "--posix",
+            format!("read line < '{}'; echo \"$line\"", secret.display()),
+        ),
+        ("--native", format!("source '{}'", secret.display())),
+    ] {
+        let output = command(&fixture)?
+            .args(["-s", engine, "-c", &program])
+            .run()
+            .expect("strict command");
+        assert!(
+            !String::from_utf8_lossy(&output.capture.stdout).contains("secret"),
+            "{engine}: {output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.capture.stderr).contains("Capability denied"),
+            "{engine}: {output:?}"
+        );
+    }
+    fixture.close()
+}
+
+#[test]
+fn strict_script_denies_a_posix_shaped_write_outside_the_grants() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let target = fixture.root().join("escaped.txt");
+    fixture.create_file(
+        "write.fsh",
+        format!("echo hi > '{}'\n", target.display()).as_bytes(),
+    )?;
+    let output = command(&fixture)?
+        .args(["-s", "write.fsh"])
+        .run()
+        .expect("strict script");
+    assert!(!target.exists(), "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn strict_mode_honours_a_saved_grant() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let secret = secret(&fixture)?;
+    let saved = [ResourceHandle::ReadFile(secret.clone())];
+    std::fs::write(
+        fixture.config().join("caps.json"),
+        serde_json::to_vec(&saved).map_err(io::Error::other)?,
+    )?;
+    let output = command(&fixture)?
+        .args([
+            "-s",
+            "--posix",
+            "-c",
+            &format!("read line < '{}'; echo \"$line\"", secret.display()),
+        ])
+        .run()
+        .expect("strict command with a saved grant");
+    assert_eq!(output.capture.stdout, b"secret\n", "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn without_strict_mode_reads_outside_the_working_directory_are_allowed() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let secret = secret(&fixture)?;
+    let output = command(&fixture)?
+        .args([
+            "--posix",
+            "-c",
+            &format!("read line < '{}'; echo \"$line\"", secret.display()),
+        ])
+        .run()
+        .expect("permissive command");
+    assert_eq!(output.capture.stdout, b"secret\n", "{output:?}");
+    fixture.close()
+}

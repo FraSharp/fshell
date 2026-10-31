@@ -83,10 +83,13 @@ fn explicit_contract_registration_restores_only_the_requested_metadata() {
 #[test]
 fn optional_sandbox_and_archive_commands_follow_the_selected_build() {
     let env = registered_environment();
-    assert_eq!(
-        env.get_builtin("sandbox").is_some(),
-        cfg!(feature = "sandbox")
-    );
+    for name in ["sandbox", "unsafe"] {
+        assert_eq!(
+            env.get_async_builtin(name).is_some(),
+            cfg!(feature = "sandbox"),
+            "{name}"
+        );
+    }
     assert_eq!(
         env.get_builtin("extract").is_some(),
         cfg!(feature = "extract")

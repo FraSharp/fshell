@@ -468,8 +468,7 @@ fn do_recursive_walk(
         let mut sub_config = config.clone();
         sub_config.path = dir.clone();
 
-        let allowed = env.caps.caps.read().check_read_dir(&sub_config.path)
-            || env.caps.caps.read().check_read_dir(&canonical);
+        let allowed = env.may_read_dir(&sub_config.path);
         if allowed {
             visited.insert(canonical);
             let sub_result =
@@ -605,13 +604,7 @@ pub fn ls_builtin(
                     if env.pipeline_cancelled() {
                         break;
                     }
-                    let allowed = env.caps.caps.read().check_read_dir(&current_path)
-                        || current_path
-                            .canonicalize()
-                            .ok()
-                            .as_ref()
-                            .is_some_and(|cp| env.caps.caps.read().check_read_dir(cp));
-                    if !allowed {
+                    if !env.may_read_dir(&current_path) {
                         continue;
                     }
 
@@ -635,13 +628,7 @@ pub fn ls_builtin(
                     fshell_ls::render(
                         &sub_result,
                         &sub_config,
-                        |p| {
-                            env.caps.caps.read().check_read_dir(p)
-                                || p.canonicalize()
-                                    .ok()
-                                    .as_ref()
-                                    .is_some_and(|cp| env.caps.caps.read().check_read_dir(cp))
-                        },
+                        |p| env.may_read_dir(p),
                         || env.pipeline_cancelled(),
                     )
                     .map_err(|e| format!("{}: {e}", sub_config.path.display()))?;
@@ -667,13 +654,7 @@ pub fn ls_builtin(
                 fshell_ls::render(
                     &all_entries,
                     &t_config,
-                    |p| {
-                        env.caps.caps.read().check_read_dir(p)
-                            || p.canonicalize()
-                                .ok()
-                                .as_ref()
-                                .is_some_and(|cp| env.caps.caps.read().check_read_dir(cp))
-                    },
+                    |p| env.may_read_dir(p),
                     || env.pipeline_cancelled(),
                 )
                 .map_err(|e| format!("{}: {}", t_config.path.display(), e))?;
@@ -706,14 +687,7 @@ pub fn ls_builtin(
             fshell_ls::tree::render_tree(
                 &t_config,
                 &mut buf,
-                |p| {
-                    !env.is_strict_mode()
-                        || env.caps.caps.read().check_read_dir(p)
-                        || p.canonicalize()
-                            .ok()
-                            .as_ref()
-                            .is_some_and(|cp| env.caps.caps.read().check_read_dir(cp))
-                },
+                |p| env.may_read_dir(p),
                 || env.pipeline_cancelled(),
             )
             .map_err(|e| format!("{}: {}", t_config.path.display(), e))?;

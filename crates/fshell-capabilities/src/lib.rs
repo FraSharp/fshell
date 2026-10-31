@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
+pub mod persisted;
+
 use fshell_core::ResourceHandle;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -46,27 +48,14 @@ impl CapsRegistry {
         registry.grant(ResourceHandle::WriteFile(pwd));
         registry.grant(ResourceHandle::ProcessSpawn); // Spawning external binaries permitted by default in interactive
 
-        // Load persistent capability grants from isolated or system paths
-        let caps_path = if let Ok(dir) = std::env::var("FSH_CONFIG_DIR") {
-            Some(PathBuf::from(dir).join("caps.json"))
-        } else {
-            let home = std::env::var("FSH_HOME")
-                .ok()
-                .or_else(|| std::env::var("HOME").ok())
-                .or_else(|| std::env::var("USERPROFILE").ok());
-            home.map(|h| PathBuf::from(h).join(".config/fsh/caps.json"))
-        };
-
-        if let Some(path) = caps_path
-            && let Ok(content) = std::fs::read_to_string(&path)
-            && let Ok(saved) = serde_json::from_str::<HashSet<ResourceHandle>>(&content)
-        {
-            for h in saved {
-                registry.grant(h);
-            }
-        }
-
+        registry.held.extend(persisted::load());
         registry
+    }
+
+    /// Enforce strictly: hold only what the user granted "always".
+    pub fn enter_strict_mode(&mut self) {
+        self.strict_mode = true;
+        self.held = persisted::load();
     }
 
     /// Parse and extract a list of capabilities from a local profile in YAML format.

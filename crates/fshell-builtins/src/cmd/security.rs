@@ -161,16 +161,11 @@ pub fn caps_audit_builtin(
             .into());
         }
 
-        let target_handle = &sorted_handles[target_idx - 1];
-        caps.revoke(target_handle);
-
-        let caps_path = fshell_engine::config_dir().map(|d| d.join("caps.json"));
-        if let Some(path) = caps_path {
-            let held = caps.held.clone();
-            if let Ok(content) = serde_json::to_string(&held) {
-                let _ = std::fs::write(&path, content);
-            }
-        }
+        let target_handle = sorted_handles[target_idx - 1].clone();
+        caps.revoke(&target_handle);
+        drop(caps);
+        fshell_capabilities::persisted::remove(&target_handle)
+            .map_err(|error| format!("caps-audit: could not update saved grants: {error}"))?;
 
         tokio::spawn(async move {
             let _ = tx
@@ -191,14 +186,9 @@ pub fn caps_audit_builtin(
         caps.grant(ResourceHandle::ReadFile(pwd.clone()));
         caps.grant(ResourceHandle::WriteFile(pwd));
         caps.grant(ResourceHandle::ProcessSpawn);
-
-        let caps_path = fshell_engine::config_dir().map(|d| d.join("caps.json"));
-        if let Some(path) = caps_path {
-            let held = caps.held.clone();
-            if let Ok(content) = serde_json::to_string(&held) {
-                let _ = std::fs::write(&path, content);
-            }
-        }
+        drop(caps);
+        fshell_capabilities::persisted::clear()
+            .map_err(|error| format!("caps-audit: could not clear saved grants: {error}"))?;
 
         tokio::spawn(async move {
             let _ = tx

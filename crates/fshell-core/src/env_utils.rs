@@ -182,3 +182,18 @@ mod tests {
         assert_eq!(get_var("GLOBAL_TEST_KEY"), None);
     }
 }
+
+/// fsh's configuration directory: `$FSH_CONFIG_DIR`, else
+/// `$XDG_CONFIG_HOME/fsh`, else `~/.config/fsh` (`$FSH_HOME` before `$HOME`).
+pub fn resolve_config_dir() -> Option<std::path::PathBuf> {
+    if let Ok(dir) = std::env::var("FSH_CONFIG_DIR") {
+        return Some(dir.into());
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        return Some(std::path::PathBuf::from(xdg).join("fsh"));
+    }
+    let home = std::env::var("FSH_HOME")
+        .ok()
+        .or_else(|| std::env::var("HOME").ok())?;
+    Some(std::path::PathBuf::from(home).join(".config").join("fsh"))
+}

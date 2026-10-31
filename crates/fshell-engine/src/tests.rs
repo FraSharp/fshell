@@ -390,15 +390,9 @@ mod tests {
         set_var("FSH_CONFIG_DIR", &config_dir.to_string_lossy());
 
         // Test is_script_trusted
-        assert!(is_script_trusted(
-            &script_file.to_string_lossy(),
-            script_content
-        ));
+        assert!(is_script_trusted(&script_file, script_content));
         // Untrusted file/content should fail
-        assert!(!is_script_trusted(
-            &script_file.to_string_lossy(),
-            "different content"
-        ));
+        assert!(!is_script_trusted(&script_file, "different content"));
         assert!(!is_script_trusted("/tmp/other_path.fsh", script_content));
 
         // Restore env

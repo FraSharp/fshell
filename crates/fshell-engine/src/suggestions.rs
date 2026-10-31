@@ -223,28 +223,9 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
     best_cmd
 }
 
-pub fn has_trust_profile(path: &str) -> bool {
-    let profile_path = match resolve_config_dir() {
-        Some(d) => d.join("trust_profiles.json"),
-        None => return false,
-    };
-    if let Ok(file_content) = std::fs::read_to_string(&profile_path) {
-        #[derive(serde::Deserialize)]
-        struct TrustData {
-            trusted_hashes: std::collections::HashMap<String, String>,
-        }
-        if let Ok(data) = serde_json::from_str::<TrustData>(&file_content) {
-            let canonical_path = std::path::Path::new(path)
-                .canonicalize()
-                .unwrap_or_else(|_| std::path::PathBuf::from(path));
-            let canonical_path_str = canonical_path.to_string_lossy().to_string();
-            return data.trusted_hashes.contains_key(&canonical_path_str);
-        }
-    }
-    false
-}
-
-pub fn is_script_trusted(path: &str, content: &str) -> bool {
+/// Whether the trust profile records `content` as the trusted text of the
+/// script at `path`.
+pub fn is_script_trusted(path: impl AsRef<std::path::Path>, content: &str) -> bool {
     let profile_path = match resolve_config_dir() {
         Some(d) => d.join("trust_profiles.json"),
         None => return false,
@@ -261,9 +242,8 @@ pub fn is_script_trusted(path: &str, content: &str) -> bool {
                 hash_hex.push_str(&format!("{:02x}", b));
             }
 
-            let canonical_path = std::path::Path::new(path)
-                .canonicalize()
-                .unwrap_or_else(|_| std::path::PathBuf::from(path));
+            let path = path.as_ref();
+            let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
             let canonical_path_str = canonical_path.to_string_lossy().to_string();
 
             if let Some(expected_hash) = data.trusted_hashes.get(&canonical_path_str) {

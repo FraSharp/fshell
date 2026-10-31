@@ -12,7 +12,7 @@
 
 use brush_parser::ast::{IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Word};
 use fshell_engine::descriptors::{Descriptor, here_document};
-use fshell_engine::{EngineError, Env};
+use fshell_engine::{CapAction, EngineError, Env};
 use std::sync::Arc;
 
 use crate::eval::PosixError;
@@ -162,6 +162,20 @@ impl<'a> Redirected<'a> {
     ) -> Result<std::fs::File, PosixError> {
         let name = expand_plain(word, self.env, positional)?;
         let path = self.env.resolve_path(&name);
+        let (reads, writes) = match kind {
+            IoFileRedirectKind::Read | IoFileRedirectKind::DuplicateInput => (true, false),
+            IoFileRedirectKind::ReadAndWrite => (true, true),
+            _ => (false, true),
+        };
+        let checks = [
+            reads.then(|| CapAction::ReadFile(path.clone())),
+            writes.then(|| CapAction::WriteFile(path.clone())),
+        ];
+        for action in checks.into_iter().flatten() {
+            self.env
+                .enforce_capability("redirect", action)
+                .map_err(|error| failure(format!("{name}: {error}")))?;
+        }
         let mut options = std::fs::OpenOptions::new();
         match kind {
             IoFileRedirectKind::Read | IoFileRedirectKind::DuplicateInput => {

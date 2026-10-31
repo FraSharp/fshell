@@ -1453,6 +1453,7 @@ dependencies = [
  "criterion",
  "fshell-core",
  "globset",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

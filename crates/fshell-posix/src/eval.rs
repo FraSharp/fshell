@@ -2641,6 +2641,13 @@ async fn eval_simple_command_inner(
                 report(env, &format!("{cmd_name}: {path}: not found")).await;
                 return Ok(1);
             };
+            if let Err(error) = env.enforce_capability(
+                cmd_name,
+                fshell_engine::CapAction::ReadFile(source_path.clone()),
+            ) {
+                report(env, &format!("{cmd_name}: {path}: {error}")).await;
+                return Ok(1);
+            }
             let content = match std::fs::read_to_string(&source_path) {
                 Ok(content) => content,
                 Err(error) => {

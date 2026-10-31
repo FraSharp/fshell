@@ -2180,22 +2180,6 @@ pub fn eval_stmt<'a>(
     Box::pin(async move { eval_stmt_inner(cur, env, unsafe_context).await })
 }
 
-/// Evaluate a statement sequence, propagating the first non-normal flow or
-/// error. The shared shape of every `{ ... }` body in the evaluator.
-async fn eval_block_flow(
-    stmts: &[Stmt],
-    env: &Env,
-    unsafe_context: bool,
-) -> Result<Flow, EngineError> {
-    for s in stmts {
-        let flow = eval_stmt(s, env, unsafe_context).await?;
-        if !flow.is_normal() {
-            return Ok(flow);
-        }
-    }
-    Ok(Flow::Normal)
-}
-
 /// Whether a statement publishes a status when it completes.
 ///
 /// A pipeline publishes its finalized status, a value expression publishes 0 or 1
@@ -2260,6 +2244,131 @@ pub(crate) async fn eval_publishing_block(
 /// a failing status. A missing or malformed sourced file must not abort the
 /// rest of the script, so `source missing || fallback` can recover exactly as
 /// it does in a POSIX shell.
+/// `source`: run a local file or a URL in this shell. The text is read
+/// once; that one copy is checked against the capabilities, matched against
+/// the trust profile and executed.
+async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineError> {
+    let content = if spelled.starts_with("http://") || spelled.starts_with("https://") {
+        let host = spelled
+            .parse::<ureq::http::Uri>()
+            .ok()
+            .and_then(|uri| uri.host().map(str::to_string));
+        let Some(host) = host else {
+            return source_failure(env, format!("{spelled}: invalid URL"));
+        };
+        env.enforce_capability("source", crate::CapAction::Network(host))?;
+        let url = spelled.to_string();
+        match tokio::task::spawn_blocking(move || {
+            let response = ureq::get(&url)
+                .call()
+                .map_err(|error| format!("failed to fetch {url}: {error}"))?;
+            response
+                .into_body()
+                .read_to_string()
+                .map_err(|error| format!("failed to read response: {error}"))
+        })
+        .await
+        {
+            Ok(Ok(content)) => SourceText::Remote(content),
+            Ok(Err(error)) => return source_failure(env, error),
+            Err(error) => return source_failure(env, format!("task failed: {error}")),
+        }
+    } else {
+        let path = if spelled == "~" {
+            env.home_dir()
+        } else if let Some(rest) = spelled.strip_prefix("~/") {
+            env.home_dir().join(rest)
+        } else {
+            env.resolve_path(spelled)
+        };
+        env.enforce_capability("source", crate::CapAction::ReadFile(path.clone()))?;
+        match tokio::fs::read_to_string(&path).await {
+            Ok(content) => SourceText::Local(path, content),
+            Err(error) => return source_failure(env, format!("{spelled}: {error}")),
+        }
+    };
+    let text = content.text();
+
+    if bash || crate::login::looks_like_posix(text) {
+        let Some(handler) = crate::posix_handler() else {
+            return source_failure(env, "the POSIX engine is not registered");
+        };
+        return match handler(text.to_string(), Vec::new(), env.clone(), false).await {
+            Ok((code, _)) => {
+                env.set_exit_code(code as i64);
+                Ok(Flow::Normal)
+            }
+            Err(error) => source_failure(env, format!("{spelled}: {error}")),
+        };
+    }
+
+    let hash = fshell_hash::fhash256(text.as_bytes());
+    let cached = match &content {
+        SourceText::Local(path, _) => env.ast_cache.write().get_by_path(path, hash),
+        SourceText::Remote(_) => None,
+    };
+    let mut stmts = match cached {
+        Some(stmts) => stmts,
+        None => match fshell_core::Parser::new(text).parse_statements() {
+            Ok(stmts) => {
+                if let SourceText::Local(path, _) = &content {
+                    env.ast_cache
+                        .write()
+                        .insert(path.clone(), hash, stmts.clone());
+                }
+                stmts
+            }
+            Err(error) => return source_failure(env, format!("{spelled}: {error}")),
+        },
+    };
+    merge_adjacent_setopt(&mut stmts);
+    if env.options.read().noexec {
+        return Ok(Flow::Normal);
+    }
+
+    let trusted = match &content {
+        SourceText::Local(path, text) => crate::suggestions::is_script_trusted(path, text),
+        SourceText::Remote(_) => false,
+    };
+    let _source_guard = ProfilerState::guard(
+        &env.profiler,
+        &format!("source {spelled}"),
+        ProfilerCategory::Source,
+    );
+    // An empty sourced file completes successfully; a file with commands
+    // leaves the last command's status behind.
+    env.set_exit_code(0);
+    let run = async {
+        for stmt in stmts.iter() {
+            let _stmt_guard =
+                ProfilerState::guard(&env.profiler, &stmt_label(stmt), ProfilerCategory::Source);
+            let flow = Box::pin(eval_stmt(stmt, env, false)).await?;
+            if !flow.is_normal() {
+                return Ok(flow);
+            }
+        }
+        Ok(Flow::Normal)
+    };
+    if trusted {
+        IS_TRUSTED_CONTEXT.scope(true, run).await
+    } else {
+        run.await
+    }
+}
+
+enum SourceText {
+    Local(std::path::PathBuf, String),
+    Remote(String),
+}
+
+impl SourceText {
+    fn text(&self) -> &str {
+        match self {
+            Self::Local(_, text) | Self::Remote(text) => text,
+        }
+    }
+}
+
 fn source_failure(env: &Env, message: impl Into<String>) -> Result<Flow, EngineError> {
     crate::write_stderr_stream(&format!("source: {}", message.into()));
     env.set_exit_code(1);
@@ -2606,218 +2715,14 @@ async fn eval_stmt_inner(
         }
         Stmt::Source { path, bash } => {
             let path_val = eval_rhs!(path, env);
-            let path_str = match path_val {
-                Val::String(s) => s,
-                other => {
-                    return Err(EngineError::TypeMismatch {
-                        expected: "String".to_string(),
-                        found: format!("{:?}", other),
-                        span: None,
-                    });
-                }
+            let Val::String(path_str) = path_val else {
+                return Err(EngineError::TypeMismatch {
+                    expected: "String".to_string(),
+                    found: path_val.type_name().to_string(),
+                    span: None,
+                });
             };
-            // Expand tilde in path
-            let path_str = if path_str == "~" {
-                env.home_dir().to_string_lossy().into_owned()
-            } else if let Some(rest) = path_str.strip_prefix("~/") {
-                env.home_dir().join(rest).to_string_lossy().into_owned()
-            } else {
-                path_str
-            };
-            let source_path = if path_str.starts_with("http://") || path_str.starts_with("https://")
-            {
-                None
-            } else {
-                Some(env.resolve_path(&path_str))
-            };
-            // POSIX fast-path: if the file looks like a POSIX script (shebang or bash constructs),
-            // try fshell-posix engine first when available (registered via posix handler).
-            let use_posix_engine = !*bash
-                && source_path
-                    .as_ref()
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                    .map(|c| crate::login::looks_like_posix(&c))
-                    .unwrap_or(false);
-            if use_posix_engine && let Some(handler) = crate::posix_handler() {
-                let Some(source_path) = source_path.as_ref() else {
-                    return source_failure(env, "URLs cannot use the POSIX file engine");
-                };
-                let content = match std::fs::read_to_string(source_path) {
-                    Ok(content) => content,
-                    Err(error) => return source_failure(env, format!("{path_str}: {error}")),
-                };
-                match handler(content, Vec::new(), env.clone(), false).await {
-                    Ok((code, _)) => {
-                        env.set_exit_code(code as i64);
-                        return Ok(Flow::Normal);
-                    }
-                    Err(error) => return source_failure(env, format!("{path_str}: {error}")),
-                }
-            }
-            if path_str.starts_with("http://") || path_str.starts_with("https://") {
-                let url = path_str.clone();
-                let content = match tokio::task::spawn_blocking(move || {
-                    let response = ureq::get(&url)
-                        .call()
-                        .map_err(|error| format!("failed to fetch {url}: {error}"))?;
-                    let mut body = response.into_body();
-                    body.read_to_string()
-                        .map_err(|error| format!("failed to read response: {error}"))
-                })
-                .await
-                {
-                    Ok(Ok(content)) => content,
-                    Ok(Err(error)) => return source_failure(env, error),
-                    Err(error) => return source_failure(env, format!("task failed: {error}")),
-                };
-                let stmts = match fshell_core::Parser::new(&content).parse_statements() {
-                    Ok(stmts) => stmts,
-                    Err(error) => return source_failure(env, format!("{path_str}: {error}")),
-                };
-                let noexec = env.options.read().noexec;
-                if noexec {
-                    return Ok(Flow::Normal);
-                }
-                env.set_exit_code(0);
-                eval_block_flow(&stmts, env, false).await?;
-                return Ok(Flow::Normal);
-            }
-            if *bash {
-                let Some(path) = source_path.as_ref() else {
-                    return source_failure(env, "--bash does not support URLs");
-                };
-                let content = match tokio::fs::read_to_string(path).await {
-                    Ok(content) => content,
-                    Err(error) => return source_failure(env, format!("{path_str}: {error}")),
-                };
-                if let Some(handler) = crate::posix_handler() {
-                    match handler(content, Vec::new(), env.clone(), false).await {
-                        Ok((code, _)) => {
-                            env.set_exit_code(code as i64);
-                            return Ok(Flow::Normal);
-                        }
-                        Err(error) => return source_failure(env, format!("{path_str}: {error}")),
-                    }
-                } else {
-                    return source_failure(env, "--bash: POSIX handler not registered");
-                }
-            } else {
-                let Some(path_buf) = source_path else {
-                    return source_failure(env, "URLs require a local source mode");
-                };
-                let content = match tokio::fs::read_to_string(&path_buf).await {
-                    Ok(content) => content,
-                    Err(error) => return source_failure(env, format!("{path_str}: {error}")),
-                };
-                let content_hash = fshell_hash::fhash256(content.as_bytes());
-
-                let cached_stmts = {
-                    let mut cache = env.ast_cache.write();
-                    cache.get_by_path(&path_buf, content_hash)
-                };
-
-                let mut stmts = match cached_stmts {
-                    Some(stmts) => stmts,
-                    None => {
-                        let mut parser = fshell_core::Parser::new(&content);
-                        let stmts = match parser.parse_statements() {
-                            Ok(stmts) => stmts,
-                            Err(e) => {
-                                // Auto-detect POSIX scripts (e.g. venv
-                                // `activate` files) and delegate to the
-                                // posix handler instead of surfacing a parse
-                                // error for what is really a POSIX script.
-                                if crate::login::looks_like_posix(&content)
-                                    && let Some(handler) = crate::posix_handler()
-                                {
-                                    match handler(content, Vec::new(), env.clone(), false).await {
-                                        Ok((code, _)) => {
-                                            env.set_exit_code(code as i64);
-                                            return Ok(Flow::Normal);
-                                        }
-                                        Err(error) => {
-                                            return source_failure(
-                                                env,
-                                                format!("{path_str}: {error}"),
-                                            );
-                                        }
-                                    }
-                                }
-                                return source_failure(env, format!("{path_str}: {e}"));
-                            }
-                        };
-                        {
-                            let mut cache = env.ast_cache.write();
-                            cache.insert(path_buf.clone(), content_hash, stmts.clone());
-                        }
-                        stmts
-                    }
-                };
-
-                merge_adjacent_setopt(&mut stmts);
-
-                let noexec = env.options.read().noexec;
-                if noexec {
-                    return Ok(Flow::Normal);
-                }
-
-                let trusted = if crate::suggestions::has_trust_profile(&path_str) {
-                    let content = match tokio::fs::read_to_string(&path_buf).await {
-                        Ok(content) => content,
-                        Err(error) => {
-                            return source_failure(env, format!("{path_str}: {error}"));
-                        }
-                    };
-                    crate::suggestions::is_script_trusted(&path_str, &content)
-                } else {
-                    false
-                };
-
-                let _source_guard = ProfilerState::guard(
-                    &env.profiler,
-                    &format!("source {}", path_str),
-                    ProfilerCategory::Source,
-                );
-                // An empty sourced file completes successfully; a file with
-                // commands leaves the last command's status behind.
-                env.set_exit_code(0);
-                let mut flow_out = Flow::Normal;
-                if trusted {
-                    IS_TRUSTED_CONTEXT
-                        .scope(true, async {
-                            for stmt in stmts.iter() {
-                                let _stmt_guard = ProfilerState::guard(
-                                    &env.profiler,
-                                    &stmt_label(stmt),
-                                    ProfilerCategory::Source,
-                                );
-                                let flow = Box::pin(eval_stmt(stmt, env, false)).await?;
-                                if !flow.is_normal() {
-                                    return Ok::<Flow, EngineError>(flow);
-                                }
-                            }
-                            Ok(Flow::Normal)
-                        })
-                        .await?;
-                } else {
-                    for stmt in stmts.iter() {
-                        let _stmt_guard = ProfilerState::guard(
-                            &env.profiler,
-                            &stmt_label(stmt),
-                            ProfilerCategory::Source,
-                        );
-                        let flow = Box::pin(eval_stmt(stmt, env, false)).await?;
-                        if !flow.is_normal() {
-                            flow_out = flow;
-                            break;
-                        }
-                    }
-                }
-                if !flow_out.is_normal() {
-                    return Ok(flow_out);
-                }
-            }
-            Ok(Flow::Normal)
+            source(&path_str, *bash, env).await
         }
         Stmt::While { condition, body } => {
             // A loop that runs no iteration completed successfully; an iteration

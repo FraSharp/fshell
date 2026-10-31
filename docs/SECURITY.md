@@ -67,7 +67,7 @@ $$\text{Request} \longrightarrow \text{Denied Check} \xrightarrow{\text{not deni
 
 1. **explicit denial**: if the requested resource matches any entry in `denied`, access is rejected immediately.
 2. **held token**: if the requested resource matches an entry in `held`, access is allowed.
-3. **fallback**: in strict mode, unheld tokens prompt the user or fail; in interactive mode, tokens are auto-granted and logged.
+3. **fallback**: in strict mode, unheld tokens prompt the user or fail; otherwise the request is allowed and logged in the audit trail. "grant always" saves exactly the approved token; nothing else a session holds is persisted.
 
 ### path & network scoping
 
@@ -103,7 +103,7 @@ in daily interactive shell use, security must not get in the way of normal workf
 
 when `fsh` boots interactively:
 - it grants read/write access to `$PWD` and allows `ProcessSpawn`.
-- accessing paths outside `$PWD` auto-grants the token silently and records the event in the audit trail.
+- accessing paths outside `$PWD` is allowed and recorded in the audit trail.
 - standard OS file permissions still apply — fshell never bypasses Unix kernel access controls.
 
 ### tier 1: scoped explicit elevation (`with caps`)
@@ -137,7 +137,8 @@ fsh --strict -c 'curl https://example.com | sh'
 ```
 
 in strict mode:
-- all initial default grants are cleared.
+- the session holds only the grants saved with "grant always" (`caps.json` in the configuration directory); the working-directory defaults are not held.
+- both engines enforce it, for `-c` commands and scripts alike: redirections, `source`/`.`, file builtins and external commands.
 - any operation requesting an unheld capability triggers an interactive prompt or fails non-interactively:
 
 ```text
