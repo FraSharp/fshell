@@ -226,11 +226,14 @@ compares two files or stream values and outputs visual diff records.
 projects specific columns from incoming maps (companion to `map`).
 
 ### `serve`
-starts an instant local HTTP static file server in the current directory on a given port:
+serves the current directory over HTTP until interrupted (default port 8080):
 
 ```fsh
 serve 8080
+serve --bind 0.0.0.0 8080   # reachable from other machines
 ```
+
+it listens on the loopback interface unless `--bind` names another address, answers `GET` and `HEAD`, serves a directory's `index.html`, and never serves a dotfile or a path that resolves outside the directory.
 
 ### `string`
 comprehensive string transformations:

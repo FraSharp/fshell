@@ -1146,34 +1146,19 @@ pub fn false_builtin(
     Err(ShellError::condition_false())
 }
 
+/// A `sleep` duration: a non-negative number of seconds, or of the unit its
+/// suffix names (`ms`, `s`, `m`, `h`).
 fn parse_duration(s: &str) -> Result<std::time::Duration, ShellError> {
     let s = s.trim();
-    if let Some(ms) = s.strip_suffix("ms") {
-        let val: f64 = ms
-            .parse()
-            .map_err(|_| format!("sleep: invalid duration '{}'", s))?;
-        Ok(std::time::Duration::from_secs_f64(val / 1000.0))
-    } else if let Some(sec) = s.strip_suffix('s') {
-        let val: f64 = sec
-            .parse()
-            .map_err(|_| format!("sleep: invalid duration '{}'", s))?;
-        Ok(std::time::Duration::from_secs_f64(val))
-    } else if let Some(min) = s.strip_suffix('m') {
-        let val: f64 = min
-            .parse()
-            .map_err(|_| format!("sleep: invalid duration '{}'", s))?;
-        Ok(std::time::Duration::from_secs_f64(val * 60.0))
-    } else if let Some(hr) = s.strip_suffix('h') {
-        let val: f64 = hr
-            .parse()
-            .map_err(|_| format!("sleep: invalid duration '{}'", s))?;
-        Ok(std::time::Duration::from_secs_f64(val * 3600.0))
-    } else {
-        let val: f64 = s
-            .parse()
-            .map_err(|_| format!("sleep: invalid duration '{}'", s))?;
-        Ok(std::time::Duration::from_secs_f64(val))
-    }
+    let (number, scale) = [("ms", 0.001), ("s", 1.0), ("m", 60.0), ("h", 3600.0)]
+        .into_iter()
+        .find_map(|(suffix, scale)| s.strip_suffix(suffix).map(|number| (number, scale)))
+        .unwrap_or((s, 1.0));
+    number
+        .parse::<f64>()
+        .ok()
+        .and_then(|value| std::time::Duration::try_from_secs_f64(value * scale).ok())
+        .ok_or_else(|| format!("sleep: invalid duration '{s}'").into())
 }
 
 pub fn sleep_builtin(

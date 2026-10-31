@@ -1,111 +1,169 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
-use fshell_core::Val;
-use fshell_engine::{Env, PipeSender, PipeStream};
-use miette::SourceSpan;
+//! `serve [--bind ADDRESS] [PORT]`: serve the current directory over HTTP
+//! until interrupted.
+//!
+//! It listens on the loopback interface unless an address is given, and
+//! never serves a dotfile or anything that resolves outside the directory.
 
-pub fn serve_builtin(
+use fshell_core::{ShellError, Val};
+use fshell_engine::{CapAction, Env, PipeSender, PipeStream};
+use miette::SourceSpan;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Component, Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const MAX_REQUEST_HEAD: usize = 16 * 1024;
+
+pub async fn serve_builtin(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
-    env: &Env,
+    env: Env,
     _tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let port = match args.first() {
-        Some(Val::Int(p)) => *p as u16,
-        Some(Val::String(s)) => s.parse().unwrap_or(8080),
-        _ => 8080,
-    };
-
-    let live_reload = args
-        .iter()
-        .any(|a| matches!(a, Val::String(s) if s == "--live"));
-
-    let cwd = env.cwd();
-    tokio::spawn(async move {
-        if let Err(e) = run_server(port, live_reload, cwd).await {
-            eprintln!("serve error: {}", e);
+    let mut address = "127.0.0.1".to_string();
+    let mut port = 8080u16;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg {
+            Val::String(flag) if flag == "--bind" => {
+                address = args
+                    .next()
+                    .map(|value| value.to_text())
+                    .ok_or("serve: --bind requires an address")?;
+            }
+            Val::Int(number) => {
+                port =
+                    u16::try_from(number).map_err(|_| format!("serve: invalid port {number}"))?;
+            }
+            Val::String(text) => {
+                port = text
+                    .parse()
+                    .map_err(|_| format!("serve: invalid port {text}"))?;
+            }
+            other => return Err(format!("serve: unexpected argument {}", other.to_text()).into()),
         }
-    });
+    }
 
-    Ok(())
-}
-
-async fn run_server(
-    port: u16,
-    _live_reload: bool,
-    current_dir: std::path::PathBuf,
-) -> Result<(), ShellError> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    let listener = TcpListener::bind(format!("0.0.0.0:{}", port))
+    let root = env
+        .cwd()
+        .canonicalize()
+        .map_err(|error| format!("serve: {}: {error}", env.cwd().display()))?;
+    env.enforce_capability("serve", CapAction::ReadDir(root.clone()))?;
+    env.enforce_capability("serve", CapAction::Network(address.clone()))?;
+    let listener = TcpListener::bind((address.as_str(), port))
         .await
-        .map_err(|e| format!("Failed to bind to port {}: {}", port, e))?;
-
-    println!("Serving on http://localhost:{}", port);
+        .map_err(|error| format!("serve: cannot listen on {address}:{port}: {error}"))?;
+    let local = listener
+        .local_addr()
+        .map_err(|error| format!("serve: {error}"))?;
+    eprintln!("serving {} on http://{local}", root.display());
 
     loop {
-        let (mut socket, _addr) = listener
-            .accept()
-            .await
-            .map_err(|e| format!("Failed to accept connection: {}", e))?;
-
-        let dir = current_dir.clone();
-        tokio::spawn(async move {
-            let mut buffer = [0; 1024];
-            let _ = socket.read(&mut buffer).await;
-
-            let request = String::from_utf8_lossy(&buffer);
-            let path = extract_path(&request);
-            let stripped = path.trim_start_matches('/');
-            // Resolve and reject anything that escapes the served directory
-            // (e.g. /../../etc/passwd) instead of joining raw segments.
-            let candidate = dir.join(stripped);
-            let file_path = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-            let allowed = file_path.starts_with(&dir);
-
-            let (status, content_type, body) =
-                if allowed && file_path.exists() && file_path.is_file() {
-                    match tokio::fs::read(&file_path).await {
-                        Ok(content) => {
-                            let ct = guess_content_type(&file_path);
-                            ("200 OK", ct, content)
-                        }
-                        Err(_) => (
-                            "500 Internal Server Error",
-                            "text/plain",
-                            b"Internal Server Error".to_vec(),
-                        ),
-                    }
-                } else {
-                    ("404 Not Found", "text/plain", b"Not Found".to_vec())
-                };
-
-            let response = format!(
-                "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n",
-                status,
-                content_type,
-                body.len()
-            );
-
-            let _ = socket.write_all(response.as_bytes()).await;
-            let _ = socket.write_all(&body).await;
-        });
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (socket, _) = accepted.map_err(|error| format!("serve: {error}"))?;
+                let root = root.clone();
+                tokio::spawn(async move { respond(socket, &root).await });
+            }
+            () = env.wait_pipeline_cancelled() => return Ok(()),
+        }
     }
 }
 
-fn extract_path(request: &str) -> &str {
-    request
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("/")
+async fn respond(mut socket: TcpStream, root: &Path) {
+    let request = read_request_target(&mut socket).await;
+    let (status, content_type, body) = match &request {
+        Some((method, target)) if method == "GET" || method == "HEAD" => {
+            match resolve(root, target) {
+                Some(path) => match tokio::fs::read(&path).await {
+                    Ok(content) => ("200 OK", content_type(&path), content),
+                    Err(_) => ("404 Not Found", "text/plain", b"Not Found".to_vec()),
+                },
+                None => ("404 Not Found", "text/plain", b"Not Found".to_vec()),
+            }
+        }
+        Some(_) => (
+            "405 Method Not Allowed",
+            "text/plain",
+            b"Method Not Allowed".to_vec(),
+        ),
+        None => ("400 Bad Request", "text/plain", b"Bad Request".to_vec()),
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = socket.write_all(head.as_bytes()).await;
+    // A `HEAD` response carries the headers a `GET` would, without the body.
+    if !matches!(&request, Some((method, _)) if method == "HEAD") {
+        let _ = socket.write_all(&body).await;
+    }
 }
 
-fn guess_content_type(path: &std::path::Path) -> &str {
+/// The method and target of a request, read up to the end of its head.
+async fn read_request_target(socket: &mut TcpStream) -> Option<(String, String)> {
+    let mut head = Vec::new();
+    let mut buffer = [0u8; 2048];
+    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+        let read = socket.read(&mut buffer).await.ok()?;
+        if read == 0 || head.len() + read > MAX_REQUEST_HEAD {
+            return None;
+        }
+        head.extend_from_slice(&buffer[..read]);
+    }
+    let line = head.split(|byte| *byte == b'\n').next()?;
+    let line = std::str::from_utf8(line).ok()?.trim_end();
+    let mut parts = line.split(' ');
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    Some((method, target))
+}
+
+/// The served file a request target names: inside `root`, through no
+/// dotfile, and a directory's `index.html`.
+fn resolve(root: &Path, target: &str) -> Option<PathBuf> {
+    let path = target.split(['?', '#']).next()?;
+    let decoded = PathBuf::from(OsString::from_vec(percent_decode(path)?));
+    let mut relative = PathBuf::new();
+    for component in decoded.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(name) if !name.as_encoded_bytes().starts_with(b".") => {
+                relative.push(name)
+            }
+            _ => return None,
+        }
+    }
+    let mut path = root.join(relative).canonicalize().ok()?;
+    if path.is_dir() {
+        path = path.join("index.html").canonicalize().ok()?;
+    }
+    (path.starts_with(root) && path.is_file()).then_some(path)
+}
+
+fn percent_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    (!decoded.contains(&0)).then_some(decoded)
+}
+
+fn content_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("html") | Some("htm") => "text/html",
         Some("css") => "text/css",
@@ -117,5 +175,30 @@ fn guess_content_type(path: &std::path::Path) -> &str {
         Some("svg") => "image/svg+xml",
         Some("txt") => "text/plain",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_resolve_only_to_visible_files_inside_the_root() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path().canonicalize().expect("root");
+        std::fs::write(root.join("page one.html"), "x").expect("page");
+        std::fs::write(root.join(".env"), "secret").expect("dotfile");
+        std::fs::create_dir(root.join("site")).expect("site");
+        std::fs::write(root.join("site/index.html"), "x").expect("index");
+
+        assert_eq!(
+            resolve(&root, "/page%20one.html?x=1"),
+            Some(root.join("page one.html"))
+        );
+        assert_eq!(resolve(&root, "/site/"), Some(root.join("site/index.html")));
+        assert_eq!(resolve(&root, "/.env"), None);
+        assert_eq!(resolve(&root, "/%2eenv"), None);
+        assert_eq!(resolve(&root, "/../etc/passwd"), None);
+        assert_eq!(resolve(&root, "/site/%00"), None);
     }
 }

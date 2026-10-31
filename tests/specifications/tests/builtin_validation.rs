@@ -1,0 +1,40 @@
+//! Builtins reject operands they cannot honour with a failing status,
+//! instead of panicking, wrapping a value or reporting success.
+
+use fshell_specifications::shell_executable;
+use fshell_test_support::fixture::ShellFixture;
+use fshell_test_support::process::ProcessOutput;
+use std::io;
+
+fn native(program: &str) -> io::Result<(ShellFixture, ProcessOutput)> {
+    let fixture = ShellFixture::new()?;
+    let output = fixture
+        .command(shell_executable()?)
+        .args(["--no-color", "--no-dym", "--native", "-c", program])
+        .run()
+        .expect("native command");
+    Ok((fixture, output))
+}
+
+fn assert_rejected(program: &str, message: &str) -> io::Result<()> {
+    let (fixture, output) = native(program)?;
+    assert_eq!(output.status.code(), Some(1), "{program}: {output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.capture.stderr).contains(message),
+        "{program}: {output:?}"
+    );
+    fixture.close()
+}
+
+#[test]
+fn sleep_rejects_durations_it_cannot_wait() -> io::Result<()> {
+    for duration in ["-1", "nan", "1e400", "99999999999999999999"] {
+        assert_rejected(&format!("sleep {duration}"), "sleep: invalid duration")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn serve_rejects_a_port_outside_the_tcp_range() -> io::Result<()> {
+    assert_rejected("serve 70000", "serve: invalid port 70000")
+}

@@ -99,7 +99,6 @@ pub fn init(env: &Env) {
         ("csv".to_string(), Arc::new(csv::csv_builtin)),
         ("diff".to_string(), Arc::new(diff::diff_builtin)),
         ("select".to_string(), Arc::new(select::select_builtin)),
-        ("serve".to_string(), Arc::new(serve::serve_builtin)),
         ("mkdir".to_string(), Arc::new(mkdir_builtin)),
         ("touch".to_string(), Arc::new(touch_builtin)),
         ("cat".to_string(), Arc::new(cat_builtin)),
@@ -262,6 +261,7 @@ pub fn init(env: &Env) {
     shadowing::register(env);
     env.register_async_builtin("exec", exec_builtin);
     env.register_async_builtin("command", external::command_builtin);
+    env.register_async_builtin("serve", serve::serve_builtin);
     #[cfg(feature = "sandbox")]
     {
         env.register_async_builtin("strict", strict_builtin);
