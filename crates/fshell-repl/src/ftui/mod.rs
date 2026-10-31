@@ -22,6 +22,7 @@ pub mod splash;
 pub mod statusbar;
 pub mod widget_explorer;
 pub mod widgets;
+mod width;
 
 use chrono::TimeZone;
 use fshell_terminal::FshellBackend;

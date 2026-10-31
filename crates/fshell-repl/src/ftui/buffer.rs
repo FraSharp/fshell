@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_UNDO_DEPTH: usize = 200;
 /// After this many edits without a commit, auto-commit for better undo granularity.
@@ -212,61 +212,28 @@ impl TextBuffer {
                 .map(|pos| pos + 1)
                 .unwrap_or(0)
         });
-        let mut col = 0;
-        for &c in &self.chars[line_start..char_idx] {
-            if c == '\t' {
-                col = (col / Self::TAB_STOP + 1) * Self::TAB_STOP;
-            } else {
-                col += c.width().unwrap_or(0);
-            }
-        }
-        col
+        let text: String = self.chars[line_start..char_idx].iter().collect();
+        super::width::text_width(&text)
     }
 
-    /// Set the tab stop width. Default is 8. This is a module-level constant
-    /// that can be changed at any point — it affects all calculations globally.
-    /// We keep it as a const for now; if configurability is needed, promote to
-    /// a field on TextBuffer.
-    const TAB_STOP: usize = 8;
-
+    /// The cursor position for a click at `col` on the first line.
     pub fn column_to_char_index(&self, col: usize) -> usize {
-        let mut current_col = 0;
-        for (i, &c) in self.chars.iter().enumerate() {
-            if c == '\n' {
-                return i;
-            }
-            let w = if c == '\t' {
-                let next_tab = (current_col / Self::TAB_STOP + 1) * Self::TAB_STOP;
-                next_tab - current_col
-            } else {
-                c.width().unwrap_or(0)
-            };
-            if current_col + w > col {
-                // Click fell within this character's visual span. Characters
-                // cannot be split across cells, so the cursor always lands
-                // before the character (tabs land on the tab itself).
-                if c == '\t' {
-                    return i;
-                }
-                return i;
-            }
-            current_col += w;
-        }
-        self.chars.len()
+        let line_end = self
+            .chars
+            .iter()
+            .position(|&c| c == '\n')
+            .unwrap_or(self.chars.len());
+        self.char_index_at_column_in_range(0, line_end, col)
     }
 
     pub fn text_column_width(&self) -> usize {
-        let mut col = 0;
-        for &c in &self.chars {
-            if c == '\n' {
-                col = 0;
-            } else if c == '\t' {
-                col = (col / Self::TAB_STOP + 1) * Self::TAB_STOP;
-            } else {
-                col += c.width().unwrap_or(0);
-            }
-        }
-        col
+        let line_start = self
+            .chars
+            .iter()
+            .rposition(|&c| c == '\n')
+            .map_or(0, |pos| pos + 1);
+        let text: String = self.chars[line_start..].iter().collect();
+        super::width::text_width(&text)
     }
 
     pub fn clear_history(&mut self) {
@@ -366,20 +333,18 @@ impl TextBuffer {
         }
         self.cursor = pos;
     }
+    /// The cursor position for column `target_col` within `start..end`:
+    /// before the cluster that spans it, or at `end`.
     fn char_index_at_column_in_range(&self, start: usize, end: usize, target_col: usize) -> usize {
-        let mut cur_col = 0;
-        for i in start..end {
-            let c = self.chars[i];
-            let w = if c == '\t' {
-                let next_tab = (cur_col / Self::TAB_STOP + 1) * Self::TAB_STOP;
-                next_tab - cur_col
-            } else {
-                c.width().unwrap_or(0)
-            };
-            if cur_col + w > target_col {
-                return i;
+        let text: String = self.chars[start..end].iter().collect();
+        let mut col = 0;
+        let mut index = start;
+        for grapheme in text.graphemes(true) {
+            col += super::width::grapheme_width(grapheme);
+            if col > target_col {
+                return index;
             }
-            cur_col += w;
+            index += grapheme.chars().count();
         }
         end
     }
@@ -978,14 +943,17 @@ mod tests {
     }
 
     #[test]
-    fn test_tabstop_column_calculation() {
+    fn columns_count_clusters_and_a_tab_as_drawn() {
         let mut buf = TextBuffer::new();
-        buf.insert_str("a\tb");
-        assert_eq!(buf.char_index_to_column(1), 1);
-        // Tab at col 1 -> expands to col 8
-        assert_eq!(buf.char_index_to_column(2), 8);
-        // 'b' at col 9
-        assert_eq!(buf.char_index_to_column(3), 9);
+        buf.insert_str("a\tb 👨\u{200d}👩\u{200d}👧 x");
+        // A tab is drawn as one space.
+        assert_eq!(buf.char_index_to_column(2), 2);
+        assert_eq!(buf.char_index_to_column(4), 4);
+        // The family emoji is one two-column cluster of five characters.
+        assert_eq!(buf.char_index_to_column(9), 6);
+        assert_eq!(buf.column_to_char_index(5), 4);
+        assert_eq!(buf.column_to_char_index(6), 9);
+        assert_eq!(buf.text_column_width(), 8);
     }
 
     #[test]

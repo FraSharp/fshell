@@ -13,7 +13,7 @@ use fshell_terminal::FshellBackend;
 use ratatui::Terminal;
 use ratatui::style::Style;
 use ratatui::text::Span;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy)]
 pub(crate) enum PromptBoundary {
@@ -72,7 +72,7 @@ pub(crate) fn slice_spans_by_column(
     let mut current_col = 0;
 
     for span in spans {
-        let span_width = UnicodeWidthStr::width(span.content.as_ref());
+        let span_width = super::width::text_width(span.content.as_ref());
         let span_end_col = current_col + span_width;
 
         if span_end_col <= start_col || current_col >= end_col {
@@ -95,44 +95,27 @@ pub(crate) fn slice_spans_by_column(
     result
 }
 
+/// The clusters of `s` that fall in columns `start_col..end_col`. A wide
+/// cluster cut by the left edge becomes a space so later columns stay in
+/// place; one cut by the right edge is left out.
 pub(crate) fn extract_columns_by_width(s: &str, start_col: usize, end_col: usize) -> String {
     let mut out = String::new();
     let mut col = 0;
-    for c in s.chars() {
-        let w = c.width().unwrap_or(0);
-        if w == 0 {
-            continue;
-        }
-        let next_col = col + w;
-        if next_col <= start_col {
+    for grapheme in s.graphemes(true) {
+        let next_col = col + super::width::grapheme_width(grapheme);
+        if next_col <= start_col || next_col == col {
             col = next_col;
             continue;
         }
-        if col >= end_col {
+        if col >= end_col || next_col > end_col {
             break;
         }
-        if col < start_col && next_col > start_col {
-            // Wide char straddles the left edge — replace with single-width
-            // space so the column alignment stays correct (R10). Truncating
-            // the char to half would corrupt UTF-8 width.
-            if start_col < end_col {
-                out.push(' ');
-            }
-            col = next_col;
-            if col >= end_col {
-                break;
-            }
-            continue;
+        if col < start_col || grapheme == "\t" {
+            out.push(' ');
+        } else {
+            out.push_str(grapheme);
         }
-        if next_col > end_col && w > 1 {
-            // Wide char would overflow right edge — omit rather than clip.
-            break;
-        }
-        out.push(c);
         col = next_col;
-        if col >= end_col {
-            break;
-        }
     }
     out
 }
@@ -515,6 +498,19 @@ mod tests {
         text_buf.insert_str(line);
         accept_first_tab_completion(&mut manager, &mut text_buf);
         text_buf.text()
+    }
+
+    #[test]
+    fn column_slices_keep_clusters_whole_and_draw_a_tab_as_a_space() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let text = format!("a\t{family}b");
+        assert_eq!(
+            extract_columns_by_width(&text, 0, 10),
+            format!("a {family}b")
+        );
+        // Starting inside the wide cluster keeps the columns after it in place.
+        assert_eq!(extract_columns_by_width(&text, 3, 10), " b");
+        assert_eq!(extract_columns_by_width("e\u{301}x", 0, 1), "e\u{301}");
     }
 
     #[test]
