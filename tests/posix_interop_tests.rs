@@ -117,11 +117,16 @@ fn background_runs_asynchronously() {
         t1 = t1.display()
     );
     FshCmd::new().cmd(&script).run().unwrap().assert_success();
-    let a = std::fs::read_to_string(&t0).unwrap();
-    let b = std::fs::read_to_string(&t1).unwrap();
-    assert_eq!(
-        a.trim(),
-        b.trim(),
+    let seconds = |path: &std::path::Path| -> u64 {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    // Whole-second stamps may straddle a boundary; blocking costs two.
+    assert!(
+        seconds(&t1) - seconds(&t0) < 2,
         "`sleep 2 &` blocked; background is not asynchronous"
     );
     let _ = std::fs::remove_dir_all(&dir);
