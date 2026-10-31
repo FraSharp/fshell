@@ -69,3 +69,30 @@ fn probing_a_job_keeps_it() -> io::Result<()> {
     assert!(stdout.ends_with("term=0\n"), "{output:?}");
     fixture.close()
 }
+
+#[test]
+fn wait_does_not_wait_for_a_disowned_job() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let shell = shell_executable()?;
+    for engine in ["--native", "--posix"] {
+        // The shell writes to a file, so only its own run is timed: the
+        // disowned job may outlive it.
+        let launcher = format!(
+            "'{}' --no-color {engine} -c '/bin/sleep 5 & disown; wait; echo done' > out.txt 2>&1",
+            shell.display()
+        );
+        let started = std::time::Instant::now();
+        let output = fixture
+            .command("/bin/sh")
+            .args(["-c", &launcher])
+            .run()
+            .expect("wait after disown");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{engine}: waited for the disowned job: {output:?}"
+        );
+        let written = String::from_utf8(fixture.read_file("out.txt")?).unwrap_or_default();
+        assert!(written.ends_with("done\n"), "{engine}: {written}");
+    }
+    fixture.close()
+}

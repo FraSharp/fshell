@@ -305,7 +305,8 @@ pub async fn wait_job(env: &Env, pid: i32) -> Option<i32> {
     }
 }
 
-/// Wait for every background job (POSIX `wait` without operands).
+/// Wait for every background job (POSIX `wait` without operands). A
+/// disowned job is no longer this shell's to wait for.
 pub async fn wait_all_jobs(env: &Env) {
     loop {
         let notified = env.background_notify.notified();
@@ -317,7 +318,7 @@ pub async fn wait_all_jobs(env: &Env) {
             .read()
             .values()
             .any(|job| !job.disowned && matches!(job.status, JobStatus::Running));
-        if !running && env.background_count.load(Ordering::Relaxed) == 0 {
+        if !running {
             env.job_control.finished.lock().clear();
             return;
         }
