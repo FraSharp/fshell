@@ -66,11 +66,10 @@ impl FshellHinter {
 
     /// Try to find a path-based hint when the current token looks like a file path.
     pub fn path_hint(&mut self, line: &str) -> Option<String> {
-        let trimmed = line.trim_end();
-        if trimmed.is_empty() {
+        if line.is_empty() || line.ends_with(char::is_whitespace) {
             return None;
         }
-        let last_token = trimmed
+        let last_token = line
             .split(|c: char| c.is_whitespace() || c == '|' || c == '<' || c == '>')
             .next_back()
             .unwrap_or("");
@@ -85,7 +84,12 @@ impl FshellHinter {
             return None;
         }
 
-        let unquoted = last_token.trim_matches('\'').trim_matches('"');
+        let unquoted = match last_token.strip_prefix(['\'', '"']) {
+            // A closed quote ends the word; there is nothing left to extend.
+            Some(rest) if rest.contains(['\'', '"']) => return None,
+            Some(rest) => rest,
+            None => last_token,
+        };
         let expanded = if let Some(stripped) = unquoted.strip_prefix("~/") {
             if let Ok(home) = std::env::var("HOME") {
                 format!("{}/{}", home, stripped)
@@ -177,13 +181,7 @@ impl FshellHinter {
                 }
             }
         }
-        best_hint.map(|full| {
-            if full.len() >= last_token.len() {
-                full[last_token.len()..].to_string()
-            } else {
-                full
-            }
-        })
+        best_hint.map(|full| full[prefix.len() + file_prefix.len()..].to_string())
     }
 
     /// Try to find a completion-based hint.
@@ -248,6 +246,33 @@ mod tests {
     fn test_path_hint_does_not_crash() {
         let mut h = FshellHinter::default();
         let _hint = h.path_hint("/nonexistent/path/");
+    }
+
+    fn hinter_seeing(dir: &str, entries: &[(&str, bool)]) -> FshellHinter {
+        let h = FshellHinter::default();
+        let entries = entries
+            .iter()
+            .map(|(name, is_dir)| (name.to_string(), *is_dir));
+        *h.path_cache.lock().expect("path cache lock") = Some((
+            dir.to_string(),
+            std::time::Instant::now(),
+            Arc::new(entries.collect()),
+        ));
+        h
+    }
+
+    #[test]
+    fn path_hint_extends_a_quoted_non_ascii_name() {
+        let mut h = hinter_seeing(".", &[("äöx", false), ("src", true)]);
+        assert_eq!(h.path_hint("cat './ä").as_deref(), Some("öx"));
+        assert_eq!(h.path_hint("cat ./s").as_deref(), Some("rc/"));
+    }
+
+    #[test]
+    fn path_hint_stops_at_a_closed_quote_or_trailing_space() {
+        let mut h = hinter_seeing(".", &[("src", true)]);
+        assert_eq!(h.path_hint("ls './s'"), None);
+        assert_eq!(h.path_hint("ls ./s "), None);
     }
 
     #[test]
