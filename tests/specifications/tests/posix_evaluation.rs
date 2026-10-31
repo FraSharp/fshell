@@ -646,3 +646,19 @@ async fn eval_text_controls_its_caller() {
         b"3",
     );
 }
+
+#[tokio::test]
+async fn export_stores_its_operands_without_expanding_them_again() {
+    let env = environment();
+    assert_capture(
+        capture(
+            "v='$(printf injected)'; export a=\"$v\" \"b=$v\"; printf '%s|%s' \"$a\" \"$b\"",
+            &env,
+            &EvalConfig::default(),
+        )
+        .await
+        .expect("export"),
+        0,
+        b"$(printf injected)|$(printf injected)",
+    );
+}

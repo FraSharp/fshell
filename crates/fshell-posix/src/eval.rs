@@ -2166,12 +2166,10 @@ async fn eval_simple_command_inner(
                 let written = emit(env, cmd_name, &rendered).await?;
                 return Ok(if written != 0 { written } else { 0 });
             }
+            // Operands arrive expanded, exactly once, like every argument.
             for arg in &exports {
                 if let Some((name, value)) = arg.split_once('=') {
-                    let expanded_val =
-                        expand_word(value, env, &ExpansionConfig::default(), &cfg.positional)?
-                            .join(" ");
-                    env.set_exported_var(name, Val::String(expanded_val));
+                    env.set_exported_var(name, Val::String(value.to_string()));
                 } else {
                     // export VAR without value: promote existing shell var
                     env.export_existing_var(arg);
