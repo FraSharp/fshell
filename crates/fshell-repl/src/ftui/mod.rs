@@ -2750,15 +2750,6 @@ pub async fn run_ftui_repl(
                             history_mgr.update_results(&current_dir, &hostname, &session_id);
                             redraw = true;
                         }
-                        Key::Character('h') if key.modifiers.contains(Modifiers::CONTROL) => {
-                            history_index = None;
-                            history_mgr.active = true;
-                            history_mgr.explorer_active = true;
-                            history_mgr.query.clear();
-                            history_mgr.selected_idx = 0;
-                            history_mgr.update_results(&current_dir, &hostname, &session_id);
-                            redraw = true;
-                        }
 
                         Key::Character('r') if key.modifiers.contains(Modifiers::ALT) => {
                             history_index = None;
