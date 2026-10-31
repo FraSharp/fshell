@@ -955,7 +955,7 @@ every 5s {
 }
 ```
 
-pressing `Ctrl+C` cleanly cancels an `every` loop.
+the block is a loop body: its commands write their output and set `$?` as anywhere else, `continue` waits for the next tick and `break` ends the loop. each tick is announced on stderr, so stdout stays machine-readable. pressing `Ctrl+C` cleanly cancels an `every` loop.
 
 ---
 

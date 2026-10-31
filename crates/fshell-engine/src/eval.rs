@@ -2917,53 +2917,19 @@ async fn eval_stmt_inner(
                     duration, unit_label, ts
                 );
 
-                for stmt in body {
-                    check_sigint(env)?;
-
-                    match stmt.unpack() {
-                        Stmt::Expr(expr) => {
-                            let val = eval_rhs!(expr, env);
-                            match val {
-                                Val::List(list) => {
-                                    if list.is_empty() {
-                                        println!("(no results)");
-                                        continue;
-                                    }
-                                    let is_map_list = matches!(list[0], Val::Map(_));
-                                    if is_map_list {
-                                        let all_maps =
-                                            list.iter().all(|v| matches!(v, Val::Map(_)));
-                                        if all_maps {
-                                            println!("{}", render_table(&list));
-                                            continue;
-                                        }
-                                    }
-                                    for item in list {
-                                        println!("{}", item.to_text());
-                                    }
-                                }
-                                Val::Null => {}
-                                other => {
-                                    println!("{}", other.to_text());
-                                }
-                            }
-                        }
-                        other_stmt => {
-                            let flow = Box::pin(eval_stmt(other_stmt, env, unsafe_context)).await?;
-                            if !flow.is_normal() {
-                                return Ok(flow);
-                            }
-                        }
-                    }
+                // The body is a loop body: its commands write their own
+                // output and publish their status, `continue` waits for the
+                // next tick and `break` ends the loop.
+                match eval_loop_body(body, env).await? {
+                    Flow::Normal | Flow::Continue => {}
+                    Flow::Break => return Ok(Flow::Normal),
+                    flow => return Ok(flow),
                 }
-
-                // Wait for next tick, polling cancellation every 100ms.
-                loop {
-                    tokio::select! {
-                        _ = interval.tick() => { break; }
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
-                            check_sigint(env)?;
-                        }
+                tokio::select! {
+                    _ = interval.tick() => {}
+                    () = env.wait_pipeline_cancelled() => {
+                        check_sigint(env)?;
+                        return Err(EngineError::Interrupted { span: None });
                     }
                 }
             }

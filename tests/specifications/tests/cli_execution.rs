@@ -687,3 +687,22 @@ fn exit_hooks_run_when_a_command_or_script_ends() -> io::Result<()> {
     }
     fixture.close()
 }
+
+#[test]
+fn every_runs_its_body_as_a_loop_body() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "let n = 0\nevery 1s { n += 1; /bin/sh -c 'exit 3'; echo \"tick $n rc=$?\"; if n == 2 { break } }\necho done $n",
+        ])
+        .run()
+        .expect("every");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.capture.stdout, b"tick 1 rc=3\ntick 2 rc=3\ndone 2\n",
+        "{output:?}"
+    );
+    fixture.close()
+}
