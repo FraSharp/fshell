@@ -10,9 +10,6 @@ repository.workspace = true
 
 [dependencies]
 fshell-core = { workspace = true }
-fshell-engine = { workspace = true }
-tokio = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
 libc = { workspace = true }
 
 [lints]

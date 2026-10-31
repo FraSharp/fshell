@@ -1659,10 +1659,7 @@ version = "0.2.0"
 dependencies = [
  "criterion",
  "fshell-core",
- "fshell-engine",
  "libc",
- "serde",
- "tokio",
 ]
 
 [[package]]

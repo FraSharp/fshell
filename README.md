@@ -314,7 +314,7 @@ details in [docs/SECURITY.md](docs/SECURITY.md).
 fshell is a work in progress, and i'd rather list what isn't done than pretend otherwise:
 
 - **posix is a compatibility layer, not a drop-in bash.** sourcing existing scripts mostly works, but `set -e`, `set -u`/`-x` and `trap` aren't implemented yet, and `command`, `readonly` and `local` aren't real builtins.
-- **the sandbox and the capability system are early.** external-process sandboxing falls back to doing nothing where Landlock isn't available, and capabilities stay off unless you start with `-s`.
+- **the sandbox and the capability system are early.** where Landlock isn't available, the configured sandbox policy runs commands unconfined (with a one-time notice), and capabilities stay off unless you start with `-s`.
 - **`vault` isn't security-audited.** the crypto is hand-rolled; i wouldn't keep anything you'd be sad to lose in it yet.
 - **`json` paths are a documented subset of jq.** members, indexes (negative counts from the end) and `[]` iteration work; filters, pipes and slicing inside a query do not.
 - **`select` and `exec` do less than the docs imply.** `select` is an interactive picker, not a column projector, and `exec` runs the command as a normal job instead of replacing the shell process.

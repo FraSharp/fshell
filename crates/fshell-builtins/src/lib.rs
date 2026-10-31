@@ -205,8 +205,6 @@ pub fn init(env: &Env) {
         ));
         entries.push(("process-spawn".to_string(), Arc::new(process_spawn_builtin)));
         entries.push(("caps-audit".to_string(), Arc::new(caps_audit_builtin)));
-        entries.push(("sandbox".to_string(), Arc::new(sandbox::sandbox_builtin)));
-        entries.push(("unsafe".to_string(), Arc::new(sandbox::unsafe_builtin)));
     }
 
     #[cfg(feature = "ai")]
@@ -265,7 +263,11 @@ pub fn init(env: &Env) {
     env.register_async_builtin("exec", exec_builtin);
     env.register_async_builtin("command", external::command_builtin);
     #[cfg(feature = "sandbox")]
-    env.register_async_builtin("strict", strict_builtin);
+    {
+        env.register_async_builtin("strict", strict_builtin);
+        env.register_async_builtin("sandbox", sandbox::sandbox_builtin);
+        env.register_async_builtin("unsafe", sandbox::unsafe_builtin);
+    }
     // `string` and `replace` are async so their validation and runtime errors
     // propagate as the stage exit status instead of being swallowed.
     env.register_async_builtin("string", string_ops::string_builtin);

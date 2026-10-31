@@ -1,0 +1,113 @@
+//! Kernel-confined external commands keep the ordinary process contract:
+//! exact streams, redirections and exit status. Shell workers (`bash`, `zsh`)
+//! and `*.sh` scripts run confined under the default policy.
+
+use fshell_specifications::shell_executable;
+use fshell_test_support::fixture::ShellFixture;
+use fshell_test_support::process::{ProcessCommand, ProcessOutput};
+use std::io;
+
+fn command(fixture: &ShellFixture) -> io::Result<ProcessCommand> {
+    Ok(fixture
+        .command(shell_executable()?)
+        .args(["--no-color", "--no-dym", "--native", "-c"]))
+}
+
+/// Where the kernel has no sandbox the default policy runs commands
+/// unconfined and says so once on stderr; that notice is not the command's.
+fn command_stderr(output: &ProcessOutput) -> Vec<u8> {
+    let stderr = String::from_utf8_lossy(&output.capture.stderr);
+    stderr
+        .lines()
+        .filter(|line| !line.contains("kernel sandbox unavailable"))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+#[test]
+fn a_confined_shell_worker_reports_its_own_status_and_streams() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(r#"bash -c 'printf out; printf err >&2; exit 7'; echo " rc=$?""#)
+        .run()
+        .expect("confined bash");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"out rc=7\n", "{output:?}");
+    assert_eq!(command_stderr(&output), b"err\n", "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn a_failing_confined_shell_worker_fails_its_list() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(r#"bash -c 'exit 3' && echo wrong"#)
+        .run()
+        .expect("confined failure");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn a_confined_script_reads_redirected_and_piped_input() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("input.txt", b"redirected\n")?;
+    fixture.create_file(
+        "echo.sh",
+        b"#!/bin/sh\nread line\necho \"got:$line\"\nexit 4\n",
+    )?;
+    let script = fixture.workspace().join("echo.sh");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let output = command(&fixture)?
+        .arg(r#"./echo.sh < input.txt; echo "rc=$?"; echo piped | ./echo.sh"#)
+        .run()
+        .expect("confined script");
+    assert_eq!(
+        output.capture.stdout, b"got:redirected\nrc=4\ngot:piped\n",
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+#[test]
+fn a_captured_confined_command_yields_only_its_output() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(r#"let v = $(bash -c 'echo out; exit 2'); echo "[$v] $?""#)
+        .run()
+        .expect("captured confined command");
+    assert_eq!(output.capture.stdout, b"[out] 2\n", "{output:?}");
+    fixture.close()
+}
+
+#[cfg(feature = "sandbox")]
+#[test]
+fn an_explicitly_denied_path_cannot_be_written() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let target = fixture.home().join("denied.txt");
+    let program = format!(
+        r#"sandbox --deny-path "{}" /bin/sh -c 'echo x > "{}"'; echo "rc=$?""#,
+        fixture.home().display(),
+        target.display()
+    );
+    let output = command(&fixture)?.arg(program).run().expect("denied write");
+    // An explicit request never runs unconfined: without a kernel sandbox
+    // the command is refused instead.
+    assert!(!target.exists(), "{output:?}");
+    assert_ne!(output.capture.stdout, b"rc=0\n", "{output:?}");
+    fixture.close()
+}
+
+#[cfg(feature = "sandbox")]
+#[test]
+fn sandbox_without_a_command_is_a_usage_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg("sandbox --isolated")
+        .run()
+        .expect("bare sandbox");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    fixture.close()
+}

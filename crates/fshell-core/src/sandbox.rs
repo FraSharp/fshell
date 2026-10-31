@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+//! What a sandboxed external command may do.
+//!
+//! The policy is plain data so that any layer can carry it: the engine holds
+//! one per environment for commands that request explicit confinement, and
+//! `fshell-sandbox` turns it into kernel enforcement.
+
 use std::path::PathBuf;
 
 /// High-level sandbox confinement mode.

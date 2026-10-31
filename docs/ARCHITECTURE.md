@@ -107,7 +107,7 @@ the workspace is organized into 12 crates with strict dependency layering:
 | `fshell-capabilities` | capability token issuance, capability set verification, security state | `fshell-core` |
 | `fshell-hash` | sponge hash algorithms, fast hashing helpers | `fshell-core` |
 | `fshell-render` | miette-based graphical / compact / json error renderers | `fshell-core` |
-| `fshell-sandbox` | landlock (linux) and SBPL (macOS) subprocess sandbox hooks | `fshell-core`, `fshell-engine` |
+| `fshell-sandbox` | landlock (linux) and SBPL (macOS) confinement for external commands | `fshell-core` |
 | `fshell-git` | git metadata extraction and status detection | `fshell-core` |
 | `fshell-ls` | directory listing, metadata formatting, icons, tree layout | `fshell-core`, `fshell-git`, `fshell-hash` |
 | `fshell-engine` | evaluator, pipeline executor, reactive streams, `Env` | `fshell-core`, `fshell-capabilities`, `fshell-hash` |
@@ -400,9 +400,9 @@ compare sparse indexes.
 miette-based diagnostic rendering engine. converts engine and parser errors into graphical terminal snippets with source spans, compact single-line messages, or JSON error objects.
 
 ### fshell-sandbox
-implements subprocess sandboxing via OS-level security primitives:
-- **Linux**: Landlock security rules and namespace unsharing.
-- **macOS**: SBPL (Seatbelt) sandbox profiles applied in subprocess `pre_exec` fork hooks.
+prepares kernel confinement for external commands, which `fshell-bridge` installs on the ordinary child process:
+- **Linux**: a Landlock ruleset built in the parent; the child restricts itself before `exec`.
+- **macOS**: an SBPL (Seatbelt) profile compiled in the parent and entered with `sandbox_init` before `exec`.
 
 ### fshell-repl
 the interactive terminal frontend. integrates Reedline for line editing, FTUI for TUI rendering, interactive configuration visual editor (`config tui`), prompt customizer studio, SQLite history storage, fuzzy completion menus, and real-time syntax highlighting.

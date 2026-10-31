@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::profile::{SandboxMode, SandboxProfile};
+use crate::{ConfinementError, SandboxMode, SandboxProfile};
 use std::ffi::CString;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 
 unsafe extern "C" {
@@ -14,49 +15,40 @@ unsafe extern "C" {
     fn sandbox_free_error(errorbuf: *mut libc::c_char);
 }
 
-/// Apply macOS SBPL sandbox via sandbox_init inside the pre_exec closure.
-pub fn apply_sbpl_sandbox(profile: &SandboxProfile, cwd: &Path) -> Result<(), String> {
-    if profile.mode == SandboxMode::Monitor {
-        eprintln!(
-            "[fshell sandbox:monitor] cwd={} allow_write={:?} deny_write={:?} network={}",
-            cwd.display(),
-            profile.allow_write_paths,
-            profile.deny_write_paths,
-            if profile.allow_network {
-                "allow"
-            } else {
-                "deny"
-            }
-        );
-    }
-    let sbpl_str = generate_sbpl_profile(profile, cwd);
-    let c_str =
-        CString::new(sbpl_str).map_err(|e| format!("Failed to create CString for SBPL: {e}"))?;
+/// An SBPL profile compiled to the C string `sandbox_init` takes.
+pub(crate) struct Prepared(CString);
 
-    let mut error_buf: *mut libc::c_char = std::ptr::null_mut();
-    let rc = unsafe { sandbox_init(c_str.as_ptr(), 0, &mut error_buf) };
-    if rc != 0 {
-        let err_msg = if !error_buf.is_null() {
-            let s = unsafe {
-                std::ffi::CStr::from_ptr(error_buf)
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            unsafe { sandbox_free_error(error_buf) };
-            s
-        } else {
-            "sandbox_init returned error".to_string()
-        };
-        return Err(format!("macOS SBPL sandbox_init failed: {err_msg}"));
+pub(crate) fn prepare(profile: &SandboxProfile, cwd: &Path) -> Result<Prepared, ConfinementError> {
+    CString::new(generate_sbpl_profile(profile, cwd))
+        .map(Prepared)
+        .map_err(|error| ConfinementError::Invalid(error.to_string()))
+}
+
+impl Prepared {
+    pub(crate) fn install(&self, command: &mut std::process::Command) {
+        let profile = self.0.clone();
+        // SAFETY: the closure runs in the forked child and only enters the
+        // sandbox with a profile built before the fork.
+        unsafe {
+            command.pre_exec(move || {
+                let mut error: *mut libc::c_char = std::ptr::null_mut();
+                if sandbox_init(profile.as_ptr(), 0, &mut error) != 0 {
+                    if !error.is_null() {
+                        sandbox_free_error(error);
+                    }
+                    return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+                }
+                Ok(())
+            });
+        }
     }
-    Ok(())
 }
 
 pub fn generate_sbpl_profile(profile: &SandboxProfile, cwd: &Path) -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/shared".into());
-    let mut sbpl = String::from("(version 1)\n(allow default)\n");
-
-    // 1. Allow writes to safe execution areas: /tmp, /var/tmp, /var/folders, /dev, cwd, and custom allow paths
+    let home = escape_sbpl(&std::env::var("HOME").unwrap_or_else(|_| "/Users/shared".into()));
+    // Writes are denied everywhere, then allowed back in the working areas;
+    // the sensitive paths are denied last, and the last matching rule wins.
+    let mut sbpl = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
     sbpl.push_str(
         "(allow file-write*\n\
          (subpath \"/tmp\")\n\
@@ -65,13 +57,7 @@ pub fn generate_sbpl_profile(profile: &SandboxProfile, cwd: &Path) -> String {
          (subpath \"/private/var/tmp\")\n\
          (subpath \"/var/folders\")\n\
          (subpath \"/private/var/folders\")\n\
-         (subpath \"/dev/null\")\n\
-         (subpath \"/dev/zero\")\n\
-         (subpath \"/dev/urandom\")\n\
-         (subpath \"/dev/random\")\n\
-         (subpath \"/dev/tty\")\n\
-         (subpath \"/dev/pts\")\n\
-         (subpath \"/dev/dtracehelper\")\n",
+         (subpath \"/dev\")\n",
     );
 
     let emit_path = |target_sbpl: &mut String, p: &Path| {

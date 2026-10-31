@@ -133,6 +133,53 @@ fn terminate_process_group(pid: i32) {
     }
 }
 
+/// The kernel sandbox an external command runs in, if any: the one the
+/// environment requests (`sandbox`, `unsafe`), otherwise the configured
+/// policy for scripts, shell workers and, with `sandbox_all`, everything.
+fn confinement_for(
+    name: &str,
+    resolved: &str,
+    env: &Env,
+) -> Result<Option<fshell_sandbox::Confinement>, ShellError> {
+    use fshell_sandbox::{ConfinementError, SandboxMode, SandboxProfile};
+
+    let profile = match &env.confinement {
+        Some(profile) => (**profile).clone(),
+        None => {
+            let options = env.options.read();
+            let shell_worker = matches!(name, "bash" | "zsh")
+                || resolved.ends_with("/bash")
+                || resolved.ends_with("/zsh");
+            if !(options.sandbox_all || shell_worker || resolved.ends_with(".sh")) {
+                return Ok(None);
+            }
+            let mode = match options.sandbox_mode.as_str() {
+                "deny-all" | "read-only-system" => SandboxMode::ReadOnlySystem,
+                "isolated" => SandboxMode::Isolated,
+                "prompt" => SandboxMode::Prompt,
+                "monitor" => SandboxMode::Monitor,
+                _ => return Ok(None),
+            };
+            SandboxProfile::new(mode)
+        }
+    };
+    let cwd = env.cwd();
+    let profile = fshell_sandbox::confirm(&profile, name, &cwd).map_err(ShellError::from)?;
+    match fshell_sandbox::Confinement::prepare(&profile, &cwd) {
+        Ok(confinement) => Ok(confinement),
+        // The configured policy degrades where the kernel has no sandbox, and
+        // says so once; an explicit `sandbox` request never runs unconfined.
+        Err(ConfinementError::Unavailable(reason)) if env.confinement.is_none() => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                eprintln!("fsh: {reason}; sandboxed commands run unconfined");
+            });
+            Ok(None)
+        }
+        Err(error) => Err(ShellError::from(format!("{name}: {error}"))),
+    }
+}
+
 fn spawn_external_command(
     cmd: &mut std::process::Command,
     pipeline_job: Option<&fshell_engine::job_control::PipelineJobContext>,
@@ -640,28 +687,7 @@ pub async fn run_external(
         );
     }
 
-    // 3. Auto-sandbox if sandbox_all is active, or for .sh scripts and bash/zsh shell worker invocations
-    let sandbox_all = env.options.read().sandbox_all;
-    let is_shell_worker = name == "bash"
-        || name == "zsh"
-        || resolved_name.ends_with("/bash")
-        || resolved_name.ends_with("/zsh");
-    let should_sandbox = sandbox_all || resolved_name.ends_with(".sh") || is_shell_worker;
-
-    if should_sandbox {
-        let mode = match env.options.read().sandbox_mode.as_str() {
-            "deny-all" | "read-only-system" => Some(fshell_sandbox::SandboxMode::ReadOnlySystem),
-            "isolated" => Some(fshell_sandbox::SandboxMode::Isolated),
-            "prompt" => Some(fshell_sandbox::SandboxMode::Prompt),
-            "monitor" => Some(fshell_sandbox::SandboxMode::Monitor),
-            _ => None,
-        };
-        if let Some(mode) = mode {
-            let config = fshell_sandbox::SandboxConfig::new(mode);
-            return fshell_sandbox::run_sandboxed(&resolved_name, &args, in_rx, env, tx, &config)
-                .map_err(ShellError::from);
-        }
-    }
+    let confinement = confinement_for(name, &resolved_name, env)?;
 
     // 2a. Build command
     let mut cmd = std::process::Command::new(&resolved_name);
@@ -881,6 +907,10 @@ pub async fn run_external(
 
     if debug_fg {
         eprintln!("[FSH_DEBUG_FG] parent: about to spawn child");
+    }
+
+    if let Some(confinement) = &confinement {
+        confinement.install(&mut cmd);
     }
 
     // Create the terminal guard to handle raw mode disabling and restoration

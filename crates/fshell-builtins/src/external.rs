@@ -37,6 +37,19 @@ pub async fn command_builtin(
     }
     let name = name.clone();
     args.remove(0);
+    launch(&name, args, input, env, output, span).await
+}
+
+/// Run `name` through the external-command fallback with this builtin's
+/// stage position, input and output.
+pub(crate) async fn launch(
+    name: &str,
+    args: Vec<Val>,
+    input: Option<PipeStream>,
+    env: Env,
+    output: PipeSender,
+    span: Option<SourceSpan>,
+) -> Result<(), ShellError> {
     let handler = env.get_async_fallback_handler().ok_or_else(|| {
         ShellError::new(
             ErrorCode::CommandNotFound,
@@ -45,5 +58,5 @@ pub async fn command_builtin(
         .maybe_with_span(span)
     })?;
     let has_next = !env.is_last_stage;
-    handler(&name, args, input, env, output, has_next, span).await
+    handler(name, args, input, env, output, has_next, span).await
 }

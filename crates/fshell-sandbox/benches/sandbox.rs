@@ -1,93 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-#![allow(
-    deprecated,
-    clippy::collapsible_if,
-    clippy::field_reassign_with_default
-)]
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use fshell_core::Val;
-use fshell_engine::{Env, PipelinePayload};
-use fshell_sandbox::{SandboxConfig, SandboxMode};
+use criterion::{Criterion, criterion_group, criterion_main};
+use fshell_sandbox::{Confinement, SandboxMode, SandboxProfile};
+use std::path::Path;
+use std::process::Command;
 
-fn make_test_env() -> Env {
-    let env = Env::new();
-    {
-        let mut vars = env.vars.write();
-        vars.insert("env".to_string(), Val::empty_map());
-    }
-    env
-}
-
-fn find_true_command() -> &'static str {
-    if std::path::Path::new("/bin/true").exists() {
+fn true_command() -> &'static str {
+    if Path::new("/bin/true").exists() {
         "/bin/true"
     } else {
         "/usr/bin/true"
     }
 }
 
-fn sandbox_spawn_off(c: &mut Criterion) {
-    let runtime = tokio::runtime::Runtime::new().expect("benchmark runtime must initialize");
-    let env = make_test_env();
-    let true_cmd = find_true_command();
-
-    let mut config = SandboxConfig::default();
-    config.mode = SandboxMode::Off;
-
-    c.bench_function("sandbox/spawn_off", |b| {
-        b.to_async(&runtime).iter(|| {
-            let e = env.clone();
-            let cfg = config.clone();
-            async move {
-                let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-                fshell_sandbox::run_sandboxed(true_cmd, &[], None, &e, tx, &cfg)
-                    .expect("benchmark child must spawn");
-                while let Some(payload) = rx.recv().await {
-                    if let PipelinePayload::Data(data) = payload {
-                        if let Val::String(s) = &*data {
-                            if s.starts_with("\0exit:") {
-                                break;
-                            }
-                        }
-                    }
-                }
-                black_box(())
+fn spawn(mode: SandboxMode, c: &mut Criterion, name: &str) {
+    let cwd = std::env::temp_dir();
+    let profile = SandboxProfile::new(mode);
+    c.bench_function(name, |b| {
+        b.iter(|| {
+            let mut command = Command::new(true_command());
+            let confinement =
+                Confinement::prepare(&profile, &cwd).expect("benchmark sandbox must prepare");
+            if let Some(confinement) = &confinement {
+                confinement.install(&mut command);
             }
-        })
+            let status = command.status().expect("benchmark child must run");
+            assert!(status.success());
+        });
     });
 }
 
-fn sandbox_spawn_kernel(c: &mut Criterion) {
-    let runtime = tokio::runtime::Runtime::new().expect("benchmark runtime must initialize");
-    let env = make_test_env();
-    let true_cmd = find_true_command();
-
-    let config = SandboxConfig::default();
-
-    c.bench_function("sandbox/spawn_kernel", |b| {
-        b.to_async(&runtime).iter(|| {
-            let e = env.clone();
-            let cfg = config.clone();
-            async move {
-                let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-                fshell_sandbox::run_sandboxed(true_cmd, &[], None, &e, tx, &cfg)
-                    .expect("benchmark child must spawn");
-                while let Some(payload) = rx.recv().await {
-                    if let PipelinePayload::Data(data) = payload {
-                        if let Val::String(s) = &*data {
-                            if s.starts_with("\0exit:") {
-                                break;
-                            }
-                        }
-                    }
-                }
-                black_box(())
-            }
-        })
-    });
+fn sandbox_spawn(c: &mut Criterion) {
+    spawn(SandboxMode::Off, c, "sandbox/spawn_off");
+    spawn(
+        SandboxMode::ReadOnlySystem,
+        c,
+        "sandbox/spawn_read_only_system",
+    );
 }
 
-criterion_group!(benches, sandbox_spawn_off, sandbox_spawn_kernel,);
+criterion_group!(benches, sandbox_spawn);
 criterion_main!(benches);

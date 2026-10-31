@@ -1169,6 +1169,10 @@ pub struct Env {
     /// redirections. `None` means the stage has no redirections and the
     /// pipeline's route stage owns its output.
     pub stdio_plan: Option<StdioPlan>,
+    /// Kernel confinement requested for the external commands this
+    /// environment launches (`sandbox …`, `unsafe …`). `None` leaves the
+    /// decision to the configured sandbox policy.
+    pub confinement: Option<Arc<fshell_core::sandbox::SandboxProfile>>,
     /// The pipeline slot this `Env` records into, when it is a stage of a
     /// pipeline. A stage's status belongs to the stage rather than to shared
     /// state, so nothing another stage does can change it.
@@ -2166,6 +2170,7 @@ impl Env {
             is_customizer_active: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
             stdio_plan: None,
+            confinement: None,
             stage: None,
             call_depth: 0,
             is_captured: false,
@@ -2336,6 +2341,7 @@ impl Env {
             is_customizer_active: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
             stdio_plan: None,
+            confinement: None,
             stage: None,
             call_depth: 0,
             is_captured: false,
@@ -2464,6 +2470,7 @@ impl Env {
             is_customizer_active: self.is_customizer_active.clone(),
             is_last_stage: self.is_last_stage,
             stdio_plan: self.stdio_plan.clone(),
+            confinement: self.confinement.clone(),
             stage: self.stage.clone(),
             call_depth: self.call_depth,
             is_captured: self.is_captured,

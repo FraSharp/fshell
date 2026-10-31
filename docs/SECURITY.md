@@ -156,29 +156,33 @@ This is not a kernel sandbox for libarchive itself. The native decoder remains p
 
 ## kernel subprocess sandboxing (`fshell-sandbox`)
 
-external binaries spawned by the shell (via `fshell-bridge`) are isolated using kernel security primitives applied in `pre_exec` fork hooks before the child binary runs.
+a confined external command is an ordinary child of `fshell-bridge`: it keeps the shell's redirections, pipes, terminal handling and exit status. `fshell-sandbox` prepares the kernel profile in the parent and the forked child only enters it before `exec`.
 
-### linux: landlock security
+### which commands are confined
 
-on Linux (kernels $\ge 5.13$), `fshell-sandbox` applies Landlock rulesets:
-- restricts filesystem access exclusively to paths declared in the active capability set.
-- unshares mount and network namespaces when `NoNetwork` mode is active.
-- blocks unauthorized directory traversal even if the binary is compromised.
+- `bash`, `zsh` and `*.sh` scripts, under the configured `sandbox_mode`;
+- every external command when `sandbox_all` is on;
+- `sandbox [options] command …`, with the policy its options give, whatever the configuration says; `unsafe command …` runs one command unconfined.
+
+### linux: landlock
+
+on Linux (Landlock ABI 1, kernel 5.13 and later), writes, file creation, removal and renames are allowed only beneath `$PWD`, `/tmp`, `/var/tmp`, `/dev` and the `--allow-path` directories. a `--deny-path` removes every allowed directory that contains it or lies inside it, since Landlock grants by inclusion. network isolation needs ABI 4 (Linux 6.7) and limits TCP bind and connect.
 
 ### macos: seatbelt / sbpl
 
-on macOS, `fshell-sandbox` compiles SBPL (Seatbelt Profile Language) policies and injects them via `sandbox_init`:
-- denies file write access outside `$PWD` and temporary directories.
-- restricts socket operations unless network capabilities are held.
+on macOS, an SBPL profile denies every file write, allows writes beneath `$PWD`, the temporary directories, `/dev` and the `--allow-path` directories, then denies `/etc`, `/usr`, `/bin`, `/sbin`, `/System`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/fsh` and the `--deny-path` directories. isolation denies inbound and outbound network access.
 
-### sandbox profiles
+### modes
 
-| profile mode | filesystem access | network access | process spawning |
-|---|---|---|---|
-| `Permissive` | standard user permissions | enabled | enabled |
-| `ReadOnlySystem` | read-only system files, read/write `$PWD` | enabled | enabled |
-| `IsolatedWorkspace` | strictly restricted to `$PWD` | disabled | restricted |
-| `NoNetwork` | standard filesystem access | completely blocked | enabled |
+| `sandbox_mode` | effect |
+|---|---|
+| `read-only-system` | writes confined as above, network allowed |
+| `isolated` | writes confined, network denied |
+| `prompt` | asks on a terminal whether to run the command confined; without a terminal, `read-only-system` |
+| `monitor` | `read-only-system`, logging the profile first |
+| `off` | no confinement |
+
+where the kernel offers no sandbox (Landlock missing or disabled), the configured policy runs commands unconfined and says so once per session. an explicit `sandbox` request is refused instead.
 
 ---
 

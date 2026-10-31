@@ -6,13 +6,16 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_engine::{Env, PipeSender, PipeStream};
-use fshell_sandbox::{SandboxConfig, SandboxMode, run_sandboxed};
+use fshell_sandbox::{SandboxMode, SandboxProfile};
 use miette::SourceSpan;
+use std::sync::Arc;
 
-pub fn sandbox_builtin(
+/// `sandbox [options] command …`: run an external command under an explicit
+/// kernel confinement, whatever the configured policy is.
+pub async fn sandbox_builtin(
     in_rx: Option<PipeStream>,
     args: Vec<Val>,
-    env: &Env,
+    env: Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
@@ -28,7 +31,7 @@ Options:
             .into());
     }
 
-    let mut profile = fshell_sandbox::SandboxProfile::default();
+    let mut profile = SandboxProfile::default();
     let mut arg_idx = 0;
 
     while arg_idx < args.len() {
@@ -46,8 +49,12 @@ Options:
                 profile.allow_network = false;
                 arg_idx += 1;
             }
-            Val::String(s) if s == "--monitor" || s == "--prompt" => {
-                profile.mode = SandboxMode::ReadOnlySystem;
+            Val::String(s) if s == "--monitor" => {
+                profile.mode = SandboxMode::Monitor;
+                arg_idx += 1;
+            }
+            Val::String(s) if s == "--prompt" => {
+                profile.mode = SandboxMode::Prompt;
                 arg_idx += 1;
             }
             Val::String(s) if s == "--allow-path" => {
@@ -56,7 +63,7 @@ Options:
                     let path_str = path_val.to_text();
                     profile
                         .allow_write_paths
-                        .push(crate::utils::resolve_user_path(&path_str, env));
+                        .push(crate::utils::resolve_user_path(&path_str, &env));
                     arg_idx += 2;
                 } else {
                     return Err("sandbox: --allow-path requires a path argument".into());
@@ -68,7 +75,7 @@ Options:
                     let path_str = path_val.to_text();
                     profile
                         .deny_write_paths
-                        .push(crate::utils::resolve_user_path(&path_str, env));
+                        .push(crate::utils::resolve_user_path(&path_str, &env));
                     arg_idx += 2;
                 } else {
                     return Err("sandbox: --deny-path requires a path argument".into());
@@ -97,15 +104,14 @@ Options:
         }
     };
     let cmd_args: Vec<Val> = args[arg_idx + 1..].to_vec();
-
-    let config = SandboxConfig::with_profile(profile);
-    run_sandboxed(&name, &cmd_args, in_rx, env, tx, &config).map_err(ShellError::from)
+    confined(&name, cmd_args, profile, in_rx, env, tx, span).await
 }
 
-pub fn unsafe_builtin(
+/// `unsafe command …`: run an external command with no kernel confinement.
+pub async fn unsafe_builtin(
     in_rx: Option<PipeStream>,
     args: Vec<Val>,
-    env: &Env,
+    env: Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
@@ -125,10 +131,19 @@ pub fn unsafe_builtin(
         }
     };
     let cmd_args: Vec<Val> = args[1..].to_vec();
+    let profile = SandboxProfile::new(SandboxMode::Off);
+    confined(&name, cmd_args, profile, in_rx, env, tx, span).await
+}
 
-    let config = SandboxConfig {
-        mode: SandboxMode::Off,
-        ..Default::default()
-    };
-    run_sandboxed(&name, &cmd_args, in_rx, env, tx, &config).map_err(ShellError::from)
+async fn confined(
+    name: &str,
+    args: Vec<Val>,
+    profile: SandboxProfile,
+    input: Option<PipeStream>,
+    mut env: Env,
+    output: PipeSender,
+    span: Option<SourceSpan>,
+) -> Result<(), ShellError> {
+    env.confinement = Some(Arc::new(profile));
+    crate::external::launch(name, args, input, env, output, span).await
 }

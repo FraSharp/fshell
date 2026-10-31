@@ -1,233 +1,110 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+//! Kernel confinement for external commands: Landlock on Linux, the SBPL
+//! sandbox on macOS.
+//!
+//! A sandboxed command is an ordinary child process. Everything that can
+//! allocate or fail — reading the policy, building the profile, opening the
+//! allowed directories — happens in the parent; the forked child only makes
+//! the system calls that enter the sandbox, then execs.
+
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![cfg(unix)]
 
-pub mod profile;
 #[cfg(target_os = "linux")]
-pub mod sandbox_linux;
+mod sandbox_linux;
 #[cfg(target_os = "macos")]
 pub mod sandbox_macos;
 
-pub use profile::{SandboxMode, SandboxProfile};
+pub use fshell_core::sandbox::{SandboxMode, SandboxProfile};
 
-use fshell_core::Val;
-use fshell_engine::{Env, PipeSender, PipeStream};
-use std::process::Stdio;
-use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWriteExt};
-use tokio::process::Command;
+use std::path::Path;
 
-/// Configuration for the subprocess sandbox.
-#[derive(Clone, Debug)]
-pub struct SandboxConfig {
-    pub mode: SandboxMode,
-    pub profile: SandboxProfile,
+#[cfg(target_os = "linux")]
+use sandbox_linux as platform;
+#[cfg(target_os = "macos")]
+use sandbox_macos as platform;
+
+/// Why a command could not be confined.
+#[derive(Debug)]
+pub enum ConfinementError {
+    /// The kernel offers no sandbox here (Landlock missing or disabled).
+    Unavailable(String),
+    /// The policy could not be turned into a kernel profile.
+    Invalid(String),
 }
 
-impl Default for SandboxConfig {
-    fn default() -> Self {
-        let mode = SandboxMode::ReadOnlySystem;
-        Self {
-            mode: mode.clone(),
-            profile: SandboxProfile::new(mode),
+impl std::fmt::Display for ConfinementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(reason) => write!(f, "kernel sandbox unavailable: {reason}"),
+            Self::Invalid(reason) => write!(f, "invalid sandbox profile: {reason}"),
         }
     }
 }
 
-impl SandboxConfig {
-    pub fn new(mode: SandboxMode) -> Self {
-        Self {
-            mode: mode.clone(),
-            profile: SandboxProfile::new(mode),
-        }
-    }
+impl std::error::Error for ConfinementError {}
 
-    pub fn with_profile(profile: SandboxProfile) -> Self {
-        Self {
-            mode: profile.mode.clone(),
-            profile,
-        }
-    }
-}
+/// A kernel sandbox prepared for one child process.
+///
+/// Keep it alive until the command has been spawned: on Linux it owns the
+/// ruleset the child enters.
+pub struct Confinement(platform::Prepared);
 
-fn pipe_input(
-    mut rx: PipeStream,
-    mut stdin: tokio::process::ChildStdin,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        while let Some(payload) = rx.recv().await {
-            if let fshell_engine::PipelinePayload::Data(data) = payload {
-                let bytes: &[u8] = match &*data {
-                    Val::Blob(b) => b.as_slice(),
-                    Val::String(s) => s.as_bytes(),
-                    _ => continue,
-                };
-                let _ = stdin.write_all(bytes).await;
-            }
+impl Confinement {
+    /// Prepare `profile` for a command that runs in `cwd`. `Off` needs no
+    /// confinement and yields `None`.
+    pub fn prepare(profile: &SandboxProfile, cwd: &Path) -> Result<Option<Self>, ConfinementError> {
+        if profile.mode == SandboxMode::Off {
+            return Ok(None);
         }
-    })
-}
-
-fn pipe_output<R>(mut reader: R, tx: PipeSender) -> tokio::task::JoinHandle<()>
-where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = [0u8; 8192];
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    let chunk = buf[..n].to_vec();
-                    let val = match String::from_utf8(chunk) {
-                        Ok(s) => Val::String(s),
-                        Err(e) => Val::Blob(e.into_bytes()),
-                    };
-                    if tx
-                        .send(fshell_engine::PipelinePayload::Data(Arc::new(val)))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
+        if profile.mode == SandboxMode::Monitor {
+            eprintln!(
+                "[fshell sandbox:monitor] cwd={} allow_write={:?} deny_write={:?} network={}",
+                cwd.display(),
+                profile.allow_write_paths,
+                profile.deny_write_paths,
+                if profile.allow_network {
+                    "allow"
+                } else {
+                    "deny"
                 }
-                Err(_) => break,
-            }
-        }
-    })
-}
-
-/// Spawn a subprocess protected by OS kernel sandboxing (Landlock on Linux, SBPL on macOS).
-pub fn run_sandboxed(
-    name: &str,
-    args: &[Val],
-    in_rx: Option<PipeStream>,
-    env: &Env,
-    tx: PipeSender,
-    config: &SandboxConfig,
-) -> Result<(), String> {
-    fshell_core::debug_log!("run_sandboxed: name={}, mode={:?}", name, config.mode);
-
-    if config.mode == SandboxMode::DenyAll {
-        eprintln!("[fshell sandbox] warning: 'DenyAll' is deprecated, use 'ReadOnlySystem'");
-    }
-    // Prompt mode: interactively confirm before applying sandbox
-    let effective_mode = if config.mode == SandboxMode::Prompt {
-        let is_tty =
-            !fshell_engine::is_test_mode() && unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
-        if is_tty {
-            eprint!(
-                "[fshell sandbox:prompt] Run '{}' sandboxed (ReadOnlySystem, cwd={}, allow={:?})? [Y/n] ",
-                name,
-                env.cwd().display(),
-                config.profile.allow_write_paths
             );
-            let _ = std::io::Write::flush(&mut std::io::stderr());
-            let mut line = String::new();
-            let _ = std::io::stdin().read_line(&mut line);
-            match line.trim().to_lowercase().as_str() {
-                "n" | "no" => {
-                    return Err("sandbox prompt denied by user".into());
-                }
-                _ => SandboxMode::ReadOnlySystem,
-            }
-        } else {
-            SandboxMode::ReadOnlySystem
         }
-    } else {
-        config.mode.clone()
-    };
-
-    let mut cmd = Command::new(name);
-    cmd.args(args.iter().map(|v| match v {
-        Val::String(s) => s.clone(),
-        Val::Int(i) => i.to_string(),
-        Val::Float(f) => f.to_string(),
-        Val::Bool(b) => b.to_string(),
-        Val::Null => "null".to_string(),
-        Val::Map(_) | Val::List(_) => v.to_text(),
-        Val::DateTime(dt) => dt.to_rfc3339(),
-        Val::Blob(bytes) => format!("<Blob: {} bytes>", bytes.len()),
-        other => format!("<{}>", other.type_name()),
-    }));
-
-    if in_rx.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
-
-    // Populate environment
-    env.ensure_env_populated();
-    if let Some(Val::Map(env_map)) = Some(env.vars.read()).and_then(|v| v.get("env").cloned()) {
-        for (k, v) in &env_map {
-            if let Val::String(s) = v {
-                cmd.env(k.as_str(), s);
-            }
-        }
+        platform::prepare(profile, cwd).map(|prepared| Some(Self(prepared)))
     }
 
-    // Set working directory
-    let cwd = env.cwd();
-    cmd.current_dir(&cwd);
-
-    // Apply OS kernel sandbox via pre_exec (unless Off)
-    if effective_mode != SandboxMode::Off {
-        let effective_profile = if config.mode == SandboxMode::Prompt {
-            let mut p = config.profile.clone();
-            p.mode = effective_mode.clone();
-            p
-        } else {
-            config.profile.clone()
-        };
-        let profile = effective_profile;
-        let cwd_clone = cwd.clone();
-        unsafe {
-            cmd.pre_exec(move || {
-                #[cfg(target_os = "linux")]
-                sandbox_linux::apply_landlock_sandbox(&profile, &cwd_clone)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
-                #[cfg(target_os = "macos")]
-                sandbox_macos::apply_sbpl_sandbox(&profile, &cwd_clone)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
-                Ok(())
-            });
-        }
+    /// Enter the sandbox in the child, after fork and before exec.
+    pub fn install(&self, command: &mut std::process::Command) {
+        self.0.install(command);
     }
+}
 
-    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
-
-    // Pipe stdin from in_rx to child stdin if provided
-    if let Some(rx) = in_rx
-        && let Some(stdin) = child.stdin.take()
-    {
-        pipe_input(rx, stdin);
+/// Settle an interactive `Prompt` policy before a command runs.
+///
+/// On a terminal the user confirms that `name` runs confined; answering no
+/// refuses to run it. Without a terminal the confined default applies.
+pub fn confirm(profile: &SandboxProfile, name: &str, cwd: &Path) -> Result<SandboxProfile, String> {
+    let mut settled = profile.clone();
+    if profile.mode != SandboxMode::Prompt {
+        return Ok(settled);
     }
-
-    // Pipe stdout to tx
-    let stdout = child.stdout.take().ok_or("stdout not available")?;
-    let stdout_handle = pipe_output(stdout, tx.clone());
-
-    // Pipe stderr to tx
-    let stderr = child.stderr.take().ok_or("stderr not available")?;
-    let stderr_handle = pipe_output(stderr, tx.clone());
-
-    // Wait for child in background task
-    tokio::spawn(async move {
-        let status = child.wait().await;
-        let code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
-        let _ = tokio::join!(stdout_handle, stderr_handle);
-        let _ = tx
-            .send(fshell_engine::PipelinePayload::Data(Arc::new(Val::String(
-                format!("\0exit:{code}"),
-            ))))
-            .await;
-    });
-
-    Ok(())
+    settled.mode = SandboxMode::ReadOnlySystem;
+    // SAFETY: `isatty` only inspects the descriptor.
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
+        return Ok(settled);
+    }
+    eprint!(
+        "[fshell sandbox:prompt] Run '{name}' sandboxed (ReadOnlySystem, cwd={}, allow={:?})? [Y/n] ",
+        cwd.display(),
+        profile.allow_write_paths
+    );
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    match answer.trim().to_lowercase().as_str() {
+        "n" | "no" => Err("sandbox prompt denied by user".into()),
+        _ => Ok(settled),
+    }
 }
