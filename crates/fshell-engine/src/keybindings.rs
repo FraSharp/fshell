@@ -371,7 +371,7 @@ impl KeybindingRegistry {
         .ok();
         self.bind(
             KeyMapMode::Emacs,
-            "ctrl-h",
+            "alt-h",
             KeyAction::Widget("history-explorer".to_string()),
         )
         .ok();
@@ -794,7 +794,7 @@ pub fn all_widgets() -> &'static [WidgetInfo] {
             name: "history-explorer",
             category: "History Recall",
             description: "Open full multi-column history database explorer",
-            default_chord_emacs: Some("ctrl-h"),
+            default_chord_emacs: Some("alt-h"),
             default_chord_vi: None,
         },
         WidgetInfo {

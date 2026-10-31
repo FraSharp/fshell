@@ -225,7 +225,7 @@ a few conventions worth knowing:
 
 - **completion menu** — <kbd>Tab</kbd> opens a fuzzy (nucleo) multi-column menu with category badges: `dir`, `file`, `cmd`, `builtin`, `alias`, `fn`, `var`, `job`, `flag`, `pipe`, `keyword`, `history`, `ref`.
 - **predictive suggestions** — ghost text from history, filesystem paths and command syntax; <kbd>Right</kbd> accepts it, <kbd>Alt+Right</kbd> word by word.
-- **sqlite history** — every command is stored with its exit code, duration and directory (`~/.config/fsh/history.db`). <kbd>Ctrl+R</kbd> searches inline, <kbd>Ctrl+H</kbd> opens a full-screen explorer, <kbd>Alt+R</kbd> restores the last cancelled command.
+- **sqlite history** — every command is stored with its exit code, duration and directory (`~/.config/fsh/history.db`). <kbd>Ctrl+R</kbd> searches inline, <kbd>Alt+H</kbd> opens a full-screen explorer, <kbd>Alt+R</kbd> restores the last cancelled command.
 - **aliases expand as you type** — a command-position alias expands when you hit the space after it, so you see the real command before running it. one <kbd>Backspace</kbd> puts the alias name back.
 - **git prompt** — branch, dirty state and ahead/behind are read from git's indices without spawning `git status`; the previous prompt collapses to one line after <kbd>Enter</kbd>.
 - **themes** — 24-bit color with palettes built on the CSS/X11, Catppuccin, Gruvbox and Nord color dictionaries, plus custom `prompt.toml`. `config edit` opens a full-screen editor for options, themes and aliases.

@@ -165,7 +165,10 @@ impl AnsiParser {
                 self.buf.drain(..1);
                 Parse::Event(key(RawKey::Tab))
             }
-            0x7F => {
+            // DEL, and ^H: the erase character many terminals send for
+            // Backspace (and for Ctrl+Backspace), which readline also treats
+            // as deleting a character.
+            0x7F | 0x08 => {
                 self.buf.drain(..1);
                 Parse::Event(key(RawKey::Backspace))
             }
@@ -992,6 +995,10 @@ mod tests {
         assert_eq!(
             events(b"\t"),
             (vec![key_event(RawKey::Tab)], AnsiParser::new())
+        );
+        assert_eq!(
+            events(b"\x08"),
+            (vec![key_event(RawKey::Backspace)], AnsiParser::new())
         );
         assert_eq!(
             events(b"\x7F"),

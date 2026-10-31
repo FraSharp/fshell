@@ -16,7 +16,7 @@ this document specifies fshell's interactive line editor widgets, terminal user 
   - [execution, multiline & external editor](#execution-multiline--external-editor)
 - [vi mode keybindings & motions](#vi-mode-keybindings--motions)
 - [interactive ftui components](#interactive-ftui-components)
-  - [sqlite history explorer (`Ctrl+H`)](#sqlite-history-explorer-ctrlh)
+  - [sqlite history explorer (`Alt+H`)](#sqlite-history-explorer-alth)
   - [fuzzy search & picker (`Ctrl+R`)](#fuzzy-search--picker-ctrlr)
   - [inline status panel](#inline-status-panel)
   - [interactive config tui (`config edit`)](#interactive-config-tui-config-edit)
@@ -60,7 +60,7 @@ widgets are named actions dispatched by key chords or macros (`bind <key> <widge
 | `up-line-or-history` | <kbd>Up</kbd> | move up in multiline buffer or search previous history matching current prefix |
 | `down-line-or-history` | <kbd>Down</kbd> | move down in multiline buffer or search next history matching current prefix |
 | `interactive-history-search` | <kbd>Ctrl+R</kbd> | open interactive fuzzy history search popup |
-| `history-explorer` | <kbd>Ctrl+H</kbd> | launch full-screen SQLite history explorer |
+| `history-explorer` | <kbd>Alt+H</kbd> | launch full-screen SQLite history explorer |
 | `aborted-history-search` | <kbd>Alt+R</kbd> | recall and restore aborted commands from the current session |
 
 ### completion & menu navigation
@@ -150,7 +150,7 @@ setopt keymap emacs    # switch to Emacs modeless editing (default)
 
 ## interactive ftui components
 
-### sqlite history explorer (`Ctrl+H`)
+### sqlite history explorer (`Alt+H`)
 
 an interactive full-screen TUI for analyzing command history:
 
@@ -204,7 +204,7 @@ configure keybindings in `~/.config/fsh/init.fsh`:
 
 ```fsh
 # bind key chord to widget
-bind "ctrl-h" "history-explorer"
+bind "ctrl-x" "history-explorer"
 bind "alt-e" "edit-command-line"
 
 # bind key to text macro
