@@ -787,3 +787,24 @@ fn ansi_c_byte_escapes_form_utf8_text_in_both_engines() -> io::Result<()> {
     }
     fixture.close()
 }
+
+#[test]
+fn posix_subshells_inherit_functions_readonly_names_and_ignored_traps() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (program, stdout) in [
+        ("f() { echo hi; }; (f)", &b"hi\n"[..]),
+        ("f() { echo bg; }; f & wait", b"bg\n"),
+        (
+            "readonly r=1; (r=2; echo no) 2>/dev/null; echo done",
+            b"done\n",
+        ),
+        ("trap '' INT; (trap)", b"trap -- '' INT\n"),
+    ] {
+        let output = command(&fixture)?
+            .args(["--posix", "-c", program])
+            .run()
+            .expect(program);
+        assert_eq!(output.capture.stdout, stdout, "{program}: {output:?}");
+    }
+    fixture.close()
+}

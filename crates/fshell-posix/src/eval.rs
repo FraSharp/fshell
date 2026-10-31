@@ -842,7 +842,7 @@ fn parse_test_int_for_extended(s: &str) -> Result<i64, PosixError> {
 }
 
 // Registry for POSIX functions scoped to Env (name -> compound command)
-fn register_posix_function(env: &Env, name: &str, body: FunctionBody) {
+pub(crate) fn register_posix_function(env: &Env, name: &str, body: FunctionBody) {
     let mut m = env.posix_fns.write();
     m.insert(name.to_string(), Arc::new(body));
 }

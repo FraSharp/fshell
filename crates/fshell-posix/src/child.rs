@@ -9,7 +9,9 @@
 //! list it receives the parent's positional parameters, `$0` and `$$`, which a
 //! subshell shares with the shell it was forked from.
 
-use brush_parser::ast::{AndOrList, CompoundList, CompoundListItem, Program, SeparatorOperator};
+use brush_parser::ast::{
+    AndOrList, CompoundList, CompoundListItem, FunctionBody, Program, SeparatorOperator,
+};
 use fshell_core::Val;
 use fshell_engine::background::ChildPayload;
 use fshell_engine::{EngineError, Env};
@@ -27,6 +29,17 @@ struct ChildProgram {
     /// The parent's `set -u` state: a subshell inherits the option.
     #[serde(default)]
     nounset: bool,
+    /// What a subshell inherits that the native handoff does not carry:
+    /// functions, aliases, readonly names, and ignored traps (other traps
+    /// are reset in a subshell).
+    #[serde(default)]
+    functions: Vec<(String, FunctionBody)>,
+    #[serde(default)]
+    aliases: Vec<(String, String)>,
+    #[serde(default)]
+    readonly: Vec<String>,
+    #[serde(default)]
+    ignored_traps: Vec<String>,
 }
 
 /// The payload that runs `list` in a child shell of `env`.
@@ -48,6 +61,24 @@ pub(crate) fn list_payload(
             .unwrap_or_else(|| "fsh".to_string()),
         shell_pid: fshell_engine::background::shell_pid(),
         nounset: env.posix_nounset.load(std::sync::atomic::Ordering::Relaxed),
+        functions: env
+            .posix_fns
+            .read()
+            .iter()
+            .filter_map(|(name, body)| {
+                let body = body.downcast_ref::<FunctionBody>()?;
+                Some((name.clone(), body.clone()))
+            })
+            .collect(),
+        aliases: env.get_all_aliases(),
+        readonly: env.posix_readonly.read().iter().cloned().collect(),
+        ignored_traps: env
+            .posix_traps
+            .read()
+            .iter()
+            .filter(|(_, action)| action.is_empty())
+            .map(|(signal, _)| signal.to_str().to_string())
+            .collect(),
     };
     serde_json::to_string(&program)
         .map(ChildPayload::PosixProgram)
@@ -85,6 +116,20 @@ pub async fn run_child_program(serialized: &str, env: &Env) -> Result<i32, Engin
     fshell_engine::background::inherit_shell_pid(child.shell_pid);
     env.posix_nounset
         .store(child.nounset, std::sync::atomic::Ordering::Relaxed);
+    for (name, body) in child.functions {
+        crate::eval::register_posix_function(env, &name, body);
+    }
+    for (name, expansion) in child.aliases {
+        env.register_alias(&name, &expansion);
+    }
+    env.posix_readonly.write().extend(child.readonly);
+    env.posix_traps.write().extend(
+        child
+            .ignored_traps
+            .iter()
+            .filter_map(|name| fshell_engine::Signal::from_name(name))
+            .map(|signal| (signal, String::new())),
+    );
     {
         let mut vars = env.vars.write();
         vars.insert("0".to_string(), Val::String(child.arg0));
