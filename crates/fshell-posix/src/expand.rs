@@ -26,21 +26,24 @@ const WORD_CACHE_CAPACITY: usize = 4096;
 static WORD_CACHE: LazyLock<fshell_core::RwLock<HashMap<String, Pieces>>> =
     LazyLock::new(Default::default);
 
-/// Parse a word once: a loop body expands the same words on every iteration,
-/// and each expansion reads the shared pieces instead of reparsing the text.
-fn parse_word(word_str: &str) -> Option<Pieces> {
-    if let Some(pieces) = WORD_CACHE.read().get(word_str) {
-        return Some(Arc::clone(pieces));
-    }
-    let opts = ParserOptions {
+fn parser_options() -> ParserOptions {
+    ParserOptions {
         enable_extended_globbing: false,
         posix_mode: true,
         sh_mode: false,
         tilde_expansion_at_word_start: true,
         tilde_expansion_after_colon: true,
         ..Default::default()
-    };
-    let pieces: Pieces = word::parse(word_str, &opts).ok()?.into();
+    }
+}
+
+/// Parse a word once: a loop body expands the same words on every iteration,
+/// and each expansion reads the shared pieces instead of reparsing the text.
+fn parse_word(word_str: &str) -> Option<Pieces> {
+    if let Some(pieces) = WORD_CACHE.read().get(word_str) {
+        return Some(Arc::clone(pieces));
+    }
+    let pieces: Pieces = word::parse(word_str, &parser_options()).ok()?.into();
     let mut cache = WORD_CACHE.write();
     if cache.len() >= WORD_CACHE_CAPACITY {
         cache.clear();
@@ -421,6 +424,50 @@ pub(crate) fn expand_assignment_word(
         positional,
     }
     .text(word_str)
+}
+
+/// Expand a here-document body: parameters, command substitutions and
+/// arithmetic, where quotes are ordinary characters and a backslash quotes
+/// only `$`, `` ` ``, `\` and newline.
+pub(crate) fn expand_here_document(
+    body: &str,
+    env: &fshell_engine::Env,
+    positional: &[String],
+) -> Result<String, fshell_engine::EngineError> {
+    // `\<newline>` continues the line; `\\` is an escaped backslash.
+    let mut joined = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some('\n')) => {
+                chars.next();
+            }
+            ('\\', Some(escaped)) => {
+                joined.push(c);
+                joined.push(escaped);
+                chars.next();
+            }
+            _ => joined.push(c),
+        }
+    }
+    let pieces = word::parse_heredoc(&joined, &parser_options()).map_err(|error| {
+        fshell_engine::EngineError::Generic {
+            message: format!("here-document: {error}"),
+            span: None,
+        }
+    })?;
+    let expander = Expander {
+        env,
+        cfg: &ExpansionConfig::default(),
+        positional,
+    };
+    let mut fields = Fields::unsplit();
+    expander.pieces(&pieces, Quoting::Double, &mut fields)?;
+    Ok(fields
+        .finish()
+        .pop()
+        .map(|field| field.text)
+        .unwrap_or_default())
 }
 
 /// Expand a word to a shell pattern for `case`, `[[ == ]]` and the

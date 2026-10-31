@@ -829,3 +829,18 @@ fn command_operands_name_dollar_zero_and_the_positionals() -> io::Result<()> {
     }
     fixture.close()
 }
+
+#[test]
+fn a_here_document_expands_substitutions_and_joins_continued_lines() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file(
+        "heredoc.sh",
+        b"x=1\ncat <<E\n$(printf '%s\\n' \"a\nb\")\nc\\\nd \"q\" \\$x $x \\\\ $((x + 1))\nE\n",
+    )?;
+    let output = command(&fixture)?
+        .args(["--posix", "heredoc.sh"])
+        .run()
+        .expect("here-document");
+    assert_output(&output, 0, b"a\nb\ncd \"q\" $x 1 \\ 2\n", b"");
+    fixture.close()
+}

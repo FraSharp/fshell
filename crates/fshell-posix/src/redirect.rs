@@ -12,7 +12,7 @@
 
 use brush_parser::ast::{IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Word};
 use fshell_engine::descriptors::{Descriptor, here_document};
-use fshell_engine::{CapAction, EngineError, Env};
+use fshell_engine::{CapAction, Env};
 use std::sync::Arc;
 
 use crate::eval::PosixError;
@@ -111,7 +111,7 @@ impl<'a> Redirected<'a> {
                         .collect();
                 }
                 if here_doc.requires_expansion {
-                    body = expand_here_document(&body, self.env, positional)?;
+                    body = crate::expand::expand_here_document(&body, self.env, positional)?;
                 }
                 self.bind_here_document(fd.unwrap_or(0), body.as_bytes())?;
             }
@@ -251,46 +251,4 @@ fn expand_plain(word: &Word, env: &Env, positional: &[String]) -> Result<String,
         positional,
     )?
     .join(" "))
-}
-
-/// Expand a here-document body: parameters, command substitutions and
-/// arithmetic, where a backslash quotes only `$`, `` ` ``, `\` and newline and a
-/// double quote is an ordinary character.
-fn expand_here_document(
-    body: &str,
-    env: &Env,
-    positional: &[String],
-) -> Result<String, EngineError> {
-    let mut quoted = String::with_capacity(body.len() + 2);
-    quoted.push('"');
-    let mut chars = body.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.peek() {
-                Some('$' | '`' | '\\' | '\n') => {
-                    quoted.push('\\');
-                    quoted.extend(chars.next());
-                }
-                // Inside double quotes `\"` would drop the backslash; here the
-                // backslash is literal, so it is kept as an escaped backslash.
-                Some('"') => {
-                    quoted.push_str("\\\\");
-                }
-                _ => quoted.push('\\'),
-            },
-            '"' => quoted.push_str("\\\""),
-            other => quoted.push(other),
-        }
-    }
-    quoted.push('"');
-    Ok(expand_word(
-        &quoted,
-        env,
-        &ExpansionConfig {
-            do_glob: false,
-            ..Default::default()
-        },
-        positional,
-    )?
-    .join(""))
 }
