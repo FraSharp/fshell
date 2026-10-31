@@ -217,6 +217,15 @@ fn array_element(
     }
 }
 
+/// `$0`: the script or `-c` name the shell was invoked with, else `fsh`.
+fn shell_name(env: &fshell_engine::Env) -> String {
+    env.vars
+        .read()
+        .get("0")
+        .map(Val::to_text)
+        .unwrap_or_else(|| "fsh".to_string())
+}
+
 /// Resolve a Parameter to its string value from Env.
 fn resolve_parameter_with_presence(
     param: &Parameter,
@@ -227,8 +236,7 @@ fn resolve_parameter_with_presence(
     match param {
         Parameter::Positional(n) => {
             if *n == 0 {
-                // $0 is shell name; expose as "fsh"
-                ("fsh".to_string(), true)
+                (shell_name(env), true)
             } else {
                 let value = eff_pos
                     .get((*n as usize).saturating_sub(1))
@@ -288,7 +296,7 @@ fn resolve_parameter_with_presence(
                     (String::new(), false)
                 }
             }
-            SpecialParameter::ShellName => ("fsh".to_string(), true),
+            SpecialParameter::ShellName => (shell_name(env), true),
         },
         Parameter::Named(name) => {
             // Check special vars first

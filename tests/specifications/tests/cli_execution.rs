@@ -808,3 +808,24 @@ fn posix_subshells_inherit_functions_readonly_names_and_ignored_traps() -> io::R
     }
     fixture.close()
 }
+
+#[test]
+fn command_operands_name_dollar_zero_and_the_positionals() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("args.sh", b"echo \"[$0][$1][$#]\"\n")?;
+    for (args, stdout) in [
+        (
+            vec!["--posix", "-c", "echo \"[$0][$1][$#]\"", "a", "b", "c"],
+            &b"[a][b][2]\n"[..],
+        ),
+        (
+            vec!["--native", "-c", "echo \"[$0][$1][$#]\"", "a", "b", "c"],
+            b"[a][b][2]\n",
+        ),
+        (vec!["--posix", "args.sh", "x"], b"[args.sh][x][1]\n"),
+    ] {
+        let output = command(&fixture)?.args(&args).run().expect("operands");
+        assert_eq!(output.capture.stdout, stdout, "{args:?}: {output:?}");
+    }
+    fixture.close()
+}

@@ -271,6 +271,11 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
 
         apply_cli_render_options(&env, &cli);
         apply_strict_mode(&env, &cli);
+        // `fsh -c command name args…`: `name` is `$0`, the rest `$1`….
+        env.set_invocation_arguments(
+            cli.script.as_deref().unwrap_or(&raw_program_name),
+            &cli.args,
+        );
 
         // POSIX mode: evaluate via fshell-posix engine
         if cli.posix {
@@ -462,22 +467,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
     apply_cli_render_options(&env, &cli);
 
     if let Some(script_path) = &cli.script {
-        {
-            let mut vars = env.vars.write();
-            vars.insert("0".to_string(), Val::String(script_path.clone()));
-            for (i, arg) in cli.args.iter().enumerate() {
-                vars.insert((i + 1).to_string(), Val::String(arg.clone()));
-            }
-            vars.insert(
-                "@".to_string(),
-                Val::List(cli.args.iter().map(|a| Val::String(a.clone())).collect()),
-            );
-            vars.insert(
-                "*".to_string(),
-                Val::List(cli.args.iter().map(|a| Val::String(a.clone())).collect()),
-            );
-            vars.insert("#".to_string(), Val::Int(cli.args.len() as i64));
-        }
+        env.set_invocation_arguments(script_path, &cli.args);
         let mut command_span = trace.command_span(
             trace.root_context(),
             "command",

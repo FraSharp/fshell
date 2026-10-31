@@ -4000,6 +4000,21 @@ impl Env {
         }
     }
 
+    /// Bind `$0` and the positional parameters a shell is invoked with: a
+    /// script's path and its operands, or for `-c` the operands after the
+    /// command.
+    pub fn set_invocation_arguments(&self, arg0: &str, arguments: &[String]) {
+        let mut vars = self.vars.write();
+        vars.insert("0".to_string(), Val::String(arg0.to_string()));
+        for (index, argument) in arguments.iter().enumerate() {
+            vars.insert((index + 1).to_string(), Val::String(argument.clone()));
+        }
+        let list = Val::List(arguments.iter().cloned().map(Val::String).collect());
+        vars.insert("@".to_string(), list.clone());
+        vars.insert("*".to_string(), list);
+        vars.insert("#".to_string(), Val::Int(arguments.len() as i64));
+    }
+
     /// Set a shell variable without exporting to the environment.
     pub fn set_shell_var(&self, key: &str, val: Val) {
         if self.options.read().allexport {
