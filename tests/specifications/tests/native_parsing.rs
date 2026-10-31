@@ -582,3 +582,15 @@ fn angle_brackets_compare_in_value_contexts_and_redirect_in_commands() {
         "a command's `>` redirects: {expr:?}"
     );
 }
+
+#[test]
+fn a_line_that_starts_with_a_path_is_a_new_statement() {
+    let statements = Parser::new("let x = 1\n/bin/echo hi\nlet y = 2\n+ 3")
+        .parse_statements()
+        .expect("statements");
+    assert_eq!(statements.len(), 3, "{statements:#?}");
+    assert!(
+        matches!(statements[1].unpack(), Stmt::Expr(expr) if matches!(expr.unpack(), Expr::Pipeline(_))),
+        "{statements:#?}"
+    );
+}

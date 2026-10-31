@@ -680,10 +680,15 @@ impl Parser {
                 continue;
             }
 
+            let crossed_newline = self.input[before_whitespace..self.pos].contains(&'\n');
             let next = self.binop_precedence();
             match next {
                 Some((op, prec)) => {
-                    if prec < min_prec {
+                    // Across a line break only a spaced operator continues the
+                    // expression: `\n+ 2` does, while `\n/bin/ls` and
+                    // `\n*.txt` start the next statement.
+                    let spaced = self.peek().is_none_or(char::is_whitespace);
+                    if prec < min_prec || (crossed_newline && !spaced) {
                         self.pos = before_whitespace;
                         break;
                     }
