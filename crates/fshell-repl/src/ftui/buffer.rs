@@ -64,6 +64,24 @@ fn normalize_input(text: &str) -> String {
     out
 }
 
+/// What a grapheme cluster is to word motion, by its first character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Space,
+    Word,
+    Punctuation,
+}
+
+impl WordClass {
+    fn of(grapheme: &str) -> Self {
+        match grapheme.chars().next() {
+            Some(c) if c.is_whitespace() => Self::Space,
+            Some(c) if c.is_alphanumeric() => Self::Word,
+            _ => Self::Punctuation,
+        }
+    }
+}
+
 impl TextBuffer {
     pub fn new() -> Self {
         Self {
@@ -291,47 +309,50 @@ impl TextBuffer {
         self.cursor = self.chars.len();
     }
 
+    /// The buffer's grapheme clusters as `(start, end, class)` character
+    /// ranges: word motion steps over whole clusters, so a combining accent
+    /// or a joined emoji never splits.
+    fn word_clusters(&self) -> Vec<(usize, usize, WordClass)> {
+        let text = self.text();
+        let mut start = 0;
+        text.graphemes(true)
+            .map(|grapheme| {
+                let end = start + grapheme.chars().count();
+                let cluster = (start, end, WordClass::of(grapheme));
+                start = end;
+                cluster
+            })
+            .collect()
+    }
+
     pub fn move_word_left(&mut self) {
-        if self.cursor == 0 {
-            return;
+        let clusters = self.word_clusters();
+        let mut index = clusters.iter().filter(|c| c.1 <= self.cursor).count();
+        while index > 0 && clusters[index - 1].2 == WordClass::Space {
+            index -= 1;
         }
-        let mut pos = self.cursor - 1;
-        // Skip initial spaces
-        while pos > 0 && self.chars[pos].is_whitespace() {
-            pos -= 1;
-        }
-        // Find beginning of the word
-        if pos > 0 {
-            let is_alphanumeric = self.chars[pos].is_alphanumeric();
-            while pos > 0
-                && self.chars[pos - 1].is_alphanumeric() == is_alphanumeric
-                && !self.chars[pos - 1].is_whitespace()
-            {
-                pos -= 1;
+        if let Some(class) = index.checked_sub(1).map(|last| clusters[last].2) {
+            while index > 0 && clusters[index - 1].2 == class {
+                index -= 1;
             }
         }
-        self.cursor = pos;
+        self.cursor = clusters.get(index).map_or(self.chars.len(), |c| c.0);
     }
 
     pub fn move_word_right(&mut self) {
-        let len = self.chars.len();
-        if self.cursor >= len {
-            return;
-        }
-        let mut pos = self.cursor;
-        let is_alphanumeric = self.chars[pos].is_alphanumeric();
-        // Skip current word characters
-        while pos < len
-            && self.chars[pos].is_alphanumeric() == is_alphanumeric
-            && !self.chars[pos].is_whitespace()
+        let clusters = self.word_clusters();
+        let mut index = clusters.iter().filter(|c| c.0 < self.cursor).count();
+        if let Some(&(_, _, class)) = clusters.get(index)
+            && class != WordClass::Space
         {
-            pos += 1;
+            while index < clusters.len() && clusters[index].2 == class {
+                index += 1;
+            }
         }
-        // Skip trailing spaces
-        while pos < len && self.chars[pos].is_whitespace() {
-            pos += 1;
+        while index < clusters.len() && clusters[index].2 == WordClass::Space {
+            index += 1;
         }
-        self.cursor = pos;
+        self.cursor = clusters.get(index).map_or(self.chars.len(), |c| c.0);
     }
     /// The cursor position for column `target_col` within `start..end`:
     /// before the cluster that spans it, or at `end`.
@@ -954,6 +975,22 @@ mod tests {
         assert_eq!(buf.column_to_char_index(5), 4);
         assert_eq!(buf.column_to_char_index(6), 9);
         assert_eq!(buf.text_column_width(), 8);
+    }
+
+    #[test]
+    fn word_motion_steps_over_whole_clusters() {
+        let mut buf = TextBuffer::new();
+        buf.insert_str("echo cafe\u{301} x");
+        buf.set_cursor(11);
+        buf.delete_word_left();
+        assert_eq!(buf.text(), "echo x");
+        let mut buf = TextBuffer::new();
+        buf.insert_str("a cafe\u{301}, b");
+        buf.set_cursor(2);
+        buf.move_word_right();
+        assert_eq!(buf.cursor(), 7);
+        buf.move_word_left();
+        assert_eq!(buf.cursor(), 2);
     }
 
     #[test]
