@@ -527,3 +527,18 @@ fn deep_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()
     );
     fixture.close()
 }
+
+#[test]
+fn a_non_utf8_argument_is_a_usage_error() -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args(["--native", "-c", "1"])
+        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+        .run()
+        .expect("non-UTF-8 argument");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.capture.stderr);
+    assert!(stderr.contains("invalid UTF-8"), "{output:?}");
+    fixture.close()
+}

@@ -149,7 +149,7 @@ pub async fn run() {
 pub async fn run_with_trace(trace: Arc<TraceSink>) {
     // Multicall detection: if invoked as a utility name (e.g. `ls` via symlink
     // to the `fshell` binary), run in utility mode instead of the REPL.
-    let raw_program_name = std::env::args()
+    let raw_program_name = std::env::args_os()
         .next()
         .and_then(|p| {
             std::path::Path::new(&p)
@@ -170,7 +170,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
     };
 
     if program_name != "fsh" && program_name != "fshell" {
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        let args = utility_arguments(std::env::args_os().skip(1));
         // Run utility logic within the existing tokio runtime (avoid creating
         // a nested runtime, which panics).  `run_utility_inner` returns the
         // exit code — exit the process immediately.
@@ -706,6 +706,21 @@ fn render_and_exit(e: EngineError, input: &str, src_path: &str, env: &fshell_eng
     let err_str = fshell_render::render(diag, Some(input), src_path, &config);
     eprintln!("{}", err_str);
     exit_with_trace(&env.trace, 1, env.trace_mode, SpanOutcome::Error);
+}
+
+/// A utility's operands as text; an operand that is not UTF-8 ends the
+/// process with a usage error rather than being altered.
+pub fn utility_arguments(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
+    args.map(|arg| {
+        arg.into_string().unwrap_or_else(|arg| {
+            eprintln!(
+                "fsh: {}: argument is not valid UTF-8",
+                arg.to_string_lossy()
+            );
+            std::process::exit(2);
+        })
+    })
+    .collect()
 }
 
 /// Entry point for `fsh` binary (called before any tokio runtime exists).

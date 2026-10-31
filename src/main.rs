@@ -14,9 +14,9 @@ fn main() {
     );
     fshell::setup_panic_hook();
 
-    let args: Vec<String> = std::env::args().collect();
+    let mut args = std::env::args_os();
     let program_name = args
-        .first()
+        .next()
         .as_ref()
         .and_then(|p| std::path::Path::new(p).file_name())
         .and_then(|s| s.to_str())
@@ -33,7 +33,7 @@ fn main() {
             span.add_attr("route", "utility");
             span.finish(fshell_engine::trace::SpanOutcome::Ok);
         }
-        let utility_args: Vec<String> = args.into_iter().skip(1).collect();
+        let utility_args = fshell::utility_arguments(args);
         fshell::run_utility_with_trace(dispatch_name, &utility_args, trace.clone());
     }
 
