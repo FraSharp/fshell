@@ -614,6 +614,9 @@ fn every_body_publishes_statement_status_and_honours_errexit() -> io::Result<()>
             0,
             b"yes\n",
         ),
+        ("sh { exit 3 } || echo handled\necho $?", 0, b"handled\n0\n"),
+        ("sh { false }\necho after=$?", 0, b"after=1\n"),
+        ("set -e\nsh { exit 3 }\necho no", 3, b""),
     ] {
         let output = command(&fixture)?
             .args(["--native", "-c", program])

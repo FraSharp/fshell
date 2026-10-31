@@ -3071,46 +3071,13 @@ async fn eval_stmt_inner(
 
             Ok(Flow::Normal)
         }
+        // `sh { … }` is a command: its status is published like any other,
+        // and `-e` applies to it as to any simple statement.
         Stmt::PosixBlock { body } => {
-            let content = body.clone();
-            if let Some(handler) = crate::posix_handler() {
-                let (code, _) = handler(content, Vec::new(), env.clone(), false).await?;
-                env.set_exit_code(code as i64);
-                if code != 0 {
-                    return Err(EngineError::PipelineError {
-                        message: format!("POSIX block exited with status {}", code),
-                        span: None,
-                    });
-                }
-            } else {
-                // Fallback: execute via bash subprocess for environments without posix handler
-                let output = tokio::task::spawn_blocking(move || {
-                    std::process::Command::new("sh")
-                        .arg("-c")
-                        .arg(&content)
-                        .output()
-                })
-                .await
-                .map_err(|e| EngineError::from(format!("POSIX block task failed: {}", e)))?
-                .map_err(|e| EngineError::from(format!("Failed to spawn sh: {}", e)))?;
-                use std::io::Write;
-                if !output.stdout.is_empty() {
-                    fshell_tty::mark_cursor_state_unknown_for_stdout_output(&output.stdout);
-                    let _ = std::io::stdout().write_all(&output.stdout);
-                }
-                if !output.stderr.is_empty() {
-                    fshell_tty::mark_cursor_state_unknown_for_stderr_output(&output.stderr);
-                    let _ = std::io::stderr().write_all(&output.stderr);
-                }
-                let code = output.status.code().unwrap_or(0);
-                env.set_exit_code(code as i64);
-                if code != 0 {
-                    let errexit = env.options.read().errexit;
-                    if errexit {
-                        return Ok(Flow::Exit(code));
-                    }
-                }
-            }
+            let handler = crate::posix_handler()
+                .ok_or_else(|| EngineError::from("sh { … }: the POSIX engine is not registered"))?;
+            let (code, _) = handler(body.clone(), Vec::new(), env.clone(), false).await?;
+            env.set_exit_code(code as i64);
             Ok(Flow::Normal)
         }
         Stmt::Background(stmt) => {

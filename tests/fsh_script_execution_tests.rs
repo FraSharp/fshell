@@ -335,7 +335,7 @@ let artifact = process_artifact "MyDocument" "PDF"
 }
 
 #[tokio::test]
-async fn test_fsh_mixed_posix_try_catch_error_handling() {
+async fn test_fsh_mixed_posix_block_failure_is_a_status_not_an_error() {
     let env = setup_test_env();
     let script = r#"
 let caught = false
@@ -353,9 +353,11 @@ try {
 "#;
     run_script(script, &env).await.unwrap();
 
+    // A failing block is a failing command: its status is data, not an
+    // engine error for `catch`.
     let vars = env.vars.read();
-    assert_eq!(vars.get("caught"), Some(&Val::Bool(true)));
-    assert!(vars.get("error_msg").is_some());
+    assert_eq!(vars.get("caught"), Some(&Val::Bool(false)));
+    assert_eq!(env.exit_code(), 12);
 }
 
 #[tokio::test]
