@@ -48,6 +48,7 @@ pub struct ProfilerEdge {
 
 #[derive(Debug, Clone)]
 struct CallFrame {
+    id: u64,
     entry_idx: usize,
 }
 
@@ -56,7 +57,10 @@ pub struct ProfilerState {
     enabled: bool,
     entries: Vec<ProfilerEntry>,
     entry_map: FxHashMap<(String, ProfilerCategory), usize>,
+    /// Open guards, oldest first. Concurrent tasks share one profiler, so a
+    /// guard may close while a later one is still open.
     call_stack: Vec<CallFrame>,
+    next_frame: u64,
     pub edges: Vec<ProfilerEdge>,
 }
 
@@ -67,6 +71,7 @@ impl ProfilerState {
             entries: Vec::new(),
             entry_map: FxHashMap::default(),
             call_stack: Vec::new(),
+            next_frame: 0,
             edges: Vec::new(),
         }
     }
@@ -88,21 +93,22 @@ impl ProfilerState {
             })
     }
 
-    fn record(&mut self, entry_idx: usize, elapsed: Duration) {
-        let popped = self.call_stack.pop();
-        debug_assert_eq!(popped.as_ref().map(|f| f.entry_idx), Some(entry_idx));
-
+    /// Close the frame `id`, charging its time to the entry it ran and to the
+    /// entry that was open when it started.
+    fn record(&mut self, id: u64, entry_idx: usize, parent: Option<usize>, elapsed: Duration) {
+        if let Some(position) = self.call_stack.iter().rposition(|frame| frame.id == id) {
+            self.call_stack.remove(position);
+        }
         if let Some(entry) = self.entries.get_mut(entry_idx) {
             entry.total_time += elapsed;
             entry.call_count += 1;
         }
-
-        if let Some(parent) = self.call_stack.last() {
-            if let Some(parent_entry) = self.entries.get_mut(parent.entry_idx) {
+        if let Some(parent) = parent {
+            if let Some(parent_entry) = self.entries.get_mut(parent) {
                 parent_entry.children_total_time += elapsed;
             }
             for edge in &mut self.edges {
-                if edge.caller_idx == parent.entry_idx && edge.callee_idx == entry_idx {
+                if edge.caller_idx == parent && edge.callee_idx == entry_idx {
                     edge.total_time += elapsed;
                     break;
                 }
@@ -166,17 +172,20 @@ impl ProfilerState {
             return None;
         }
         let entry_idx = state.entry_index(label, category);
-        let parent_idx = state.call_stack.last().map(|f| f.entry_idx);
-        if let Some(pidx) = parent_idx {
-            state.record_edge(pidx, entry_idx);
+        let parent = state.call_stack.last().map(|f| f.entry_idx);
+        if let Some(parent) = parent {
+            state.record_edge(parent, entry_idx);
         }
-        let start = Instant::now();
-        state.call_stack.push(CallFrame { entry_idx });
+        let id = state.next_frame;
+        state.next_frame += 1;
+        state.call_stack.push(CallFrame { id, entry_idx });
         drop(state);
         Some(ProfilerGuard {
             profiler: Some(Arc::clone(profiler)),
+            id,
             entry_idx,
-            start,
+            parent,
+            start: Instant::now(),
         })
     }
 }
@@ -184,7 +193,9 @@ impl ProfilerState {
 #[must_use]
 pub struct ProfilerGuard {
     profiler: Option<Arc<RwLock<ProfilerState>>>,
+    id: u64,
     entry_idx: usize,
+    parent: Option<usize>,
     start: Instant,
 }
 
@@ -194,7 +205,7 @@ impl Drop for ProfilerGuard {
             let elapsed = self.start.elapsed();
             {
                 let mut state = profiler.write();
-                state.record(self.entry_idx, elapsed);
+                state.record(self.id, self.entry_idx, self.parent, elapsed);
             }
         }
     }
@@ -216,6 +227,18 @@ mod tests {
         assert_eq!(state.entries[0].call_count, 1);
         assert!(state.entries[0].total_time >= Duration::from_millis(1));
         assert_eq!(state.entries[0].label, "test_op");
+    }
+
+    #[test]
+    fn guards_from_concurrent_tasks_may_close_in_any_order() {
+        let profiler = Arc::new(RwLock::new(ProfilerState::new(true)));
+        let first = ProfilerState::guard(&profiler, "first", ProfilerCategory::FnCall);
+        let second = ProfilerState::guard(&profiler, "second", ProfilerCategory::FnCall);
+        drop(first);
+        drop(second);
+        let state = profiler.read();
+        assert!(state.call_stack.is_empty());
+        assert!(state.entries.iter().all(|entry| entry.call_count == 1));
     }
 
     #[test]

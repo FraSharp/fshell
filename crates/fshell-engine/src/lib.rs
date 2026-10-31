@@ -3279,17 +3279,11 @@ pub fn setup_signal_handlers(env: Env) {
                     // (see `Env::pipeline_cancelled`), so a mixed pipeline such as
                     // `ls --tree | wc -l` stops instead of running to completion.
                     env.request_pipeline_interrupt();
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigint", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigint", &env);
                 }
                 _ = sigwinch.recv() => {
                     forward_signal(&env, libc::SIGWINCH);
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigwinch", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigwinch", &env);
                 }
                 _ = sigtstp.recv() => {
                     let fg_job = { env.foreground_job() };
@@ -3303,55 +3297,34 @@ pub fn setup_signal_handlers(env: Env) {
                         // Builtin running in-process: abort it (can't suspend+resume)
                         env.request_pipeline_interrupt();
                     }
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigtstp", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigtstp", &env);
                 }
                 _ = sigterm.recv() => {
                     forward_signal(&env, libc::SIGTERM);
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigterm", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigterm", &env);
                     env.request_shell_cancellation();
                     break 'signal_loop;
                 }
                 _ = sigquit.recv() => {
                     forward_signal(&env, libc::SIGQUIT);
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigquit", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigquit", &env);
                     env.request_shell_cancellation();
                     break 'signal_loop;
                 }
                 _ = sighup.recv() => {
                     forward_signal(&env, libc::SIGHUP);
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sighup", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sighup", &env);
                     env.request_shell_cancellation();
                     break 'signal_loop;
                 }
                 _ = sigchld.recv() => {
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigchld", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigchld", &env);
                 }
                 _ = sigusr1.recv() => {
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigusr1", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigusr1", &env);
                 }
                 _ = sigusr2.recv() => {
-                    let env_clone = env.clone();
-                    tokio::spawn(async move {
-                        run_hooks("sigusr2", &env_clone).await;
-                    });
+                    spawn_signal_hooks("sigusr2", &env);
                 }
             }
         }
@@ -3798,44 +3771,76 @@ thread_local! {
 
 /// Execute all registered hooks for an event. AWAITS inline — not spawned.
 /// Skips if already inside a hook (prevents infinite recursion).
-pub async fn run_hooks(event: &str, env: &Env) {
-    let already_running = IS_RUNNING_HOOK.with(|f| f.get());
-    if already_running {
-        return;
+/// Run the hooks registered for `event`. Each runs as a call of its
+/// function: `return` ends that hook and an error is reported without
+/// stopping the others. A hook that runs `exit` stops the rest and its
+/// status is returned: the shell is to leave with it.
+pub async fn run_hooks(event: &str, env: &Env) -> Option<i32> {
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            IS_RUNNING_HOOK.with(|running| running.set(false));
+        }
     }
-    IS_RUNNING_HOOK.with(|f| f.set(true));
+    if IS_RUNNING_HOOK.with(|running| running.replace(true)) {
+        return None;
+    }
+    let _running = Running;
 
-    let hook_names = get_hooks(event, env);
-    for fn_name in hook_names {
-        let fn_body = {
-            let fns = lock_fns!(env.fns.read());
-            fns.get(&fn_name).cloned()
-        };
-        if let Some(def) = fn_body {
+    for fn_name in get_hooks(event, env) {
+        let def = lock_fns!(env.fns.read()).get(&fn_name).cloned();
+        if let Some(def) = def {
             if !def.params.is_empty() {
-                eprintln!(
-                    "hook '{}' ignored: function '{}' takes parameters",
-                    event, fn_name
-                );
+                eprintln!("hook '{event}' ignored: function '{fn_name}' takes parameters");
                 continue;
             }
-            let hook_env = env.clone();
-            for stmt in &def.body {
-                if let Err(e) = eval_stmt(stmt, &hook_env, false).await {
-                    eprintln!("hook '{}' ({}): {}", event, fn_name, e);
-                }
+            match crate::function::call(&fn_name, &def, Vec::new(), env).await {
+                Ok(crate::function::Call {
+                    end: crate::function::CallEnd::Exit(code),
+                    ..
+                }) => return Some(code),
+                Ok(_) => {}
+                Err(diag) => eprintln!(
+                    "hook '{event}' ({fn_name}): {}",
+                    crate::engine_error_from_diag(&diag)
+                ),
             }
         } else if let Some(builtin) = env.get_builtin(&fn_name) {
             let (tx, _rx) = tokio::sync::mpsc::channel(100);
             if let Err(e) = builtin(None, vec![], env, tx, None) {
-                eprintln!("hook '{}' ({}): {}", event, fn_name, e);
+                eprintln!("hook '{event}' ({fn_name}): {e}");
             }
         } else {
-            eprintln!("hook '{}' ignored: function '{}' not found", event, fn_name);
+            eprintln!("hook '{event}' ignored: function '{fn_name}' not found");
         }
     }
+    None
+}
 
-    IS_RUNNING_HOOK.with(|f| f.set(false));
+/// Run the `on exit` hooks as the shell leaves with `code`, and return the
+/// status it leaves with: an `exit` in a hook replaces it.
+pub async fn run_exit_hooks(env: &Env, code: i32) -> i32 {
+    env.set_exit_code(code as i64);
+    run_hooks("exit", env).await.unwrap_or(code)
+}
+
+/// Run a signal's hooks in a task of their own. A hook that runs `exit`
+/// ends the shell, after its `on exit` hooks.
+fn spawn_signal_hooks(event: &'static str, env: &Env) {
+    let env = env.clone();
+    tokio::spawn(async move {
+        if let Some(code) = run_hooks(event, &env).await {
+            let code = run_exit_hooks(&env, code).await;
+            let _ = fshell_tty::raw::disable_raw_mode();
+            crate::trace::TraceSink::exit_process(
+                &env.trace,
+                env.trace_context,
+                env.trace_mode,
+                code,
+                crate::trace::SpanOutcome::Exit,
+            );
+        }
+    });
 }
 
 /// Evaluate an `on <signal> { <handler> }` statement.

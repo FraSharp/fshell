@@ -1412,6 +1412,12 @@ pub(crate) async fn handle_line_generic(
     result
 }
 
+/// Leave the shell with `code`, once its `on exit` hooks have run.
+async fn leave(env: &Env, code: i32) -> Result<(), ()> {
+    env.set_exit_code(fshell_engine::run_exit_hooks(env, code).await as i64);
+    Err(())
+}
+
 async fn handle_line_generic_inner(
     env: &Env,
     line: &str,
@@ -1618,7 +1624,9 @@ async fn handle_line_generic_inner(
         env.trace_mode,
         serde_json::Map::new(),
     );
-    fshell_engine::run_hooks("preexec", env).await;
+    if let Some(code) = fshell_engine::run_hooks("preexec", env).await {
+        return leave(env, code).await;
+    }
     if let Some(span) = preexec_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
     }
@@ -1678,7 +1686,9 @@ async fn handle_line_generic_inner(
             });
             fshell_engine::invalidate_git_cache(env);
             prompt::clear_git_status_cache();
-            fshell_engine::run_hooks("chpwd", env).await;
+            if let Some(code) = fshell_engine::run_hooks("chpwd", env).await {
+                return leave(env, code).await;
+            }
             return Ok(());
         }
     }
@@ -1818,9 +1828,7 @@ async fn handle_line_generic_inner(
                 if let Stmt::Exit(_) = stmt.unpack() {
                     match eval_stmt(&stmt, env, false).await {
                         Ok(Flow::Exit(code)) => {
-                            env.set_exit_code(code as i64);
-                            fshell_engine::run_hooks("exit", env).await;
-                            return Err(());
+                            return leave(env, code).await;
                         }
                         Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
                             eprintln!("\x1b[1;31merror:\x1b[0m stray control flow at top level");
@@ -1968,9 +1976,7 @@ async fn handle_line_generic_inner(
                 } else {
                     match repl_display_stmt(&stmt, env, line_trimmed).await {
                         Ok(Flow::Exit(code)) => {
-                            env.set_exit_code(code as i64);
-                            fshell_engine::run_hooks("exit", env).await;
-                            return Err(());
+                            return leave(env, code).await;
                         }
                         Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
                             eprintln!("\x1b[1;31merror:\x1b[0m stray control flow at top level");
@@ -2120,7 +2126,9 @@ async fn handle_line_generic_inner(
             env.trace_mode,
             serde_json::Map::new(),
         );
-        fshell_engine::run_hooks("chpwd", env).await;
+        if let Some(code) = fshell_engine::run_hooks("chpwd", env).await {
+            return leave(env, code).await;
+        }
         if let Some(span) = hook_span.take() {
             span.finish(fshell_engine::trace::SpanOutcome::Ok);
         }

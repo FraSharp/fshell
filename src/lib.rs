@@ -308,26 +308,21 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         } else {
             env.clone()
         };
-        match fshell_engine::run_script(cmd, &command_env).await {
-            Ok(Flow::Exit(code)) => {
-                finish_span(&mut timing, SpanOutcome::Exit);
-                exit_with_trace(&trace, code, TraceMode::Command, SpanOutcome::Exit)
-            }
+        let (code, outcome) = match fshell_engine::run_script(cmd, &command_env).await {
+            Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
             Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
                 eprintln!("error: stray control flow at top level");
-                finish_span(&mut timing, SpanOutcome::Error);
-                exit_with_trace(&trace, 1, TraceMode::Command, SpanOutcome::Error);
+                (1, SpanOutcome::Error)
             }
-            Ok(_) => {
-                let code = env.exit_code() as i32;
-                finish_span(&mut timing, SpanOutcome::Ok);
-                exit_with_trace(&trace, code, TraceMode::Command, SpanOutcome::Exit);
-            }
+            Ok(_) => (env.exit_code() as i32, SpanOutcome::Ok),
             Err(e) => {
-                finish_span(&mut timing, SpanOutcome::Error);
-                render_and_exit(e, cmd, "command", &env)
+                render_error(e, cmd, "command", &env);
+                (1, SpanOutcome::Error)
             }
-        }
+        };
+        finish_span(&mut timing, outcome);
+        let code = fshell_engine::run_exit_hooks(&env, code).await;
+        exit_with_trace(&trace, code, TraceMode::Command, SpanOutcome::Exit);
     }
 
     // Full initialization for REPL and scripts
@@ -554,30 +549,23 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                     }
                 }
                 let mut timing = trace_span(&trace, "script.execute", TraceMode::Script);
-                match fshell_engine::run_script(&content, &command_env).await {
-                    Ok(Flow::Exit(code)) => {
-                        finish_span(&mut timing, SpanOutcome::Exit);
-                        finish_span(&mut command_span, SpanOutcome::Exit);
-                        exit_with_trace(&trace, code, TraceMode::Script, SpanOutcome::Exit)
-                    }
+                let (code, outcome) = match fshell_engine::run_script(&content, &command_env).await
+                {
+                    Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
                     Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
                         eprintln!("error: stray control flow at top level in '{script_path}'");
-                        finish_span(&mut timing, SpanOutcome::Error);
-                        finish_span(&mut command_span, SpanOutcome::Error);
-                        exit_with_trace(&trace, 1, TraceMode::Script, SpanOutcome::Error);
+                        (1, SpanOutcome::Error)
                     }
-                    Ok(_) => {
-                        let code = env.exit_code() as i32;
-                        finish_span(&mut timing, SpanOutcome::Ok);
-                        finish_span(&mut command_span, SpanOutcome::Ok);
-                        exit_with_trace(&trace, code, TraceMode::Script, SpanOutcome::Exit);
-                    }
+                    Ok(_) => (env.exit_code() as i32, SpanOutcome::Ok),
                     Err(e) => {
-                        finish_span(&mut timing, SpanOutcome::Error);
-                        finish_span(&mut command_span, SpanOutcome::Error);
-                        render_and_exit(e, &content, script_path, &env)
+                        render_error(e, &content, script_path, &env);
+                        (1, SpanOutcome::Error)
                     }
-                }
+                };
+                finish_span(&mut timing, outcome);
+                finish_span(&mut command_span, outcome);
+                let code = fshell_engine::run_exit_hooks(&env, code).await;
+                exit_with_trace(&trace, code, TraceMode::Script, SpanOutcome::Exit);
             }
             Err(e) => {
                 eprintln!("Error reading script '{}': {}", script_path, e);
@@ -698,7 +686,7 @@ fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff
     }
 }
 
-fn render_and_exit(e: EngineError, input: &str, src_path: &str, env: &fshell_engine::Env) -> ! {
+fn render_error(e: EngineError, input: &str, src_path: &str, env: &fshell_engine::Env) {
     let config = {
         let opts = env.options.read();
         fshell_render::RenderConfig {
@@ -710,7 +698,6 @@ fn render_and_exit(e: EngineError, input: &str, src_path: &str, env: &fshell_eng
     let diag = FshDiag::new(e);
     let err_str = fshell_render::render(diag, Some(input), src_path, &config);
     eprintln!("{}", err_str);
-    exit_with_trace(&env.trace, 1, env.trace_mode, SpanOutcome::Error);
 }
 
 /// A utility's operands as text; an operand that is not UTF-8 ends the

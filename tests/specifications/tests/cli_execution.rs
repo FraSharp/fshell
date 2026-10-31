@@ -649,3 +649,41 @@ fn every_config_reload_runs_the_init_script_again() -> io::Result<()> {
     );
     fixture.close()
 }
+
+#[test]
+fn exit_hooks_run_when_a_command_or_script_ends() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("script.fsh", b"on exit { echo bye }\necho hi\n")?;
+    for (args, code, stdout) in [
+        (
+            vec!["--native", "-c", "on exit { echo bye }\necho hi"],
+            0,
+            &b"hi\nbye\n"[..],
+        ),
+        (vec!["--native", "-c", "on exit { exit 5 }\nexit 2"], 5, b""),
+        (vec!["script.fsh"], 0, b"hi\nbye\n"),
+        (
+            vec![
+                "--native",
+                "-c",
+                "on sigusr1 { echo got; return; echo no }\n/bin/kill -USR1 $$\n/bin/sleep 0.5\necho end",
+            ],
+            0,
+            b"got\nend\n",
+        ),
+        (
+            vec![
+                "--native",
+                "-c",
+                "on sigusr1 { exit 4 }\non exit { echo cleanup }\n/bin/kill -USR1 $$\n/bin/sleep 2\necho no",
+            ],
+            4,
+            b"cleanup\n",
+        ),
+    ] {
+        let output = command(&fixture)?.args(&args).run().expect("exit hooks");
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        assert_eq!(output.capture.stdout, stdout, "{args:?}: {output:?}");
+    }
+    fixture.close()
+}
