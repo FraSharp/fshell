@@ -277,6 +277,57 @@ fn invalid_signal(spec: &str, span: Option<SourceSpan>) -> ShellError {
     .into()
 }
 
+fn signal_process(pid: libc::pid_t, signal: libc::c_int) -> Result<(), String> {
+    // SAFETY: `kill` only sends a signal; the result is checked.
+    if unsafe { libc::kill(pid, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(format!("({pid}) - {}", std::io::Error::last_os_error()))
+    }
+}
+
+/// Signal a job's process group. A stopped job is continued so a
+/// terminating signal can take effect; it has no waiter left, so once it is
+/// ended this reaps it and forgets the job. A running job's waiter does that
+/// itself, and probing, stopping or continuing a job leaves it in place.
+fn signal_job(env: &Env, job_id: usize, signal: libc::c_int) -> Result<(), String> {
+    let (pgid, suspended) = env
+        .job_control
+        .jobs
+        .read()
+        .values()
+        .find(|job| job.id == job_id && !job.disowned && job.pgid > 0)
+        .map(|job| (job.pgid, job.status == fshell_engine::JobStatus::Suspended))
+        .ok_or_else(|| format!("%{job_id}: no such job"))?;
+    signal_process(-pgid, signal)?;
+    let terminating = !matches!(
+        signal,
+        0 | libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU | libc::SIGCONT
+    );
+    if !(suspended && terminating) {
+        return Ok(());
+    }
+    signal_process(-pgid, libc::SIGCONT)?;
+    env.job_control
+        .jobs
+        .write()
+        .retain(|_, job| job.id != job_id);
+    std::thread::spawn(move || {
+        loop {
+            let mut status = 0;
+            // SAFETY: reaps only children in the job's own process group.
+            let result = unsafe { libc::waitpid(-pgid, &mut status, 0) };
+            if result <= 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
 pub fn kill_builtin(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
@@ -330,7 +381,28 @@ pub fn kill_builtin(
     }
 
     if list {
-        let line = SIGNAL_NAMES.join(" ");
+        // `kill -l status`: the signal a number or a `128 + n` exit status names.
+        let mut names = Vec::new();
+        for target in &targets {
+            let number = target
+                .to_text()
+                .parse::<libc::c_int>()
+                .ok()
+                .map(|number| if number > 128 { number - 128 } else { number });
+            let name = number
+                .and_then(|number| {
+                    SIGNAL_NAMES
+                        .iter()
+                        .find(|name| parse_signal_spec(name) == Some(number))
+                })
+                .ok_or_else(|| invalid_signal(&target.to_text(), span))?;
+            names.push(*name);
+        }
+        let line = if names.is_empty() {
+            SIGNAL_NAMES.join(" ")
+        } else {
+            names.join("\n")
+        };
         tokio::spawn(async move {
             let _ = tx
                 .send(PipelinePayload::Data(Arc::new(Val::String(line))))
@@ -345,42 +417,13 @@ pub fn kill_builtin(
             .into());
     }
 
-    fn send_and_cleanup(
-        env: &Env,
-        pgid: i32,
-        job_id: usize,
-        signal: libc::c_int,
-    ) -> Result<(), ShellError> {
-        unsafe {
-            libc::kill(-pgid, libc::SIGCONT);
-            libc::kill(-pgid, signal);
-        }
-        // Clean up the job entry — the waiter already exited after Ctrl+Z
-        {
-            let mut jobs = env.job_control.jobs.write();
-            jobs.retain(|_, j| j.id != job_id);
-        }
-        // Reap every process in the pipeline group to prevent zombies.
-        std::thread::spawn(move || {
-            loop {
-                let mut status = 0;
-                let result = unsafe { libc::waitpid(-pgid, &mut status, 0) };
-                if result <= 0 {
-                    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                        continue;
-                    }
-                    break;
-                }
-            }
-        });
-        Ok(())
-    }
-
+    let mut failures = Vec::new();
     for target in &targets {
-        match target {
+        let outcome = match target {
             // A bare (or negative, for a process group) number is a PID.
-            Val::Int(pid) => unsafe {
-                libc::kill(*pid as libc::pid_t, signal);
+            Val::Int(pid) => match libc::pid_t::try_from(*pid) {
+                Ok(pid) => signal_process(pid, signal),
+                Err(_) => Err(format!("{pid}: arguments must be process or job IDs")),
             },
             Val::String(s) => {
                 if let Some(job_ref) = s.strip_prefix('%') {
@@ -390,19 +433,9 @@ pub fn kill_builtin(
                             arg: format!("invalid job ID: {s}"),
                             span,
                         })?;
-                    let pgid = env
-                        .job_control
-                        .jobs
-                        .read()
-                        .values()
-                        .find(|j| j.id == job_id && !j.disowned && j.pgid > 0)
-                        .map(|j| j.pgid)
-                        .ok_or_else(|| format!("kill: job {job_id} not found"))?;
-                    send_and_cleanup(env, pgid, job_id, signal)?;
+                    signal_job(env, job_id, signal)
                 } else if let Ok(pid) = s.parse::<libc::pid_t>() {
-                    unsafe {
-                        libc::kill(pid, signal);
-                    }
+                    signal_process(pid, signal)
                 } else {
                     return Err(BuiltinError::InvalidArgument {
                         cmd: "kill".into(),
@@ -417,7 +450,14 @@ pub fn kill_builtin(
                     .to_string()
                     .into());
             }
+        };
+        if let Err(message) = outcome {
+            failures.push(format!("kill: {message}"));
         }
+    }
+    // Every operand is attempted; any failure fails the command.
+    if !failures.is_empty() {
+        return Err(failures.join("\n").into());
     }
     Ok(())
 }
