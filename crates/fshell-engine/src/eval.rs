@@ -708,8 +708,19 @@ macro_rules! bail_async {
     };
 }
 
+/// A `${x#pattern}` operand as a shell pattern: quoted, escaped and
+/// interpolated text matches itself, unquoted wildcards are live.
+macro_rules! pattern_word {
+    ($expr:expr, $env:expr, $eval_val:tt, $eval:tt) => {
+        match $expr.unpack() {
+            Expr::String(parts) => interp_word!(parts, $env, $eval_val).glob_pattern(),
+            other => fshell_core::shell_glob::escape(&$eval!(other, $env)),
+        }
+    };
+}
+
 macro_rules! modifier_arms {
-    ($s:ident, $val:ident, $modifier:ident, $name:ident, $env:ident, $eval:tt, $bail:tt) => {
+    ($s:ident, $val:ident, $modifier:ident, $name:ident, $env:ident, $eval:tt, $eval_val:tt, $bail:tt) => {
         match $modifier {
             ParamModifier::Default(default_expr) => {
                 if $s.is_empty() || matches!($val, Val::Null) {
@@ -744,34 +755,34 @@ macro_rules! modifier_arms {
                     String::new()
                 }
             }
-            ParamModifier::ShortestPrefix(pattern) => {
-                let pat = $eval!(pattern, $env);
-                trim_shortest_prefix(&$s, &pat)
-            }
-            ParamModifier::LongestPrefix(pattern) => {
-                let pat = $eval!(pattern, $env);
-                trim_longest_prefix(&$s, &pat)
-            }
-            ParamModifier::ShortestSuffix(pattern) => {
-                let pat = $eval!(pattern, $env);
-                trim_shortest_suffix(&$s, &pat)
-            }
-            ParamModifier::LongestSuffix(pattern) => {
-                let pat = $eval!(pattern, $env);
-                trim_longest_suffix(&$s, &pat)
+            ParamModifier::ShortestPrefix(pattern)
+            | ParamModifier::LongestPrefix(pattern)
+            | ParamModifier::ShortestSuffix(pattern)
+            | ParamModifier::LongestSuffix(pattern) => {
+                use fshell_core::shell_glob::{End, remove_match};
+                let pattern = pattern_word!(pattern, $env, $eval_val, $eval);
+                let (end, longest) = match $modifier {
+                    ParamModifier::ShortestPrefix(_) => (End::Start, false),
+                    ParamModifier::LongestPrefix(_) => (End::Start, true),
+                    ParamModifier::ShortestSuffix(_) => (End::End, false),
+                    _ => (End::End, true),
+                };
+                remove_match(&$s, &pattern, end, longest)
             }
             ParamModifier::Replace {
                 pattern,
                 replacement,
                 global,
             } => {
-                let pat = $eval!(pattern, $env);
-                let repl = $eval!(replacement, $env);
-                if *global {
-                    $s.replace(&pat, &repl)
+                use fshell_core::shell_glob::{Replace, replace_matches};
+                let pattern = pattern_word!(pattern, $env, $eval_val, $eval);
+                let replacement = $eval!(replacement, $env);
+                let mode = if *global {
+                    Replace::All
                 } else {
-                    $s.replacen(&pat, &repl, 1)
-                }
+                    Replace::First
+                };
+                replace_matches(&$s, &pattern, &replacement, mode)
             }
             _ => unreachable!("pure modifier should have been handled"),
         }
@@ -788,7 +799,16 @@ fn try_apply_modifier_sync(
     if let Some(pure) = apply_pure_modifier(&s, modifier) {
         return Some(pure);
     }
-    let result = modifier_arms!(s, val, modifier, name, env, eval_sync, bail_sync);
+    let result = modifier_arms!(
+        s,
+        val,
+        modifier,
+        name,
+        env,
+        eval_sync,
+        eval_sync_val,
+        bail_sync
+    );
     Some(Ok(Val::String(result)))
 }
 
@@ -803,82 +823,17 @@ async fn apply_modifier_async(
     if let Some(pure) = apply_pure_modifier(&s, modifier) {
         return pure;
     }
-    let result = modifier_arms!(s, val, modifier, name, env, eval_async, bail_async);
+    let result = modifier_arms!(
+        s,
+        val,
+        modifier,
+        name,
+        env,
+        eval_async,
+        eval_async_val,
+        bail_async
+    );
     Ok(Val::String(result))
-}
-
-fn trim_shortest_prefix(s: &str, pattern: &str) -> String {
-    if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-        // Iterate over char boundaries, never byte offsets, so multi-byte
-        // characters can't be split into an invalid slice.
-        if let Ok(matcher) = crate::patterns::glob(pattern) {
-            for (i, _) in s.char_indices() {
-                if matcher.is_match(&s[..i]) {
-                    return s[i..].to_string();
-                }
-            }
-            if matcher.is_match(s) {
-                return String::new();
-            }
-        }
-        s.to_string()
-    } else {
-        s.strip_prefix(pattern).unwrap_or(s).to_string()
-    }
-}
-
-fn trim_longest_prefix(s: &str, pattern: &str) -> String {
-    if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-        if let Ok(matcher) = crate::patterns::glob(pattern) {
-            if matcher.is_match(s) {
-                return String::new();
-            }
-            for (i, _) in s.char_indices().rev() {
-                if matcher.is_match(&s[..i]) {
-                    return s[i..].to_string();
-                }
-            }
-        }
-        s.to_string()
-    } else {
-        s.strip_prefix(pattern).unwrap_or(s).to_string()
-    }
-}
-
-fn trim_shortest_suffix(s: &str, pattern: &str) -> String {
-    if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-        if let Ok(matcher) = crate::patterns::glob(pattern) {
-            for (i, _) in s.char_indices().rev() {
-                if matcher.is_match(&s[i..]) {
-                    return s[..i].to_string();
-                }
-            }
-            if matcher.is_match(s) {
-                return String::new();
-            }
-        }
-        s.to_string()
-    } else {
-        s.strip_suffix(pattern).unwrap_or(s).to_string()
-    }
-}
-
-fn trim_longest_suffix(s: &str, pattern: &str) -> String {
-    if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-        if let Ok(matcher) = crate::patterns::glob(pattern) {
-            if matcher.is_match(s) {
-                return String::new();
-            }
-            for (i, _) in s.char_indices() {
-                if matcher.is_match(&s[i..]) {
-                    return s[..i].to_string();
-                }
-            }
-        }
-        s.to_string()
-    } else {
-        s.strip_suffix(pattern).unwrap_or(s).to_string()
-    }
 }
 
 fn resolve_ident_value(name: &str, env: &Env) -> Val {
@@ -4600,21 +4555,6 @@ mod tests {
             super::probe_command_in_path("tool", &aliased),
             scan.executables.get("tool").cloned()
         );
-    }
-
-    #[test]
-    fn prefix_suffix_trims_never_split_multibyte() {
-        // These inputs previously sliced at a byte index inside the multi-byte
-        // character and panicked; now they must return without panicking.
-        assert_eq!(trim_shortest_prefix("é", "?"), "é");
-        assert_eq!(trim_longest_prefix("é", "*"), "");
-        assert_eq!(trim_shortest_suffix("é", "*"), "");
-        assert_eq!(trim_longest_suffix("é", "*"), "");
-        // Multi-byte characters are matched and preserved correctly.
-        assert_eq!(trim_shortest_prefix("héllo", "h*"), "éllo");
-        assert_eq!(trim_longest_prefix("héllo", "h*"), "");
-        assert_eq!(trim_shortest_suffix("héllo", "*o"), "héll");
-        assert_eq!(trim_longest_suffix("héllo", "*o"), "");
     }
 
     #[test]

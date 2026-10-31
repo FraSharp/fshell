@@ -738,3 +738,18 @@ fn a_variable_name_ends_where_posix_ends_it() -> io::Result<()> {
     assert_output(&output, 0, b"[ax] a0x app-1.0 app-1.0\n", b"");
     fixture.close()
 }
+
+#[test]
+fn native_operator_patterns_and_replacements_are_expanded_words() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "let pre = \"/a/\"\nlet p = \"/a/b\"\nlet o = \"foo\"\nlet m = \"foo bar\"\nlet x = \"a.b.c\"\nlet s = \"a*b\"\necho ${p#$pre} ${m/$o/X} ${m/o/$o} ${x%\".\"*} ${x%%.*} ${x//./-} ${s#\"a*\"} ${s#a\\*} ${s#a*}",
+        ])
+        .run()
+        .expect("operator words");
+    assert_output(&output, 0, b"b X bar ffooo bar a.b a a-b-c b b *b\n", b"");
+    fixture.close()
+}

@@ -6,6 +6,7 @@ use brush_parser::{
     word::{self, Parameter, SpecialParameter, WordPiece},
 };
 use fshell_core::Val;
+use fshell_core::shell_glob;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
@@ -431,7 +432,7 @@ pub(crate) fn expand_word_as_pattern(
 
 /// Whether `value` matches the shell pattern `pattern` as a whole.
 pub(crate) fn pattern_matches(pattern: &str, value: &str) -> bool {
-    fshell_core::shell_glob::component_matches(pattern, value, false)
+    shell_glob::component_matches(pattern, value, false)
 }
 
 /// The quoting a piece of a word is expanded under.
@@ -878,16 +879,36 @@ impl Expander<'_> {
             },
             PE::RemoveSmallestPrefixPattern {
                 parameter, pattern, ..
-            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Prefix, false)?,
+            } => self.trim(
+                value(parameter)?,
+                pattern.as_deref(),
+                shell_glob::End::Start,
+                false,
+            )?,
             PE::RemoveLargestPrefixPattern {
                 parameter, pattern, ..
-            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Prefix, true)?,
+            } => self.trim(
+                value(parameter)?,
+                pattern.as_deref(),
+                shell_glob::End::Start,
+                true,
+            )?,
             PE::RemoveSmallestSuffixPattern {
                 parameter, pattern, ..
-            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Suffix, false)?,
+            } => self.trim(
+                value(parameter)?,
+                pattern.as_deref(),
+                shell_glob::End::End,
+                false,
+            )?,
             PE::RemoveLargestSuffixPattern {
                 parameter, pattern, ..
-            } => self.trim(value(parameter)?, pattern.as_deref(), Trim::Suffix, true)?,
+            } => self.trim(
+                value(parameter)?,
+                pattern.as_deref(),
+                shell_glob::End::End,
+                true,
+            )?,
             PE::ReplaceSubstring {
                 parameter,
                 pattern,
@@ -901,7 +922,13 @@ impl Expander<'_> {
                     Some(word) => self.text(word)?,
                     None => String::new(),
                 };
-                replace_matches(&value, &pattern, &replacement, match_kind)
+                let mode = match match_kind {
+                    word::SubstringMatchKind::FirstOccurrence => shell_glob::Replace::First,
+                    word::SubstringMatchKind::Anywhere => shell_glob::Replace::All,
+                    word::SubstringMatchKind::Prefix => shell_glob::Replace::Prefix,
+                    word::SubstringMatchKind::Suffix => shell_glob::Replace::Suffix,
+                };
+                shell_glob::replace_matches(&value, &pattern, &replacement, mode)
             }
             PE::UppercaseFirstChar { parameter, .. } => {
                 let value = value(parameter)?;
@@ -940,42 +967,16 @@ impl Expander<'_> {
         &self,
         value: String,
         pattern: Option<&str>,
-        side: Trim,
+        end: shell_glob::End,
         longest: bool,
     ) -> Result<String, fshell_engine::EngineError> {
-        let Some(pattern) = pattern else {
-            return Ok(value);
-        };
-        let pattern = self.pattern(pattern)?;
-        let mut cuts: Vec<usize> = value
-            .char_indices()
-            .map(|(index, _)| index)
-            .chain(std::iter::once(value.len()))
-            .collect();
-        // Shortest first: a prefix grows from the start, a suffix from the end.
-        if matches!(side, Trim::Suffix) {
-            cuts.reverse();
-        }
-        if longest {
-            cuts.reverse();
-        }
-        for cut in cuts {
-            let (removed, kept) = match side {
-                Trim::Prefix => (&value[..cut], &value[cut..]),
-                Trim::Suffix => (&value[cut..], &value[..cut]),
-            };
-            if pattern_matches(&pattern, removed) {
-                return Ok(kept.to_string());
+        Ok(match pattern {
+            Some(pattern) => {
+                shell_glob::remove_match(&value, &self.pattern(pattern)?, end, longest)
             }
-        }
-        Ok(value)
+            None => value,
+        })
     }
-}
-
-#[derive(Clone, Copy)]
-enum Trim {
-    Prefix,
-    Suffix,
 }
 
 /// Whether a piece of a double-quoted sequence expands to separate elements.
@@ -1013,97 +1014,6 @@ fn unescape(sequence: &str, quoted: bool) -> &str {
         ""
     } else {
         escaped
-    }
-}
-
-/// The text a pattern matches when it has no wildcard.
-fn literal_pattern(pattern: &str) -> Option<String> {
-    let mut literal = String::with_capacity(pattern.len());
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => literal.push(chars.next().unwrap_or('\\')),
-            '*' | '?' | '[' => return None,
-            c => literal.push(c),
-        }
-    }
-    Some(literal)
-}
-
-/// `${x/pattern/replacement}` and its anchored and global forms; the
-/// longest match wins at each position.
-fn replace_matches(
-    value: &str,
-    pattern: &str,
-    replacement: &str,
-    kind: &word::SubstringMatchKind,
-) -> String {
-    if let Some(literal) = literal_pattern(pattern) {
-        return match kind {
-            _ if literal.is_empty() => value.to_string(),
-            word::SubstringMatchKind::Prefix => match value.strip_prefix(&literal) {
-                Some(rest) => format!("{replacement}{rest}"),
-                None => value.to_string(),
-            },
-            word::SubstringMatchKind::Suffix => match value.strip_suffix(&literal) {
-                Some(rest) => format!("{rest}{replacement}"),
-                None => value.to_string(),
-            },
-            word::SubstringMatchKind::FirstOccurrence => value.replacen(&literal, replacement, 1),
-            word::SubstringMatchKind::Anywhere => value.replace(&literal, replacement),
-        };
-    }
-    let bounds: Vec<usize> = value
-        .char_indices()
-        .map(|(index, _)| index)
-        .chain(std::iter::once(value.len()))
-        .collect();
-    let longest_at = |start: usize, anchored_end: bool| {
-        bounds
-            .iter()
-            .rev()
-            .copied()
-            .filter(|end| *end >= start && (!anchored_end || *end == value.len()))
-            .find(|end| pattern_matches(pattern, &value[start..*end]))
-    };
-    match kind {
-        word::SubstringMatchKind::Prefix => match longest_at(0, false) {
-            Some(end) => format!("{replacement}{}", &value[end..]),
-            None => value.to_string(),
-        },
-        word::SubstringMatchKind::Suffix => bounds
-            .iter()
-            .copied()
-            .find(|start| longest_at(*start, true).is_some())
-            .map(|start| format!("{}{replacement}", &value[..start]))
-            .unwrap_or_else(|| value.to_string()),
-        word::SubstringMatchKind::FirstOccurrence | word::SubstringMatchKind::Anywhere => {
-            let global = matches!(kind, word::SubstringMatchKind::Anywhere);
-            let mut result = String::new();
-            let mut position = 0;
-            let mut index = 0;
-            while index < bounds.len() {
-                let start = bounds[index];
-                if start < position {
-                    index += 1;
-                    continue;
-                }
-                // An empty match replaces nothing.
-                match longest_at(start, false).filter(|end| *end > start) {
-                    Some(end) => {
-                        result.push_str(&value[position..start]);
-                        result.push_str(replacement);
-                        position = end;
-                        if !global {
-                            break;
-                        }
-                    }
-                    None => index += 1,
-                }
-            }
-            result.push_str(&value[position..]);
-            result
-        }
     }
 }
 

@@ -267,6 +267,151 @@ pub fn component_matches(pattern: &str, name: &str, case_insensitive: bool) -> b
     dp[0][0]
 }
 
+/// `text` as a pattern that matches exactly itself.
+pub fn escape(text: &str) -> String {
+    let mut pattern = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[' | ']') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
+}
+
+/// The text a pattern matches when it has no wildcard, with its escapes
+/// removed; `None` when it has one.
+fn literal(pattern: &str) -> Option<String> {
+    let mut text = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => text.push(chars.next().unwrap_or('\\')),
+            '*' | '?' | '[' => return None,
+            c => text.push(c),
+        }
+    }
+    Some(text)
+}
+
+/// Which end of a value `${x#p}` and `${x%p}` remove a match from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Start,
+    End,
+}
+
+/// Remove the shortest or longest match of `pattern` at one end of `value`,
+/// as `${x#p}`, `${x##p}`, `${x%p}` and `${x%%p}` do.
+pub fn remove_match(value: &str, pattern: &str, end: End, longest: bool) -> String {
+    if let Some(text) = literal(pattern) {
+        let removed = match end {
+            End::Start => value.strip_prefix(text.as_str()),
+            End::End => value.strip_suffix(text.as_str()),
+        };
+        return removed.unwrap_or(value).to_string();
+    }
+    let mut cuts: Vec<usize> = value
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(value.len()))
+        .collect();
+    // Shortest first: a prefix grows from the start, a suffix from the end.
+    if end == End::End {
+        cuts.reverse();
+    }
+    if longest {
+        cuts.reverse();
+    }
+    for cut in cuts {
+        let (removed, kept) = match end {
+            End::Start => (&value[..cut], &value[cut..]),
+            End::End => (&value[cut..], &value[..cut]),
+        };
+        if component_matches(pattern, removed, false) {
+            return kept.to_string();
+        }
+    }
+    value.to_string()
+}
+
+/// Which matches `${x/p/r}` and its forms replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replace {
+    /// `${x/p/r}`: the first match.
+    First,
+    /// `${x//p/r}`: every match.
+    All,
+    /// `${x/#p/r}`: a match at the start.
+    Prefix,
+    /// `${x/%p/r}`: a match at the end.
+    Suffix,
+}
+
+/// Replace matches of `pattern` in `value` with `replacement`; at each
+/// position the longest match wins, and an empty match replaces nothing.
+pub fn replace_matches(value: &str, pattern: &str, replacement: &str, mode: Replace) -> String {
+    if let Some(text) = literal(pattern) {
+        return match mode {
+            _ if text.is_empty() => value.to_string(),
+            Replace::Prefix => match value.strip_prefix(text.as_str()) {
+                Some(rest) => format!("{replacement}{rest}"),
+                None => value.to_string(),
+            },
+            Replace::Suffix => match value.strip_suffix(text.as_str()) {
+                Some(rest) => format!("{rest}{replacement}"),
+                None => value.to_string(),
+            },
+            Replace::First => value.replacen(text.as_str(), replacement, 1),
+            Replace::All => value.replace(text.as_str(), replacement),
+        };
+    }
+    let bounds: Vec<usize> = value
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(value.len()))
+        .collect();
+    let longest_at = |start: usize, to_end: bool| {
+        bounds
+            .iter()
+            .rev()
+            .copied()
+            .filter(|end| *end >= start && (!to_end || *end == value.len()))
+            .find(|end| component_matches(pattern, &value[start..*end], false))
+    };
+    match mode {
+        Replace::Prefix => match longest_at(0, false) {
+            Some(end) => format!("{replacement}{}", &value[end..]),
+            None => value.to_string(),
+        },
+        Replace::Suffix => bounds
+            .iter()
+            .copied()
+            .find(|start| longest_at(*start, true).is_some())
+            .map(|start| format!("{}{replacement}", &value[..start]))
+            .unwrap_or_else(|| value.to_string()),
+        Replace::First | Replace::All => {
+            let mut result = String::new();
+            let mut position = 0;
+            for &start in &bounds {
+                if start < position {
+                    continue;
+                }
+                if let Some(end) = longest_at(start, false).filter(|end| *end > start) {
+                    result.push_str(&value[position..start]);
+                    result.push_str(replacement);
+                    position = end;
+                    if mode == Replace::First {
+                        break;
+                    }
+                }
+            }
+            result.push_str(&value[position..]);
+            result
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +463,28 @@ mod tests {
         assert!(!matches("[![:digit:]].txt", "1.txt"));
         // An unknown class name leaves the bracket expression literal.
         assert!(matches("[[:bogus:]]", "[[:bogus:]]"));
+    }
+
+    #[test]
+    fn matches_are_removed_by_whole_characters() {
+        assert_eq!(remove_match("é", "?", End::Start, false), "");
+        assert_eq!(remove_match("héllo", "h*", End::Start, false), "éllo");
+        assert_eq!(remove_match("héllo", "h*", End::Start, true), "");
+        assert_eq!(remove_match("héllo", "*o", End::End, false), "héll");
+        assert_eq!(remove_match("héllo", "*o", End::End, true), "");
+        assert_eq!(remove_match("a*b", "a\\*", End::Start, false), "b");
+        assert_eq!(remove_match("abc", "x*", End::Start, false), "abc");
+    }
+
+    #[test]
+    fn replacements_take_the_longest_match_at_each_position() {
+        assert_eq!(replace_matches("hello", "l", "L", Replace::First), "heLlo");
+        assert_eq!(replace_matches("hello", "l", "L", Replace::All), "heLLo");
+        assert_eq!(replace_matches("hello", "[lo]", "_", Replace::All), "he___");
+        assert_eq!(replace_matches("hello", "l*", "!", Replace::First), "he!");
+        assert_eq!(replace_matches("hello", "h", "H", Replace::Prefix), "Hello");
+        assert_eq!(replace_matches("hello", "?o", "!", Replace::Suffix), "hel!");
+        assert_eq!(replace_matches("hello", "", "!", Replace::All), "hello");
     }
 
     #[test]

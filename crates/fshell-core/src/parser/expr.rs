@@ -1976,7 +1976,7 @@ impl Parser {
             if global {
                 self.next_char();
             } // consume second #
-            let pattern = self.parse_braced_pattern()?;
+            let pattern = self.parse_operator_word(&['}'])?;
             modifier = Some(if global {
                 ParamModifier::LongestPrefix(Box::new(pattern))
             } else {
@@ -1989,7 +1989,7 @@ impl Parser {
             if global {
                 self.next_char();
             } // consume second %
-            let pattern = self.parse_braced_pattern()?;
+            let pattern = self.parse_operator_word(&['}'])?;
             modifier = Some(if global {
                 ParamModifier::LongestSuffix(Box::new(pattern))
             } else {
@@ -2002,9 +2002,13 @@ impl Parser {
             if global {
                 self.next_char();
             } // consume second /
-            let pattern = self.parse_replace_pattern()?;
-            self.expect('/')?;
-            let replacement = self.parse_replace_pattern()?;
+            let pattern = self.parse_operator_word(&['/', '}'])?;
+            let replacement = if self.peek() == Some('/') {
+                self.next_char();
+                self.parse_operator_word(&['}'])?
+            } else {
+                Expr::String(vec![StringPart::unquoted(String::new())])
+            };
             modifier = Some(ParamModifier::Replace {
                 pattern: Box::new(pattern),
                 replacement: Box::new(replacement),
@@ -2071,33 +2075,24 @@ impl Parser {
         })
     }
 
-    /// Parse a replace pattern: reads until unescaped `/` or `}`.
-    fn parse_replace_pattern(&mut self) -> Result<Expr, ParseError> {
-        let mut s = String::new();
-        loop {
-            match self.peek() {
-                Some('\\') => {
-                    self.next_char(); // consume backslash
-                    if let Some(c) = self.next_char() {
-                        s.push(c);
-                    }
-                }
-                Some('/') | Some('}') | None => break,
-                Some(c) => {
-                    s.push(c);
-                    self.next_char();
-                }
-            }
-        }
-        Ok(Expr::String(vec![StringPart::unquoted(s)]))
+    /// Parse the word of a `:-`, `:=`, `:?` or `:+` operator.
+    fn parse_modifier_value(&mut self) -> Result<Expr, ParseError> {
+        self.parse_operator_word(&['}'])
     }
 
-    /// Parse the value of a `:-`, `:=`, `:?`, or `:+` modifier: a shell word of
-    /// literal text with `$`/`${...}` interpolation, ending at the closing `}`.
+    /// Parse a word inside `${...}`, ending before one of `ends`: literal
+    /// text with `$`/`${...}` interpolation, quotes and backslash escapes.
     /// A bare word is literal text (bash semantics), never a command call.
-    fn parse_modifier_value(&mut self) -> Result<Expr, ParseError> {
+    /// Quoted and escaped text keeps its quoting, so in a pattern it matches
+    /// itself.
+    fn parse_operator_word(&mut self, ends: &[char]) -> Result<Expr, ParseError> {
         let mut parts = Vec::new();
         let mut current_lit = String::new();
+        let flush = |parts: &mut Vec<StringPart>, lit: &mut String| {
+            if !lit.is_empty() {
+                parts.push(StringPart::unquoted(std::mem::take(lit)));
+            }
+        };
         loop {
             match self.peek() {
                 None => {
@@ -2105,26 +2100,49 @@ impl Parser {
                         span: self.current_span(),
                     });
                 }
-                Some('}') => break,
+                Some(c) if ends.contains(&c) => break,
                 Some('\\') => {
-                    self.next_char(); // consume backslash
-                    current_lit.push_str(&self.parse_escape_seq()?);
+                    self.next_char();
+                    let escaped = self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
+                        span: self.current_span(),
+                    })?;
+                    flush(&mut parts, &mut current_lit);
+                    parts.push(StringPart::Lit {
+                        text: escaped.to_string(),
+                        quote: QuoteKind::Single,
+                    });
+                }
+                Some('\'') => {
+                    self.next_char();
+                    flush(&mut parts, &mut current_lit);
+                    let mut text = String::new();
+                    loop {
+                        match self.next_char() {
+                            Some('\'') => break,
+                            Some(c) => text.push(c),
+                            None => {
+                                return Err(ParseError::UnexpectedEof {
+                                    span: self.current_span(),
+                                });
+                            }
+                        }
+                    }
+                    parts.push(StringPart::Lit {
+                        text,
+                        quote: QuoteKind::Single,
+                    });
                 }
                 Some('"') => {
                     // Quoted segment: delegate to the string literal parser and
                     // merge its parts (quote removal, escapes, interpolation).
-                    if !current_lit.is_empty() {
-                        parts.push(StringPart::unquoted(std::mem::take(&mut current_lit)));
-                    }
+                    flush(&mut parts, &mut current_lit);
                     if let Expr::String(inner) = self.parse_string_literal()? {
                         parts.extend(inner);
                     }
                 }
                 Some('$') => {
                     self.next_char();
-                    if !current_lit.is_empty() {
-                        parts.push(StringPart::unquoted(std::mem::take(&mut current_lit)));
-                    }
+                    flush(&mut parts, &mut current_lit);
                     if let Some(expr) = self.try_parse_dollar_var()? {
                         parts.push(StringPart::Expr {
                             expr: Box::new(expr),
@@ -2132,7 +2150,6 @@ impl Parser {
                         });
                     } else {
                         current_lit.push('$');
-                        continue;
                     }
                 }
                 Some(c) => {
@@ -2141,28 +2158,11 @@ impl Parser {
                 }
             }
         }
-        if !current_lit.is_empty() {
-            parts.push(StringPart::unquoted(current_lit));
-        }
+        flush(&mut parts, &mut current_lit);
         if parts.is_empty() {
-            Ok(Expr::String(vec![StringPart::unquoted(String::new())]))
-        } else {
-            Ok(Expr::String(parts))
+            parts.push(StringPart::unquoted(String::new()));
         }
-    }
-
-    /// Parse a simple pattern inside `${...}` — reads until `}`, returns as a literal string.
-    /// Used for prefix/suffix patterns like `*/` in `${var#*/}`.
-    fn parse_braced_pattern(&mut self) -> Result<Expr, ParseError> {
-        let mut s = String::new();
-        while let Some(c) = self.peek() {
-            if c == '}' {
-                break;
-            }
-            s.push(c);
-            self.next_char();
-        }
-        Ok(Expr::String(vec![StringPart::unquoted(s)]))
+        Ok(Expr::String(parts))
     }
 
     /// Parse here-string: `<<< "string"` — syntactic sugar for `echo "string" |`.
