@@ -493,22 +493,22 @@ pub struct HistoryStats {
     pub top_commands: Vec<(String, i64)>,
 }
 
-/// Query frequently used commands matching a prefix, for autocomplete suggestions.
+/// Query frequently used commands starting with `prefix` exactly, for
+/// autocomplete suggestions.
 pub fn query_frequent_by_prefix(prefix: &str, limit: usize) -> Result<Vec<(String, i64)>, String> {
     with_db_conn(|conn| {
         let mut stmt = conn
             .prepare(
                 "SELECT command, COUNT(*) as freq \
                  FROM history \
-                 WHERE command LIKE ?1 \
+                 WHERE substr(command, 1, length(?1)) = ?1 \
                  GROUP BY command \
                  ORDER BY freq DESC, MAX(timestamp) DESC \
                  LIMIT ?2",
             )
             .map_err(|e| e.to_string())?;
-        let pattern = format!("{}%", prefix);
         let rows = stmt
-            .query_map(params![pattern, limit as i64], |row| {
+            .query_map(params![prefix, limit as i64], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })
             .map_err(|e| e.to_string())?;
@@ -544,12 +544,15 @@ pub fn query_recent_by_prefix(prefix: &str) -> Result<Option<(String, i64)>, Str
     with_db_conn(|conn| {
         let mut stmt = conn
             .prepare(
-                "SELECT command, timestamp\n                 FROM history\n                 WHERE command LIKE ?1\n                 ORDER BY timestamp DESC\n                 LIMIT 1",
+                "SELECT command, timestamp \
+                 FROM history \
+                 WHERE substr(command, 1, length(?1)) = ?1 \
+                 ORDER BY timestamp DESC \
+                 LIMIT 1",
             )
             .map_err(|e| e.to_string())?;
-        let pattern = format!("{}%", prefix);
         let mut rows = stmt
-            .query_map(params![pattern], |row| {
+            .query_map(params![prefix], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })
             .map_err(|e| e.to_string())?;
@@ -715,7 +718,22 @@ mod tests {
         assert_eq!(sess2_cmds.len(), 1);
         assert_eq!(sess2_cmds[0].command, "cd ..");
 
-        // 7. Stats
+        // 7. Prefix queries match the prefix exactly: `_` and `%` are not
+        //    wildcards and case is significant.
+        assert_eq!(
+            query_frequent_by_prefix("cargo t", 10).unwrap(),
+            [("cargo test".to_string(), 1)]
+        );
+        assert!(query_frequent_by_prefix("invalid%", 10).unwrap().is_empty());
+        assert!(query_frequent_by_prefix("invali_", 10).unwrap().is_empty());
+        assert!(query_frequent_by_prefix("CARGO", 10).unwrap().is_empty());
+        assert_eq!(
+            query_recent_by_prefix("cargo").unwrap(),
+            Some(("cargo test".to_string(), 2000))
+        );
+        assert_eq!(query_recent_by_prefix("cargo_").unwrap(), None);
+
+        // 8. Stats
         let stats = get_stats().unwrap();
         assert_eq!(stats.total_commands, 4);
         assert_eq!(stats.unique_commands, 4);
