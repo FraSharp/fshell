@@ -588,3 +588,39 @@ fn a_native_value_is_never_globbed_or_brace_expanded() -> io::Result<()> {
     );
     fixture.close()
 }
+
+#[test]
+fn every_body_publishes_statement_status_and_honours_errexit() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (program, code, stdout) in [
+        ("let b = /bin/sh -c 'exit 3'\necho $?", 0, &b"3\n"[..]),
+        (
+            "fn f { /bin/sh -c 'exit 4' }\nlet x = f\necho $?",
+            0,
+            b"4\n",
+        ),
+        ("if true { false; echo $? }", 0, b"1\n"),
+        ("for i in [1] { false && true; echo $? }", 0, b"1\n"),
+        ("set -e\nif true { false; echo no }\necho no", 1, b""),
+        ("set -e\nfn f { false; echo no }\nf\necho no", 1, b""),
+        ("set -e\nlet x = /bin/sh -c 'exit 2'\necho no", 2, b""),
+        (
+            "set -e\nfor i in [1] { true && /bin/sh -c 'exit 3'; echo no }\necho no",
+            3,
+            b"",
+        ),
+        (
+            "set -e\nfor i in [1] { false && true }\nfalse || true\necho yes",
+            0,
+            b"yes\n",
+        ),
+    ] {
+        let output = command(&fixture)?
+            .args(["--native", "-c", program])
+            .run()
+            .expect(program);
+        assert_eq!(output.status.code(), Some(code), "{program}: {output:?}");
+        assert_eq!(output.capture.stdout, stdout, "{program}: {output:?}");
+    }
+    fixture.close()
+}

@@ -8,7 +8,7 @@
 //! the caller's commands would, so a call in a pipeline stage feeds the stage
 //! and a call whose value is used prints its output as a bare call does.
 
-use crate::eval::{ExprOutcome, eval_expr_flow, eval_if_stmt, eval_stmt};
+use crate::eval::{ExprOutcome, complete_statement, eval_expr_flow, eval_if_stmt, eval_stmt};
 use crate::pipeline::{check_type_constraint, run_pipeline_statement};
 use crate::{Env, Flow, FnDef};
 use fshell_core::diagnostic::{ErrorCode, FshDiag};
@@ -198,14 +198,21 @@ async fn run_body_statement(stmt: &Stmt, env: &Env) -> Result<Step, FshDiag> {
             // level (`false` is 1).
             ExprOutcome::Value(v) => {
                 env.set_exit_code(if v == Val::Bool(false) { 1 } else { 0 });
-                return Ok(Step::Next(Some(v)));
+                return Ok(match complete_statement(stmt, env) {
+                    Flow::Exit(code) => Step::Exit(code),
+                    _ => Step::Next(Some(v)),
+                });
             }
             other => other.into_flow(),
         },
         _ => eval_stmt(stmt, env, false).await?,
     };
     match flow {
-        Flow::Normal | Flow::ConditionFalse => Ok(Step::Next(None)),
+        Flow::Normal => match complete_statement(stmt, env) {
+            Flow::Exit(code) => Ok(Step::Exit(code)),
+            _ => Ok(Step::Next(None)),
+        },
+        Flow::ConditionFalse => Ok(Step::Next(None)),
         Flow::Return(v) => Ok(Step::Return(v)),
         Flow::Exit(code) => Ok(Step::Exit(code)),
         stray => Err(FshDiag::from(ShellError::new(

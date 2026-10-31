@@ -99,6 +99,7 @@ async fn call_for_value(
             status,
         }) => {
             env.record_stage_status(status);
+            env.execution.record_substitution_status(status);
             Ok(ExprOutcome::Value(value.unwrap_or(Val::Null)))
         }
         Err(diag) => Err(crate::engine_error_from_diag(&diag)),
@@ -1102,7 +1103,10 @@ pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), 
             // publishes its status.
             Stmt::Expr(e) if !matches!(e.unpack(), Expr::Pipeline(_) | Expr::InlinePipeline(_)) => {
                 match eval_expr_flow(e, env).await? {
+                    // A bare value publishes 0, or 1 for `false`, as it does
+                    // at the top level.
                     ExprOutcome::Value(v) => {
+                        env.set_exit_code(i64::from(v == Val::Bool(false)));
                         result = v;
                         Flow::Normal
                     }
@@ -1114,7 +1118,9 @@ pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), 
         if !flow.is_normal() {
             return Ok((flow, result));
         }
-        publish_completion(stmt, env);
+        if let exit @ Flow::Exit(_) = complete_statement(stmt, env) {
+            return Ok((exit, result));
+        }
     }
     Ok((Flow::Normal, result))
 }
@@ -1863,7 +1869,9 @@ pub(crate) async fn eval_loop_body(body: &[Stmt], env: &Env) -> Result<Flow, Eng
         };
         match res {
             Ok(Flow::Normal) => {
-                publish_completion(stmt, env);
+                if let exit @ Flow::Exit(_) = complete_statement(stmt, env) {
+                    return Ok(exit);
+                }
                 if env.exit_code() == 130 {
                     return Err(check_sigint(env)
                         .err()
@@ -2205,13 +2213,33 @@ pub(crate) fn publishes_own_status(stmt: &Stmt) -> bool {
             | Stmt::Match { .. }
             | Stmt::Source { .. }
             | Stmt::PosixBlock { .. }
+            | Stmt::And(..)
+            | Stmt::Or(..)
     )
 }
 
-/// Publish the status a statement leaves behind when it publishes none of its own.
-pub(crate) fn publish_completion(stmt: &Stmt, env: &Env) {
+/// Finish a statement that completed normally, wherever it ran: one with no
+/// status of its own succeeds, and under `set -e` a simple statement that
+/// failed ends the shell.
+///
+/// A composite (`if`, a loop, `try`) never triggers `-e` by its own status:
+/// that status is its body's last, which already had the chance, and a
+/// failure the body was allowed to ignore (`false && x`) stays ignored.
+pub(crate) fn complete_statement(stmt: &Stmt, env: &Env) -> Flow {
     if !publishes_own_status(stmt) {
         env.set_exit_code(0);
+        return Flow::Normal;
+    }
+    let code = env.exit_code();
+    let simple = match stmt.unpack() {
+        Stmt::Expr(expr) => !matches!(expr.unpack(), Expr::If { .. }),
+        Stmt::Let { .. } | Stmt::Assign { .. } | Stmt::PosixBlock { .. } => true,
+        _ => false,
+    };
+    if code != 0 && simple && env.options.read().errexit {
+        Flow::Exit(code as i32)
+    } else {
+        Flow::Normal
     }
 }
 
@@ -2234,7 +2262,9 @@ pub(crate) async fn eval_publishing_block(
             flow => return Ok(flow),
         }
         completed = true;
-        publish_completion(stmt, env);
+        if let exit @ Flow::Exit(_) = complete_statement(stmt, env) {
+            return Ok(exit);
+        }
     }
     if !completed {
         env.set_exit_code(0);
@@ -2242,10 +2272,6 @@ pub(crate) async fn eval_publishing_block(
     Ok(Flow::Normal)
 }
 
-/// Report a `source` failure as a command failure: a diagnostic on stderr and
-/// a failing status. A missing or malformed sourced file must not abort the
-/// rest of the script, so `source missing || fallback` can recover exactly as
-/// it does in a POSIX shell.
 /// `source`: run a local file or a URL in this shell. The text is read
 /// once; that one copy is checked against the capabilities, matched against
 /// the trust profile and executed.
@@ -2371,6 +2397,10 @@ impl SourceText {
     }
 }
 
+/// Report a `source` failure as a command failure: a diagnostic on stderr and
+/// a failing status. A missing or malformed sourced file must not abort the
+/// rest of the script, so `source missing || fallback` can recover exactly as
+/// it does in a POSIX shell.
 fn source_failure(env: &Env, message: impl Into<String>) -> Result<Flow, EngineError> {
     crate::write_stderr_stream(&format!("source: {}", message.into()));
     env.set_exit_code(1);
@@ -2475,9 +2505,13 @@ async fn eval_stmt_inner(
             );
             Ok(Flow::Normal)
         }
+        // `-e` is suspended for the left side only: the right side is the
+        // list's last command, and its failure counts.
         Stmt::And(a, b) => {
-            let _guard = ErrexitRestoreGuard::new(env)?;
-            let res = eval_stmt(a, env, unsafe_context).await;
+            let res = {
+                let _guard = ErrexitRestoreGuard::new(env)?;
+                eval_stmt(a, env, unsafe_context).await
+            };
             let flow = res?;
             if !flow.is_normal() {
                 // Logical false, or a control-flow signal: `&&` short-
@@ -2492,8 +2526,10 @@ async fn eval_stmt_inner(
             }
         }
         Stmt::Or(a, b) => {
-            let _guard = ErrexitRestoreGuard::new(env)?;
-            let res = eval_stmt(a, env, unsafe_context).await;
+            let res = {
+                let _guard = ErrexitRestoreGuard::new(env)?;
+                eval_stmt(a, env, unsafe_context).await
+            };
             match res {
                 // Signals other than logical false propagate untouched.
                 Ok(flow @ (Flow::Break | Flow::Continue | Flow::Return(_) | Flow::Exit(_))) => {
@@ -2569,7 +2605,11 @@ async fn eval_stmt_inner(
                 // Control-flow signals propagate through try/catch — only
                 // real errors are caught.
                 match eval_stmt(s, env, false).await {
-                    Ok(Flow::Normal) => publish_completion(s, env),
+                    Ok(Flow::Normal) => {
+                        if let exit @ Flow::Exit(_) = complete_statement(s, env) {
+                            return Ok(exit);
+                        }
+                    }
                     Ok(flow) => return Ok(flow),
                     Err(e) => {
                         caught_err = Some(e);

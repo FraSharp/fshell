@@ -186,6 +186,7 @@ async fn capture_pipeline_output(
     // statement finishes.
     let nested = crate::pipeline_finalize(&outcomes, Vec::new(), env.options.read().pipefail);
     env.record_stage_status(nested.exit_code);
+    env.execution.record_substitution_status(nested.exit_code);
     Ok(results)
 }
 
@@ -3986,7 +3987,9 @@ pub(crate) fn run_script_stmt<'a>(
                         // A statement that published a status of its own — a
                         // composite's body, a command — keeps it; one that has no
                         // status completes successfully.
-                        crate::eval::publish_completion(stmt, env);
+                        if let exit @ Flow::Exit(_) = crate::eval::complete_statement(stmt, env) {
+                            return Ok(exit);
+                        }
                     }
                     Ok(Flow::ConditionFalse) => {
                         env.set_exit_code(1);
