@@ -627,3 +627,25 @@ fn every_body_publishes_statement_status_and_honours_errexit() -> io::Result<()>
     }
     fixture.close()
 }
+
+#[test]
+fn every_config_reload_runs_the_init_script_again() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.config().join("init.fsh"),
+        "FSH_PROMPT = \"custom>\"\n",
+    )?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "config reload\necho \"1: $FSH_PROMPT\"\nconfig reload\necho \"2: $FSH_PROMPT\"",
+        ])
+        .run()
+        .expect("config reload");
+    assert_eq!(
+        output.capture.stdout, b"1: custom>\n2: custom>\n",
+        "{output:?}"
+    );
+    fixture.close()
+}

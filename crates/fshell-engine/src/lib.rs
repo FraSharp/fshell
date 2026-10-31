@@ -2772,9 +2772,6 @@ pub fn cache_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-static CACHED_INIT_FSH: fshell_core::lock::Mutex<Option<(String, std::time::SystemTime)>> =
-    fshell_core::lock::Mutex::new(None);
-
 pub async fn load_config_script(env: &Env) -> Result<(), String> {
     let _ = load_completions(env);
 
@@ -2800,29 +2797,6 @@ pub async fn load_config_script(env: &Env) -> Result<(), String> {
                 );
                 let _ = std::fs::write(&init_path, &recovered);
             }
-        }
-    }
-
-    let current_mtime = init_path.metadata().ok().and_then(|m| m.modified().ok());
-
-    fshell_core::debug_log!(
-        "load_config_script: init_path={:?} exists={} mtime={:?}",
-        init_path,
-        init_path.exists(),
-        current_mtime
-    );
-
-    // Fast path: skip re-parsing if same config dir and same mtime
-
-    {
-        let cache = CACHED_INIT_FSH.lock();
-        if let Some((ref cached_dir, ref cached_mtime)) = *cache
-            && cached_dir == &cfg_dir.to_string_lossy().to_string()
-            && Some(*cached_mtime) == current_mtime
-        {
-            fshell_core::debug_log!("load_config_script: cache hit, skipping re-parse");
-            sync_options_map(env)?;
-            return Ok(());
         }
     }
 
@@ -2859,11 +2833,6 @@ pub async fn load_config_script(env: &Env) -> Result<(), String> {
 
         // Re-sync after sourcing (user code may have mutated ShellOptions)
         sync_options_map(env)?;
-    }
-
-    if let Some(mtime) = current_mtime {
-        let mut cache = CACHED_INIT_FSH.lock();
-        *cache = Some((cfg_dir.to_string_lossy().to_string(), mtime));
     }
     Ok(())
 }
