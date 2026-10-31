@@ -332,24 +332,27 @@ pub fn is_raw_mode_enabled() -> bool {
 }
 
 /// Enable process-global raw mode (first caller owns the restore).
-/// Idempotent: returns `Ok` immediately when already enabled.
+///
+/// Calling it again re-applies raw settings to the terminal, keeping the
+/// termios saved the first time for the final restore: after a stop and
+/// `fg`, or a child that reset the terminal, what the session believes and
+/// what the terminal does would otherwise disagree.
 #[cfg(unix)]
 pub fn enable_raw_mode() -> io::Result<()> {
     let mut guard = PRIOR_RAW_MODE
         .lock()
         .map_err(|_| io::Error::other("raw-mode state lock is poisoned"))?;
-    if guard.is_some() {
-        return Ok(());
-    }
-    let fd = tty_fd()?;
-    let orig = get_attr(fd)?;
-    unsafe {
-        let mut raw = orig;
-        libc::cfmakeraw(&mut raw);
-        if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
-            return Err(io::Error::last_os_error());
+    let (fd, orig) = match *guard {
+        Some(saved) => saved,
+        None => {
+            let fd = tty_fd()?;
+            (fd, get_attr(fd)?)
         }
-    }
+    };
+    let mut raw = orig;
+    // SAFETY: `cfmakeraw` only edits the struct it is given.
+    unsafe { libc::cfmakeraw(&mut raw) };
+    set_attr(fd, &raw)?;
     *guard = Some((fd, orig));
     Ok(())
 }
