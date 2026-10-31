@@ -229,80 +229,56 @@ pub(crate) fn get_command_for_cursor(text: &str, cursor_char_idx: usize) -> Stri
 
 // Completion helpers
 
-/// Accept a completion: replace the byte span given by `span` with `value`.
-/// Uses the Suggestion span (byte offsets into the current line) rather than
-/// scanning backward for whitespace — this is the correct behavior (Bug 1.1).
-pub(crate) fn accept_completion_at_span(
-    text_buf: &mut buffer::TextBuffer,
+/// The char range a completion replaces: the candidate's byte span when it is
+/// meaningful, otherwise the word that ends at the cursor.
+fn completion_token(
+    text_buf: &buffer::TextBuffer,
     line: &str,
     span: crate::autocomplete::TextSpan,
-    value: &str,
-    append_whitespace: bool,
-) {
-    let line_chars: Vec<char> = line.chars().collect();
-    let total_chars = line_chars.len();
-
-    // Convert byte span to char indices
-    let start_char = byte_offset_to_char_index(line, span.start).min(total_chars);
-    let end_char = byte_offset_to_char_index(line, span.end).min(total_chars);
-
-    // Delete the entire span range [start_char..end_char]
-    if start_char <= end_char && start_char <= total_chars {
-        text_buf.set_cursor(start_char);
-        let len_to_delete = end_char.saturating_sub(start_char);
-        for _ in 0..len_to_delete {
-            text_buf.delete_right();
-        }
-        text_buf.insert_str(value);
-        append_completion_tail(text_buf, value, append_whitespace);
+) -> (usize, usize) {
+    if span.start < span.end && span.end <= line.len() {
+        return (
+            byte_offset_to_char_index(line, span.start),
+            byte_offset_to_char_index(line, span.end),
+        );
     }
+    let cursor = text_buf.cursor();
+    let start = text_buf.chars()[..cursor]
+        .iter()
+        .rposition(|&c| c.is_whitespace() || c == '|' || c == '>' || c == '<')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    (start, cursor)
+}
+
+fn replace_chars(text_buf: &mut buffer::TextBuffer, (start, end): (usize, usize), value: &str) {
+    text_buf.set_cursor(start);
+    for _ in start..end {
+        text_buf.delete_right();
+    }
+    text_buf.insert_str(value);
 }
 
 /// Convert a byte offset to a character index.
 pub(crate) fn byte_offset_to_char_index(s: &str, byte_offset: usize) -> usize {
-    let byte_offset = byte_offset.min(s.len());
-    s[..byte_offset].chars().count()
+    s.char_indices()
+        .take_while(|&(index, _)| index < byte_offset)
+        .count()
 }
 
-/// Dispatch function: use span-aware completion when the suggestion has a valid span,
-/// otherwise fall back to the legacy word-boundary approach.
+/// Accept a completion: replace the token it was computed for with its value.
 pub fn apply_completion(
     text_buf: &mut buffer::TextBuffer,
     line: &str,
     suggestion: &crate::autocomplete::CompletionCandidate,
 ) {
-    let span = suggestion.span;
-    let append_ws = suggestion.kind.append_whitespace();
-    // A meaningful span has start < end and covers a range that matches the buffer
-    if span.start < span.end && span.end <= line.len() {
-        accept_completion_at_span(text_buf, line, span, &suggestion.value, append_ws);
-    } else {
-        // Fallback: delete back to word boundary (legacy behavior for suggestions
-        // from completers that don't return proper spans)
-        let chars: Vec<char> = line.chars().collect();
-        let cursor = text_buf.cursor();
-        let last_word_start = chars[..cursor]
-            .iter()
-            .rposition(|&c| c.is_whitespace() || c == '|' || c == '>' || c == '<')
-            .map(|idx| idx + 1)
-            .unwrap_or(0);
-        let len_to_delete = cursor - last_word_start;
-        for _ in 0..len_to_delete {
-            text_buf.delete_left();
-        }
-        accept_completion_legacy(text_buf, &suggestion.value, append_ws);
-    }
-}
-
-/// Legacy accept method — deletes back to the last word boundary.
-/// Used only when a Suggestion has no meaningful span (e.g., default span of (0,0)).
-pub(crate) fn accept_completion_legacy(
-    text_buf: &mut buffer::TextBuffer,
-    value: &str,
-    append_whitespace: bool,
-) {
-    text_buf.insert_str(value);
-    append_completion_tail(text_buf, value, append_whitespace);
+    let token = completion_token(text_buf, line, suggestion.span);
+    replace_chars(text_buf, token, &suggestion.value);
+    append_completion_tail(
+        text_buf,
+        &suggestion.value,
+        suggestion.kind.append_whitespace(),
+    );
 }
 
 pub(crate) fn accept_first_tab_completion(
@@ -320,19 +296,19 @@ pub(crate) fn accept_first_tab_completion(
         }
         comp_mgr.refresh_after_completion(&text_buf.text(), text_buf.cursor());
     } else if !comp_mgr.prefix_accepted {
-        if let Some(prefix) = comp_mgr.longest_common_prefix() {
-            let cursor = text_buf.cursor();
-            let chars = text_buf.chars();
-            let last_word_start = chars[..cursor]
-                .iter()
-                .rposition(|&c| c.is_whitespace() || c == '|' || c == '>' || c == '<')
-                .map(|index| index + 1)
-                .unwrap_or(0);
-            let current_word: String = chars[last_word_start..cursor].iter().collect();
-            if prefix.len() > current_word.len() {
-                for c in prefix[current_word.len()..].chars() {
-                    text_buf.insert_char(c);
-                }
+        if let (Some(prefix), Some(first)) = (
+            comp_mgr.longest_common_prefix(),
+            comp_mgr.suggestions.first(),
+        ) {
+            let line = text_buf.text();
+            let token = completion_token(text_buf, &line, first.span);
+            let typed: String = text_buf.chars()[token.0..token.1].iter().collect();
+            // Candidates match fuzzily and case-insensitively, so the shared
+            // prefix only completes the token when it extends what was typed.
+            if prefix.chars().count() > typed.chars().count()
+                && prefix.to_lowercase().starts_with(&typed.to_lowercase())
+            {
+                replace_chars(text_buf, token, &prefix);
                 append_slash_if_dir(text_buf, &prefix);
                 comp_mgr.update_from_buffer(text_buf, false);
             }
@@ -503,6 +479,43 @@ pub(crate) fn split_spans_by_newline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tab_with(line: &str, values: &[&str]) -> String {
+        use crate::autocomplete::{CompletionCandidate, CompletionKind, TextSpan};
+        let start = line.rfind(' ').map_or(0, |index| index + 1);
+        let mut manager = CompletionsManager::new(fshell_engine::Env::new());
+        manager.suggestions = values
+            .iter()
+            .map(|value| {
+                CompletionCandidate::new(
+                    *value,
+                    CompletionKind::File,
+                    TextSpan::new(start, line.len()),
+                )
+            })
+            .collect();
+        manager.visible = true;
+        let mut text_buf = buffer::TextBuffer::new();
+        text_buf.insert_str(line);
+        accept_first_tab_completion(&mut manager, &mut text_buf);
+        text_buf.text()
+    }
+
+    #[test]
+    fn tab_extends_a_case_insensitive_match_with_the_candidates_spelling() {
+        assert_eq!(tab_with("cat rea", &["README.md", "READ.txt"]), "cat READ");
+    }
+
+    #[test]
+    fn tab_keeps_the_token_when_the_shared_prefix_does_not_extend_it() {
+        assert_eq!(tab_with("cat a", &["äb1", "äb2"]), "cat a");
+        assert_eq!(tab_with("cat sr", &["users", "usr"]), "cat sr");
+    }
+
+    #[test]
+    fn tab_extends_a_non_ascii_token_by_whole_characters() {
+        assert_eq!(tab_with("cat ä", &["äöb1", "äöb2"]), "cat äöb");
+    }
 
     #[test]
     fn test_split_spans_by_newline_basic() {
