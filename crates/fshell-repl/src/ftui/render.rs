@@ -137,6 +137,22 @@ pub(crate) fn extract_columns_by_width(s: &str, start_col: usize, end_col: usize
     out
 }
 
+/// The characters to underline for a syntax error at the byte span `span`:
+/// at least one, and the last one when the error is at the end of the line.
+pub(crate) fn error_underline(text: &str, span: miette::SourceSpan) -> Option<(usize, usize)> {
+    let total = text.chars().count();
+    if total == 0 {
+        return None;
+    }
+    let start = byte_offset_to_char_index(text, span.offset());
+    let end = byte_offset_to_char_index(text, span.offset() + span.len());
+    Some(if start >= total {
+        (total - 1, total)
+    } else {
+        (start, end.max(start + 1).min(total))
+    })
+}
+
 pub(crate) fn apply_style_override(
     spans: Vec<Span<'static>>,
     start_char_idx: usize,
@@ -499,6 +515,18 @@ mod tests {
         text_buf.insert_str(line);
         accept_first_tab_completion(&mut manager, &mut text_buf);
         text_buf.text()
+    }
+
+    #[test]
+    fn a_syntax_error_underlines_characters_not_bytes() {
+        let text = "echo \"日本語\" )";
+        let paren = text.find(')').expect("paren");
+        assert_eq!(error_underline(text, (paren, 1).into()), Some((11, 12)));
+        assert_eq!(
+            error_underline(text, (text.len(), 0).into()),
+            Some((11, 12))
+        );
+        assert_eq!(error_underline("", (0, 0).into()), None);
     }
 
     #[test]

@@ -622,32 +622,16 @@ pub async fn run_ftui_repl(
                     };
 
                     // Apply real-time syntax error underlining on invalid syntax
-                    if let fshell_core::ValidationResult::Invalid { span, .. } = validation {
-                        let total_chars = display_text.chars().count();
-                        let mut start = span.offset();
-                        let mut end = start + span.len();
-
-                        if start >= total_chars {
-                            if total_chars > 0 {
-                                start = total_chars - 1;
-                                end = total_chars;
-                            } else {
-                                start = 0;
-                                end = 0;
-                            }
-                        } else if start == end {
-                            end = (start + 1).min(total_chars);
-                        }
-
-                        if end > start {
-                            let error_style = theme
-                                .status
-                                .error
-                                .to_style()
-                                .add_modifier(Modifier::UNDERLINED);
-                            text_line_spans =
-                                apply_style_override(text_line_spans, start, end, error_style);
-                        }
+                    if let fshell_core::ValidationResult::Invalid { span, .. } = validation
+                        && let Some((start, end)) = render::error_underline(&display_text, span)
+                    {
+                        let error_style = theme
+                            .status
+                            .error
+                            .to_style()
+                            .add_modifier(Modifier::UNDERLINED);
+                        text_line_spans =
+                            apply_style_override(text_line_spans, start, end, error_style);
                     }
 
                     // Derived ghost text: when completion popup is visible and cursor is at end of line,
