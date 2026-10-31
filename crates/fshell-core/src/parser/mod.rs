@@ -253,98 +253,10 @@ impl DiagnosticExt for ParseError {
 // Standalone helper functions
 /// Interpret C-style escape sequences in ANSI-C quoted strings ($'...').
 fn parse_ansi_escapes(s: &str, base_span: SourceSpan) -> Result<String, ParseError> {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('\\') => out.push('\\'),
-                Some('\'') => out.push('\''),
-                Some('\"') => out.push('\"'),
-                Some(c @ ('u' | 'U')) => {
-                    let width = if c == 'u' { 4 } else { 8 };
-                    let mut hex = String::with_capacity(width);
-                    for _ in 0..width {
-                        match chars.next() {
-                            Some(h) if h.is_ascii_hexdigit() => hex.push(h),
-                            _ => {
-                                return Err(ParseError::SyntaxError {
-                                    message: format!(
-                                        "invalid \\{c} escape: expected {width} hexadecimal digits"
-                                    ),
-                                    span: base_span,
-                                });
-                            }
-                        }
-                    }
-                    let code_point =
-                        u32::from_str_radix(&hex, 16).map_err(|_| ParseError::SyntaxError {
-                            message: "invalid hexadecimal digits".to_string(),
-                            span: base_span,
-                        })?;
-                    let ch = char::from_u32(code_point).ok_or_else(|| ParseError::SyntaxError {
-                        message: format!("invalid unicode code point U+{code_point:04X}"),
-                        span: base_span,
-                    })?;
-                    out.push(ch);
-                }
-                Some('x') => {
-                    let mut hex = String::with_capacity(2);
-                    for _ in 0..2 {
-                        match chars.next() {
-                            Some(h) if h.is_ascii_hexdigit() => hex.push(h),
-                            _ => {
-                                return Err(ParseError::SyntaxError {
-                                    message: "Invalid hex escape: expected two hexadecimal digits after \\x".to_string(),
-                                    span: base_span,
-                                });
-                            }
-                        }
-                    }
-                    let byte =
-                        u8::from_str_radix(&hex, 16).map_err(|_| ParseError::SyntaxError {
-                            message: "Invalid hex digits".to_string(),
-                            span: base_span,
-                        })?;
-                    out.push(byte as char);
-                }
-                Some(c @ '0'..='7') => {
-                    let mut oct = String::with_capacity(3);
-                    oct.push(c);
-                    for _ in 0..2 {
-                        if let Some(&o) = chars.peek() {
-                            if ('0'..='7').contains(&o) {
-                                if let Some(next_c) = chars.next() {
-                                    oct.push(next_c);
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    let byte =
-                        u8::from_str_radix(&oct, 8).map_err(|_| ParseError::SyntaxError {
-                            message: "Invalid octal digits".to_string(),
-                            span: base_span,
-                        })?;
-                    out.push(byte as char);
-                }
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => {
-                    return Err(ParseError::UnexpectedEof { span: base_span });
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    Ok(out)
+    crate::ansi_c::unescape(s).map_err(|message| ParseError::SyntaxError {
+        message,
+        span: base_span,
+    })
 }
 
 /// Drop the trailing line of a block string when it is only indentation.

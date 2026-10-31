@@ -562,7 +562,14 @@ impl Expander<'_> {
             WordPiece::SingleQuotedText(text) if quoted => out.quoted(&format!("'{text}'")),
             WordPiece::SingleQuotedText(text) => out.quoted(text),
             WordPiece::AnsiCQuotedText(text) if quoted => out.quoted(&format!("$'{text}'")),
-            WordPiece::AnsiCQuotedText(text) => out.quoted(&unescape_ansi_c(text)),
+            WordPiece::AnsiCQuotedText(text) => {
+                out.quoted(&fshell_core::ansi_c::unescape(text).map_err(|message| {
+                    fshell_engine::EngineError::Generic {
+                        message: format!("$'…': {message}"),
+                        span: None,
+                    }
+                })?)
+            }
             WordPiece::DoubleQuotedSequence(sequence)
             | WordPiece::GettextDoubleQuotedSequence(sequence) => {
                 // `""` is an empty field; `"$@"` with no parameters is none.
@@ -1173,36 +1180,6 @@ pub(crate) fn eval_arithmetic(
     crate::arithmetic::eval_arithmetic_expr(expr, env)
         .map(|value| value.to_string())
         .map_err(crate::arithmetic::to_engine_error)
-}
-
-fn unescape_ansi_c(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('\\') => out.push('\\'),
-                Some('\'') => out.push('\''),
-                Some('"') => out.push('"'),
-                Some('a') => out.push('\x07'),
-                Some('b') => out.push('\x08'),
-                Some('f') => out.push('\x0C'),
-                Some('v') => out.push('\x0B'),
-                Some('0') => out.push('\0'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

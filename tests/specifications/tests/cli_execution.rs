@@ -768,3 +768,22 @@ fn a_leading_minus_in_a_value_negates_it() -> io::Result<()> {
     assert_output(&output, 0, b"-3 -5 -3 -2.5 -6\n/\n", b"");
     fixture.close()
 }
+
+#[test]
+fn ansi_c_byte_escapes_form_utf8_text_in_both_engines() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (engine, program) in [
+        (
+            "--native",
+            "let s = $'\\xe2\\x82\\xac \\101\\u00e9'\necho $s",
+        ),
+        ("--posix", "printf '%s\\n' $'\\xe2\\x82\\xac \\101\\u00e9'"),
+    ] {
+        let output = command(&fixture)?
+            .args([engine, "-c", program])
+            .run()
+            .expect("ANSI-C text");
+        assert_output(&output, 0, "€ Aé\n".as_bytes(), b"");
+    }
+    fixture.close()
+}

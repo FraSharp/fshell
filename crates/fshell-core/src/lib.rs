@@ -7,6 +7,7 @@
     clippy::approx_constant,
     clippy::items_after_test_module
 )]
+pub mod ansi_c;
 pub mod ast;
 pub mod completion;
 pub mod diagnostic;
