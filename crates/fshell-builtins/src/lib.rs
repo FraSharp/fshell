@@ -232,6 +232,7 @@ pub fn init(env: &Env) {
             query: true,
             accepts: None,
             reads_stdin: None,
+            word_arguments: true,
         },
     );
     for (name, handler) in [

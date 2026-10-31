@@ -1599,7 +1599,10 @@ async fn execute_pipeline_inner(
                             }
                         }
 
-                        let evaluated_args = expand_command_args(&args, &env_clone).await?;
+                        let evaluated_args = env_clone.builtin_arguments(
+                            &name,
+                            expand_command_args(&args, &env_clone).await?,
+                        );
                         // A builtin shadowing a standard utility hands the
                         // utility every invocation it does not implement.
                         let builtin_declines = env_clone.builtin_declines(

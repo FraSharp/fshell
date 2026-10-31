@@ -2565,6 +2565,19 @@ impl Env {
     /// standard utility it shadows, which must exist on the shell's PATH: the
     /// builtin does not implement the arguments, or they read standard input
     /// and no pipeline (`piped`) feeds the command.
+    /// `args` as the builtin `name` takes them: as text, when it takes words.
+    pub fn builtin_arguments(&self, name: &str, args: Vec<Val>) -> Vec<Val> {
+        if !self.builtin_contract(name).word_arguments {
+            return args;
+        }
+        args.into_iter()
+            .map(|arg| match arg {
+                Val::Int(_) | Val::Float(_) | Val::Bool(_) => Val::String(arg.to_text()),
+                other => other,
+            })
+            .collect()
+    }
+
     pub fn builtin_declines(&self, name: &str, args: &[Val], piped: bool) -> bool {
         let contract = self.builtin_contract(name);
         let unimplemented = contract.accepts.is_some_and(|accepts| !accepts(args));

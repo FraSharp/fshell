@@ -28,6 +28,9 @@ pub struct BuiltinContract {
     /// with no pipeline such an invocation goes to the utility, which reads
     /// the shell's standard input. `None` means it never reads it.
     pub reads_stdin: Option<fn(&[fshell_core::Val]) -> bool>,
+    /// The builtin takes shell words — paths, flags, names — so a number or
+    /// boolean argument (`ls -1`, `cat 2024`) reaches it as its text.
+    pub word_arguments: bool,
 }
 
 #[cfg(test)]

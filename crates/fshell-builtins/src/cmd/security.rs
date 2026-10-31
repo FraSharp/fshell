@@ -250,7 +250,7 @@ pub async fn strict_builtin(
             .maybe_with_span(span));
         }
     };
-    let cmd_args: Vec<Val> = args[1..].to_vec();
+    let cmd_args = env.builtin_arguments(&name, args[1..].to_vec());
 
     env.caps
         .strict_mode_temp_count

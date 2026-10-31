@@ -1110,6 +1110,17 @@ pub(crate) fn parse_head_tail_args(args: &[Val]) -> Result<(usize, Vec<String>),
                 }
                 i += 1;
             }
+            // The obsolescent `-N` form of `-n N`.
+            Val::String(s)
+                if s.len() > 1
+                    && s.starts_with('-')
+                    && s[1..].bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                n = s[1..]
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid line count: {s}"))?;
+                i += 1;
+            }
             Val::String(s) => {
                 paths.push(s.clone());
                 i += 1;

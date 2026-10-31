@@ -363,6 +363,7 @@ async fn try_run_startup_builtin(
     for arg in raw_args {
         evaluated_args.push(eval_expr(arg, env).await.ok()?);
     }
+    let evaluated_args = env.builtin_arguments(name, evaluated_args);
 
     let (out_tx, _out_rx) = tokio::sync::mpsc::channel(1);
 

@@ -869,3 +869,21 @@ fn printf_writes_bytes_and_fails_on_an_unreadable_number_in_both_engines() -> io
     }
     fixture.close()
 }
+
+#[test]
+fn numeric_words_reach_word_taking_builtins_as_text() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("2024", b"y\n")?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "cat 2024\nmkdir 2025\ntouch 2026\nls -1 2025\ngrep y 2024",
+        ])
+        .run()
+        .expect("numeric words");
+    assert_output(&output, 0, b"y\ny\n", b"");
+    assert!(fixture.workspace().join("2025").is_dir());
+    assert!(fixture.workspace().join("2026").is_file());
+    fixture.close()
+}

@@ -140,13 +140,29 @@ const SHADOWING: &[(&str, Accepts, Option<ReadsStdin>)] = &[
     ("which", operands_only, None),
 ];
 
-/// Declare, for each registered shadowing builtin, which invocations it owns.
+/// Builtins whose arguments are shell words — paths, flags and names — and
+/// so reach them as text even when they look like numbers (`ls -1`,
+/// `cat 2024`).
+const WORD_ARGUMENTS: &[&str] = &[
+    "cat", "cd", "diff", "dirs", "extract", "files", "hash", "head", "ls", "mkdir", "pushd",
+    "sort", "tail", "touch", "type", "uniq", "which", "z",
+];
+
+/// Declare, for each registered shadowing builtin, which invocations it owns,
+/// and which builtins take words.
 pub(crate) fn register(env: &Env) {
     for (name, accepts, reads_stdin) in SHADOWING {
         if let Some(handler) = env.get_builtin(name) {
             let mut contract = env.builtin_contract(name);
             contract.accepts = Some(*accepts);
             contract.reads_stdin = *reads_stdin;
+            env.register_builtin_with_contract(name, handler, contract);
+        }
+    }
+    for name in WORD_ARGUMENTS {
+        if let Some(handler) = env.get_builtin(name) {
+            let mut contract = env.builtin_contract(name);
+            contract.word_arguments = true;
             env.register_builtin_with_contract(name, handler, contract);
         }
     }
