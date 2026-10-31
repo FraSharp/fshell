@@ -567,3 +567,24 @@ fn a_non_utf8_argument_is_a_usage_error() -> io::Result<()> {
     assert!(stderr.contains("invalid UTF-8"), "{output:?}");
     fixture.close()
 }
+
+#[test]
+fn a_native_value_is_never_globbed_or_brace_expanded() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("f.txt", b"")?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "let s = '{a,b}'\nlet g = '*.txt'\nlet t = '~/x'\n/usr/bin/printf '%s|' $s $g $t {a,b}'*' *.txt\necho\nfor c in s { /usr/bin/printf '[%s]' $c }\necho\nfor i in {1..7..3} { /usr/bin/printf '%s ' $i }",
+        ])
+        .run()
+        .expect("native expansion");
+    assert_output(
+        &output,
+        0,
+        b"{a,b}|*.txt|~/x|a*|b*|f.txt|\n[{][a][,][b][}]\n1 4 7 ",
+        b"",
+    );
+    fixture.close()
+}

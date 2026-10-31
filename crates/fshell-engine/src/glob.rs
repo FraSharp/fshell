@@ -6,14 +6,10 @@ use crate::word::ExpandedWord;
 use fshell_core::Val;
 use std::time::Instant;
 
-pub fn expand_globs(args: Vec<Val>, env: &Env) -> Result<Vec<Val>, String> {
-    expand_args_with_words(args, &[], env)
-}
-
 /// Expand command arguments, honouring each word's source quoting where known.
 ///
 /// `words` runs parallel to `args`: a `None` entry means the argument has no
-/// source word (a bare variable's value, say) and is expanded as before. A word
+/// source word (a bare variable's value, say) and is passed as it is. A word
 /// whose pattern characters are all quoted or escaped is data, not a pattern,
 /// so it reaches argv untouched however pattern-like it looks — that is what
 /// makes `'*.rs'` one literal argument instead of a file list.
@@ -69,221 +65,36 @@ pub fn expand_args_with_words(
     };
     let mut expanded_args = Vec::new();
     for (index, arg) in args.into_iter().enumerate() {
-        let text = match &arg {
-            Val::String(s) => s.clone(),
-            _ => {
-                expanded_args.push(arg);
-                continue;
-            }
-        };
-        let word = words.get(index).and_then(Option::as_ref);
-
-        if let Some(word) = word
-            && !word.needs_expansion()
-        {
+        // Only source text is pattern syntax: an argument that is a value
+        // (`$x`, `$(cmd)`) or a word with no active pattern reaches argv as is.
+        let Some(word) = words
+            .get(index)
+            .and_then(Option::as_ref)
+            .filter(|word| word.needs_expansion())
+        else {
             expanded_args.push(arg);
             continue;
-        }
-
-        // Prefer the source-derived pattern: its quoted fragments are escaped,
-        // so a literal `*` cannot act as a wildcard, while an unquoted one
-        // still does.
-        let pattern = match word {
-            Some(word) => word.glob_pattern(),
-            None => text.clone(),
         };
-        let pattern = expand_tilde(&pattern, env);
-
-        let braced = expand_braces(&pattern);
-        if let [single] = braced.as_slice() {
-            // Ask for matches only, so a miss is distinguishable from a match
-            // whose name happens to equal the pattern. On a miss the word is
-            // used literally — as its own text, never as the pattern, or the
-            // escaping added above would leak into argv.
-            let matches = expand(single, true)?;
-            if matches.is_empty() {
-                if !nullglob {
-                    expanded_args.push(Val::String(text));
-                }
+        let home = env.home_dir().to_string_lossy().into_owned();
+        // Braces, then tilde, then pathnames, as a shell orders them. A word
+        // whose pattern matches nothing, or has no wildcard, is its own text.
+        for word in word.expand_braces() {
+            let word = word.with_tilde(&home);
+            let pattern = word.glob_pattern();
+            let matches = if fshell_core::glob_utils::has_active_wildcard(&pattern) {
+                expand(&pattern, true)?
             } else {
-                for file in matches {
-                    expanded_args.push(Val::String(file));
-                }
-            }
-        } else {
-            // Brace expansion produced several words; each expands on its own.
-            for braced in braced {
-                for file in expand(&braced, nullglob)? {
-                    expanded_args.push(Val::String(file));
-                }
+                Vec::new()
+            };
+            if !matches.is_empty() {
+                expanded_args.extend(matches.into_iter().map(Val::String));
+            } else if !(nullglob && fshell_core::glob_utils::has_active_wildcard(&pattern)) {
+                expanded_args.push(Val::String(word.text()));
             }
         }
     }
 
     Ok(expanded_args)
-}
-
-fn expand_tilde(s: &str, env: &Env) -> String {
-    if s == "~" {
-        env.home_dir().to_string_lossy().into_owned()
-    } else if let Some(rest) = s.strip_prefix("~/") {
-        env.home_dir().join(rest).to_string_lossy().into_owned()
-    } else {
-        s.to_string()
-    }
-}
-
-/// If `s` looks like a brace range (e.g. "1..3", "a..z", "01..05"),
-/// return the expanded items. Otherwise return `None`.
-pub(crate) fn try_expand_range_alternative(s: &str) -> Option<Vec<String>> {
-    let (start_str, end_str) = s.split_once("..")?;
-    let start_str = start_str.trim();
-    let end_str = end_str.trim();
-
-    // Numeric range
-    if let (Ok(start_num), Ok(end_num)) = (start_str.parse::<i64>(), end_str.parse::<i64>()) {
-        let step = if start_num <= end_num { 1 } else { -1 };
-        let width = std::cmp::max(start_str.len(), end_str.len());
-        let has_leading_zero = start_str.starts_with('0') || end_str.starts_with('0');
-        let mut items = Vec::new();
-        let mut curr = start_num;
-        loop {
-            let formatted = if has_leading_zero {
-                format!("{:0width$}", curr, width = width)
-            } else {
-                curr.to_string()
-            };
-            items.push(formatted);
-            if curr == end_num {
-                break;
-            }
-            curr += step;
-        }
-        return Some(items);
-    }
-
-    // Character range
-    if start_str.len() == 1 && end_str.len() == 1 {
-        let start_char = start_str.chars().next()?;
-        let end_char = end_str.chars().next()?;
-        if start_char.is_ascii_alphabetic() && end_char.is_ascii_alphabetic() {
-            let start_code = start_char as u8;
-            let end_code = end_char as u8;
-            if start_code <= end_code {
-                Some(
-                    (start_code..=end_code)
-                        .map(|c| (c as char).to_string())
-                        .collect(),
-                )
-            } else {
-                Some(
-                    (end_code..=start_code)
-                        .rev()
-                        .map(|c| (c as char).to_string())
-                        .collect(),
-                )
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    }
-}
-
-pub(crate) fn expand_braces(s: &str) -> Vec<String> {
-    let bytes = s.as_bytes();
-    let mut depth = 0;
-    let mut start_idx = None;
-    let mut end_idx = None;
-
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'{' {
-            if depth == 0 {
-                start_idx = Some(i);
-            }
-            depth += 1;
-        } else if bytes[i] == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                end_idx = Some(i);
-                break;
-            }
-        }
-        i += 1;
-    }
-
-    if let (Some(start), Some(end)) = (start_idx, end_idx) {
-        let prefix = &s[..start];
-        let suffix = &s[end + 1..];
-        let inner = &s[start + 1..end];
-
-        let mut alternatives = Vec::new();
-        {
-            let mut current = String::new();
-            let mut inner_depth = 0;
-            let inner_bytes = inner.as_bytes();
-            let mut j = 0;
-            while j < inner_bytes.len() {
-                if inner_bytes[j] == b'\\' {
-                    if j + 1 < inner_bytes.len() {
-                        current.push(inner_bytes[j + 1] as char);
-                    }
-                    j += 2;
-                    continue;
-                }
-                if inner_bytes[j] == b'{' {
-                    inner_depth += 1;
-                } else if inner_bytes[j] == b'}' {
-                    inner_depth -= 1;
-                }
-
-                if inner_bytes[j] == b',' && inner_depth == 0 {
-                    alternatives.push(current.clone());
-                    current.clear();
-                } else {
-                    current.push(inner_bytes[j] as char);
-                }
-                j += 1;
-            }
-            alternatives.push(current);
-        }
-
-        // Expand any range syntax (e.g. "1..3", "a..z") within each alternative
-        let mut ranged = Vec::new();
-        let mut is_range = false;
-        for alt in alternatives {
-            if let Some(range_items) = try_expand_range_alternative(&alt) {
-                is_range = true;
-                ranged.extend(range_items);
-            } else {
-                ranged.push(alt);
-            }
-        }
-
-        // Bash semantics: a brace group with a single item that is not a range
-        // is a literal (e.g. `a{b}` stays `a{b}`). Only expand when there is a
-        // top-level comma or a `..` range.
-        if !is_range && ranged.len() <= 1 {
-            return vec![s.to_string()];
-        }
-
-        alternatives = ranged;
-
-        let mut results = Vec::new();
-        for alt in alternatives {
-            let combined = format!("{}{}{}", prefix, alt, suffix);
-            results.extend(expand_braces(&combined));
-        }
-        results
-    } else {
-        vec![s.to_string()]
-    }
 }
 
 pub(crate) const SUGGESTION_CACHE_MAX: usize = 256;

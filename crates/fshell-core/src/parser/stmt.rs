@@ -922,6 +922,7 @@ impl Parser {
             }
             self.expect('{')?;
             let body = self.parse_block_statements()?;
+            let iter = brace_iterable(iter);
             Ok(Stmt::For { var, iter, body })
         } else if self.match_keyword("break") {
             Ok(Stmt::Break)
@@ -2297,6 +2298,34 @@ impl Parser {
             }
         }
     }
+}
+
+/// `for x in {1..3}`: an unquoted brace word in source is a list of its
+/// expansions, numbers as numbers. A string value is never brace-expanded.
+fn brace_iterable(iter: Expr) -> Expr {
+    let Expr::String(parts) = iter.unpack() else {
+        return iter;
+    };
+    let [StringPart::Lit { text, quote }] = parts.as_slice() else {
+        return iter;
+    };
+    if *quote != crate::ast::QuoteKind::Unquoted || !text.contains('{') {
+        return iter;
+    }
+    let words = expand_braces(text);
+    if words.len() < 2 {
+        return iter;
+    }
+    Expr::List(
+        words
+            .into_iter()
+            // `{01..03}` keeps its padding as text.
+            .map(|word| match word.parse::<i64>() {
+                Ok(number) if number.to_string() == word => Expr::Int(number),
+                _ => Expr::String(vec![StringPart::unquoted(word)]),
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

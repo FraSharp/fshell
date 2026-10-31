@@ -3957,7 +3957,6 @@ pub use eval::{
     resolve_cached_command_path_at, warmup_path_cache,
 };
 pub use format::{cmp_vals, format_expr, format_pipeline};
-pub use glob::expand_globs;
 pub use pipeline::{
     collect_pipeline, execute_pipeline, populate_env_from_host, run_script, run_statements,
     spawn_pipeline_stream,

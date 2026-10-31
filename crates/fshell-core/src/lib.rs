@@ -34,9 +34,7 @@ pub use ast::{
 pub use completion::{CommandCompletion, DynamicProvider, FlagCompletion, SubcmdCompletion};
 pub use diagnostic::{DiagnosticExt, ErrorCode, FshDiag, ShellDiagnostic, StderrStream};
 pub use env_utils::{ThreadSafeEnv, expand_tilde, expand_tilde_str, get_var, remove_var, set_var};
-pub use glob_utils::{
-    determine_base_dir, expand_brace_range, expand_braces, expand_glob, expand_glob_with_options,
-};
+pub use glob_utils::{determine_base_dir, expand_braces, expand_glob, expand_glob_with_options};
 pub use lock::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 pub use parser::{HeredocDelimiter, ParseError, Parser, scan_heredoc_delimiter};
 pub use prompt_config::{ColorSpec, PromptConfig, SegmentConfig, SegmentType, SeparatorStyle};

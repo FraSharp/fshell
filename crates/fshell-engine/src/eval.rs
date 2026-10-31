@@ -456,7 +456,9 @@ macro_rules! interp_word {
         for part in $parts {
             match part {
                 fshell_core::StringPart::Lit { text, quote } => word.push(text.clone(), *quote),
-                fshell_core::StringPart::Expr { expr, quote } => {
+                // An interpolated value is data however the word was quoted:
+                // native words never glob or brace-expand a value.
+                fshell_core::StringPart::Expr { expr, .. } => {
                     let val = $eval!(expr, $env);
                     let text = match val {
                         Val::String(s) => s,
@@ -473,7 +475,7 @@ macro_rules! interp_word {
                         }
                         other => other.to_text(),
                     };
-                    word.push(text, *quote);
+                    word.push(text, fshell_core::QuoteKind::Double);
                 }
             }
         }
@@ -2771,23 +2773,7 @@ async fn eval_stmt_inner(
             let iterable = eval_rhs!(iter, env);
             let items = match iterable {
                 Val::List(items) => items,
-                Val::String(s) => {
-                    if s.contains('{') && (s.contains(',') || s.contains("..")) {
-                        let expanded = fshell_core::expand_braces(&s);
-                        expanded
-                            .into_iter()
-                            .map(|item| {
-                                if let Ok(i) = item.parse::<i64>() {
-                                    Val::Int(i)
-                                } else {
-                                    Val::String(item)
-                                }
-                            })
-                            .collect()
-                    } else {
-                        s.chars().map(|c| Val::String(c.to_string())).collect()
-                    }
-                }
+                Val::String(s) => s.chars().map(|c| Val::String(c.to_string())).collect(),
                 other => {
                     return Err(EngineError::TypeMismatch {
                         expected: "List or String (iterable)".to_string(),

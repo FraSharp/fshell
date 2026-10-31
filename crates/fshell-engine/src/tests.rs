@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::eval::{eval_binop, is_query_stage, matches_pattern, pad_truncate, parse_csv_field};
-use crate::glob::expand_braces;
 use crate::suggestions::levenshtein_distance;
 use crate::*;
 use fshell_core::ast::{BinOp, Expr, QuoteKind, Stmt};
 use fshell_core::env_utils::{remove_var, set_var};
+use fshell_core::expand_braces;
 use fshell_core::{
     FxIndexMap, LiteralPattern, MatchArm, MatchPattern, Param, Parser, Pipeline, PipelineStage,
     ResourceHandle, SerializationFormat, StringPart, TimeUnit, TypeConstraint, Val,
@@ -1729,13 +1729,6 @@ mod tests {
         // 4. Nested brace expansion
         let res = expand_braces("{a,b}/{1,2}");
         assert_eq!(res, vec!["a/1", "a/2", "b/1", "b/2"]);
-
-        // 5. Native glob expansion (should find Cargo.toml since it exists in workspace)
-        let env = Env::new();
-        let args = vec![Val::String("Cargo.to*".to_string())];
-        let expanded = expand_globs(args, &env).unwrap();
-        assert_eq!(expanded.len(), 1);
-        assert_eq!(expanded[0], Val::String("Cargo.toml".to_string()));
     }
 
     #[tokio::test]

@@ -141,6 +141,127 @@ impl ExpandedWord {
         }
         out
     }
+
+    /// The words brace expansion makes of this one. Only unquoted text is
+    /// brace syntax; a quoted or interpolated `{`, `,` or `..` is data.
+    pub fn expand_braces(&self) -> Vec<ExpandedWord> {
+        let chars: Vec<(char, QuoteKind)> = self
+            .fragments
+            .iter()
+            .flat_map(|f| f.text.chars().map(move |c| (c, f.quote)))
+            .collect();
+        if !chars
+            .iter()
+            .any(|&(c, quote)| c == '{' && quote == QuoteKind::Unquoted)
+        {
+            return vec![self.clone()];
+        }
+        expand_brace_chars(&chars)
+            .into_iter()
+            .map(|chars| {
+                let mut word = ExpandedWord::default();
+                for (c, quote) in chars {
+                    match word.fragments.last_mut() {
+                        Some(last) if last.quote == quote => last.text.push(c),
+                        _ => word.fragments.push(ExpandedFragment::new(c, quote)),
+                    }
+                }
+                word
+            })
+            .collect()
+    }
+
+    /// Replace a leading unquoted `~` or `~/` with `home`, which is data.
+    pub fn with_tilde(mut self, home: &str) -> Self {
+        let Some(first) = self.fragments.first_mut() else {
+            return self;
+        };
+        if first.quote != QuoteKind::Unquoted {
+            return self;
+        }
+        let rest = match first.text.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.to_string(),
+            _ => return self,
+        };
+        first.text = rest;
+        self.fragments
+            .insert(0, ExpandedFragment::new(home, QuoteKind::Double));
+        self.fragments.retain(|f| !f.text.is_empty());
+        self
+    }
+}
+
+/// Brace-expand a word given as characters tagged with their quoting.
+fn expand_brace_chars(chars: &[(char, QuoteKind)]) -> Vec<Vec<(char, QuoteKind)>> {
+    let syntax = |index: usize, c: char| chars[index] == (c, QuoteKind::Unquoted);
+    let mut index = 0;
+    while index < chars.len() {
+        if !syntax(index, '{') {
+            index += 1;
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut end = None;
+        for position in index..chars.len() {
+            if syntax(position, '{') {
+                depth += 1;
+            } else if syntax(position, '}') {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(position);
+                    break;
+                }
+            }
+        }
+        let Some(end) = end else {
+            break;
+        };
+        let content = &chars[index + 1..end];
+        let mut alternatives: Vec<Vec<(char, QuoteKind)>> = Vec::new();
+        let mut depth = 0i32;
+        let mut start = 0;
+        for (position, &(c, quote)) in content.iter().enumerate() {
+            if quote != QuoteKind::Unquoted {
+                continue;
+            }
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    alternatives.push(content[start..position].to_vec());
+                    start = position + 1;
+                }
+                _ => {}
+            }
+        }
+        if alternatives.is_empty() {
+            if content
+                .iter()
+                .all(|&(_, quote)| quote == QuoteKind::Unquoted)
+            {
+                let text: String = content.iter().map(|&(c, _)| c).collect();
+                alternatives = fshell_core::glob_utils::brace_range(&text)
+                    .into_iter()
+                    .map(|word| word.chars().map(|c| (c, QuoteKind::Unquoted)).collect())
+                    .collect();
+            }
+        } else {
+            alternatives.push(content[start..].to_vec());
+        }
+        if alternatives.is_empty() {
+            // `{word}` with no comma or range stays as written.
+            index = end + 1;
+            continue;
+        }
+        let (prefix, suffix) = (&chars[..index], &chars[end + 1..]);
+        return alternatives
+            .into_iter()
+            .flat_map(|alternative| {
+                expand_brace_chars(&[prefix, alternative.as_slice(), suffix].concat())
+            })
+            .collect();
+    }
+    vec![chars.to_vec()]
 }
 
 #[cfg(test)]
@@ -155,6 +276,43 @@ mod tests {
                 .map(|(t, q)| ExpandedFragment::new(*t, *q))
                 .collect(),
         )
+    }
+
+    fn texts(words: Vec<ExpandedWord>) -> Vec<String> {
+        words.iter().map(ExpandedWord::text).collect()
+    }
+
+    #[test]
+    fn braces_expand_only_unquoted_syntax() {
+        let w = word(&[("{a,b}", Unquoted), ("*", Single)]);
+        assert_eq!(texts(w.expand_braces()), ["a*", "b*"]);
+        assert_eq!(texts(w.expand_braces())[0], "a*");
+        assert_eq!(w.expand_braces()[0].glob_pattern(), "a\\*");
+        let quoted = word(&[("{a,b}", Double)]);
+        assert_eq!(texts(quoted.expand_braces()), ["{a,b}"]);
+        let mixed = word(&[("{x,", Unquoted), ("y,z", Single), ("}", Unquoted)]);
+        assert_eq!(texts(mixed.expand_braces()), ["x", "y,z"]);
+        let range = word(&[("{1..7..3}", Unquoted), ("$v", Double)]);
+        assert_eq!(texts(range.expand_braces()), ["1$v", "4$v", "7$v"]);
+        assert_eq!(
+            texts(word(&[("{word}", Unquoted)]).expand_braces()),
+            ["{word}"]
+        );
+    }
+
+    #[test]
+    fn a_leading_unquoted_tilde_becomes_the_home_directory() {
+        let home = "/home/me";
+        assert_eq!(
+            word(&[("~/x*", Unquoted)]).with_tilde(home).glob_pattern(),
+            "/home/me/x*"
+        );
+        assert_eq!(word(&[("~", Unquoted)]).with_tilde(home).text(), "/home/me");
+        assert_eq!(
+            word(&[("~user", Unquoted)]).with_tilde(home).text(),
+            "~user"
+        );
+        assert_eq!(word(&[("~/x", Single)]).with_tilde(home).text(), "~/x");
     }
 
     #[test]

@@ -609,7 +609,8 @@ fn normalize_shell_pattern(pattern: &str) -> String {
     output
 }
 
-fn has_active_wildcard(pattern: &str) -> bool {
+/// Whether a pattern has a wildcard that is not escaped.
+pub fn has_active_wildcard(pattern: &str) -> bool {
     let mut chars = pattern.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {
@@ -621,7 +622,8 @@ fn has_active_wildcard(pattern: &str) -> bool {
     false
 }
 
-fn unescape_pattern(pattern: &str) -> String {
+/// A pattern's text with its backslash escapes removed.
+pub fn unescape_pattern(pattern: &str) -> String {
     let mut result = String::new();
     let mut chars = pattern.chars();
     while let Some(c) = chars.next() {
@@ -813,6 +815,19 @@ mod tests {
     }
 
     #[test]
+    fn brace_ranges_step_pad_and_stop_at_the_integer_limits() {
+        assert_eq!(expand_braces("{1..10..3}"), ["1", "4", "7", "10"]);
+        assert_eq!(expand_braces("{01..03}"), ["01", "02", "03"]);
+        assert_eq!(expand_braces("{a..e..2}"), ["a", "c", "e"]);
+        assert_eq!(
+            expand_braces("{9223372036854775806..9223372036854775807}"),
+            ["9223372036854775806", "9223372036854775807"]
+        );
+        assert_eq!(expand_braces("{ab..zz}"), ["{ab..zz}"]);
+        assert_eq!(expand_braces("'{a,b}'"), ["'{a,b}'"]);
+    }
+
+    #[test]
     fn test_expand_braces_with_path() {
         let result = expand_braces("src/{main,util}.rs");
         assert_eq!(result, vec!["src/main.rs", "src/util.rs"]);
@@ -940,168 +955,232 @@ pub fn determine_base_dir(pattern: &str) -> String {
     ".".to_string()
 }
 
-/// Expand brace patterns like `{a,b,c}` and `{1..5}` into multiple strings.
-pub fn expand_braces(s: &str) -> Vec<String> {
-    // Find the first unquoted/un-nested '{' and matching '}' with content
-    let Some(brace_start) = find_brace_start(s) else {
-        return vec![s.to_string()];
+/// Expand unquoted brace groups into the words they produce.
+///
+/// Brace expansion is textual and happens before every other expansion, so it
+/// works on the raw source word. Quoted and escaped braces are literal. A group
+/// expands only when it contains a top-level comma or a `..` range; `{word}`
+/// stays as written. Prefixes, suffixes and nested groups compose as a
+/// Cartesian product.
+pub fn expand_braces(word: &str) -> Vec<String> {
+    if !word.contains('{') {
+        return vec![word.to_string()];
+    }
+    let chars: Vec<char> = word.chars().collect();
+    let Some((prefix, alternatives, suffix)) = first_brace_group(&chars) else {
+        return vec![word.to_string()];
     };
-    // Find matching '}' accounting for nesting
-    let Some(brace_end) = find_matching_brace(s, brace_start) else {
-        return vec![s.to_string()];
-    };
-
-    let prefix = &s[..brace_start];
-    let content = &s[brace_start + 1..brace_end];
-    let suffix = &s[brace_end + 1..];
-
-    let parts: Vec<&str> = split_brace_content(content);
-
-    // Range pattern like {1..5} or {a..e}
-    if parts.len() == 1 && is_range_pattern(content) {
-        let ranged = expand_brace_range(content);
-        let mut results = Vec::with_capacity(ranged.len());
-        for r in &ranged {
-            let candidate = format!("{}{}{}", prefix, r, suffix);
-            if contains_brace(&candidate) {
-                results.extend(expand_braces(&candidate));
-            } else {
-                results.push(candidate);
-            }
-        }
-        return results;
+    let mut words = Vec::new();
+    for alternative in alternatives {
+        let candidate = format!("{prefix}{alternative}{suffix}");
+        words.extend(expand_braces(&candidate));
     }
-
-    if parts.len() <= 1 {
-        return vec![s.to_string()];
-    }
-
-    let mut results = Vec::new();
-    for part in &parts {
-        let candidate = format!("{}{}{}", prefix, part, suffix);
-        // Check if the result itself contains brace patterns
-        if contains_brace(&candidate) {
-            results.extend(expand_braces(&candidate));
-        } else {
-            results.push(candidate);
-        }
-    }
-    results
+    words
 }
 
-fn find_brace_start(s: &str) -> Option<usize> {
-    s.find('{')
-}
-
-fn find_matching_brace(s: &str, start: usize) -> Option<usize> {
-    let mut depth = 0u32;
-    let mut in_single = false;
-    let mut in_double = false;
-    for (i, c) in s[start..].char_indices() {
-        if in_single {
-            if c == '\'' {
-                in_single = false;
+/// The first expandable brace group as `(prefix, alternatives, suffix)`.
+fn first_brace_group(chars: &[char]) -> Option<(String, Vec<String>, String)> {
+    let mut index = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' => {
+                index += 2;
+                continue;
             }
-            continue;
-        }
-        if in_double {
-            if c == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        match c {
-            '\'' => in_single = true,
-            '"' => in_double = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(start + i);
+            '\'' => {
+                index += 1;
+                while index < chars.len() && chars[index] != '\'' {
+                    index += 1;
                 }
+                index += 1;
+                continue;
             }
-            _ => {}
+            '"' => {
+                index += 1;
+                while index < chars.len() && chars[index] != '"' {
+                    if chars[index] == '\\' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+                index += 1;
+                continue;
+            }
+            '{' => {}
+            _ => {
+                index += 1;
+                continue;
+            }
         }
+
+        let start = index;
+        let mut depth = 0usize;
+        let mut end = None;
+        let mut quote = None;
+        let mut position = start;
+        while position < chars.len() {
+            let ch = chars[position];
+            if let Some(active) = quote {
+                if ch == '\\' && active == '"' {
+                    position += 2;
+                    continue;
+                }
+                if ch == active {
+                    quote = None;
+                }
+                position += 1;
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    position += 2;
+                    continue;
+                }
+                '\'' | '"' => quote = Some(ch),
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(position);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            position += 1;
+        }
+        let end = end?;
+        let content: String = chars[start + 1..end].iter().collect();
+        let alternatives = brace_alternatives(&content);
+        if !alternatives.is_empty() {
+            let prefix: String = chars[..start].iter().collect();
+            let suffix: String = chars[end + 1..].iter().collect();
+            return Some((prefix, alternatives, suffix));
+        }
+        index = end + 1;
     }
     None
 }
 
-fn split_brace_content(s: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth = 0u32;
-    let mut start = 0usize;
-    for (i, c) in s.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth -= 1,
+fn brace_alternatives(content: &str) -> Vec<String> {
+    let chars: Vec<char> = content.chars().collect();
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut commas = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(active) = quote {
+            if ch == '\\' && active == '"' {
+                index += 2;
+                continue;
+            }
+            if ch == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match ch {
+            '\\' => index += 2,
+            '\'' | '"' => {
+                quote = Some(ch);
+                index += 1;
+            }
+            '{' => {
+                depth += 1;
+                index += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
             ',' if depth == 0 => {
-                parts.push(&s[start..i]);
-                start = i + 1;
+                commas.push(index);
+                index += 1;
             }
-            _ => {}
+            _ => index += 1,
         }
     }
-    parts.push(&s[start..]);
-    parts
+    if !commas.is_empty() {
+        let mut alternatives = Vec::new();
+        let mut start = 0usize;
+        for comma in commas {
+            alternatives.push(chars[start..comma].iter().collect());
+            start = comma + 1;
+        }
+        alternatives.push(chars[start..].iter().collect());
+        return alternatives;
+    }
+    brace_range(content)
 }
 
-fn is_range_pattern(s: &str) -> bool {
-    if let Some((left, right)) = s.split_once("..") {
-        if right.is_empty() || left.is_empty() {
-            return false;
-        }
-        // Check left and right parts don't contain commas (to avoid confusion)
-        if left.contains(',') || right.contains(',') {
-            return false;
-        }
-        true
-    } else {
-        false
+/// The words a brace range such as `1..5`, `01..10..3` or `a..e` stands
+/// for, or none when `content` is not a range.
+pub fn brace_range(content: &str) -> Vec<String> {
+    let parts: Vec<&str> = content.split("..").collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        return Vec::new();
     }
-}
+    if parts.iter().any(|part| part.is_empty()) {
+        return Vec::new();
+    }
+    let step = parts
+        .get(2)
+        .and_then(|part| part.parse::<i64>().ok())
+        .unwrap_or(1);
+    if step == 0 {
+        return Vec::new();
+    }
 
-fn contains_brace(s: &str) -> bool {
-    s.contains('{')
-}
+    if let (Ok(start), Ok(end)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
+        let padded = parts[0].len() > 1 && parts[0].starts_with('0')
+            || parts[1].len() > 1 && parts[1].starts_with('0');
+        let width = parts[0].len().max(parts[1].len());
+        let step = i64::try_from(step.unsigned_abs()).unwrap_or(i64::MAX);
+        let ascending = start <= end;
+        let mut values = Vec::new();
+        let mut value = Some(start);
+        // Stepping past either end of `i64` ends the range instead of wrapping.
+        while let Some(current) = value.filter(|v| if ascending { *v <= end } else { *v >= end }) {
+            values.push(if padded {
+                format!("{current:0width$}")
+            } else {
+                current.to_string()
+            });
+            value = if ascending {
+                current.checked_add(step)
+            } else {
+                current.checked_sub(step)
+            };
+        }
+        return values;
+    }
 
-/// Generate brace-expanded range values. Handles `{1..5}` and `{a..e}`.
-pub fn expand_brace_range(s: &str) -> Vec<String> {
-    let Some((left, right)) = s.split_once("..") else {
-        return vec![s.to_string()];
-    };
-
-    // Numeric range
-    if let (Ok(l), Ok(r)) = (left.parse::<i64>(), right.parse::<i64>()) {
-        let step = if l <= r { 1 } else { -1 };
-        let mut range = Vec::new();
-        let mut i = l;
-        loop {
-            range.push(i.to_string());
-            if i == r {
-                break;
+    let mut start_chars = parts[0].chars();
+    let mut end_chars = parts[1].chars();
+    if let (Some(start), None, Some(end), None) = (
+        start_chars.next(),
+        start_chars.next(),
+        end_chars.next(),
+        end_chars.next(),
+    ) {
+        let step = i64::try_from(step.unsigned_abs()).unwrap_or(i64::MAX);
+        let start = start as i64;
+        let end = end as i64;
+        let mut values = Vec::new();
+        let mut current = start;
+        while (start <= end && current <= end) || (start > end && current >= end) {
+            if let Some(ch) = char::from_u32(current as u32) {
+                values.push(ch.to_string());
             }
-            i += step;
-        }
-        return range;
-    }
-
-    // Alphabetic range (single char)
-    if let (Some(l), Some(r)) = (left.chars().next(), right.chars().next())
-        && l.is_ascii_alphabetic()
-        && r.is_ascii_alphabetic()
-    {
-        let step: i8 = if l as u8 <= r as u8 { 1 } else { -1 };
-        let mut range = Vec::new();
-        let mut b = l as u8;
-        loop {
-            range.push((b as char).to_string());
-            if b == r as u8 {
-                break;
+            if start <= end {
+                current = current.saturating_add(step);
+            } else {
+                current = current.saturating_sub(step);
             }
-            b = b.wrapping_add(step as u8);
         }
-        return range;
+        return values;
     }
-
-    vec![s.to_string()]
+    Vec::new()
 }
