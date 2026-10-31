@@ -27,6 +27,9 @@ pub struct EvalConfig {
     /// evaluating a condition). The *setting* is read live from the env, so
     /// `set -e` inside a script takes effect.
     pub errexit: bool,
+    /// How many loops enclose this command in the current function body:
+    /// the most `break` and `continue` can leave.
+    pub loops: usize,
 }
 
 impl Default for EvalConfig {
@@ -37,6 +40,7 @@ impl Default for EvalConfig {
             // read live, so this flag only ever suppresses errexit in the contexts
             // POSIX exempts (a condition, a `!` pipeline).
             errexit: true,
+            loops: 0,
         }
     }
 }
@@ -76,7 +80,7 @@ pub async fn eval_source(
             run_exit_trap(env).await?;
             return Err(e);
         }
-        Err(PosixError::Break) | Err(PosixError::Continue) => env.set_exit_code(0),
+        Err(PosixError::Break(_)) | Err(PosixError::Continue(_)) => env.set_exit_code(0),
         Err(PosixError::Interrupted) => env.set_exit_code(130),
         Err(PosixError::Redirection(message)) => {
             report(env, &message).await;
@@ -159,7 +163,7 @@ async fn eval_source_to_stream(
                 last_code = c;
                 break;
             }
-            Err(PosixError::Break) | Err(PosixError::Continue) => {
+            Err(PosixError::Break(_)) | Err(PosixError::Continue(_)) => {
                 break;
             }
             Err(PosixError::Interrupted) => {
@@ -204,9 +208,10 @@ pub async fn run_exit_trap(env: &Env) -> Result<(), EngineError> {
     // Keep control transfers visible: a normally finishing handler preserves
     // the incoming status, but exit (including errexit) chooses a new one.
     match eval_program(&parsed.program, env, &EvalConfig::default()).await {
-        Ok(_) | Err(PosixError::Return(_)) | Err(PosixError::Break) | Err(PosixError::Continue) => {
-            Ok(())
-        }
+        Ok(_)
+        | Err(PosixError::Return(_))
+        | Err(PosixError::Break(_))
+        | Err(PosixError::Continue(_)) => Ok(()),
         Err(PosixError::Exit(code)) => {
             status.code = code as i64;
             Ok(())
@@ -243,8 +248,10 @@ pub(crate) enum PosixError {
     Engine(EngineError),
     Exit(i32),
     Return(i32),
-    Break,
-    Continue,
+    /// `break n`: the number of enclosing loops still to leave.
+    Break(usize),
+    /// `continue n`: the loops to leave before the one that continues.
+    Continue(usize),
     Interrupted,
     /// A redirection could not be established; the command's status is 1.
     Redirection(String),
@@ -262,8 +269,8 @@ impl std::fmt::Display for PosixError {
             PosixError::Engine(e) => write!(f, "{e}"),
             PosixError::Exit(c) => write!(f, "exit {c}"),
             PosixError::Return(c) => write!(f, "return {c}"),
-            PosixError::Break => write!(f, "break"),
-            PosixError::Continue => write!(f, "continue"),
+            PosixError::Break(n) => write!(f, "break {n}"),
+            PosixError::Continue(n) => write!(f, "continue {n}"),
             PosixError::Interrupted => write!(f, "interrupted"),
             PosixError::Redirection(message) => f.write_str(message),
         }
@@ -542,7 +549,7 @@ async fn eval_pipeline(
 async fn subshell_status(env: &Env, result: Result<i32, PosixError>) -> Result<i32, PosixError> {
     match result {
         Ok(code) | Err(PosixError::Exit(code)) | Err(PosixError::Return(code)) => Ok(code),
-        Err(PosixError::Break) | Err(PosixError::Continue) => Ok(0),
+        Err(PosixError::Break(_)) | Err(PosixError::Continue(_)) => Ok(0),
         Err(PosixError::Interrupted) => Err(PosixError::Interrupted),
         Err(PosixError::Redirection(message)) => {
             report(env, &message).await;
@@ -871,6 +878,10 @@ async fn eval_compound_command(
         errexit: false,
         ..cfg.clone()
     };
+    let body_cfg = || EvalConfig {
+        loops: cfg.loops + 1,
+        ..cfg.clone()
+    };
     match compound {
         CompoundCommand::BraceGroup(brace) => eval_compound_list(&brace.list, env, cfg).await,
         CompoundCommand::Subshell(sub) => {
@@ -911,11 +922,12 @@ async fn eval_compound_command(
             } else {
                 crate::expand::get_effective_positional(env, &cfg.positional)
             };
+            let body = body_cfg();
             let mut last = 0;
             for val in values {
                 check_cancelled(env)?;
                 env.set_shell_var(&for_clause.variable_name, Val::String(val));
-                match eval_compound_list(&for_clause.body.list, env, cfg).await {
+                match eval_compound_list(&for_clause.body.list, env, &body).await {
                     Ok(code) => {
                         last = code;
                         if code == 130 || env.pipeline_cancelled() {
@@ -923,8 +935,10 @@ async fn eval_compound_command(
                             return Err(PosixError::Interrupted);
                         }
                     }
-                    Err(PosixError::Break) => break,
-                    Err(PosixError::Continue) => continue,
+                    Err(PosixError::Break(1)) => break,
+                    Err(PosixError::Continue(1)) => continue,
+                    Err(PosixError::Break(n)) => return Err(PosixError::Break(n - 1)),
+                    Err(PosixError::Continue(n)) => return Err(PosixError::Continue(n - 1)),
                     Err(e) => return Err(e),
                 }
             }
@@ -932,6 +946,7 @@ async fn eval_compound_command(
         }
         CompoundCommand::WhileClause(while_clause) | CompoundCommand::UntilClause(while_clause) => {
             let is_until = matches!(compound, CompoundCommand::UntilClause(_));
+            let body = body_cfg();
             let mut last = 0;
             loop {
                 check_cancelled(env)?;
@@ -943,7 +958,7 @@ async fn eval_compound_command(
                 if (cond_code == 0) == is_until {
                     break;
                 }
-                match eval_compound_list(&while_clause.1.list, env, cfg).await {
+                match eval_compound_list(&while_clause.1.list, env, &body).await {
                     Ok(code) => {
                         last = code;
                         if code == 130 || env.pipeline_cancelled() {
@@ -951,8 +966,10 @@ async fn eval_compound_command(
                             return Err(PosixError::Interrupted);
                         }
                     }
-                    Err(PosixError::Break) => break,
-                    Err(PosixError::Continue) => continue,
+                    Err(PosixError::Break(1)) => break,
+                    Err(PosixError::Continue(1)) => continue,
+                    Err(PosixError::Break(n)) => return Err(PosixError::Break(n - 1)),
+                    Err(PosixError::Continue(n)) => return Err(PosixError::Continue(n - 1)),
                     Err(e) => return Err(e),
                 }
             }
@@ -981,6 +998,7 @@ async fn eval_compound_command(
             if let Some(initializer) = &clause.initializer {
                 eval_arithmetic_command(&initializer.value, env)?;
             }
+            let body = body_cfg();
             let mut last = 0;
             loop {
                 check_cancelled(env)?;
@@ -989,7 +1007,7 @@ async fn eval_compound_command(
                 {
                     break;
                 }
-                match eval_compound_list(&clause.body.list, env, cfg).await {
+                match eval_compound_list(&clause.body.list, env, &body).await {
                     Ok(code) => {
                         last = code;
                         if code == 130 || env.pipeline_cancelled() {
@@ -997,8 +1015,10 @@ async fn eval_compound_command(
                             return Err(PosixError::Interrupted);
                         }
                     }
-                    Err(PosixError::Break) => break,
-                    Err(PosixError::Continue) => {}
+                    Err(PosixError::Break(1)) => break,
+                    Err(PosixError::Continue(1)) => {}
+                    Err(PosixError::Break(n)) => return Err(PosixError::Break(n - 1)),
+                    Err(PosixError::Continue(n)) => return Err(PosixError::Continue(n - 1)),
                     Err(error) => return Err(error),
                 }
                 if let Some(updater) = &clause.updater {
@@ -1899,6 +1919,7 @@ async fn eval_simple_command_inner(
         let fn_cfg = EvalConfig {
             positional: args.to_vec(),
             errexit: cfg.errexit,
+            loops: 0,
         };
         let result = if depth.is_multiple_of(CALLS_PER_TASK) {
             let caller = (env.clone(), cfg.clone());
@@ -1972,8 +1993,37 @@ async fn eval_simple_command_inner(
         "readonly" => {
             return declaration_builtin(cmd_name, args, env, &cfg.positional, true).await;
         }
-        "break" => return Err(PosixError::Break),
-        "continue" => return Err(PosixError::Continue),
+        "break" | "continue" => {
+            let count = match args {
+                [] => 1,
+                [count] => match count.parse::<usize>() {
+                    Ok(count) if count > 0 => count,
+                    _ => {
+                        report(
+                            env,
+                            &format!("{cmd_name}: {count}: loop count out of range"),
+                        )
+                        .await;
+                        return Ok(1);
+                    }
+                },
+                _ => {
+                    report(env, &format!("{cmd_name}: too many arguments")).await;
+                    return Ok(1);
+                }
+            };
+            // Outside a loop there is nothing to leave; a count beyond the
+            // enclosing loops leaves all of them.
+            if cfg.loops == 0 {
+                return Ok(0);
+            }
+            let count = count.min(cfg.loops);
+            return Err(if cmd_name == "break" {
+                PosixError::Break(count)
+            } else {
+                PosixError::Continue(count)
+            });
+        }
         "shift" => {
             if args.len() > 1 {
                 report(env, "shift: too many arguments").await;
@@ -2347,11 +2397,15 @@ async fn eval_simple_command_inner(
                 }
             }
         }
+        // `eval` runs its text as part of this command list: its `exit`,
+        // `return`, `break` and `continue` act on the caller.
         "eval" => {
-            let code = crate::posix_builtins::eval_builtin::eval_posix(args, env)
-                .await
-                .map_err(PosixError::Engine)?;
-            return Ok(code);
+            if args.is_empty() {
+                return Ok(0);
+            }
+            let parsed =
+                crate::parser::parse_posix_script(&args.join(" ")).map_err(PosixError::Engine)?;
+            return eval_program(&parsed.program, env, cfg).await;
         }
         "test" | "[" => {
             let test_args: &[String] = if cmd_name == "[" {
@@ -2714,6 +2768,7 @@ async fn eval_simple_command_inner(
                     operands.to_vec()
                 },
                 errexit: cfg.errexit,
+                loops: cfg.loops,
             };
             return match eval_program(&parsed.program, env, &dot_cfg).await {
                 Ok(code) | Err(PosixError::Return(code)) => Ok(code),
@@ -3217,6 +3272,7 @@ pub(crate) fn spawn_process_substitution(
     let cfg = EvalConfig {
         positional: positional.to_vec(),
         errexit: true,
+        loops: 0,
     };
     let payload = crate::child::list_payload(&subshell.list, env, &cfg)?;
     let child_env = crate::bridge::fork_env_for_subshell(env).with_isolated_execution();

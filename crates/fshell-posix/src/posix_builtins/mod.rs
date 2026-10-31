@@ -3,7 +3,6 @@
 
 pub mod cd;
 pub mod command;
-pub mod eval_builtin;
 pub mod getopts;
 pub mod printf;
 pub mod read_cmd;
@@ -11,7 +10,6 @@ pub mod shift;
 pub mod test_builtin;
 pub mod type_cmd;
 
-pub use eval_builtin::eval_posix;
 pub use getopts::getopts_posix;
 pub use read_cmd::read_posix;
 pub use shift::{set_posix, shift_posix};

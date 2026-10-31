@@ -586,3 +586,63 @@ printf '%s' "$-""#,
         "non-interactive flags must not include i: {output}"
     );
 }
+
+#[tokio::test]
+async fn break_and_continue_leave_as_many_enclosing_loops_as_they_name() {
+    for (script, expected) in [
+        (
+            "for i in 1 2; do for j in a b; do break 2; done; printf no; done; printf end",
+            &b"end"[..],
+        ),
+        (
+            "for i in 1 2; do for j in a b; do continue 2; printf x; done; printf no; done; printf end",
+            b"end",
+        ),
+        ("for i in 1 2 3; do break 5; done; printf ok", b"ok"),
+        (
+            "for i in 1 2; do while true; do break; done; printf $i; done",
+            b"12",
+        ),
+    ] {
+        let env = environment();
+        assert_capture(
+            capture(script, &env, &EvalConfig::default())
+                .await
+                .expect(script),
+            0,
+            expected,
+        );
+    }
+}
+
+#[tokio::test]
+async fn break_acts_only_on_loops_of_its_own_function_body() {
+    let env = environment();
+    assert_capture(
+        capture(
+            "f() { break; }; for i in 1 2; do f; printf $i; done; break; printf after",
+            &env,
+            &EvalConfig::default(),
+        )
+        .await
+        .expect("break outside a loop"),
+        0,
+        b"12after",
+    );
+}
+
+#[tokio::test]
+async fn eval_text_controls_its_caller() {
+    let env = environment();
+    assert_capture(
+        capture(
+            "f() { eval 'return 3'; printf no; }; f; printf $?; for i in 1 2; do eval break; printf no; done; eval 'exit 4'; printf no",
+            &env,
+            &EvalConfig::default(),
+        )
+        .await
+        .expect("eval control flow"),
+        4,
+        b"3",
+    );
+}
