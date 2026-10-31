@@ -415,11 +415,16 @@ pub(crate) async fn report(env: &Env, message: &str) {
 /// except a reader that went away: a process would die of SIGPIPE, so the
 /// shell (or the subshell this runs in) leaves with that status, silently.
 async fn emit(env: &Env, builtin: &str, text: &str) -> Result<i32, PosixError> {
-    if text.is_empty() {
+    emit_bytes(env, builtin, text.as_bytes()).await
+}
+
+/// [`emit`] for output that is bytes rather than text.
+async fn emit_bytes(env: &Env, builtin: &str, bytes: &[u8]) -> Result<i32, PosixError> {
+    if bytes.is_empty() {
         return Ok(0);
     }
     let result = match env.descriptor(1) {
-        Some(stdout) => descriptors::write_all(&stdout, text.as_bytes()).await,
+        Some(stdout) => descriptors::write_all(&stdout, bytes).await,
         None => Err(std::io::Error::from_raw_os_error(libc::EBADF)),
     };
     match result {
@@ -2346,40 +2351,39 @@ async fn eval_simple_command_inner(
                 target = Some(arguments[1].clone());
                 arguments = &arguments[2..];
             }
-            let result = crate::posix_builtins::printf::format_printf_with_status(
-                arguments.first().map(|s| s.as_str()).unwrap_or(""),
-                if arguments.len() > 1 {
-                    &arguments[1..]
-                } else {
-                    &[]
-                },
-            )
-            .map_err(|e| {
-                PosixError::Engine(EngineError::Generic {
-                    message: e,
-                    span: None,
-                })
-            })?;
+            if arguments.first().map(String::as_str) == Some("--") {
+                arguments = &arguments[1..];
+            }
+            let Some(format) = arguments.first() else {
+                report(env, "printf: missing format").await;
+                return Ok(2);
+            };
+            let result = fshell_core::printf::printf(format, &arguments[1..]);
             for diagnostic in &result.diagnostics {
                 report(env, diagnostic).await;
             }
+            let status = i32::from(!result.diagnostics.is_empty());
             if let Some(target) = target {
+                let Ok(text) = String::from_utf8(result.output) else {
+                    report(env, "printf: -v: the output is not UTF-8 text").await;
+                    return Ok(1);
+                };
                 if let Some((name, index)) = split_array_element(&target) {
                     store_array_element(
                         env,
                         &name,
                         index,
-                        Val::String(result.output),
+                        Val::String(text),
                         false,
                         &cfg.positional,
                     )?;
                 } else {
-                    env.set_shell_var(&target, Val::String(result.output));
+                    env.set_shell_var(&target, Val::String(text));
                 }
-                return Ok(result.status);
+                return Ok(status);
             }
-            let written = emit(env, cmd_name, &result.output).await?;
-            return Ok(if written != 0 { written } else { result.status });
+            let written = emit_bytes(env, cmd_name, &result.output).await?;
+            return Ok(if written != 0 { written } else { status });
         }
         "getopts" => {
             let mut diagnostics = Vec::new();

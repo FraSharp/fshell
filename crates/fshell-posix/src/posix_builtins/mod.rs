@@ -4,7 +4,6 @@
 pub mod cd;
 pub mod command;
 pub mod getopts;
-pub mod printf;
 pub mod read_cmd;
 pub mod shift;
 pub mod test_builtin;

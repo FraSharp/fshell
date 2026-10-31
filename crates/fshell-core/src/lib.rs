@@ -19,6 +19,7 @@ pub mod lock;
 pub mod lock_utils;
 pub mod parser;
 pub mod presets;
+pub mod printf;
 pub mod prompt_config;
 pub mod sandbox;
 pub mod shell_error;

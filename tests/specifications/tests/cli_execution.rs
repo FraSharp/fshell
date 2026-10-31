@@ -844,3 +844,28 @@ fn a_here_document_expands_substitutions_and_joins_continued_lines() -> io::Resu
     assert_output(&output, 0, b"a\nb\ncd \"q\" $x 1 \\ 2\n", b"");
     fixture.close()
 }
+
+#[test]
+fn printf_writes_bytes_and_fails_on_an_unreadable_number_in_both_engines() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for engine in ["--native", "--posix"] {
+        let output = command(&fixture)?
+            .args([
+                engine,
+                "-c",
+                "printf '\\101\\377|%*d|%e|%d\\n' 4 7 1000 12x",
+            ])
+            .run()
+            .expect("printf");
+        assert_eq!(output.status.code(), Some(1), "{engine}: {output:?}");
+        assert_eq!(
+            output.capture.stdout, b"A\xff|   7|1.000000e+03|12\n",
+            "{engine}: {output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.capture.stderr).contains("12x"),
+            "{engine}: {output:?}"
+        );
+    }
+    fixture.close()
+}

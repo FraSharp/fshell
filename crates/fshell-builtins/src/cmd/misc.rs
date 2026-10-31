@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use crate::utils::{get_home_dir, interpret_ansi_escapes, val_to_display_string};
+use crate::utils::{get_home_dir, val_to_display_string};
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
@@ -764,363 +764,37 @@ pub fn bracket_builtin(
     test_builtin(input, inner_args, env, tx, span)
 }
 
-/// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8
-/// character. Mirrors C `printf` `%.Ns` precision, which bounds the number of
-/// bytes emitted, but never emits a partial multi-byte character.
-fn truncate_utf8_boundary(s: &str, max_bytes: usize) -> &str {
-    if max_bytes >= s.len() {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-/// C `printf` reuses the format string until the arguments are used up.
-///
-/// Each pass consumes the arguments its conversions name; a pass that consumed
-/// none ends the output, so `printf 'x\n' a b` still prints once and
-/// `printf '%s\n'` with no arguments prints one empty line.
-fn format_printf(format: &str, args: &[Val]) -> Result<String, String> {
-    let mut result = String::new();
-    let mut start = 0;
-    loop {
-        let (chunk, consumed) = format_printf_pass(format, &args[start..])?;
-        result.push_str(&chunk);
-        if consumed == 0 || start + consumed >= args.len() {
-            return Ok(result);
-        }
-        start += consumed;
-    }
-}
-
-/// One pass of the format string, reporting how many arguments it consumed.
-fn format_printf_pass(format: &str, args: &[Val]) -> Result<(String, usize), String> {
-    let mut result = String::new();
-    let mut arg_idx = 0;
-    let mut chars = format.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '%' {
-            if chars.peek() == Some(&'%') {
-                result.push('%');
-                chars.next();
-                continue;
-            }
-
-            let mut flag_left_align = false;
-            let mut flag_show_sign = false;
-            let mut flag_space_sign = false;
-            let mut flag_zero_pad = false;
-            let mut flag_alternate = false;
-
-            while let Some(&next_c) = chars.peek() {
-                match next_c {
-                    '-' => {
-                        flag_left_align = true;
-                        chars.next();
-                    }
-                    '+' => {
-                        flag_show_sign = true;
-                        chars.next();
-                    }
-                    ' ' => {
-                        flag_space_sign = true;
-                        chars.next();
-                    }
-                    '0' => {
-                        flag_zero_pad = true;
-                        chars.next();
-                    }
-                    '#' => {
-                        flag_alternate = true;
-                        chars.next();
-                    }
-                    _ => break,
-                }
-            }
-
-            let mut width: Option<usize> = None;
-            let mut width_val = 0;
-            let mut has_width = false;
-            while let Some(&next_c) = chars.peek() {
-                if let Some(digit) = next_c.to_digit(10) {
-                    width_val = width_val * 10 + digit as usize;
-                    has_width = true;
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            if has_width {
-                width = Some(width_val);
-            }
-
-            let mut precision: Option<usize> = None;
-            if chars.peek() == Some(&'.') {
-                chars.next();
-                let mut prec_val = 0;
-                let mut has_prec = false;
-                while let Some(&next_c) = chars.peek() {
-                    if let Some(digit) = next_c.to_digit(10) {
-                        prec_val = prec_val * 10 + digit as usize;
-                        has_prec = true;
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                if has_prec {
-                    precision = Some(prec_val);
-                } else {
-                    precision = Some(0);
-                }
-            }
-
-            let spec_type = match chars.next() {
-                Some(t) => t,
-                None => return Err("printf: incomplete format specifier".to_string()),
-            };
-
-            let arg = if arg_idx < args.len() {
-                &args[arg_idx]
-            } else {
-                &Val::Null
-            };
-            arg_idx += 1;
-
-            let formatted = match spec_type {
-                's' => {
-                    let s = match arg {
-                        Val::String(st) => st.clone(),
-                        Val::Null => String::new(),
-                        other => val_to_display_string(other),
-                    };
-                    let s_prec = match precision {
-                        Some(p) => truncate_utf8_boundary(&s, p).to_string(),
-                        None => s,
-                    };
-                    if let Some(w) = width {
-                        if s_prec.len() < w {
-                            let pad = " ".repeat(w - s_prec.len());
-                            if flag_left_align {
-                                format!("{}{}", s_prec, pad)
-                            } else {
-                                format!("{}{}", pad, s_prec)
-                            }
-                        } else {
-                            s_prec
-                        }
-                    } else {
-                        s_prec
-                    }
-                }
-                'd' | 'i' => {
-                    let val = match arg {
-                        Val::Int(i) => *i,
-                        Val::Float(f) => *f as i64,
-                        Val::String(s) => s.parse().unwrap_or(0),
-                        _ => 0,
-                    };
-                    let sign = if val < 0 {
-                        "-"
-                    } else if flag_show_sign {
-                        "+"
-                    } else if flag_space_sign {
-                        " "
-                    } else {
-                        ""
-                    };
-                    let abs_val = val.abs();
-                    let mut num_str = abs_val.to_string();
-                    if let Some(p) = precision
-                        && num_str.len() < p
-                    {
-                        num_str = format!("{}{}", "0".repeat(p - num_str.len()), num_str);
-                    }
-                    if let Some(w) = width {
-                        let total_len = sign.len() + num_str.len();
-                        if total_len < w {
-                            let pad_len = w - total_len;
-                            if flag_left_align {
-                                format!("{}{}{}", sign, num_str, " ".repeat(pad_len))
-                            } else if flag_zero_pad && precision.is_none() {
-                                format!("{}{}{}", sign, "0".repeat(pad_len), num_str)
-                            } else {
-                                format!("{}{}{}", " ".repeat(pad_len), sign, num_str)
-                            }
-                        } else {
-                            format!("{}{}", sign, num_str)
-                        }
-                    } else {
-                        format!("{}{}", sign, num_str)
-                    }
-                }
-                'x' | 'X' => {
-                    let val = match arg {
-                        Val::Int(i) => *i,
-                        Val::Float(f) => *f as i64,
-                        Val::String(s) => s.parse().unwrap_or(0),
-                        _ => 0,
-                    };
-                    let mut num_str = if spec_type == 'x' {
-                        format!("{:x}", val)
-                    } else {
-                        format!("{:X}", val)
-                    };
-                    if let Some(p) = precision
-                        && num_str.len() < p
-                    {
-                        num_str = format!("{}{}", "0".repeat(p - num_str.len()), num_str);
-                    }
-                    let prefix = if flag_alternate && val != 0 {
-                        if spec_type == 'x' { "0x" } else { "0X" }
-                    } else {
-                        ""
-                    };
-                    if let Some(w) = width {
-                        let total_len = prefix.len() + num_str.len();
-                        if total_len < w {
-                            let pad_len = w - total_len;
-                            if flag_left_align {
-                                format!("{}{}{}", prefix, num_str, " ".repeat(pad_len))
-                            } else if flag_zero_pad && precision.is_none() {
-                                format!("{}{}{}", prefix, "0".repeat(pad_len), num_str)
-                            } else {
-                                format!("{}{}{}", " ".repeat(pad_len), prefix, num_str)
-                            }
-                        } else {
-                            format!("{}{}", prefix, num_str)
-                        }
-                    } else {
-                        format!("{}{}", prefix, num_str)
-                    }
-                }
-                'o' => {
-                    let val = match arg {
-                        Val::Int(i) => *i,
-                        Val::Float(f) => *f as i64,
-                        Val::String(s) => s.parse().unwrap_or(0),
-                        _ => 0,
-                    };
-                    let mut num_str = format!("{:o}", val);
-                    if let Some(p) = precision
-                        && num_str.len() < p
-                    {
-                        num_str = format!("{}{}", "0".repeat(p - num_str.len()), num_str);
-                    }
-                    let prefix = if flag_alternate && val != 0 && !num_str.starts_with('0') {
-                        "0"
-                    } else {
-                        ""
-                    };
-                    if let Some(w) = width {
-                        let total_len = prefix.len() + num_str.len();
-                        if total_len < w {
-                            let pad_len = w - total_len;
-                            if flag_left_align {
-                                format!("{}{}{}", prefix, num_str, " ".repeat(pad_len))
-                            } else if flag_zero_pad && precision.is_none() {
-                                format!("{}{}{}", prefix, "0".repeat(pad_len), num_str)
-                            } else {
-                                format!("{}{}{}", " ".repeat(pad_len), prefix, num_str)
-                            }
-                        } else {
-                            format!("{}{}", prefix, num_str)
-                        }
-                    } else {
-                        format!("{}{}", prefix, num_str)
-                    }
-                }
-                'f' => {
-                    let val = match arg {
-                        Val::Float(f) => *f,
-                        Val::Int(i) => *i as f64,
-                        Val::String(s) => s.parse().unwrap_or(0.0),
-                        _ => 0.0,
-                    };
-                    let sign = if val < 0.0 {
-                        "-"
-                    } else if flag_show_sign {
-                        "+"
-                    } else if flag_space_sign {
-                        " "
-                    } else {
-                        ""
-                    };
-                    let abs_val = val.abs();
-                    let prec = precision.unwrap_or(6);
-                    let mut num_str = format!("{:.*}", prec, abs_val);
-                    if flag_alternate && prec == 0 && !num_str.contains('.') {
-                        num_str.push('.');
-                    }
-                    if let Some(w) = width {
-                        let total_len = sign.len() + num_str.len();
-                        if total_len < w {
-                            let pad_len = w - total_len;
-                            if flag_left_align {
-                                format!("{}{}{}", sign, num_str, " ".repeat(pad_len))
-                            } else if flag_zero_pad {
-                                format!("{}{}{}", sign, "0".repeat(pad_len), num_str)
-                            } else {
-                                format!("{}{}{}", " ".repeat(pad_len), sign, num_str)
-                            }
-                        } else {
-                            format!("{}{}", sign, num_str)
-                        }
-                    } else {
-                        format!("{}{}", sign, num_str)
-                    }
-                }
-                _ => {
-                    return Err(BuiltinError::InvalidArgument {
-                        cmd: "printf".into(),
-                        arg: format!("unknown format type '{spec_type}'"),
-                        span: None,
-                    }
-                    .to_string());
-                }
-            };
-
-            result.push_str(&formatted);
-        } else {
-            result.push(c);
-        }
-    }
-
-    Ok((result, arg_idx))
-}
-
+/// `printf format [args…]`: the shared printf, whose output is bytes. An
+/// argument a numeric conversion cannot read is reported after the output
+/// and fails the command.
 pub fn printf_builtin(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
-    _env: &Env,
+    env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
+    let mut args: Vec<String> = args.iter().map(val_to_display_string).collect();
+    if args.first().map(String::as_str) == Some("--") {
+        args.remove(0);
+    }
     if args.is_empty() {
         return Err(
             ShellError::new(ErrorCode::MissingArgument, "printf: missing format string")
                 .maybe_with_span(span),
         );
     }
-
-    let format_str = val_to_display_string(&args[0]);
-    let format_args = &args[1..];
-
-    let (interpreted_format, _) = interpret_ansi_escapes(&format_str);
-    let output = format_printf(&interpreted_format, format_args).map_err(ShellError::from)?;
-
-    // `printf` emits exactly what its format says: bytes, which no writer
-    // decorates with a newline.
+    let result = fshell_core::printf::printf(&args[0], &args[1..]);
+    let env = env.clone();
     tokio::spawn(async move {
-        let _ = tx
-            .send(PipelinePayload::Bytes(output.into_bytes().into()))
-            .await;
+        let _ = tx.send(PipelinePayload::Bytes(result.output.into())).await;
+        for diagnostic in result.diagnostics {
+            let diag = env.record_command_failure(
+                ShellError::new(ErrorCode::InvalidArgument, diagnostic).with_exit_status(1),
+            );
+            let _ = tx.send(PipelinePayload::Structured(diag)).await;
+        }
     });
-
     Ok(())
 }
 
@@ -1612,43 +1286,5 @@ mod tests {
             root_path.join("crates").exists(),
             "Workspace root should contain crates directory"
         );
-    }
-
-    #[test]
-    fn printf_precision_cuts_on_char_boundary() {
-        // A byte precision that lands inside a multi-byte character must not
-        // panic; it backs off to the previous boundary.
-        assert_eq!(
-            format_printf("%.1s", &[Val::String("é".into())]),
-            Ok(String::new())
-        );
-        assert_eq!(
-            format_printf("%.2s", &[Val::String("é".into())]),
-            Ok("é".to_string())
-        );
-        assert_eq!(
-            format_printf("%.3s", &[Val::String("日本語".into())]),
-            Ok("日".to_string())
-        );
-        // Plain ASCII precision is unchanged.
-        assert_eq!(
-            format_printf("%.2s", &[Val::String("hello".into())]),
-            Ok("he".to_string())
-        );
-        // Precision larger than the string returns it whole.
-        assert_eq!(
-            format_printf("%.99s", &[Val::String("é".into())]),
-            Ok("é".to_string())
-        );
-    }
-
-    #[test]
-    fn truncate_utf8_boundary_backs_off_to_boundary() {
-        assert_eq!(truncate_utf8_boundary("é", 1), "");
-        assert_eq!(truncate_utf8_boundary("é", 2), "é");
-        assert_eq!(truncate_utf8_boundary("日本語", 4), "日");
-        assert_eq!(truncate_utf8_boundary("abc", 2), "ab");
-        assert_eq!(truncate_utf8_boundary("abc", 0), "");
-        assert_eq!(truncate_utf8_boundary("abc", 10), "abc");
     }
 }
