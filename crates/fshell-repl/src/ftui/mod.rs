@@ -1749,6 +1749,7 @@ pub async fn run_ftui_repl(
             // idle poll. `update()` diffing above keeps idle wakeups silent
             // (zero bytes).
             let external_busy = agent_state.is_loading
+                || history_mgr.is_searching()
                 || comp_mgr.loading
                 || (comp_mgr.visible
                     && comp_mgr
@@ -1791,6 +1792,10 @@ pub async fn run_ftui_repl(
                     break 'repl_loop;
                 }
             };
+
+            if history_mgr.receive_results() {
+                redraw = true;
+            }
 
             if resize_pending && last_resize.elapsed() >= RESIZE_DEBOUNCE {
                 resize_pending = false;

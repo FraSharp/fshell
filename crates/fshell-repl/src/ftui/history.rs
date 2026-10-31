@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::history::{HistoryEntry, delete_history_entry, search_history};
+use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum HistoryFilterMode {
@@ -42,6 +43,65 @@ pub struct HistoryManager {
     // Alt+R stack: Cache of commands aborted via Ctrl-C
     pub aborted_commands: Vec<String>,
     pub aborted_active: bool,
+    /// The query `results` will answer once its search finishes.
+    generation: u64,
+    searching: bool,
+    worker: Option<SearchWorker>,
+}
+
+/// A history search and the generation of the query it answers.
+struct SearchRequest {
+    generation: u64,
+    query: Option<String>,
+    cwd: Option<String>,
+    session: Option<String>,
+    host: Option<String>,
+}
+
+impl SearchRequest {
+    fn run(&self) -> Vec<HistoryEntry> {
+        // Each command once, most recent first, capped for the picker.
+        search_history(
+            100,
+            self.query.as_deref(),
+            self.cwd.as_deref(),
+            self.session.as_deref(),
+            self.host.as_deref(),
+        )
+        .unwrap_or_default()
+    }
+}
+
+/// The latest finished search: its generation and its results.
+type Answer = Arc<Mutex<Option<(u64, Vec<HistoryEntry>)>>>;
+
+/// Runs history searches off the input thread. A burst of keystrokes asks
+/// for many searches; only the newest waiting one runs.
+struct SearchWorker {
+    requests: mpsc::Sender<SearchRequest>,
+    answer: Answer,
+}
+
+impl SearchWorker {
+    fn start() -> std::io::Result<Self> {
+        let (requests, incoming) = mpsc::channel::<SearchRequest>();
+        let answer: Answer = Arc::new(Mutex::new(None));
+        let published = Arc::clone(&answer);
+        std::thread::Builder::new()
+            .name("history-search".into())
+            .spawn(move || {
+                while let Ok(mut request) = incoming.recv() {
+                    while let Ok(newer) = incoming.try_recv() {
+                        request = newer;
+                    }
+                    let results = request.run();
+                    if let Ok(mut slot) = published.lock() {
+                        *slot = Some((request.generation, results));
+                    }
+                }
+            })?;
+        Ok(Self { requests, answer })
+    }
 }
 
 impl Default for HistoryManager {
@@ -56,6 +116,9 @@ impl Default for HistoryManager {
             results: Vec::new(),
             aborted_commands: Vec::new(),
             aborted_active: false,
+            generation: 0,
+            searching: false,
+            worker: None,
         }
     }
 }
@@ -74,39 +137,63 @@ impl HistoryManager {
         }
     }
 
+    /// Ask for the results of the current query and filter. They arrive
+    /// through [`receive_results`](Self::receive_results); until then the
+    /// previous results stay on screen.
     pub fn update_results(&mut self, current_cwd: &str, current_host: &str, current_session: &str) {
         if self.aborted_active {
             return;
         }
-
-        let search_query = if self.query.trim().is_empty() {
-            None
-        } else {
-            Some(self.query.trim())
+        self.generation += 1;
+        let request = SearchRequest {
+            generation: self.generation,
+            query: Some(self.query.trim().to_string()).filter(|query| !query.is_empty()),
+            cwd: (self.filter_mode == HistoryFilterMode::Cwd).then(|| current_cwd.to_string()),
+            session: (self.filter_mode == HistoryFilterMode::Session)
+                .then(|| current_session.to_string()),
+            host: (self.filter_mode == HistoryFilterMode::Host).then(|| current_host.to_string()),
         };
+        if self.worker.is_none() {
+            self.worker = SearchWorker::start().ok();
+        }
+        match &self.worker {
+            Some(worker) => {
+                if let Err(mpsc::SendError(request)) = worker.requests.send(request) {
+                    self.worker = None;
+                    self.show(request.run());
+                    return;
+                }
+                self.searching = true;
+            }
+            // No thread to run it on: search here rather than not at all.
+            None => self.show(request.run()),
+        }
+    }
 
-        // Each command once, most recent first, capped for the picker.
-        self.results = search_history(
-            100,
-            search_query,
-            if self.filter_mode == HistoryFilterMode::Cwd {
-                Some(current_cwd)
-            } else {
-                None
-            },
-            if self.filter_mode == HistoryFilterMode::Session {
-                Some(current_session)
-            } else {
-                None
-            },
-            if self.filter_mode == HistoryFilterMode::Host {
-                Some(current_host)
-            } else {
-                None
-            },
-        )
-        .unwrap_or_default();
+    /// Take the answer to the latest query, if it has arrived. Returns
+    /// whether the results changed.
+    pub fn receive_results(&mut self) -> bool {
+        let answer = self
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.answer.lock().ok()?.take());
+        match answer {
+            Some((generation, results)) if generation == self.generation => {
+                self.show(results);
+                true
+            }
+            _ => false,
+        }
+    }
 
+    /// Whether a search is still running for the current query.
+    pub fn is_searching(&self) -> bool {
+        self.searching
+    }
+
+    fn show(&mut self, results: Vec<HistoryEntry>) {
+        self.searching = false;
+        self.results = results;
         if self.results.is_empty() {
             self.selected_idx = 0;
             self.scroll_offset = 0;
@@ -208,6 +295,48 @@ impl HistoryManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wait_for_results(mgr: &mut HistoryManager) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !mgr.receive_results() {
+            assert!(std::time::Instant::now() < deadline, "no search answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn searches_answer_off_the_input_thread_and_the_latest_query_wins() {
+        let _lock = crate::history::TEST_DB_LOCK.blocking_lock();
+        let directory = tempfile::tempdir().expect("temporary directory");
+        fshell_core::set_var(
+            "FSH_TEST_DB_PATH",
+            &directory.path().join("history.db").to_string_lossy(),
+        );
+        crate::history::clear_connection_cache();
+        crate::history::init_db().expect("history database");
+        for (index, command) in ["cargo build", "git status"].into_iter().enumerate() {
+            crate::history::log_command(command, "/w", index as i64, 1, Some(0), "h", "u", "s")
+                .expect("logged");
+        }
+
+        let mut mgr = HistoryManager::new();
+        mgr.query = "cargo".into();
+        mgr.update_results("/w", "h", "s");
+        assert!(mgr.is_searching());
+        wait_for_results(&mut mgr);
+        assert!(!mgr.is_searching());
+        assert_eq!(mgr.results.len(), 1);
+
+        mgr.query = "zzz".into();
+        mgr.update_results("/w", "h", "s");
+        mgr.query = "git".into();
+        mgr.update_results("/w", "h", "s");
+        wait_for_results(&mut mgr);
+        assert_eq!(mgr.results[0].command, "git status");
+
+        crate::history::clear_connection_cache();
+        fshell_core::remove_var("FSH_TEST_DB_PATH");
+    }
 
     #[test]
     fn test_history_explorer_state() {
