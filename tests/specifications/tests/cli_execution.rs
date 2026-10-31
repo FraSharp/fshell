@@ -721,3 +721,20 @@ fn non_ascii_identifiers_are_values_not_commands() -> io::Result<()> {
     assert_output(&output, 0, b"6 5\n", b"");
     fixture.close()
 }
+
+#[test]
+fn a_variable_name_ends_where_posix_ends_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file(
+        "args.fsh",
+        b"echo \"[$1x]\" $10x $name-$ver \"$name-$ver\"\n",
+    )?;
+    let output = command(&fixture)?
+        .args(["args.fsh", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])
+        .env("name", "app")
+        .env("ver", "1.0")
+        .run()
+        .expect("variable names");
+    assert_output(&output, 0, b"[ax] a0x app-1.0 app-1.0\n", b"");
+    fixture.close()
+}

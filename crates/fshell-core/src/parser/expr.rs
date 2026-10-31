@@ -1339,22 +1339,17 @@ impl Parser {
                         self.next_char();
                         return Ok(Expr::Variable(c.to_string()));
                     }
-                    if c.is_ascii_digit() {
-                        let mut name = String::new();
-                        while let Some(d) = self.peek() {
-                            if d.is_ascii_digit() {
-                                if let Some(ch) = self.next_char() {
-                                    name.push(ch);
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                        return Ok(Expr::Variable(name));
-                    }
                 }
-                // Regular $var
-                let name = self.parse_identifier()?;
+                let Some(name) = self.parse_variable_name() else {
+                    return Err(ParseError::ExpectedToken {
+                        expected: "variable name".to_string(),
+                        found: self
+                            .peek()
+                            .map(|c| format!("'{c}'"))
+                            .unwrap_or_else(|| "end of input".to_string()),
+                        span: self.current_span(),
+                    });
+                };
                 // If $VAR is immediately followed by `/`, combine both into an
                 // interpolated string so that `$HOME/.config/fshell/init.fsh`
                 // becomes a single command argument instead of two.
@@ -1658,19 +1653,7 @@ impl Parser {
                 self.next_char();
                 Ok(Some(Expr::Variable(sp.to_string())))
             }
-            Some(c) if c.is_alphanumeric() || c == '_' => {
-                let mut name = String::new();
-                while let Some(c) = self.peek() {
-                    if c.is_alphanumeric() || c == '_' {
-                        name.push(c);
-                        self.next_char();
-                    } else {
-                        break;
-                    }
-                }
-                Ok(Some(Expr::Variable(name)))
-            }
-            _ => Ok(None),
+            _ => Ok(self.parse_variable_name().map(Expr::Variable)),
         }
     }
 

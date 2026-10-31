@@ -298,6 +298,26 @@ impl Parser {
         if name.is_empty() { None } else { Some(name) }
     }
 
+    /// The name after a `$`: one digit for a positional parameter (`$10` is
+    /// `$1` then `0`), otherwise letters, digits and underscores not starting
+    /// with a digit. A `-` ends the name: `$name-x` is `$name` then `-x`.
+    pub(crate) fn parse_variable_name(&mut self) -> Option<String> {
+        let first = self.peek()?;
+        if first.is_ascii_digit() {
+            self.next_char();
+            return Some(first.to_string());
+        }
+        if !(first.is_alphabetic() || first == '_') {
+            return None;
+        }
+        let mut name = String::new();
+        while let Some(c) = self.peek().filter(|c| c.is_alphanumeric() || *c == '_') {
+            name.push(c);
+            self.next_char();
+        }
+        Some(name)
+    }
+
     pub(crate) fn parse_identifier(&mut self) -> Result<String, ParseError> {
         self.skip_whitespace();
         if self.is_eof() {
