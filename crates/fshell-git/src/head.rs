@@ -6,8 +6,21 @@ use crate::repo::{Error, Repository};
 #[derive(Debug, Clone)]
 pub struct HeadInfo {
     pub branch: Option<String>,
-    pub oid: [u8; 20],
+    /// The commit HEAD names; `None` on a branch with no commit yet.
+    pub oid: Option<[u8; 20]>,
     pub detached: bool,
+}
+
+impl HeadInfo {
+    /// What a prompt shows for HEAD: the branch, or a detached commit's
+    /// abbreviated id.
+    pub fn label(&self) -> String {
+        match (&self.branch, self.oid) {
+            (Some(branch), _) => branch.clone(),
+            (None, Some(oid)) => format!("{}...", &hex::encode(oid)[..7]),
+            (None, None) => "HEAD".to_string(),
+        }
+    }
 }
 
 impl Repository {
@@ -16,14 +29,14 @@ impl Repository {
             .inner
             .head()
             .map_err(|error| Error::InvalidRef(error.to_string()))?;
-        let id = head
-            .id()
-            .ok_or_else(|| Error::InvalidRef("HEAD points to an unborn branch".into()))?
-            .detach();
-        let oid = id
-            .as_bytes()
-            .try_into()
-            .map_err(|_| Error::UnsupportedObjectHash(id.kind().to_string()))?;
+        let oid = match head.id() {
+            Some(id) => Some(
+                id.as_bytes()
+                    .try_into()
+                    .map_err(|_| Error::UnsupportedObjectHash(id.kind().to_string()))?,
+            ),
+            None => None,
+        };
         let branch = head.referent_name().and_then(|name| {
             name.as_bstr()
                 .strip_prefix(b"refs/heads/")

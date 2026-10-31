@@ -329,7 +329,7 @@ fn linked_worktree_uses_private_head_and_shared_objects_and_refs() {
     let head = repo.head().expect("test fixture operation should succeed");
     assert_eq!(head.branch.as_deref(), Some("feature"));
     assert_eq!(
-        repo.read_commit(&head.oid)
+        repo.read_commit(&head.oid.expect("worktree HEAD has a commit"))
             .expect("test fixture operation should succeed")
             .message,
         "initial"
@@ -639,4 +639,19 @@ fn malformed_pack_data_returns_an_error_without_panicking() {
         .try_into()
         .expect("test fixture operation should succeed");
     assert!(repo.read_commit(&oid).is_err());
+}
+
+#[test]
+fn head_on_a_branch_with_no_commits_names_the_branch() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    init_repo(directory.path());
+    git(
+        directory.path(),
+        &["symbolic-ref", "HEAD", "refs/heads/trunk"],
+    );
+    let repo = Repository::discover(directory.path()).expect("repository");
+    let head = repo.head().expect("unborn head");
+    assert_eq!(head.oid, None);
+    assert_eq!(head.label(), "trunk");
+    assert_eq!(repo.ahead_behind().expect("ahead/behind"), (0, 0));
 }

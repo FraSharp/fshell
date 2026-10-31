@@ -823,13 +823,13 @@ pub fn run_unified_picker(current_pwd: &str) -> Option<String> {
             // 5. Git commits (last 50)
             if let Ok(repo) =
                 fshell_git::repo::Repository::discover(std::path::Path::new(current_pwd))
-                && let Ok(head) = repo.head()
+                && let Some(head_oid) = repo.head().ok().and_then(|head| head.oid)
             {
                 let mut count = 0u32;
                 let mut queue = std::collections::VecDeque::new();
-                queue.push_back(head.oid);
+                queue.push_back(head_oid);
                 let mut visited = std::collections::HashSet::new();
-                visited.insert(head.oid);
+                visited.insert(head_oid);
 
                 while let Some(oid) = queue.pop_front() {
                     if count >= 50 {

@@ -156,7 +156,7 @@ pub struct PromptSegment {
     pub italic: bool,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RichGitStatus {
     pub branch: String,
     pub ahead: usize,
@@ -237,15 +237,10 @@ impl GitStatusService {
         };
 
         let fast_status = stale_status.unwrap_or_else(|| {
-            let head = repo.head().ok();
-            let branch = head
-                .as_ref()
-                .and_then(|h| h.branch.clone())
-                .unwrap_or_else(|| {
-                    head.as_ref()
-                        .map(|h| format!("{}...", &hex::encode(h.oid)[..7]))
-                        .unwrap_or_else(|| "HEAD".to_string())
-                });
+            let branch = repo
+                .head()
+                .map(|head| head.label())
+                .unwrap_or_else(|_| "HEAD".to_string());
             RichGitStatus {
                 branch,
                 ahead: 0,
@@ -321,11 +316,7 @@ fn get_rich_git_status_uncached(pwd: &str) -> Option<RichGitStatus> {
         ));
     }
 
-    let head = repo.head().ok()?;
-    let branch = head
-        .branch
-        .clone()
-        .unwrap_or_else(|| format!("{}...", &hex::encode(head.oid)[..7]));
+    let branch = repo.head().ok()?.label();
 
     let (ahead, behind) = repo.ahead_behind().unwrap_or((0, 0));
 
@@ -341,16 +332,19 @@ fn get_rich_git_status_uncached(pwd: &str) -> Option<RichGitStatus> {
             statuses.len()
         ));
     }
+    use fshell_git::status::Status;
     let mut modified = 0u32;
     let mut untracked = 0u32;
     for status in statuses.values() {
         match status {
-            fshell_git::status::Status::Modified => modified += 1,
-            fshell_git::status::Status::Added => untracked += 1,
-            fshell_git::status::Status::Deleted => modified += 1,
-            fshell_git::status::Status::TypeChange => modified += 1,
-            fshell_git::status::Status::Conflicted => modified += 1,
-            _ => {}
+            Status::Modified
+            | Status::Added
+            | Status::Renamed
+            | Status::Deleted
+            | Status::TypeChange
+            | Status::Conflicted => modified += 1,
+            Status::Untracked => untracked += 1,
+            Status::Clean | Status::Ignored => {}
         }
     }
 
@@ -1065,6 +1059,40 @@ fn shorten_pwd(pwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git(directory: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(directory)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn untracked_and_renamed_files_make_the_tree_dirty_and_an_unborn_branch_is_named() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path();
+        git(root, &["init", "--quiet", "--initial-branch=trunk"]);
+        std::fs::write(root.join("new.txt"), "x").expect("file");
+        let status = get_rich_git_status_uncached(&root.to_string_lossy()).expect("status");
+        assert_eq!(status.branch, "trunk");
+        assert_eq!(
+            (status.untracked, status.modified, status.clean),
+            (1, 0, false)
+        );
+
+        git(root, &["add", "new.txt"]);
+        git(root, &["commit", "--quiet", "--message", "first"]);
+        git(root, &["mv", "new.txt", "renamed.txt"]);
+        let status = get_rich_git_status_uncached(&root.to_string_lossy()).expect("status");
+        assert!(!status.clean && status.untracked == 0, "{status:?}");
+    }
 
     #[test]
     fn test_render_segments_no_backgrounds() {

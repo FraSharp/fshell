@@ -34,9 +34,12 @@ impl Repository {
             })
             .collect();
 
-        for branch in &mut branches {
-            if !branch.head {
-                (branch.ahead, branch.behind) = self.ahead_behind_oids(&head.oid, &branch.oid)?;
+        if let Some(head_oid) = head.oid {
+            for branch in &mut branches {
+                if !branch.head {
+                    (branch.ahead, branch.behind) =
+                        self.ahead_behind_oids(&head_oid, &branch.oid)?;
+                }
             }
         }
 
@@ -45,9 +48,9 @@ impl Repository {
 
     pub fn ahead_behind(&self) -> Result<(u32, u32), Error> {
         let head = self.head()?;
-        if head.detached {
+        let Some(head_oid) = head.oid.filter(|_| !head.detached) else {
             return Ok((0, 0));
-        }
+        };
 
         let branch_name = head
             .branch
@@ -55,7 +58,7 @@ impl Repository {
             .ok_or_else(|| Error::InvalidRef("HEAD does not name a local branch".into()))?;
 
         match self.find_upstream(branch_name)? {
-            Some((_, upstream_oid)) => self.ahead_behind_oids(&head.oid, &upstream_oid),
+            Some((_, upstream_oid)) => self.ahead_behind_oids(&head_oid, &upstream_oid),
             None => Ok((0, 0)),
         }
     }
