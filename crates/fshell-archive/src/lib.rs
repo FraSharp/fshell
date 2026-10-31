@@ -281,7 +281,16 @@ fn normalize(path: &Path) -> Result<PathBuf, ExtractError> {
     Ok(clean)
 }
 
-fn checked_symlink_target(link: &Path, target: &Path) -> Result<PathBuf, ExtractError> {
+/// Resolve a symlink target lexically within the archive tree.
+///
+/// Returns the resolved path and every directory the walk passes through.
+/// The lexical walk is only sound if none of those is itself a link — `..`
+/// after a link climbs from the link's target, not from the link — which
+/// the caller checks once every link is known.
+fn checked_symlink_target(
+    link: &Path,
+    target: &Path,
+) -> Result<(PathBuf, Vec<PathBuf>), ExtractError> {
     if target.as_os_str().as_bytes().len() > MAX_PATH_BYTES || target.is_absolute() {
         return Err(ExtractError::Unsafe(format!(
             "symlink {:?} has an outside target {:?}",
@@ -297,11 +306,18 @@ fn checked_symlink_target(link: &Path, target: &Path) -> Result<PathBuf, Extract
             _ => None,
         })
         .collect();
+    let mut through = Vec::new();
     for part in target.components() {
         match part {
-            Component::Normal(s) => parts.push(s.to_os_string()),
+            Component::Normal(s) => {
+                if !parts.is_empty() {
+                    through.push(parts.iter().collect());
+                }
+                parts.push(s.to_os_string());
+            }
             Component::CurDir => {}
             Component::ParentDir if !parts.is_empty() => {
+                through.push(parts.iter().collect());
                 parts.pop();
             }
             _ => {
@@ -315,7 +331,7 @@ fn checked_symlink_target(link: &Path, target: &Path) -> Result<PathBuf, Extract
             return Err(ExtractError::Limit("symlink target too deep".into()));
         }
     }
-    Ok(parts.iter().collect())
+    Ok((parts.iter().collect(), through))
 }
 
 fn account_bytes(total: &mut u64, n: usize, limit: u64) -> Result<(), ExtractError> {
@@ -378,6 +394,7 @@ struct SymlinkEntry {
     path: PathBuf,
     target: PathBuf,
     resolved: PathBuf,
+    through: Vec<PathBuf>,
 }
 
 /// Keep the private staging tree bound to the already-open destination fd,
@@ -550,11 +567,12 @@ pub fn extract(
                     let target = entry.symlink.ok_or_else(|| {
                         ExtractError::Unsafe(format!("symlink {:?} has no target", path))
                     })?;
-                    let resolved = checked_symlink_target(&path, &target)?;
+                    let (resolved, through) = checked_symlink_target(&path, &target)?;
                     symlinks.push(SymlinkEntry {
                         path,
                         target,
                         resolved,
+                        through,
                     });
                 }
                 _ => {
@@ -588,7 +606,18 @@ pub fn extract(
     // Defer symbolic links until all other entries are present, so no payload
     // can traverse one while staging. A link that collides with an implicit
     // parent directory fails here before publishing any output.
+    let link_paths: FxHashSet<&Path> = symlinks.iter().map(|link| link.path.as_path()).collect();
     for link in &symlinks {
+        if let Some(via) = link
+            .through
+            .iter()
+            .find(|dir| link_paths.contains(dir.as_path()))
+        {
+            return Err(ExtractError::Unsafe(format!(
+                "symlink {:?} resolves through the symlink {:?}: {:?}",
+                link.path, via, link.target
+            )));
+        }
         if !regulars.contains(&link.resolved) && !directory_paths.contains(&link.resolved) {
             return Err(ExtractError::Unsafe(format!(
                 "symlink {:?} does not target a file or directory in the archive: {:?}",
