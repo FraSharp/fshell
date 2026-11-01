@@ -957,9 +957,9 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
     // Setup active job control signal handlers
     fshell_engine::setup_signal_handlers(env.clone());
 
-    // First-run multicall setup: silently deploy symlinks, print PATH instructions once
+    // Keep the multicall utility shims pointed at the installed shell.
     if !is_resuming {
-        check_first_run_onboarding(&env);
+        refresh_multicall_shims(&env);
     }
 
     // On handoff restart, ask about clearing the screen — actual clear happens
@@ -2279,31 +2279,19 @@ pub fn render_error(
     fshell_render::render(diag, Some(source), source_name, config)
 }
 
-/// On first interactive boot, silently deploy multicall symlinks and print PATH instructions.
-/// The PATH export is the one step that genuinely requires user action (parent shell isolation).
-fn check_first_run_onboarding(env: &Env) {
-    // Suppress onboarding on handoff restart — state was preserved
-    if matches!(env.vars.read().get("FSH_HANDOFF"), Some(Val::Bool(true))) {
-        return;
-    }
-
-    let home = env.home_dir().to_string_lossy().into_owned();
-    let fshell_bin = std::path::PathBuf::from(&home).join(".fshell/bin");
-    let local_bin = std::path::PathBuf::from(&home).join(".local/bin");
-    let marker = std::path::PathBuf::from(&home).join(".fshell/.multicall_setup_done");
-
-    // Symlinks may be deployed to either location depending on PATH
-    if marker.exists() && (fshell_bin.join("ls").exists() || local_bin.join("ls").exists()) {
-        return;
-    }
-
-    match fshell_engine::multicall::deploy_utility_symlinks() {
-        Ok(_) => {
-            let _ = std::fs::File::create(&marker);
-        }
-        Err(e) => {
-            eprintln!("  {}  multicall setup failed: {e}", Color::Red.paint("[!]"));
-        }
+/// Keep the multicall utility shims pointed at the installed shell.
+///
+/// Runs on every interactive boot: a shim left in an unexpected `PATH`
+/// directory must be refreshed, or it keeps shadowing the installed shell (a
+/// development build it once pointed at, for example). A binary that `PATH`
+/// does not resolve as `fsh` deploys nothing.
+fn refresh_multicall_shims(env: &Env) {
+    let path = match env.vars.read().get("PATH") {
+        Some(Val::String(path)) => Some(path.clone()),
+        _ => None,
+    };
+    if let Err(e) = fshell_engine::multicall::deploy_utility_symlinks(path.as_deref()) {
+        eprintln!("  {}  multicall setup failed: {e}", Color::Red.paint("[!]"));
     }
 }
 
