@@ -102,7 +102,7 @@ the POSIX engine operates directly on the caller's `Env`:
 
 when executing a file via `fsh script` or `source script`, fshell inspects the file header:
 - if the script starts with `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env sh`, or `#!/usr/bin/env bash`, it routes directly to `fshell-posix`.
-- a script with no POSIX shebang follows the same construct-ownership decision as inline input: native-only syntax (or a fsh-only command) runs natively; valid shell syntax runs on `fshell-posix`.
+- if the script starts with `#!/usr/bin/env fsh` or has no POSIX shebang, it parses as fsh source. scripts are compatibility-first: shell syntax still runs on `fshell-posix`, and native-only syntax (or a command that only fsh provides) stays native.
 - a `#!/usr/bin/env fsh` script is native by intent, but its `sh { ... }` blocks still use the POSIX engine.
 
 ### inline posix blocks (`sh`, `posix`, `bash`)

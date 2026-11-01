@@ -348,12 +348,15 @@ the shell seamlessly switches execution modes:
 1. **shebang detection**: `source script.sh` automatically routes to `fshell-posix` if the file begins with `#!/bin/sh` or `#!/bin/bash`.
 2. **inline blocks**: `sh { ... }` blocks parse the inner string as POSIX source and evaluate it in-process.
 3. **CLI flag**: `fsh --posix script.sh` evaluates the entire file in POSIX mode.
-4. **auto mode**: construct ownership decides. Input containing a native-only construct (`let`,
-   `fn`, `match`, `sh { ... }`, a native pipeline stage, a boundary operator, a reactive declaration,
-   …) stays native. Everything the shell grammar accepts runs on `fshell-posix`. A command word that
-   names a registered fsh builtin or function with no shell counterpart (for example `intent`,
-   `config`, `json`) also stays native. Shell-invalid input that the native grammar accepts is the
-   remaining native case. No compatibility table is consulted: shared syntax has exactly one owner.
+4. **auto mode**, interactive: the native parser runs first; when it rejects an input that is wholly
+   valid POSIX, `fshell-posix` gets it. The capability table (`compat.rs`) diverts input native
+   parses but cannot give POSIX meaning (`$@`/`$*`, `~user`, a bare `exec` with a redirection) before
+   anything executes. Everything else runs natively, so the prompt keeps fsh's in-process commands.
+5. **auto mode**, script or `-c`: compatibility-first. Input the shell grammar accepts runs on
+   `fshell-posix`; a native-only construct (`let`, `fn`, `match`, `sh { ... }`, a native pipeline
+   stage, …) or a command only fsh provides (`intent`, `config`, `json`, …) stays native. Neither
+   policy ever reinterprets a native-only construct as POSIX, even where a POSIX parser accepts the
+   same words as command names.
 
    External commands launched from either engine pass the same preflight (destructive-pattern guard,
    `ProcessSpawn` and network capabilities) before path resolution. Native builtins keep their

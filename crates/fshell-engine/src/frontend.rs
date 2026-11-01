@@ -17,7 +17,9 @@ use fshell_core::ValidationResult;
 /// Which engine should interpret shell input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum InterpMode {
-    /// Native first; fall back to POSIX when the input is valid POSIX.
+    /// Per-input policy: the prompt is native-first (divert only what native
+    /// cannot model), while a script or `-c` is shell-first (shared syntax gets
+    /// POSIX semantics).
     #[default]
     Auto,
     /// Native only — never fall back to POSIX.
@@ -131,6 +133,11 @@ pub mod reason {
     pub const NATIVE_SYNTAX: &str = "native-syntax";
     /// Auto mode and the native parser rejected the input, so POSIX got it.
     pub const NATIVE_PARSE_FAILED: &str = "native-parse-failed";
+    /// Auto mode, native parsed the input, but the construct needs POSIX
+    /// semantics native deliberately does not provide.
+    pub fn native_incompatible(requirement: &str) -> String {
+        format!("native-incompatible:{requirement}")
+    }
 }
 
 /// Append one routing decision to `$FSH_ENGINE_TRACE`, when that is set.

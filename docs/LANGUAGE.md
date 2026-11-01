@@ -742,7 +742,7 @@ a stage records its own outcome — status and failure class — in the pipeline
 
 ## native vs posix: where they deliberately differ
 
-the two engines are not meant to behave identically, and these are the places where the difference is a decision rather than a bug. in each case POSIX owns the compatibility semantics, and auto-routing is what sends a script to the engine that has them.
+the two engines are not meant to behave identically, and these are the places where the difference is a decision rather than a bug. in each case POSIX owns the compatibility semantics, and the engine that runs a line decides which column applies. an interactive line is native-first: the shell keeps its typed values and in-process commands, and diverts only a construct native cannot give POSIX meaning. a script or `-c` is compatibility-first: the shell owns expansion, splitting and control flow, exactly as it does for the shell scripts it replaces. `--posix`, `sh { ... }` and POSIX scripts always take the right-hand column.
 
 | | native | posix |
 | --- | --- | --- |
@@ -758,7 +758,12 @@ inside native code, interpolation of a structured value is still the canonical n
 
 ## posix blocks & interop
 
-fshell integrates a polyglot posix engine (`fshell-posix`). in auto mode, construct ownership decides: input containing a native-only construct (`let`, `fn`, `match`, `sh { ... }`, a native pipeline stage, `@json`, …) or a command only fsh provides (`intent`, `config`, `json`, …) runs natively; everything valid in the shell grammar runs on the POSIX/Bash engine. `--native` and `--posix` remain explicit overrides.
+fshell integrates a polyglot posix engine (`fshell-posix`). native fsh is the host language: POSIX code runs through `sh { ... }`, `source --bash`, `--posix`, or a POSIX shebang. auto mode has two policies, one for each kind of input:
+
+- **interactive**: the native parser runs first. input it accepts stays native, except for a construct native cannot give POSIX meaning (`$@`/`$*`, `~user`, a bare `exec` with a redirection), which is diverted before anything executes; input the native parser rejects runs on the POSIX engine when it is valid shell.
+- **script or `-c`**: compatibility-first. input the shell grammar accepts runs on the POSIX engine, so expansion, splitting and control flow match the shell; only input the shell grammar rejects (or a command only fsh provides: `intent`, `config`, `json`, …) stays native.
+
+either way, input that contains a native-only construct (`let`, `fn`, `match`, `sh { ... }`, …) is never reinterpreted as POSIX, even where a POSIX parser would accept the same words as command names. `--native` and `--posix` override both policies.
 
 native syntax is a typed extension, not a replacement for POSIX word rules. a native command word keeps native argument semantics (typed values, no implicit splitting or globbing); when a native script needs the shell's expansion rules, make the boundary explicit with `sh { ... }`, `source --bash`, or a POSIX script file.
 
@@ -795,7 +800,7 @@ source ./lib/helpers.fsh
 source --bash .venv/bin/activate
 ```
 
-when sourcing files, fshell inspects the shebang. a POSIX/Bash shebang routes through the POSIX engine; a file without one follows the same construct-ownership decision as inline input. `source --bash` forces the shell engine.
+when sourcing files, fshell inspects the shebang. a POSIX/Bash shebang routes through the POSIX engine; a file without one is parsed as fsh source and follows the script policy, so shell syntax inside it runs on the POSIX engine. `source --bash` forces the shell engine.
 
 ---
 

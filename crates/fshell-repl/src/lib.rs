@@ -1756,25 +1756,25 @@ async fn handle_line_generic_inner(
             fshell_engine::trace::SpanOutcome::Error
         });
     }
-    // A line the shell grammar accepts and that carries no native-only
-    // construct belongs to the shell engine, even when native also accepts it.
+    // The prompt is native-first, so a line native accepts stays native unless
+    // it needs a POSIX semantic native cannot give it. Decided before the trace
+    // so a line records one decision, and before execution so no side effect
+    // can run twice.
     let mut parsed = parsed;
-    let native_command = parsed
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .is_some_and(|stmts| fshell_engine::dispatch::uses_native_command(stmts, env));
-    let divert = !force_posix
-        && env.options.read().interp_mode == fshell_engine::frontend::InterpMode::Auto
-        && !parser.saw_native_construct()
-        && !native_command
-        && matches!(
-            fshell_engine::classify_posix(line_trimmed),
-            Some(fshell_engine::PosixSyntax::Complete)
-        );
-    if divert {
+    let divert = if force_posix
+        || env.options.read().interp_mode != fshell_engine::frontend::InterpMode::Auto
+    {
+        None
+    } else {
+        parsed
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|stmts| fshell_engine::compat::required_posix_semantics(stmts))
+    };
+    if let Some(requirement) = divert {
         fshell_engine::frontend::trace_engine(
             "posix",
-            fshell_engine::frontend::reason::SHELL_SYNTAX,
+            &fshell_engine::frontend::reason::native_incompatible(requirement.label()),
         );
         // Executed by the POSIX arm below, as if the native parser had refused.
         parsed = None;
@@ -2618,6 +2618,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(val, Val::Int(42));
+    }
+
+    /// The prompt is native-first: shared shell syntax runs in-process, so a
+    /// builtin still handles it. A `-c` line would hand the same pipeline to the
+    /// POSIX engine, where the builtin is not visible.
+    #[tokio::test]
+    async fn test_interactive_auto_mode_keeps_shared_syntax_native() {
+        let env = fshell_engine::Env::new();
+        fshell_builtins::init(&env);
+        fshell_bridge::init(&env);
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ran.clone();
+        env.register_builtin(
+            "native-probe",
+            std::sync::Arc::new(move |_, _, _, _, _| {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+
+        let _ = handle_line_generic(&env, "native-probe | cat", "/", "test-session").await;
+
+        assert!(
+            ran.load(std::sync::atomic::Ordering::SeqCst),
+            "auto mode at the prompt must keep shared shell syntax native"
+        );
     }
 
     #[tokio::test]
