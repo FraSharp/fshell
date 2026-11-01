@@ -163,9 +163,6 @@ pub async fn run_posix(input: &str, env: &Env) -> Result<Flow, EngineError> {
         message: "POSIX engine is not available".to_string(),
         span: None,
     })?;
-    if env.options.read().posix_fallback_notice && crate::is_stdout_a_tty() {
-        eprintln!("\x1b[2m⟨posix⟩\x1b[0m");
-    }
     let (code, _) = handler(input.to_string(), Vec::new(), env.clone(), false).await?;
     env.set_exit_code(code as i64);
     Ok(Flow::Normal)

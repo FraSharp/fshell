@@ -858,18 +858,11 @@ pub struct ShellOptions {
     /// How to choose between the native and POSIX engines.
     #[serde(default)]
     pub interp_mode: frontend::InterpMode,
-    /// Print a subtle notice when a line is executed via the POSIX fallback.
-    #[serde(default = "default_true")]
-    pub posix_fallback_notice: bool,
     /// The shell is reading commands from a person at a terminal (POSIX
     /// `-i`). Set by the REPL; never carried to a child shell, which is not
     /// interactive whatever its parent was.
     #[serde(skip)]
     pub interactive: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Default for ShellOptions {
@@ -917,7 +910,6 @@ impl Default for ShellOptions {
             confirm_destructive: true,
             sandbox_all: false,
             interp_mode: frontend::InterpMode::default(),
-            posix_fallback_notice: true,
             interactive: false,
         }
     }
