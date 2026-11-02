@@ -94,86 +94,70 @@ fn fuzzy_matching_bench(c: &mut Criterion) {
 }
 
 fn history_sqlite_bench(c: &mut Criterion) {
-    // Set up temp database path for history testing to avoid polluting real history
+    // A ledger of its own, so the benchmark never touches the real history.
     let temp_dir = tempfile::tempdir().unwrap();
-    let db_path = temp_dir.path().join("test_history.db");
-    unsafe {
-        std::env::set_var("FSH_TEST_DB_PATH", db_path.to_str().unwrap());
-    }
-
-    // Initialize the DB
-    fshell_repl::history::clear_connection_cache();
-    fshell_repl::history::init_db().unwrap();
+    let store = fshell_history::HistoryStore::open(temp_dir.path().join("bench.db"))
+        .expect("benchmark ledger");
 
     c.bench_function("repl/history_insert", |b| {
         let mut i = 0i64;
         b.iter(|| {
             i += 1;
-            let res = fshell_repl::history::log_command(
-                &format!("echo hello {}", i),
-                "/tmp",
-                1600000000000 + i,
-                5,
-                Some(0),
-                "localhost",
-                "user",
-                "sess_123",
-            );
-            black_box(res.unwrap());
+            let command = format!("echo hello {i}");
+            let res = store.insert(&fshell_history::NewEntry {
+                command: &command,
+                cwd: "/tmp",
+                timestamp_ms: 1_600_000_000_000 + i,
+                duration_ms: 5,
+                exit_code: Some(0),
+                hostname: "localhost",
+                username: "user",
+                session_id: "sess_123",
+            });
+            black_box(res.expect("recorded"));
         })
     });
 
     // Seed 1,000 items to query
     for i in 1..1000 {
-        let cmd = if i % 10 == 0 {
-            format!("cargo build --release {}", i)
+        let command = if i % 10 == 0 {
+            format!("cargo build --release {i}")
         } else {
-            format!("ls -la {}", i)
+            format!("ls -la {i}")
         };
-        fshell_repl::history::log_command(
-            &cmd,
-            if i % 2 == 0 { "/tmp" } else { "/usr/bin" },
-            1600000000000 + i as i64,
-            10,
-            Some(if i % 5 == 0 { 1 } else { 0 }),
-            "localhost",
-            "user",
-            &format!("sess_{}", i % 5),
-        )
-        .unwrap();
+        store
+            .insert(&fshell_history::NewEntry {
+                command: &command,
+                cwd: if i % 2 == 0 { "/tmp" } else { "/usr/bin" },
+                timestamp_ms: 1_600_000_000_000 + i as i64,
+                duration_ms: 10,
+                exit_code: Some(if i % 5 == 0 { 1 } else { 0 }),
+                hostname: "localhost",
+                username: "user",
+                session_id: &format!("sess_{}", i % 5),
+            })
+            .expect("seeded");
     }
 
     c.bench_function("repl/history_query_all", |b| {
         b.iter(|| {
-            let results = fshell_repl::history::query_history(
-                black_box(None),
-                black_box(None),
-                black_box(None),
-                black_box(None),
-                black_box(None),
-                black_box(None),
-            );
-            black_box(results.unwrap());
+            let results = store.query(black_box(&fshell_history::HistoryQuery::default()));
+            black_box(results.expect("queried"));
         })
     });
 
     c.bench_function("repl/history_query_filtered", |b| {
         b.iter(|| {
-            let results = fshell_repl::history::query_history(
-                black_box(Some(100)),
-                black_box(Some("cargo")),
-                black_box(Some("/tmp")),
-                black_box(None),
-                black_box(None),
-                black_box(Some(0)),
-            );
-            black_box(results.unwrap());
+            let results = store.query(black_box(&fshell_history::HistoryQuery {
+                limit: Some(100),
+                command: Some("cargo".into()),
+                cwd: Some("/tmp".into()),
+                exit_code: Some(0),
+                ..fshell_history::HistoryQuery::default()
+            }));
+            black_box(results.expect("queried"));
         })
     });
-
-    unsafe {
-        std::env::remove_var("FSH_TEST_DB_PATH");
-    }
 }
 
 criterion_group!(

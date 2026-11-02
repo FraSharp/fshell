@@ -16,6 +16,7 @@ members = [
     "crates/fshell-terminal",
     "crates/fshell-sandbox",
     "crates/fshell-hash",
+    "crates/fshell-history",
     "crates/fshell-git",
     "crates/fshell-posix",
     "fuzz",
@@ -135,6 +136,7 @@ fshell-engine = { path = "crates/fshell-engine", version = "0.2.0" }
 fshell-git = { path = "crates/fshell-git", version = "0.2.0" }
 gix = { version = "0.90.0", default-features = false, features = ["revision", "sha1", "status"] }
 fshell-hash = { path = "crates/fshell-hash", version = "0.2.0" }
+fshell-history = { path = "crates/fshell-history", version = "0.2.0" }
 fshell-ls = { path = "crates/fshell-ls", version = "0.2.0" }
 fshell-posix = { path = "crates/fshell-posix", version = "0.2.0" }
 fshell-render = { path = "crates/fshell-render", version = "0.2.0" }
@@ -219,5 +221,6 @@ ustr = { workspace = true }
 fshell-sandbox = { path = "crates/fshell-sandbox" }
 fshell-semantic = { path = "crates/fshell-semantic" }
 fshell-hash = { path = "crates/fshell-hash" }
+fshell-history = { workspace = true }
 proptest = { workspace = true }
 toml_edit = { workspace = true }

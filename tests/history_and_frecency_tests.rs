@@ -1,7 +1,6 @@
 mod common;
 use common::*;
 use fshell_engine::run_script;
-use fshell_repl::history::{init_db, log_command, query_history};
 
 static TEST_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -13,54 +12,45 @@ static TEST_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn test_sqlite_history_insert_and_query() {
     let _lock = TEST_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
-    let db_path = temp_dir.path().join("test_history.db");
+    let store =
+        fshell_history::HistoryStore::open(temp_dir.path().join("test_history.db")).unwrap();
 
-    // Set test history DB
-    unsafe {
-        std::env::set_var("FSH_TEST_DB_PATH", &db_path);
+    for (command, timestamp_ms, duration_ms) in [
+        ("cargo test --all", 1_000_000, 250),
+        ("git status", 1_005_000, 15),
+    ] {
+        store
+            .insert(&fshell_history::NewEntry {
+                command,
+                cwd: "/home/user/project",
+                timestamp_ms,
+                duration_ms,
+                exit_code: Some(0),
+                hostname: "test-host",
+                username: "test-user",
+                session_id: "sess-1",
+            })
+            .unwrap();
     }
 
-    init_db().unwrap();
-
-    log_command(
-        "cargo test --all",
-        "/home/user/project",
-        1000000,
-        250,
-        Some(0),
-        "test-host",
-        "test-user",
-        "sess-1",
-    )
-    .unwrap();
-
-    log_command(
-        "git status",
-        "/home/user/project",
-        1005000,
-        15,
-        Some(0),
-        "test-host",
-        "test-user",
-        "sess-1",
-    )
-    .unwrap();
-
-    let all_entries = query_history(Some(10), None, None, None, None, None).unwrap();
+    let all_entries = store
+        .query(&fshell_history::HistoryQuery::latest(10))
+        .unwrap();
     assert_eq!(all_entries.len(), 2);
     // Ordered by timestamp desc
     assert_eq!(all_entries[0].command, "git status");
     assert_eq!(all_entries[1].command, "cargo test --all");
 
     // Filter by command pattern
-    let filtered = query_history(Some(10), Some("cargo"), None, None, None, None).unwrap();
+    let filtered = store
+        .query(&fshell_history::HistoryQuery {
+            limit: Some(10),
+            command: Some("cargo".into()),
+            ..fshell_history::HistoryQuery::default()
+        })
+        .unwrap();
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].command, "cargo test --all");
-
-    // Clean up env
-    unsafe {
-        std::env::remove_var("FSH_TEST_DB_PATH");
-    }
 }
 
 // ---------------------------------------------------------------------------

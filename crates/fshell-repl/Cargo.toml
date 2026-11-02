@@ -19,6 +19,7 @@ fshell-bridge = { workspace = true }
 fshell-render = { workspace = true }
 fshell-git = { workspace = true }
 fshell-hash = { workspace = true }
+fshell-history = { workspace = true }
 nucleo-matcher = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -31,8 +32,6 @@ ustr = { workspace = true }
 nu-ansi-term = { workspace = true }
 unicode-width = { workspace = true }
 unicode-segmentation = { workspace = true }
-rusqlite = { workspace = true }
-r2d2 = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
 hostname = { workspace = true }

@@ -695,8 +695,10 @@ pub fn get_recursive_files(
 pub fn run_unified_picker(current_pwd: &str) -> Option<String> {
     let mut items: Vec<(String, String, i64)> = Vec::new(); // (value, display, score)
 
-    // 1. History: last 500 commands, scored by frequency x recency
-    if let Ok(entries) = crate::history::query_history(None, None, None, None, None, None) {
+    // 1. History: the last 500 commands, scored by frequency x recency
+    if let Ok(entries) = crate::history::ledger()
+        .and_then(|store| store.query(&crate::history::HistoryQuery::latest(500)))
+    {
         let mut freq: std::collections::HashMap<&str, (usize, i64)> =
             std::collections::HashMap::new();
         let mut max_ts: i64 = 0;

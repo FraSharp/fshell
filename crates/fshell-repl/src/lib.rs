@@ -85,8 +85,6 @@ pub use autocomplete::*;
 
 use crate::format::*;
 
-use history::{get_hostname, init_db, log_command, query_history, update_history_entry};
-
 #[derive(Default)]
 struct HistoryOptions {
     interactive: bool,
@@ -122,7 +120,7 @@ fn parse_history_options(
                 options.filter_cwd = None;
                 options.filter_session = None;
             } else if s == "--host" {
-                options.filter_host = Some(get_hostname());
+                options.filter_host = Some(history::hostname());
             } else if s == "--exit" && i + 1 < args.len() {
                 i += 1;
                 if let Val::Int(code) = args[i] {
@@ -178,6 +176,90 @@ fn stats_value(stats: history::HistoryStats) -> Val {
     Val::Map(map)
 }
 
+/// The ledger query the parsed options select.
+fn history_query(options: &HistoryOptions) -> history::HistoryQuery {
+    history::HistoryQuery {
+        limit: options.limit,
+        command: options.search_query.clone(),
+        cwd: options.filter_cwd.clone(),
+        session: options.filter_session.clone(),
+        host: options.filter_host.clone(),
+        exit_code: options.filter_exit,
+    }
+}
+
+fn history_ledger() -> Result<std::sync::Arc<history::HistoryStore>, fshell_core::ShellError> {
+    history::ledger().map_err(|error| error.to_string().into())
+}
+
+fn history_entries(options: &HistoryOptions) -> Result<Vec<history::HistoryEntry>, String> {
+    history_ledger()
+        .map_err(|error| error.to_string())?
+        .query(&history_query(options))
+        .map_err(|error| error.to_string())
+}
+
+fn history_stats() -> Result<history::HistoryStats, String> {
+    history_ledger()
+        .map_err(|error| error.to_string())?
+        .stats()
+        .map_err(|error| error.to_string())
+}
+
+/// Record a prompt line before it runs. Returns the row `finish_prompt_line`
+/// completes once the command's duration and exit status are known.
+///
+/// `histignoredups` drops a line that repeats the previous one, which is what
+/// the editor convention expects of arrow-key recall; an empty result means
+/// the line was not recorded.
+#[allow(clippy::too_many_arguments)]
+fn record_prompt_line(
+    env: &Env,
+    command: &str,
+    cwd: &str,
+    session_id: &str,
+    timestamp_ms: i64,
+    hostname: &str,
+    username: &str,
+) -> Option<i64> {
+    let store = history::shared_store()?;
+    if env.options.read().histignoredups {
+        let repeats_previous =
+            store
+                .query(&history::HistoryQuery::latest(1))
+                .is_ok_and(|entries| {
+                    entries
+                        .first()
+                        .is_some_and(|entry| entry.command == command)
+                });
+        if repeats_previous {
+            return None;
+        }
+    }
+    let row_id = store
+        .insert(&history::NewEntry {
+            command,
+            cwd,
+            timestamp_ms,
+            // Completed after execution; a command that replaces the process
+            // (`reload -bd`) leaves the placeholder, so it is recorded first.
+            duration_ms: 0,
+            exit_code: Some(0),
+            hostname,
+            username,
+            session_id,
+        })
+        .ok()?;
+    history::record_command_in_memory(command);
+    Some(row_id)
+}
+
+fn finish_prompt_line(row_id: i64, duration_ms: i64, exit_code: i64) {
+    if let Some(store) = history::shared_store() {
+        let _ = store.finish(row_id, duration_ms, exit_code);
+    }
+}
+
 pub fn history_builtin(
     _in_rx: Option<fshell_engine::PipeStream>,
     args: Vec<Val>,
@@ -188,11 +270,9 @@ pub fn history_builtin(
     let options = parse_history_options(&args, env)?;
 
     if options.stats {
-        let stats_data = std::thread::spawn(history::get_stats)
-            .join()
-            .unwrap_or_else(|_| Err("Background thread panicked".to_string()))?;
+        let stats = history_stats()?;
         tx.blocking_send(PipelinePayload::Data(std::sync::Arc::new(stats_value(
-            stats_data,
+            stats,
         ))))
         .map_err(|_| "history: output channel closed".to_string())?;
         return Ok(());
@@ -205,31 +285,14 @@ pub fn history_builtin(
 
     if go_interactive {
         return Err("history: interactive mode requires the async handler".into());
-    } else {
-        let search_query = options.search_query.clone();
-        let filter_cwd = options.filter_cwd.clone();
-        let filter_session = options.filter_session.clone();
-        let filter_host = options.filter_host.clone();
-        let entries = std::thread::spawn(move || {
-            query_history(
-                options.limit,
-                search_query.as_deref(),
-                filter_cwd.as_deref(),
-                filter_session.as_deref(),
-                filter_host.as_deref(),
-                options.filter_exit,
-            )
-        })
-        .join()
-        .unwrap_or_else(|_| Err("Background thread panicked".to_string()))?;
+    }
 
-        for entry in entries {
-            if tx
-                .blocking_send(PipelinePayload::Data(std::sync::Arc::new(entry.to_val())))
-                .is_err()
-            {
-                break;
-            }
+    for entry in history_entries(&options)? {
+        if tx
+            .blocking_send(PipelinePayload::Data(std::sync::Arc::new(entry.to_val())))
+            .is_err()
+        {
+            break;
         }
     }
 
@@ -245,7 +308,7 @@ async fn history_async_builtin(
 ) -> Result<(), fshell_core::ShellError> {
     let options = parse_history_options(&args, &env)?;
     if options.stats {
-        let stats = tokio::task::spawn_blocking(history::get_stats)
+        let stats = tokio::task::spawn_blocking(history_stats)
             .await
             .map_err(|e| format!("history: stats task failed: {e}"))??;
         tx.send(PipelinePayload::Data(std::sync::Arc::new(stats_value(
@@ -263,7 +326,7 @@ async fn history_async_builtin(
 
     if go_interactive {
         let current_pwd = env.cwd().to_string_lossy().to_string();
-        let current_host = get_hostname();
+        let current_host = history::hostname();
         let current_session = {
             let vars = env.vars.read();
             match vars.get("FSH_SESSION_ID") {
@@ -306,22 +369,9 @@ async fn history_async_builtin(
         return Ok(());
     }
 
-    let search_query = options.search_query.clone();
-    let filter_cwd = options.filter_cwd.clone();
-    let filter_session = options.filter_session.clone();
-    let filter_host = options.filter_host.clone();
-    let entries = tokio::task::spawn_blocking(move || {
-        query_history(
-            options.limit,
-            search_query.as_deref(),
-            filter_cwd.as_deref(),
-            filter_session.as_deref(),
-            filter_host.as_deref(),
-            options.filter_exit,
-        )
-    })
-    .await
-    .map_err(|e| format!("history: query task failed: {e}"))??;
+    let entries = tokio::task::spawn_blocking(move || history_entries(&options))
+        .await
+        .map_err(|e| format!("history: query task failed: {e}"))??;
     for entry in entries {
         if tx
             .send(PipelinePayload::Data(std::sync::Arc::new(entry.to_val())))
@@ -515,7 +565,7 @@ pub fn emit_osc7(pwd: &str) {
     if !std::io::stdout().is_terminal() {
         return;
     }
-    let host = history::get_hostname();
+    let host = history::hostname();
     let mut encoded = String::with_capacity(pwd.len() * 3);
     for b in pwd.bytes() {
         match b {
@@ -1656,45 +1706,26 @@ async fn handle_line_generic_inner(
     let cwd = env.cwd().to_string_lossy().to_string();
     let username = std::env::var("USER")
         .unwrap_or_else(|_| std::env::var("USERNAME").unwrap_or_else(|_| "unknown".to_string()));
-    let host = get_hostname();
+    let host = history::hostname();
     let mut exit_code = Some(0);
 
     {
         let (nav_tx, _nav_rx) = tokio::sync::mpsc::channel(1);
         if try_bare_dir_cd(line_trimmed, env, nav_tx) {
-            let line_clone = line_trimmed.to_string();
-            let cwd_clone = cwd.clone();
-            let host_clone = host.clone();
-            let username_clone = username.clone();
-            let session_id_clone = session_id.to_string();
+            // A bare directory name runs `cd`, so it is recorded like any other
+            // command — but its duration and status are already known.
             let duration_ms = start_time.elapsed().as_millis() as i64;
-            let histignoredups = {
-                let opts = env.options.read();
-                opts.histignoredups
-            };
-            tokio::task::spawn_blocking(move || {
-                let skip = if histignoredups {
-                    if let Ok(last_cmds) = query_history(Some(1), None, None, None, None, None) {
-                        last_cmds.first().map(|e| e.command == line_clone) == Some(true)
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if !skip {
-                    let _ = log_command(
-                        &line_clone,
-                        &cwd_clone,
-                        timestamp_ms,
-                        duration_ms,
-                        Some(0),
-                        &host_clone,
-                        &username_clone,
-                        &session_id_clone,
-                    );
-                }
-            });
+            if let Some(row_id) = record_prompt_line(
+                env,
+                line_trimmed,
+                &cwd,
+                session_id,
+                timestamp_ms,
+                &host,
+                &username,
+            ) {
+                finish_prompt_line(row_id, duration_ms, 0);
+            }
             fshell_engine::invalidate_git_cache(env);
             prompt::clear_git_status_cache();
             if let Some(code) = fshell_engine::run_hooks("chpwd", env).await {
@@ -1713,36 +1744,15 @@ async fn handle_line_generic_inner(
         env.trace_mode,
         serde_json::Map::new(),
     );
-    let history_row_id = {
-        let histignoredups = {
-            let opts = env.options.read();
-            opts.histignoredups
-        };
-        let skip = if histignoredups {
-            if let Ok(last_cmds) = query_history(Some(1), None, None, None, None, None) {
-                last_cmds.first().map(|e| e.command == line_trimmed) == Some(true)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !skip {
-            log_command(
-                line_trimmed,
-                &cwd,
-                timestamp_ms,
-                0,       // duration_ms unknown yet; updated after execution
-                Some(0), // exit_code unknown yet; command may update it
-                &host,
-                &username,
-                session_id,
-            )
-            .ok()
-        } else {
-            None
-        }
-    };
+    let history_row_id = record_prompt_line(
+        env,
+        line_trimmed,
+        &cwd,
+        session_id,
+        timestamp_ms,
+        &host,
+        &username,
+    );
     if let Some(span) = history_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
     }
@@ -2109,7 +2119,7 @@ async fn handle_line_generic_inner(
         serde_json::Map::new(),
     );
     if let Some(row_id) = history_row_id {
-        let _ = update_history_entry(row_id, duration_ms, exit_code.unwrap_or(0));
+        finish_prompt_line(row_id, duration_ms, exit_code.unwrap_or(0));
     }
     if let Some(span) = history_update_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
@@ -2308,8 +2318,8 @@ fn refresh_multicall_shims(env: &Env) {
 
 pub fn init(env: &Env) {
     env.options.write().interactive = true;
-    if let Err(e) = init_db() {
-        eprintln!("warning: command history disabled: {e}");
+    if let Err(error) = fshell_history::init() {
+        eprintln!("warning: command history disabled: {error}");
     }
     env.register_builtin("history", std::sync::Arc::new(history_builtin));
     env.register_async_builtin("history", history_async_builtin);
@@ -2333,7 +2343,6 @@ mod tests {
     )]
     use super::*;
     use crate::autocomplete::Completer;
-    use crate::history::clear_connection_cache;
 
     #[test]
     fn test_variable_completion_with_dollar_prefix() {
@@ -2543,16 +2552,14 @@ mod tests {
     #[tokio::test]
     async fn test_histignoredups_option() {
         let _lock = crate::history::TEST_DB_LOCK.lock().await;
-        let temp_dir = tempfile::tempdir().unwrap();
-        let test_db_file = temp_dir.path().join("fshell_test_histignoredups.db");
-        fshell_core::set_var("FSH_TEST_DB_PATH", &test_db_file.to_string_lossy());
-        clear_connection_cache();
+        let directory = tempfile::tempdir().unwrap();
+        let store = fshell_history::init_at(directory.path().join("histignoredups.db")).unwrap();
+        crate::history::clear_caches();
 
         // 1. Setup Env and History DB
         let env = fshell_engine::Env::new();
         fshell_builtins::init(&env);
         fshell_bridge::init(&env);
-        init_db().unwrap();
 
         // 2. Enable histignoredups option
         {
@@ -2566,11 +2573,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Allow some time for spawn_blocking to finish
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
         // Verify it was logged
-        let history1 = query_history(None, None, None, Some(sess_id), None, None).unwrap();
+        let history1 = session_entries(&store, sess_id);
         assert_eq!(history1.len(), 1);
         assert_eq!(history1[0].command, "echo hello");
 
@@ -2578,25 +2582,34 @@ mod tests {
         handle_line_generic(&env, "echo hello", "/workspace", sess_id)
             .await
             .unwrap();
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
-        let history2 = query_history(None, None, None, Some(sess_id), None, None).unwrap();
+        let history2 = session_entries(&store, sess_id);
         assert_eq!(history2.len(), 1); // Still 1!
 
         // 5. Log a different command (should be added)
         handle_line_generic(&env, "echo world", "/workspace", sess_id)
             .await
             .unwrap();
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
-        let history3 = query_history(None, None, None, Some(sess_id), None, None).unwrap();
+        let history3 = session_entries(&store, sess_id);
         assert_eq!(history3.len(), 2);
         assert_eq!(history3[0].command, "echo world");
         assert_eq!(history3[1].command, "echo hello");
 
-        // Clean up
-        clear_connection_cache();
-        fshell_core::remove_var("FSH_TEST_DB_PATH");
+        fshell_history::reset_shared();
+        crate::history::clear_caches();
+    }
+
+    fn session_entries(
+        store: &fshell_history::HistoryStore,
+        session: &str,
+    ) -> Vec<history::HistoryEntry> {
+        store
+            .query(&history::HistoryQuery {
+                session: Some(session.to_string()),
+                ..history::HistoryQuery::default()
+            })
+            .unwrap()
     }
 
     #[tokio::test]

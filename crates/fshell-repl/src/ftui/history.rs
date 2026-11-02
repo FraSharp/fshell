@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::history::{HistoryEntry, delete_history_entry, search_history};
+use crate::history::{HistoryEntry, HistoryQuery, shared_store};
 use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -61,14 +61,20 @@ struct SearchRequest {
 impl SearchRequest {
     fn run(&self) -> Vec<HistoryEntry> {
         // Each command once, most recent first, capped for the picker.
-        search_history(
-            100,
-            self.query.as_deref(),
-            self.cwd.as_deref(),
-            self.session.as_deref(),
-            self.host.as_deref(),
-        )
-        .unwrap_or_default()
+        shared_store()
+            .and_then(|store| {
+                store
+                    .search(&HistoryQuery {
+                        limit: Some(100),
+                        command: self.query.clone(),
+                        cwd: self.cwd.clone(),
+                        session: self.session.clone(),
+                        host: self.host.clone(),
+                        exit_code: None,
+                    })
+                    .ok()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -284,7 +290,9 @@ impl HistoryManager {
             return;
         }
         let id = self.results[self.selected_idx].id;
-        let _ = delete_history_entry(id);
+        if let Some(store) = shared_store() {
+            let _ = store.delete(id);
+        }
         self.results.remove(self.selected_idx);
         if self.selected_idx > 0 && self.selected_idx >= self.results.len() {
             self.selected_idx = self.results.len().saturating_sub(1);
@@ -308,14 +316,20 @@ mod tests {
     fn searches_answer_off_the_input_thread_and_the_latest_query_wins() {
         let _lock = crate::history::TEST_DB_LOCK.blocking_lock();
         let directory = tempfile::tempdir().expect("temporary directory");
-        fshell_core::set_var(
-            "FSH_TEST_DB_PATH",
-            &directory.path().join("history.db").to_string_lossy(),
-        );
-        crate::history::clear_connection_cache();
-        crate::history::init_db().expect("history database");
+        let store =
+            fshell_history::init_at(directory.path().join("history.db")).expect("history database");
         for (index, command) in ["cargo build", "git status"].into_iter().enumerate() {
-            crate::history::log_command(command, "/w", index as i64, 1, Some(0), "h", "u", "s")
+            store
+                .insert(&fshell_history::NewEntry {
+                    command,
+                    cwd: "/w",
+                    timestamp_ms: index as i64,
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    hostname: "h",
+                    username: "u",
+                    session_id: "s",
+                })
                 .expect("logged");
         }
 
@@ -334,8 +348,7 @@ mod tests {
         wait_for_results(&mut mgr);
         assert_eq!(mgr.results[0].command, "git status");
 
-        crate::history::clear_connection_cache();
-        fshell_core::remove_var("FSH_TEST_DB_PATH");
+        fshell_history::reset_shared();
     }
 
     #[test]

@@ -114,14 +114,11 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                 *ctx.temp_input = ctx.text_buf.text();
                 let prefix = ctx.temp_input.clone();
                 if prefix.is_empty() {
-                    *ctx.filtered_history =
-                        crate::history::query_history_prefix("", 100).unwrap_or_default();
+                    *ctx.filtered_history = crate::history::query_history_prefix("", 100);
                 } else {
-                    *ctx.filtered_history =
-                        crate::history::query_history_prefix(&prefix, 256).unwrap_or_default();
+                    *ctx.filtered_history = crate::history::query_history_prefix(&prefix, 256);
                     if ctx.filtered_history.is_empty() {
-                        *ctx.filtered_history =
-                            crate::history::query_history_prefix("", 100).unwrap_or_default();
+                        *ctx.filtered_history = crate::history::query_history_prefix("", 100);
                     }
                 }
             }

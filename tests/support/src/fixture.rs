@@ -66,7 +66,6 @@ impl ShellFixture {
             .env("XDG_STATE_HOME", self.state())
             .env("TMPDIR", self.temporary())
             .env("FSH_CONFIG_DIR", self.config())
-            .env("FSH_TEST_DB_PATH", self.state().join("history.db"))
             .env("FSH_Z_DB_PATH", self.state().join("frecency.json"))
             .env("FSH_BINARY_PATH", executable.as_ref())
             .env("PATH", "/usr/bin:/bin")

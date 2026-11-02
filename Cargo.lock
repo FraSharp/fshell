@@ -1369,6 +1369,7 @@ dependencies = [
  "fshell-core",
  "fshell-engine",
  "fshell-hash",
+ "fshell-history",
  "fshell-posix",
  "fshell-render",
  "fshell-repl",
@@ -1575,6 +1576,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fshell-history"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "fshell-core",
+ "fshell-engine",
+ "fshell-hash",
+ "libc",
+ "r2d2",
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ustr",
+]
+
+[[package]]
 name = "fshell-ls"
 version = "0.2.0"
 dependencies = [
@@ -1634,6 +1651,7 @@ dependencies = [
  "fshell-engine",
  "fshell-git",
  "fshell-hash",
+ "fshell-history",
  "fshell-render",
  "fshell-terminal",
  "fshell-tty",
@@ -1645,9 +1663,7 @@ dependencies = [
  "notify",
  "nu-ansi-term",
  "nucleo-matcher",
- "r2d2",
  "ratatui",
- "rusqlite",
  "serde",
  "serde_json",
  "strip-ansi-escapes",

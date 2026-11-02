@@ -256,11 +256,16 @@ mod tests {
 
     #[test]
     fn test_env_registration_and_dispatch() {
+        let _lock = crate::history::TEST_DB_LOCK.blocking_lock();
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let _store =
+            fshell_history::init_at(directory.path().join("history.db")).expect("isolated ledger");
         let env = Env::new();
         assert!(env.get_config_tui_handler().is_none());
         assert!(env.run_config_tui().is_err());
 
         crate::init(&env);
         assert!(env.get_config_tui_handler().is_some());
+        fshell_history::reset_shared();
     }
 }

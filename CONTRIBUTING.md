@@ -23,6 +23,7 @@ The Cargo workspace contains the root `fshell` package, 16 crates under `crates/
 | `fshell-archive` | Bounded in-process archive extraction; optional through the builtins `extract` feature |
 | `fshell-bridge` | External-command fallback and command-not-found behavior |
 | `fshell-repl` | Interactive REPL, configuration, and history |
+| `fshell-history` | The command ledger: SQLite storage and queries behind prompt history |
 | `fshell-ls` | Git-aware directory listing library |
 | `fshell-render` | Structured shell error rendering |
 | `fshell-tty` | Unix terminal input, raw mode, ANSI primitives, and lifecycle guards |

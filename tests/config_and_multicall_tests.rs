@@ -751,6 +751,8 @@ async fn test_config_tui_headless_error() {
 
 #[tokio::test]
 async fn test_config_tui_repl_registration() {
+    let directory = tempfile::tempdir().unwrap();
+    let _store = fshell_history::init_at(directory.path().join("history.db")).unwrap();
     let env = setup_test_env();
     fshell_repl::init(&env);
     assert!(env.get_config_tui_handler().is_some());

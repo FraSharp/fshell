@@ -3,7 +3,7 @@
 
 //! Fullscreen interactive SQLite history explorer and execution log viewer.
 
-use crate::history::query_history;
+use crate::history::{HistoryQuery, ledger};
 use crate::terminal_mode::FullscreenTerminalGuard;
 use crate::tui::components::{KeyHint, ScrollState, SearchBarState, StatusFooter};
 use crate::tui::theme;
@@ -151,24 +151,27 @@ pub fn run_history_tui_with_theme(
             } else {
                 Some(search_bar.query.trim())
             };
-            entries = query_history(
-                Some(300),
-                search_for_sql,
-                match filter_mode {
-                    FilterMode::Cwd => Some(current_cwd),
-                    _ => None,
-                },
-                match filter_mode {
-                    FilterMode::Session => Some(current_session),
-                    _ => None,
-                },
-                match filter_mode {
-                    FilterMode::Host => Some(current_host),
-                    _ => None,
-                },
-                None,
-            )
-            .unwrap_or_default();
+            entries = ledger()
+                .and_then(|store| {
+                    store.query(&HistoryQuery {
+                        limit: Some(300),
+                        command: search_for_sql.map(str::to_string),
+                        cwd: match filter_mode {
+                            FilterMode::Cwd => Some(current_cwd.to_string()),
+                            _ => None,
+                        },
+                        session: match filter_mode {
+                            FilterMode::Session => Some(current_session.to_string()),
+                            _ => None,
+                        },
+                        host: match filter_mode {
+                            FilterMode::Host => Some(current_host.to_string()),
+                            _ => None,
+                        },
+                        exit_code: None,
+                    })
+                })
+                .unwrap_or_default();
             should_requery = false;
 
             let len = entries.len();

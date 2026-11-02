@@ -1,0 +1,26 @@
+[package]
+name = "fshell-history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Command ledger storage for fshell"
+repository.workspace = true
+
+[dependencies]
+fshell-core = { workspace = true }
+fshell-engine = { workspace = true }
+fshell-hash = { workspace = true }
+ustr = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }
+r2d2 = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

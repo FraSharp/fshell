@@ -239,7 +239,6 @@ fn fixture_environment_is_explicit_and_uses_production_noninteractive_behavior()
     for (key, value) in [
         ("HOME", fixture.home()),
         ("FSH_CONFIG_DIR", fixture.config()),
-        ("FSH_TEST_DB_PATH", fixture.state().join("history.db")),
         ("FSH_Z_DB_PATH", fixture.state().join("frecency.json")),
         ("TMPDIR", fixture.temporary()),
     ] {

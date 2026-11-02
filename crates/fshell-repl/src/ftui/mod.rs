@@ -287,7 +287,7 @@ pub async fn run_ftui_repl(
 
     let mut current_dir;
 
-    let hostname = crate::history::get_hostname();
+    let hostname = crate::history::hostname();
     let username = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
     let mut status_bar = StatusBar::new(hostname.clone(), username).with_env(&env);
 
@@ -2494,8 +2494,7 @@ pub async fn run_ftui_repl(
                                 let prefix = temp_input.clone();
                                 if prefix.is_empty() {
                                     filtered_history =
-                                        crate::history::query_history_prefix("", 100)
-                                            .unwrap_or_default();
+                                        crate::history::query_history_prefix("", 100);
                                 } else {
                                     // Prefix search: bounded window. Cap how many
                                     // distinct matches we materialize so Up-recall
@@ -2503,8 +2502,7 @@ pub async fn run_ftui_repl(
                                     // scroll past a few hundred commands).
                                     // With no match the typed line stays as it is.
                                     filtered_history =
-                                        crate::history::query_history_prefix(&prefix, 256)
-                                            .unwrap_or_default();
+                                        crate::history::query_history_prefix(&prefix, 256);
                                 }
                             }
                             if !filtered_history.is_empty() {

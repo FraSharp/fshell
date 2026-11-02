@@ -641,54 +641,32 @@ async fn test_integration_persistent_caps() {
 #[tokio::test]
 async fn test_history_builtin_in_pipeline() {
     // Override the DB path for testing
-    let temp_dir = std::env::temp_dir();
-    let test_db_file = temp_dir.join(format!(
-        "fshell_test_hist_pipeline_{}.db",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis()
-    ));
-    set_var("FSH_TEST_DB_PATH", &test_db_file.to_string_lossy());
+    let directory = tempfile::tempdir().unwrap();
+    let store = fshell_history::init_at(directory.path().join("history.db")).unwrap();
 
     // Initialize DB and register builtins
     let env = setup_test_env();
     fshell_repl::init(&env); // Registers "history" builtin and inits db!
 
     // Log some test commands in history
-    fshell_repl::history::log_command(
-        "cargo build",
-        "/workspace",
-        1000,
-        150,
-        Some(0),
-        "myhost",
-        "myuser",
-        "sess1",
-    )
-    .unwrap();
-    fshell_repl::history::log_command(
-        "cargo test",
-        "/workspace",
-        2000,
-        320,
-        Some(0),
-        "myhost",
-        "myuser",
-        "sess1",
-    )
-    .unwrap();
-    fshell_repl::history::log_command(
-        "invalid_cmd",
-        "/workspace",
-        3000,
-        50,
-        Some(1),
-        "myhost",
-        "myuser",
-        "sess1",
-    )
-    .unwrap();
+    for (command, timestamp_ms, exit_code) in [
+        ("cargo build", 1000, 0),
+        ("cargo test", 2000, 0),
+        ("invalid_cmd", 3000, 1),
+    ] {
+        store
+            .insert(&fshell_history::NewEntry {
+                command,
+                cwd: "/workspace",
+                timestamp_ms,
+                duration_ms: 50,
+                exit_code: Some(exit_code),
+                hostname: "myhost",
+                username: "myuser",
+                session_id: "sess1",
+            })
+            .unwrap();
+    }
 
     // Execute pipeline: history --global | filter exit_code == 0
     let mut parser = Parser::new("history --global | filter exit_code == 0");
@@ -734,9 +712,7 @@ async fn test_history_builtin_in_pipeline() {
         panic!("Expected Stmt::Expr");
     }
 
-    // Clean up
-    let _ = std::fs::remove_file(&test_db_file);
-    remove_var("FSH_TEST_DB_PATH");
+    fshell_history::reset_shared();
 }
 
 #[tokio::test]
