@@ -18,7 +18,6 @@ pub enum ParseResult {
 #[derive(Debug, Default)]
 pub struct ParseState {
     pub ps_columns: Option<Vec<String>>,
-    pub df_columns: Option<Vec<String>>,
 }
 // Parser functions
 /// Parse rg/grep `PATH:LINE:CONTENT` output.
@@ -181,53 +180,6 @@ fn parse_ps_line(line: &str, state: &mut ParseState) -> ParseResult {
     ParseResult::Data(Val::Map(m))
 }
 
-/// Parse `df -h` output.
-///
-/// Uses a hardcoded column schema because the header "Mounted on" contains
-/// a space and would be split incorrectly by split_whitespace.
-fn parse_df_line(line: &str, state: &mut ParseState) -> ParseResult {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return ParseResult::Fallthrough;
-    }
-
-    // Detect df -h header — use hardcoded schema
-    if trimmed.starts_with("Filesystem") {
-        state.df_columns = Some(vec![
-            "filesystem".into(),
-            "size".into(),
-            "used".into(),
-            "avail".into(),
-            "capacity".into(),
-            "mounted_on".into(),
-        ]);
-        return ParseResult::Header;
-    }
-
-    let columns = match &state.df_columns {
-        Some(c) => c,
-        None => return ParseResult::Fallthrough,
-    };
-
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    if parts.len() < columns.len() {
-        return ParseResult::Fallthrough;
-    }
-
-    let last_idx = columns.len() - 1;
-    let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-    for (i, col) in columns.iter().enumerate() {
-        let val = if i < last_idx {
-            Val::String(parts[i].to_string())
-        } else {
-            // Mount point: everything after the 5th field
-            Val::String(parts[last_idx..].join(" "))
-        };
-        m.insert(ustr::ustr(col), val);
-    }
-    ParseResult::Data(Val::Map(m))
-}
-
 /// Parse `mount` output — pattern-based, no header.
 ///
 /// Format: `<device> on <mount_point> (<fstype>, <options>)`
@@ -286,7 +238,7 @@ pub fn maybe_inject_flag(cmd: &str, args: &[Val]) -> Option<&'static str> {
 /// Returns true if the command is a recognized structured output provider.
 pub fn is_known_structured_command(cmd: &str, args: &[String]) -> bool {
     match cmd {
-        "rg" | "grep" | "ps" | "df" | "mount" => true,
+        "rg" | "grep" | "ps" | "mount" => true,
         "ls" => args
             .iter()
             .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('l')),
@@ -313,7 +265,6 @@ pub fn parse_line(cmd: &str, args: &[String], line: &str, state: &mut ParseState
             }
         }
         "ps" => parse_ps_line(line, state),
-        "df" => parse_df_line(line, state),
         "mount" => parse_mount_line(line, state),
         _ => ParseResult::Fallthrough,
     }
@@ -487,7 +438,6 @@ mod tests {
                 "time".into(),
                 "command".into(),
             ]),
-            ..Default::default()
         };
         let map = assert_data_map(parse_ps_line(line, &mut state));
         assert_eq!(map.get(&ustr("pid")), Some(&Val::String("12345".into())));
@@ -498,39 +448,6 @@ mod tests {
         let line = "ariel          12345   0.0  0.1  4268000  12345 s001  S+   10:00AM   0:00.01 /usr/bin/some command";
         let mut state = ParseState::default();
         assert_eq!(parse_ps_line(line, &mut state), ParseResult::Fallthrough);
-    }
-
-    // df parser tests
-    #[test]
-    fn test_parse_df_line_header() {
-        let line = "Filesystem      Size   Used  Avail Capacity Mounted on";
-        let mut state = ParseState::default();
-        let result = parse_df_line(line, &mut state);
-        assert_eq!(result, ParseResult::Header);
-        assert!(state.df_columns.is_some());
-    }
-
-    #[test]
-    fn test_parse_df_line_data() {
-        let line = "/dev/disk1s1  233G  120G   113G    52% /";
-        let mut state = ParseState {
-            df_columns: Some(vec![
-                "filesystem".into(),
-                "size".into(),
-                "used".into(),
-                "avail".into(),
-                "capacity".into(),
-                "mounted_on".into(),
-            ]),
-            ..Default::default()
-        };
-        let map = assert_data_map(parse_df_line(line, &mut state));
-        assert_eq!(
-            map.get(&ustr("filesystem")),
-            Some(&Val::String("/dev/disk1s1".into()))
-        );
-        assert_eq!(map.get(&ustr("size")), Some(&Val::String("233G".into())));
-        assert_eq!(map.get(&ustr("mounted_on")), Some(&Val::String("/".into())));
     }
 
     // mount parser tests
