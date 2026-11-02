@@ -1397,7 +1397,7 @@ dependencies = [
  "bindgen",
  "cap-std",
  "fshell-hash",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "pkg-config",
  "thiserror 2.0.21",
 ]
@@ -1444,7 +1444,7 @@ dependencies = [
  "fshell-semantic",
  "fshell-terminal",
  "futures",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "globset",
  "indexmap",
  "libc",
