@@ -13,6 +13,7 @@ terminal_size = { workspace = true }
 libc = { workspace = true }
 unicode-width = { workspace = true }
 fshell-git = { workspace = true }
+fshell-disk = { workspace = true }
 fshell-hash = { workspace = true }
 rayon = { workspace = true }
 parking_lot = { workspace = true }

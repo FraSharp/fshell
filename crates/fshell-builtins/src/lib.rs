@@ -259,7 +259,8 @@ pub fn init(env: &Env) {
             },
         );
     }
-    shadowing::register(env);
+    env.register_async_builtin("du", cmd::du::du_builtin);
+    env.register_async_builtin("df", cmd::df::df_builtin);
     env.register_async_builtin("exec", exec_builtin);
     env.register_async_builtin("command", external::command_builtin);
     env.register_async_builtin("serve", serve::serve_builtin);
@@ -275,6 +276,8 @@ pub fn init(env: &Env) {
     #[cfg(feature = "replace")]
     env.register_async_builtin("replace", replace::replace_builtin);
     env.register_alias("cksum", "hash");
+    // Every handler exists by now, so the shadowing grammar covers them all.
+    shadowing::register(env);
 }
 
 #[cfg(test)]

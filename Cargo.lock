@@ -1432,6 +1432,7 @@ dependencies = [
  "fshell-bridge",
  "fshell-capabilities",
  "fshell-core",
+ "fshell-disk",
  "fshell-engine",
  "fshell-hash",
  "fshell-ls",
@@ -1496,6 +1497,19 @@ dependencies = [
  "toml_edit",
  "ustr",
  "yaml_serde",
+]
+
+[[package]]
+name = "fshell-disk"
+version = "0.2.0"
+dependencies = [
+ "criterion",
+ "fshell-hash",
+ "globset",
+ "libc",
+ "parking_lot 0.13.0",
+ "rayon",
+ "tempfile",
 ]
 
 [[package]]
@@ -1596,6 +1610,7 @@ name = "fshell-ls"
 version = "0.2.0"
 dependencies = [
  "criterion",
+ "fshell-disk",
  "fshell-git",
  "fshell-hash",
  "globset",

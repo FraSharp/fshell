@@ -142,6 +142,7 @@ pub const SPECIFICATION_TARGETS: &[(&str, Suite)] = &[
     ("cli_execution", Suite::Executable),
     ("auto_compatibility", Suite::Executable),
     ("complex_commands", Suite::Executable),
+    ("disk_usage", Suite::Executable),
     ("archive_extraction", Suite::Executable),
     ("builtin_validation", Suite::Executable),
     ("capability_enforcement", Suite::Executable),

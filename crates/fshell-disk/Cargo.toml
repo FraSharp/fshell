@@ -1,0 +1,27 @@
+[package]
+name = "fshell-disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Directory and filesystem primitives for fshell: dirent access, disk usage, and filesystem space"
+repository.workspace = true
+
+[dependencies]
+fshell-hash = { workspace = true }
+globset = { workspace = true }
+libc = { workspace = true }
+parking_lot = { workspace = true }
+rayon = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "disk_benchmarks"
+harness = false
+
+[lints]
+workspace = true

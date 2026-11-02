@@ -4,9 +4,43 @@
 use bytes::Bytes;
 use fshell_core::ShellError;
 use fshell_core::{ResourceHandle, Val};
-use fshell_engine::{CapAction, Env};
+use fshell_engine::{CapAction, Env, PipeSender, PipelinePayload};
 use std::ffi::CString;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Whether a builtin writes its result to the terminal instead of emitting
+/// records: it is the last stage and its output is not captured.
+pub fn writes_directly(env: &Env) -> bool {
+    !env.is_captured && env.is_last_stage
+}
+
+/// Write rendered text to stdout. A consumer that stopped reading (`df | head`)
+/// closes the pipe, which is the end of the output, not a failure.
+pub fn write_stdout(text: &str) -> Result<(), ShellError> {
+    use std::io::Write;
+    match std::io::stdout().lock().write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(ShellError::new(
+            fshell_core::diagnostic::ErrorCode::General,
+            format!("cannot write to stdout: {error}"),
+        )),
+    }
+}
+
+/// Emit rendered text: printed when the builtin writes directly, otherwise sent
+/// into the pipeline as one string record.
+pub async fn emit_text(env: &Env, tx: &PipeSender, text: String) -> Result<(), ShellError> {
+    if writes_directly(env) {
+        return write_stdout(&text);
+    }
+    // A closed downstream stage has nothing left to report.
+    let _ = tx
+        .send(PipelinePayload::Data(Arc::new(Val::String(text))))
+        .await;
+    Ok(())
+}
 
 /// Splits a raw byte stream into newline-delimited lines. Each line retains
 /// its terminator so that emitting the items reproduces the stream exactly; a

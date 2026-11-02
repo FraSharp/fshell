@@ -10,7 +10,7 @@ For changes that cross parser, evaluator, and runtime boundaries, sketch the int
 
 ## Find the right part of the tree
 
-The Cargo workspace contains the root `fshell` package, 16 crates under `crates/`, and the `fshell-fuzz` package:
+The Cargo workspace contains the root `fshell` package, 17 crates under `crates/`, and the `fshell-fuzz` package:
 
 | Package | Responsibility |
 |---|---|
@@ -25,6 +25,7 @@ The Cargo workspace contains the root `fshell` package, 16 crates under `crates/
 | `fshell-repl` | Interactive REPL, configuration, and history |
 | `fshell-history` | The command ledger: SQLite storage and queries behind prompt history |
 | `fshell-ls` | Git-aware directory listing library |
+| `fshell-disk` | Filesystem primitives: dirent/stat normalization, disk usage, mount-table space |
 | `fshell-render` | Structured shell error rendering |
 | `fshell-tty` | Unix terminal input, raw mode, ANSI primitives, and lifecycle guards |
 | `fshell-terminal` | Ratatui backend, terminal sessions, and TUI runner |
@@ -85,7 +86,7 @@ An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting
 
 ## Publish to crates.io
 
-The workspace publishes as a family: `fshell` plus its sixteen library crates. Every member inherits `version` and `rust-version` from `[workspace.package]`, and every internal dependency in `[workspace.dependencies]` carries the same version requirement — `tests/publishing_tests.rs` asserts both, so a version bump must update the workspace version and the dependency entries together.
+The workspace publishes as a family: `fshell` plus its seventeen library crates. Every member inherits `version` and `rust-version` from `[workspace.package]`, and every internal dependency in `[workspace.dependencies]` carries the same version requirement — `tests/publishing_tests.rs` asserts both, so a version bump must update the workspace version and the dependency entries together.
 
 ```sh
 cargo package --workspace --no-verify   # manifests, file lists and sizes

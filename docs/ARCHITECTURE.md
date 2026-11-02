@@ -111,7 +111,7 @@ the workspace is organized into 12 crates with strict dependency layering:
 | `fshell-git` | git metadata extraction and status detection | `fshell-core` |
 | `fshell-ls` | directory listing, metadata formatting, icons, tree layout | `fshell-core`, `fshell-git`, `fshell-hash` |
 | `fshell-engine` | evaluator, pipeline executor, reactive streams, `Env` | `fshell-core`, `fshell-capabilities`, `fshell-hash` |
-| `fshell-builtins` | ~117 built-in commands registered into `Env` | `fshell-core`, `fshell-engine`, `fshell-ls`, `fshell-capabilities` |
+| `fshell-builtins` | ~119 built-in commands registered into `Env` | `fshell-core`, `fshell-engine`, `fshell-ls`, `fshell-disk`, `fshell-capabilities` |
 | `fshell-bridge` | external command fallback, globbing, path caching | `fshell-core`, `fshell-engine`, `fshell-capabilities` |
 | `fshell-posix` | POSIX/Bash syntax parser and runtime engine | `fshell-core`, `fshell-engine` |
 | `fshell-tty` | Unix input decoding, raw mode and ANSI primitives, cursor and size queries, lifecycle guards | `libc`, `futures`, `thiserror` |

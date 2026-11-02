@@ -136,6 +136,57 @@ In tree mode, repeat `--exclude <glob>` to omit matching directory names and
 skip opening or reading those directories. Patterns match each directory's
 basename at every depth; `--exclude=<glob>` is also accepted.
 
+### `du`
+measures the space each path occupies. one directory is read per scan and its entries are stat'ed through the directory descriptor, sibling directories are measured in parallel, and multiply-linked files are counted once — so a walk costs one `open` per directory and one `stat` per entry.
+
+a terminal prints `size<TAB>path` in 1K blocks — the GNU convention, where macOS `du` prints 512-byte blocks — with `-h` for `4.0K` and `-b` for exact bytes. a pipeline receives one record per directory, including entries that share an inode with another path (their `size` is 0, as with `du`):
+
+```
+path      String   the path as the argument spelled it
+type      String   "dir" or "file"
+size      Int      bytes for this path and everything below it
+own       Int      bytes for this path alone
+files     Int      files in the subtree
+dirs      Int      directories below this one
+size_human String  only with -h
+```
+
+```fsh
+du -sh *                              # one line per entry
+du | sort size desc | limit 10        # the ten largest directories
+du --exclude node_modules --exclude .git -d 1 .
+du -a src | filter size > 1048576     # files over a megabyte
+du -c .                               # final total record
+```
+
+`-a` reports files too, `-s` only the paths given, `-d N` limits what is reported (the total still covers the whole subtree), `-x` stays on one filesystem, `-L` follows symlinks (cycles are reported, never looped), and `--exclude <glob>` matches a whole path or an entry's own name. A path that cannot be read is reported on stderr and makes the exit status 1; everything readable is still measured.
+
+### `df`
+reports total, used and available space and inode counts. with no paths it lists every mount; with paths it reports the filesystem each one lives on. a terminal prints an aligned table (`-h`, `-i`, `-T` shape it); a pipeline receives one record per filesystem:
+
+```
+filesystem     String  device or server
+mount          String  mount point
+type           String  filesystem type
+size           Int     total bytes
+used           Int     bytes in use, including reserved blocks
+available      Int     bytes writable by an unprivileged process
+use_percent    Int     0-100, rounded up like df's Use%
+inodes         Int     total inodes
+inodes_used    Int     inodes in use
+inodes_free    Int     free inodes
+inode_percent  Int     0-100, rounded up
+read_only      Bool
+```
+
+```fsh
+df -h
+df /var /tmp
+df | filter use_percent > 90
+```
+
+records always carry every field, so `-h`/`-i`/`-T` never change what a pipeline sees. filesystems that report no size are omitted unless `-a`. on macOS `statvfs` reports one container-wide total shared by every APFS volume, so `used` is the container's, not the sealed system volume's.
+
 ### `files`
 recursively scans directory trees and yields structured file metadata records.
 

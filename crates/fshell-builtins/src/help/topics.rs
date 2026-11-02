@@ -1246,6 +1246,76 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         related: &["filter", "sort"],
     },
     HelpTopic {
+        name: "du",
+        category: HelpCategory::Builtin,
+        summary: "Measure the space each path occupies",
+        description: "Walks paths and reports the bytes every directory occupies. Each directory is read once and its entries are stat'ed through the directory descriptor, and sibling directories are measured in parallel; totals do not depend on scan order. Multiply-linked files are counted once. A terminal prints sizes as 1K blocks like du; piped output is one record per directory with path, type, size, own, files and dirs fields. A path that cannot be read is reported on stderr and makes the exit status 1 while the rest is still measured.",
+        syntax: "du [OPTION]... [PATH]...",
+        examples: &[
+            HelpExample {
+                input: "du -sh *",
+                explanation: "One human-readable line per entry in the current directory.",
+            },
+            HelpExample {
+                input: "du | sort size desc | limit 10",
+                explanation: "The ten largest directories below the current one.",
+            },
+            HelpExample {
+                input: "du -d 1 --exclude node_modules .",
+                explanation: "First-level sizes, skipping every node_modules directory.",
+            },
+            HelpExample {
+                input: "du -b --apparent-size src",
+                explanation: "Exact file sizes, not allocated blocks.",
+            },
+        ],
+        flags: &[
+            HelpFlag { flag: "-a, --all", desc: "Report files as well as directories" },
+            HelpFlag { flag: "-s, --summarize", desc: "Report only the paths given" },
+            HelpFlag { flag: "-d, --max-depth <N>", desc: "Deepest reported level; totals still cover everything" },
+            HelpFlag { flag: "-x, --one-file-system", desc: "Do not descend into other filesystems" },
+            HelpFlag { flag: "-L, --dereference", desc: "Follow symbolic links" },
+            HelpFlag { flag: "-b, --bytes", desc: "Apparent size, printed in bytes" },
+            HelpFlag { flag: "--apparent-size", desc: "Count file sizes instead of allocated blocks" },
+            HelpFlag { flag: "-h, --human-readable", desc: "Print sizes as 4.0K, 23M" },
+            HelpFlag { flag: "-c, --total", desc: "Add a final total record" },
+            HelpFlag { flag: "--exclude <glob>", desc: "Skip matching paths and names; repeatable" },
+        ],
+        related: &["df", "ls", "files"],
+    },
+    HelpTopic {
+        name: "df",
+        category: HelpCategory::Builtin,
+        summary: "Report free space on mounted filesystems",
+        description: "Reports total, used and available space and inode counts for every mounted filesystem, or for the filesystem containing each path given. A terminal prints an aligned table; piped output is one record per filesystem with filesystem, mount, type, size, used, available, use_percent, inodes, inodes_used, inodes_free and inode_percent fields. The display flags only shape the table: records always carry every field. Filesystems whose size is not reportable are omitted unless --all is given. APFS reports one container-wide total for all of its volumes, which is what statvfs exposes.",
+        syntax: "df [OPTION]... [PATH]...",
+        examples: &[
+            HelpExample {
+                input: "df -h",
+                explanation: "Every mounted filesystem with human-readable sizes.",
+            },
+            HelpExample {
+                input: "df /var /tmp",
+                explanation: "The filesystems containing those paths.",
+            },
+            HelpExample {
+                input: "df | filter use_percent > 90",
+                explanation: "Filesystems that are nearly full.",
+            },
+            HelpExample {
+                input: "df -i",
+                explanation: "Show inode counts instead of byte counts.",
+            },
+        ],
+        flags: &[
+            HelpFlag { flag: "-h, --human-readable", desc: "Human-readable sizes in the table" },
+            HelpFlag { flag: "-i, --inodes", desc: "Show inode counts in the table" },
+            HelpFlag { flag: "-T, --print-type", desc: "Show the filesystem type" },
+            HelpFlag { flag: "-a, --all", desc: "Include filesystems that report no size" },
+        ],
+        related: &["du", "ls"],
+    },
+    HelpTopic {
         name: "sort",
         category: HelpCategory::Pipeline,
         summary: "Sort records by field",

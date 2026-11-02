@@ -2550,6 +2550,16 @@ impl Env {
         contract: BuiltinContract,
     ) {
         self.register_builtin(name, handler);
+        self.set_builtin_contract(name, contract);
+    }
+
+    /// Replace a registered builtin's contract without touching its handler.
+    ///
+    /// A contract describes an already-registered command — its input shape,
+    /// whether it queries, and which invocations it owns — so it is set
+    /// separately from registration for synchronous and asynchronous builtins
+    /// alike.
+    pub fn set_builtin_contract(&self, name: &str, contract: BuiltinContract) {
         self.command_contracts.write().insert(name.into(), contract);
     }
 

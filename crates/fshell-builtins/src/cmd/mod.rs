@@ -4,6 +4,8 @@
 pub mod bind;
 pub mod chart;
 pub mod config;
+pub mod df;
+pub mod du;
 pub mod env;
 pub mod explain;
 #[cfg(feature = "extract")]

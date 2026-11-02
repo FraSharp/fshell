@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/fshell-core",
     "crates/fshell-capabilities",
+    "crates/fshell-disk",
     "crates/fshell-engine",
     "crates/fshell-semantic",
     "crates/fshell-search",
@@ -133,6 +134,7 @@ fshell-bridge = { path = "crates/fshell-bridge", version = "0.2.0" }
 fshell-builtins = { path = "crates/fshell-builtins", version = "0.2.0" }
 fshell-capabilities = { path = "crates/fshell-capabilities", version = "0.2.0" }
 fshell-core = { path = "crates/fshell-core", version = "0.2.0" }
+fshell-disk = { path = "crates/fshell-disk", version = "0.2.0" }
 fshell-engine = { path = "crates/fshell-engine", version = "0.2.0" }
 fshell-git = { path = "crates/fshell-git", version = "0.2.0" }
 gix = { version = "0.90.0", default-features = false, features = ["revision", "sha1", "status"] }

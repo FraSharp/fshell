@@ -120,6 +120,16 @@ fn ps(args: &[Val]) -> bool {
     })
 }
 
+/// The walk's own grammar; anything else (`-H`, `--time`, `-B`) is the utility's.
+fn du(args: &[Val]) -> bool {
+    crate::cmd::du::parse_du_args(args, None).is_ok()
+}
+
+/// Fake filesystems (`-a`), inodes and types are implemented; `-B` is not.
+fn df(args: &[Val]) -> bool {
+    crate::cmd::df::parse_df_args(args, None).is_ok()
+}
+
 /// A builtin's argument grammar: whether it implements an invocation.
 type Accepts = fn(&[Val]) -> bool;
 /// Whether an invocation reads standard input.
@@ -127,7 +137,9 @@ type ReadsStdin = fn(&[Val]) -> bool;
 
 const SHADOWING: &[(&str, Accepts, Option<ReadsStdin>)] = &[
     ("cat", cat, Some(cat_reads_stdin)),
+    ("df", df, None),
     ("diff", diff, Some(diff_reads_stdin)),
+    ("du", du, None),
     ("env", env, None),
     ("head", head, Some(head_tail_read_stdin)),
     ("mkdir", mkdir, None),
@@ -144,27 +156,37 @@ const SHADOWING: &[(&str, Accepts, Option<ReadsStdin>)] = &[
 /// so reach them as text even when they look like numbers (`ls -1`,
 /// `cat 2024`).
 const WORD_ARGUMENTS: &[&str] = &[
-    "cat", "cd", "diff", "dirs", "extract", "files", "hash", "head", "ls", "mkdir", "pushd",
-    "sort", "tail", "touch", "type", "uniq", "which", "z",
+    "cat", "cd", "df", "diff", "dirs", "du", "extract", "files", "hash", "head", "ls", "mkdir",
+    "pushd", "sort", "tail", "touch", "type", "uniq", "which", "z",
 ];
+
+fn registered(env: &Env, name: &str) -> bool {
+    env.get_builtin(name).is_some() || env.get_async_builtin(name).is_some()
+}
 
 /// Declare, for each registered shadowing builtin, which invocations it owns,
 /// and which builtins take words.
+///
+/// Runs after every builtin — synchronous or asynchronous — is registered, and
+/// replaces contracts rather than handlers, so a handler is never re-registered
+/// under the wrong registry.
 pub(crate) fn register(env: &Env) {
     for (name, accepts, reads_stdin) in SHADOWING {
-        if let Some(handler) = env.get_builtin(name) {
-            let mut contract = env.builtin_contract(name);
-            contract.accepts = Some(*accepts);
-            contract.reads_stdin = *reads_stdin;
-            env.register_builtin_with_contract(name, handler, contract);
+        if !registered(env, name) {
+            continue;
         }
+        let mut contract = env.builtin_contract(name);
+        contract.accepts = Some(*accepts);
+        contract.reads_stdin = *reads_stdin;
+        env.set_builtin_contract(name, contract);
     }
     for name in WORD_ARGUMENTS {
-        if let Some(handler) = env.get_builtin(name) {
-            let mut contract = env.builtin_contract(name);
-            contract.word_arguments = true;
-            env.register_builtin_with_contract(name, handler, contract);
+        if !registered(env, name) {
+            continue;
         }
+        let mut contract = env.builtin_contract(name);
+        contract.word_arguments = true;
+        env.set_builtin_contract(name, contract);
     }
 }
 
@@ -198,5 +220,9 @@ mod tests {
         assert!(uniq_reads_stdin(&[]));
         assert!(!uniq_reads_stdin(&words(&["in.txt"])));
         assert!(diff_reads_stdin(&words(&["-", "b"])));
+        assert!(du(&words(&["-sh", "src"])));
+        assert!(!du(&words(&["--time", "src"])));
+        assert!(df(&words(&["-h", "/"])));
+        assert!(!df(&words(&["-B1M"])));
     }
 }
