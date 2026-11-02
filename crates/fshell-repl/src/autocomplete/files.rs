@@ -379,18 +379,20 @@ pub fn file_completion_description(
     }
 }
 
+/// The fields the stage feeding `upstream` produces.
+///
+/// The producer declares them in its builtin contract, so `ls | filter <TAB>`
+/// offers what `ls` actually emits and a new query builtin needs no change
+/// here. A depth-first chain (`ls | map name | sort <TAB>`) resolves to the
+/// leftmost stage: what the rest of the pipeline passes through is that same
+/// set of fields.
 pub fn get_upstream_keys(upstream: &str, env: &Env) -> Vec<String> {
     let upstream_trimmed = upstream.trim();
     if upstream_trimmed.is_empty() {
         return Vec::new();
     }
-    if upstream_trimmed.ends_with("ls") || upstream_trimmed.contains("ls ") {
-        return vec![
-            "name".to_string(),
-            "type".to_string(),
-            "size".to_string(),
-            "last_modified".to_string(),
-        ];
+    if let Some(fields) = declared_fields(upstream_trimmed, env) {
+        return fields;
     }
     if let Some(idx) = upstream_trimmed.rfind('$') {
         let var_part = &upstream_trimmed[idx + 1..];
@@ -403,6 +405,21 @@ pub fn get_upstream_keys(upstream: &str, env: &Env) -> Vec<String> {
         }
     }
     Vec::new()
+}
+
+/// Ask the first stage of a pipeline what it emits.
+fn declared_fields(pipeline: &str, env: &Env) -> Option<Vec<String>> {
+    let producer = pipeline.split('|').next()?.trim();
+    let mut words = producer.split_whitespace();
+    let command = words.next()?;
+    let args: Vec<Val> = words.map(|word| Val::String(word.to_string())).collect();
+    let schema = env.builtin_contract(command).schema?;
+    Some(
+        schema(&args)
+            .iter()
+            .map(|field| (*field).to_string())
+            .collect(),
+    )
 }
 
 pub fn get_val_keys(val: &Val) -> Vec<String> {

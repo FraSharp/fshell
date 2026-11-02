@@ -37,6 +37,7 @@ pub mod read;
 pub mod replace;
 #[cfg(feature = "sandbox")]
 pub mod sandbox;
+pub mod schema;
 mod search_input;
 mod search_output;
 pub mod select;
@@ -233,6 +234,7 @@ pub fn init(env: &Env) {
             accepts: None,
             reads_stdin: None,
             word_arguments: true,
+            schema: None,
         },
     );
     for (name, handler) in [
@@ -278,8 +280,10 @@ pub fn init(env: &Env) {
     #[cfg(feature = "replace")]
     env.register_async_builtin("replace", replace::replace_builtin);
     env.register_alias("cksum", "hash");
-    // Every handler exists by now, so the shadowing grammar covers them all.
+    // Every handler exists by now, so the shadowing grammar covers them all,
+    // and the fields each query emits are known to a downstream stage.
     shadowing::register(env);
+    schema::register(env);
 }
 
 #[cfg(test)]

@@ -65,6 +65,8 @@ widgets are named actions dispatched by key chords or macros (`bind <key> <widge
 
 ### completion & menu navigation
 
+completion knows what flows through the pipeline. at a field position of a stage that names one (`filter`, `map`, `sort`), it offers the fields the producing builtin declares in its contract, so `ls | filter <kbd>Tab</kbd>` lists `name`, `size`, `type` and the rest, and `git status | filter <kbd>Tab</kbd>` lists the status fields rather than the branch fields. a producer declares its fields next to the builtin that emits them (`crates/fshell-builtins/src/schema.rs`), so a new query builtin needs no change in the completer. a respected prefix narrows the list (`ls | map si<kbd>Tab</kbd>` completes to `size`), and stages that take a pattern or a number (`grep`, `mark`, `limit`, `count`, `traverse`) offer nothing.
+
 | widget name | default chord | description |
 |---|---|---|
 | `expand-or-complete` | <kbd>Tab</kbd> | trigger context-aware completion or advance to next item in menu |

@@ -411,23 +411,40 @@ impl FshellCompleter {
                     .collect();
             }
 
-            let operators = ["filter", "map", "sort", "grep", "limit"];
-            for op in &operators {
-                if let Some(op_suffix) = downstream_trimmed.strip_prefix(op)
-                    && (op_suffix.trim_start().is_empty() || op_suffix.ends_with(' '))
+            // Only these stages name a record field: `filter` tests one, `map`
+            // projects some and `sort` orders by one. `grep` and `mark` take a
+            // pattern, `limit` and `count` take a number, `traverse` an edge.
+            let field_stages = ["filter", "map", "sort"];
+            for stage in field_stages {
+                if let Some(stage_suffix) = downstream_trimmed.strip_prefix(stage)
+                    && (stage_suffix.is_empty() || stage_suffix.starts_with(' '))
                 {
-                    let keys = get_upstream_keys(upstream, &self.env);
-                    return keys
+                    let typed = if starting_new_arg { "" } else { last_word };
+                    let word_start = pos.saturating_sub(typed.len());
+                    return get_upstream_keys(upstream, &self.env)
                         .into_iter()
-                        .map(|k| {
+                        .filter(|field| field.starts_with(typed))
+                        .map(|field| {
                             CompletionCandidate::new(
-                                k.clone(),
+                                field.clone(),
                                 CompletionKind::Variable,
-                                TextSpan::new(pos, pos),
+                                TextSpan::new(word_start, pos),
                             )
-                            .with_description(format!("Upstream property: {}", k))
+                            .with_description(format!("Field of {stage}: {field}"))
                         })
                         .collect();
+                }
+            }
+
+            // A stage that takes a pattern or a number has no candidates to
+            // offer, and falling through would suggest command names in the
+            // middle of a pipeline.
+            for stage in ["grep", "mark", "limit", "count", "traverse"] {
+                if downstream_trimmed
+                    .strip_prefix(stage)
+                    .is_some_and(|suffix| suffix.starts_with(' '))
+                {
+                    return Vec::new();
                 }
             }
 
@@ -900,4 +917,89 @@ fn current_statement<'a>(words: &'a [&'a str]) -> &'a [&'a str] {
         }
     }
     &words[start..]
+}
+
+#[cfg(test)]
+mod field_completion_tests {
+    use super::*;
+
+    fn completer() -> FshellCompleter {
+        let env = Env::new();
+        fshell_builtins::init(&env);
+        FshellCompleter { env, cancel: None }
+    }
+
+    fn values(line: &str) -> Vec<String> {
+        let mut completer = completer();
+        completer
+            .complete(line, line.len())
+            .into_iter()
+            .map(|candidate| candidate.value)
+            .collect()
+    }
+
+    #[test]
+    fn a_filter_stage_offers_the_fields_its_producer_declares() {
+        let fields = values("ls | filter ");
+        for field in ["name", "size", "type", "last_modified"] {
+            assert!(fields.contains(&field.to_string()), "{fields:?}");
+        }
+        assert!(!fields.contains(&"pid".to_string()), "{fields:?}");
+    }
+
+    #[test]
+    fn a_partially_typed_field_completes_to_itself() {
+        assert_eq!(values("ls | filter si"), vec!["size".to_string()]);
+        assert!(values("ls | filter zz").is_empty());
+    }
+
+    #[test]
+    fn the_map_and_sort_stages_offer_fields_too() {
+        let mapped = values("ps | map ");
+        assert!(mapped.contains(&"cpu".to_string()), "{mapped:?}");
+        let sorted = values("ps | sort ");
+        assert!(sorted.contains(&"rss".to_string()), "{sorted:?}");
+    }
+
+    #[test]
+    fn the_fields_come_from_the_leftmost_producer_in_a_chain() {
+        let fields = values("ls | map name | filter ");
+        assert!(fields.contains(&"size".to_string()), "{fields:?}");
+    }
+
+    #[test]
+    fn a_subcommand_specific_producer_resolves_its_own_fields() {
+        let status = values("git status | filter ");
+        assert!(status.contains(&"worktree".to_string()), "{status:?}");
+        let branch = values("git branch | map ");
+        assert!(branch.contains(&"ahead".to_string()), "{branch:?}");
+        assert!(!branch.contains(&"path".to_string()), "{branch:?}");
+    }
+
+    #[test]
+    fn the_new_builtins_are_offered_without_touching_the_completer() {
+        let du = values("du | sort ");
+        assert!(du.contains(&"size".to_string()), "{du:?}");
+        let doctor = values("doctor | filter ");
+        assert!(doctor.contains(&"status".to_string()), "{doctor:?}");
+    }
+
+    #[test]
+    fn a_stage_that_takes_a_pattern_is_not_offered_fields() {
+        assert!(values("ls | grep ").is_empty());
+        assert!(values("ls | limit ").is_empty());
+    }
+
+    #[test]
+    fn the_candidate_replaces_the_typed_prefix() {
+        let line = "ls | filter si";
+        let mut completer = completer();
+        let candidates = completer.complete(line, line.len());
+        let size = candidates
+            .iter()
+            .find(|candidate| candidate.value == "size")
+            .expect("size is offered");
+        assert_eq!(size.span.start, line.len() - 2);
+        assert_eq!(size.span.end, line.len());
+    }
 }
