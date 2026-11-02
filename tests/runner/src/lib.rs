@@ -157,7 +157,6 @@ pub const SPECIFICATION_TARGETS: &[(&str, Suite)] = &[
 /// Each fragment is a nextest `test()` substring filter and must match at least
 /// one listed, non-ignored test; [`validate_library_listing`] enforces that.
 const POSIX_LIBRARY_FAMILIES: &[&str] = &[
-    "posix_builtins::read_cmd::tests::",
     "eval::tests::builtin_output_",
     "expand::field_boundaries::",
     "expand::substitution_bytes::",
@@ -173,6 +172,9 @@ const CORE_LIBRARY_FAMILIES: &[&str] = &["parser::stmt::command_locations::"];
 const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "pipeline_completion::",
     "pipeline::expression_diagnostics::",
+    // The POSIX `read` builtin's line splitting moved into the shared
+    // descriptor helpers, and its tests moved with it.
+    "read_input::tests::",
 ];
 
 /// Package-to-family manifest consumed by both the runner guard and the
