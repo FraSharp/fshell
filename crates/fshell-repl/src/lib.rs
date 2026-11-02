@@ -1864,6 +1864,9 @@ async fn handle_line_generic_inner(
                             );
                             let output = output::run(pipeline, env, line_trimmed).await;
                             let vals = output.rows;
+                            if !vals.is_empty() {
+                                remember_result(env, Val::List(vals.clone()));
+                            }
                             let has_errors = output.has_errors;
                             let output_item_count = output.item_count;
                             let output_byte_count = output.byte_count;
@@ -1918,6 +1921,7 @@ async fn handle_line_generic_inner(
                             match fshell_engine::eval_expr(other_expr, env).await {
                                 Ok(val) => {
                                     if val != Val::Null {
+                                        remember_result(env, val.clone());
                                         if matches!(&val, Val::List(_) | Val::Map(_)) {
                                             if line_trimmed.len() > 5 {
                                                 println!("{} =", line_trimmed);
@@ -2297,6 +2301,16 @@ pub fn init(env: &Env) {
     }));
 }
 
+/// Bind the last result the interactive shell showed as `_`.
+///
+/// A pipeline's records are kept so they can be re-sliced without running the
+/// command again (`$_ | map name`), and an expression's value is kept the same
+/// way. A command that emits bytes, or one whose result is empty, leaves `_`
+/// alone: it names the last *result*, not the last command.
+fn remember_result(env: &Env, value: Val) {
+    env.vars.write().insert("_".to_string(), value);
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -2308,6 +2322,20 @@ mod tests {
     )]
     use super::*;
     use crate::autocomplete::Completer;
+
+    #[test]
+    fn the_last_rendered_records_are_bound_as_the_underscore_variable() {
+        let env = fshell_engine::Env::new();
+        let mut first = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        first.insert(ustr::ustr("name"), Val::String("a".into()));
+        let rows = vec![Val::Map(first)];
+        remember_result(&env, Val::List(rows.clone()));
+        assert_eq!(env.vars.read().get("_"), Some(&Val::List(rows)));
+
+        // A later result replaces it rather than appending.
+        remember_result(&env, Val::Int(7));
+        assert_eq!(env.vars.read().get("_"), Some(&Val::Int(7)));
+    }
 
     #[test]
     fn test_variable_completion_with_dollar_prefix() {

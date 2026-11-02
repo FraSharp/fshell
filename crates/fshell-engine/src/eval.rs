@@ -1871,6 +1871,17 @@ pub(crate) async fn eval_loop_body(body: &[Stmt], env: &Env) -> Result<Flow, Eng
     Ok(Flow::Normal)
 }
 
+/// Keep the value a statement produced, so the next one reaches it as `_`.
+///
+/// `let rows = du | sort size desc` makes `$rows` and `$_` the same list: `_`
+/// is the last result, not the last command.
+pub(crate) fn remember_result(env: &Env, value: &Val) {
+    if matches!(value, Val::Null) {
+        return;
+    }
+    env.vars.write().insert("_".to_string(), value.clone());
+}
+
 pub(crate) fn try_eval_stmt_sync(
     stmt: &Stmt,
     env: &Env,
@@ -1935,6 +1946,7 @@ fn try_eval_stmt_sync_inner(
             {
                 return Some(Err(EngineError::from(message)));
             }
+            remember_result(env, &val);
             if let Some(ref locals) = env.local_vars
                 && locals.update(name, val.clone())
             {
@@ -2023,6 +2035,7 @@ fn try_eval_stmt_sync_inner(
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
                 };
+                remember_result(env, &val);
                 let exit_code = match &val {
                     Val::Bool(false) => 1,
                     _ => 0,
@@ -2430,6 +2443,7 @@ async fn eval_stmt_inner(
             {
                 return Err(EngineError::from(message));
             }
+            remember_result(env, &val);
             if let Some(ref locals) = env.local_vars
                 && locals.update(name, val.clone())
             {
@@ -2448,6 +2462,7 @@ async fn eval_stmt_inner(
             {
                 return Ok(Flow::Normal);
             }
+            remember_result(env, &val);
             {
                 let mut vars = env.vars.write();
                 if let Some(entry) = vars.get_mut(name) {
@@ -2558,6 +2573,7 @@ async fn eval_stmt_inner(
                 return crate::pipeline::run_pipeline_statement(pipeline, env).await;
             } else {
                 let val = eval_rhs!(expr, env);
+                remember_result(env, &val);
                 let exit_code = match &val {
                     Val::Bool(false) => 1,
                     _ => 0,

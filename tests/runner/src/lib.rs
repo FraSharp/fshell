@@ -145,6 +145,7 @@ pub const SPECIFICATION_TARGETS: &[(&str, Suite)] = &[
     ("disk_usage", Suite::Executable),
     ("doctor", Suite::Executable),
     ("git_repository", Suite::Executable),
+    ("last_result", Suite::Executable),
     ("archive_extraction", Suite::Executable),
     ("builtin_validation", Suite::Executable),
     ("capability_enforcement", Suite::Executable),

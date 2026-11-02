@@ -517,6 +517,19 @@ a type annotation accepts a primitive name (`Int`, `Float`, `String`, `Bool`, `L
 where `..` allows extra fields). a value that does not satisfy its constraint fails
 the declaration with a type-constraint error; `null` satisfies every constraint.
 
+### the last result (`_`)
+
+`_` holds the value of the last statement that produced one: a `let` or assignment binds it, and an expression statement binds it. In the interactive shell the records the previous command displayed are held the same way, so a listing can be re-sliced without running the command again.
+
+```fsh
+let rows = du -s | sort size desc
+$_ | map path size | limit 5      # `$rows` and `$_` are the same list
+
+1 + 2                             # `$_` is now 3
+```
+
+a command that emits bytes (an external program, `cat`) and one whose result is empty leave `_` unchanged, so `_` names the last result rather than the last command. `_` is a shell variable, not an exported one.
+
 ### assignment & compound updates
 
 ```fsh

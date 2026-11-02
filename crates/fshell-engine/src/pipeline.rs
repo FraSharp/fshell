@@ -3969,6 +3969,7 @@ pub(crate) fn run_script_stmt<'a>(
                         ExprOutcome::Value(v) => v,
                         other => return Ok(other.into_flow()),
                     };
+                    crate::eval::remember_result(env, &val);
                     if val != Val::Null && !matches!(val, Val::Bool(_)) {
                         println!("{}", val.to_text());
                     }
