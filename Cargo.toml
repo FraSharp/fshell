@@ -133,7 +133,7 @@ fshell-capabilities = { path = "crates/fshell-capabilities", version = "0.2.0" }
 fshell-core = { path = "crates/fshell-core", version = "0.2.0" }
 fshell-engine = { path = "crates/fshell-engine", version = "0.2.0" }
 fshell-git = { path = "crates/fshell-git", version = "0.2.0" }
-gix = { version = "0.88.0", default-features = false, features = ["revision", "sha1", "status"] }
+gix = { version = "0.90.0", default-features = false, features = ["revision", "sha1", "status"] }
 fshell-hash = { path = "crates/fshell-hash", version = "0.2.0" }
 fshell-ls = { path = "crates/fshell-ls", version = "0.2.0" }
 fshell-posix = { path = "crates/fshell-posix", version = "0.2.0" }

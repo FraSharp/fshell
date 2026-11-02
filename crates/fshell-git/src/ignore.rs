@@ -53,12 +53,18 @@ impl Repository {
         };
 
         let mut rules = IgnoreRules::empty();
-        rules.search.add_patterns_buffer(
+        // A `.gitignore` whose path cannot be expressed as a gix pattern (a name
+        // Windows rejects) contributes no rules, exactly like an unreadable one
+        // above: ignore rules are advisory and never fail a directory listing.
+        let added = rules.search.add_patterns_buffer(
             &content,
             gitignore,
             Some(self.work_dir()),
             gix::ignore::search::Ignore::default(),
         );
+        if added.is_err() {
+            return IgnoreRules::empty();
+        }
         rules
     }
 
