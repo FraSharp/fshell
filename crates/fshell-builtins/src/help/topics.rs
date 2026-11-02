@@ -1123,25 +1123,6 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         related: &["reload", "startup", "alias"],
     },
     HelpTopic {
-        name: "git",
-        category: HelpCategory::Builtin,
-        summary: "Run git commands with structured output",
-        description: "Execute git commands and get structured output (branches, commits, status) as pipeline records. Parses common git output formats into structured data for further pipeline processing.",
-        syntax: "git <subcommand> [args...]",
-        examples: &[
-            HelpExample {
-                input: "git branch",
-                explanation: "List branches as structured records.",
-            },
-            HelpExample {
-                input: "git status",
-                explanation: "Show working tree status.",
-            },
-        ],
-        flags: &[],
-        related: &[],
-    },
-    HelpTopic {
         name: "directory-stack",
         category: HelpCategory::Builtin,
         summary: "Manage directory stack with pushd, popd, dirs",
@@ -1244,6 +1225,63 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         ],
         flags: &[],
         related: &["filter", "sort"],
+    },
+    HelpTopic {
+        name: "git",
+        category: HelpCategory::Builtin,
+        summary: "Repository facts as records",
+        description: "Answers status, branch, head and log from the repository itself, without starting git: `status` reports the index and worktree change for every changed path, `branch` the local branches with their head state and ahead/behind counts, `head` the current ref, and `log [-n N]` walks first parents from HEAD. Ignored paths are not changes and are not reported. Every other subcommand and every flag this builtin does not implement belongs to the git on PATH, so `git commit`, `git push` and `git status --porcelain` keep the utility's own output.",
+        syntax: "git status\ngit branch\ngit head\ngit log [-n N]",
+        examples: &[
+            HelpExample {
+                input: "git status | filter worktree == \"modified\"",
+                explanation: "Files changed but not staged.",
+            },
+            HelpExample {
+                input: "git status | filter staged != \"\" | map path",
+                explanation: "What the next commit will contain.",
+            },
+            HelpExample {
+                input: "git log 5 | map short author subject",
+                explanation: "The five most recent commits.",
+            },
+            HelpExample {
+                input: "git branch | filter ahead > 0",
+                explanation: "Branches with commits not upstream.",
+            },
+        ],
+        flags: &[
+            HelpFlag { flag: "status", desc: "path, status, staged and worktree per changed path" },
+            HelpFlag { flag: "branch", desc: "name, current, ahead, behind, oid and short per local branch" },
+            HelpFlag { flag: "head", desc: "branch, label, oid, short and detached" },
+            HelpFlag { flag: "log [-n N]", desc: "oid, short, author, email, time, subject, message and parents" },
+        ],
+        related: &["ls", "filter", "map"],
+    },
+    HelpTopic {
+        name: "doctor",
+        category: HelpCategory::Builtin,
+        summary: "Check the shell's own health",
+        description: "Runs one check per subsystem — the binary and its build features, the configuration directory and whether init.fsh parses, the history ledger, the frecency database, the PATH and login-shell wiring, the terminal, HOME/TMPDIR/locale, capabilities, and sandbox availability. Every check only reads state: running it never repairs or rewrites anything it reports. A terminal prints an aligned report and a summary; a pipeline receives one record per check with check, status ('ok', 'warn', 'fail' or 'skip'), detail and hint fields. The exit status is 1 when any check fails and 0 otherwise, so a warning alone is not a failure.",
+        syntax: "doctor [--quiet]",
+        examples: &[
+            HelpExample {
+                input: "doctor",
+                explanation: "Report every check and a summary.",
+            },
+            HelpExample {
+                input: "doctor -q",
+                explanation: "Show only what is not healthy.",
+            },
+            HelpExample {
+                input: "doctor | filter status == \"fail\" | map check detail",
+                explanation: "List the failures with their detail in a script.",
+            },
+        ],
+        flags: &[
+            HelpFlag { flag: "-q, --quiet", desc: "Report only checks that are not healthy" },
+        ],
+        related: &["profile", "self", "config"],
     },
     HelpTopic {
         name: "du",

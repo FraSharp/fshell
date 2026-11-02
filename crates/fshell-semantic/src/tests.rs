@@ -440,6 +440,11 @@ fn lower_dispatches_by_target() {
         render_posix(&action, &linux_platform()).unwrap(),
         "git status --porcelain"
     );
+    // The native frontend asks for the builtin's typed records, not porcelain.
+    assert_eq!(
+        render_fsh(&action, &linux_platform()).unwrap(),
+        "git \"status\""
+    );
 }
 
 #[test]

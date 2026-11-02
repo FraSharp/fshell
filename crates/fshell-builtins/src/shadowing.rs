@@ -130,6 +130,11 @@ fn df(args: &[Val]) -> bool {
     crate::cmd::df::parse_df_args(args, None).is_ok()
 }
 
+/// Only the subcommands the builtin implements; the rest is the utility's.
+fn git(args: &[Val]) -> bool {
+    crate::cmd::git::accepts_git(args)
+}
+
 /// A builtin's argument grammar: whether it implements an invocation.
 type Accepts = fn(&[Val]) -> bool;
 /// Whether an invocation reads standard input.
@@ -141,6 +146,7 @@ const SHADOWING: &[(&str, Accepts, Option<ReadsStdin>)] = &[
     ("diff", diff, Some(diff_reads_stdin)),
     ("du", du, None),
     ("env", env, None),
+    ("git", git, None),
     ("head", head, Some(head_tail_read_stdin)),
     ("mkdir", mkdir, None),
     ("ps", ps, None),
@@ -156,8 +162,8 @@ const SHADOWING: &[(&str, Accepts, Option<ReadsStdin>)] = &[
 /// so reach them as text even when they look like numbers (`ls -1`,
 /// `cat 2024`).
 const WORD_ARGUMENTS: &[&str] = &[
-    "cat", "cd", "df", "diff", "dirs", "du", "extract", "files", "hash", "head", "ls", "mkdir",
-    "pushd", "sort", "tail", "touch", "type", "uniq", "which", "z",
+    "cat", "cd", "df", "diff", "dirs", "du", "extract", "files", "git", "hash", "head", "ls",
+    "mkdir", "pushd", "sort", "tail", "touch", "type", "uniq", "which", "z",
 ];
 
 fn registered(env: &Env, name: &str) -> bool {
@@ -224,5 +230,7 @@ mod tests {
         assert!(!du(&words(&["--time", "src"])));
         assert!(df(&words(&["-h", "/"])));
         assert!(!df(&words(&["-B1M"])));
+        assert!(git(&words(&["status"])));
+        assert!(!git(&words(&["push", "origin", "main"])));
     }
 }

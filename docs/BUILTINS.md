@@ -136,6 +136,26 @@ In tree mode, repeat `--exclude <glob>` to omit matching directory names and
 skip opening or reading those directories. Patterns match each directory's
 basename at every depth; `--exclude=<glob>` is also accepted.
 
+### `git`
+answers `status`, `branch`, `head` and `log` from the repository directly, without starting git. every other subcommand and every flag it does not implement belongs to the `git` on PATH, so `git commit`, `git push` and `git status --porcelain` keep the utility's own output.
+
+```
+git status   path String, status String, staged String, worktree String
+git branch   name String, current Bool, ahead Int, behind Int, oid String, short String
+git head     branch String, label String, oid String, short String, detached Bool
+git log      oid String, short String, author String, email String,
+             time DateTime, subject String, message String, parents Int
+```
+
+`status` separates the change staged between HEAD and the index from the change between the index and the worktree — the two columns `git status --short` prints. Ignored paths are not changes and are not reported.
+
+```fsh
+git status | filter worktree == "modified"
+git status | filter staged != "" | map path
+git log 5 | map short author subject
+git branch | filter ahead > 0
+```
+
 ### `du`
 measures the space each path occupies. one directory is read per scan and its entries are stat'ed through the directory descriptor, sibling directories are measured in parallel, and multiply-linked files are counted once — so a walk costs one `open` per directory and one `stat` per entry.
 
@@ -349,6 +369,25 @@ manages event hooks (`precmd`, `preexec`, `chpwd`):
 ```fsh
 hook chpwd update_status_bar
 ```
+
+### `doctor`
+runs one check per subsystem and reports what is broken. every check reads state only; nothing is repaired, so running `doctor` never changes what it reports.
+
+```
+check      String  binary, config, history, frecency, path, login-shell,
+                   terminal, environment, capabilities, sandbox
+status     String  "ok", "warn", "fail" or "skip"
+detail     String  what was found
+hint       String  what to run when the status is a problem, else empty
+```
+
+```fsh
+doctor                                  # full report and a summary
+doctor -q                               # only what needs attention
+doctor | filter status == "fail"        # in a startup script or health check
+```
+
+a terminal prints aligned lines and a summary; a pipeline receives records. the exit status is 1 when at least one check fails, 0 otherwise — a warning alone is not a failure.
 
 ### `profile`
 controls execution profiling:

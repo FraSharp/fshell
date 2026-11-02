@@ -40,6 +40,8 @@ serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 fshell-terminal = { workspace = true }
 fshell-disk = { workspace = true }
+fshell-git = { workspace = true }
+fshell-history = { workspace = true }
 fshell-ls = { workspace = true }
 fshell-hash = { workspace = true }
 fshell-archive = { workspace = true, optional = true }
@@ -51,6 +53,7 @@ ratatui = { workspace = true }
 nucleo-matcher = { workspace = true }
 unicode-width = { workspace = true }
 getrandom = { workspace = true }
+hex = { workspace = true }
 
 # gated deps
 fshell-sandbox = { workspace = true, optional = true }

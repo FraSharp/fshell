@@ -73,7 +73,9 @@ pub fn lower(action: &Action, platform: &Platform) -> Result<Pipeline, LowerErro
         Action::DeletePath(a) => vec![delete_path(a)?],
         Action::ListeningPorts(a) => listening_ports(a, platform)?,
         Action::NetworkInterfaces(_) => vec![network_interfaces(platform)],
-        Action::GitStatus(a) => vec![git(a, "status", &[lit("--porcelain")])],
+        // The native `git` builtin answers `status` with typed records; asking
+        // for `--porcelain` would hand the pipeline the utility's text.
+        Action::GitStatus(a) => vec![git(a, "status", &[])],
         Action::GitBranches(a) => {
             let flag = if a.include_remote {
                 vec![lit("-r")]

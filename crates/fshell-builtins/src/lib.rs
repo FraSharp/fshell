@@ -261,6 +261,8 @@ pub fn init(env: &Env) {
     }
     env.register_async_builtin("du", cmd::du::du_builtin);
     env.register_async_builtin("df", cmd::df::df_builtin);
+    env.register_async_builtin("doctor", cmd::doctor::doctor_builtin);
+    env.register_async_builtin("git", cmd::git::git_builtin);
     env.register_async_builtin("exec", exec_builtin);
     env.register_async_builtin("command", external::command_builtin);
     env.register_async_builtin("serve", serve::serve_builtin);

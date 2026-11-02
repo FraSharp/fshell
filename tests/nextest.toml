@@ -31,7 +31,7 @@ store-success-output = false
 store-failure-output = true
 
 [profile.executable]
-default-filter = "package(=fshell-specifications) & (binary(=bridge_execution) | binary(=cli_execution) | binary(=archive_extraction) | binary(=builtin_validation) | binary(=capability_enforcement) | binary(=disk_usage) | binary(=process_signals) | binary(=sandbox_confinement))"
+default-filter = "package(=fshell-specifications) & (binary(=bridge_execution) | binary(=cli_execution) | binary(=archive_extraction) | binary(=builtin_validation) | binary(=capability_enforcement) | binary(=disk_usage) | binary(=doctor) | binary(=git_repository) | binary(=process_signals) | binary(=sandbox_confinement))"
 
 [profile.executable.junit]
 path = "specifications.xml"

@@ -8,6 +8,40 @@ use std::path::{Path, PathBuf};
 
 use crate::repo::{Error, Repository};
 
+/// A path's change in the index and in the worktree.
+///
+/// `git status` reports the two separately (`git status --short` prints one
+/// column each), so a caller that only wants the single state `ls` shows asks
+/// for [`StatusPair::combined`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatusPair {
+    /// Change between HEAD and the index.
+    pub staged: Option<Status>,
+    /// Change between the index and the worktree.
+    pub worktree: Option<Status>,
+}
+
+impl StatusPair {
+    /// The state to show for a path: the worktree's change wins over the
+    /// staged one, because that is what the file looks like now.
+    pub fn combined(&self) -> Status {
+        self.worktree.or(self.staged).unwrap_or(Status::Clean)
+    }
+
+    /// Record a change in the index (`staged`) or in the worktree.
+    fn record(&mut self, status: Status, staged: bool) {
+        let slot = if staged {
+            &mut self.staged
+        } else {
+            &mut self.worktree
+        };
+        match slot {
+            Some(current) if status_precedence(*current) >= status_precedence(status) => {}
+            _ => *slot = Some(status),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Clean,
@@ -22,8 +56,8 @@ pub enum Status {
 }
 
 impl Repository {
-    /// Return the combined HEAD/index/worktree status for paths in this repository.
-    pub fn status(&self) -> Result<FxHashMap<PathBuf, Status>, Error> {
+    /// Return the index and worktree change for every path in this repository.
+    pub fn status_pairs(&self) -> Result<FxHashMap<PathBuf, StatusPair>, Error> {
         let index = self
             .inner
             .index_or_empty()
@@ -33,19 +67,18 @@ impl Repository {
                 "status for sparse indexes".into(),
             ));
         }
-        let mut statuses = FxHashMap::default();
+        let mut statuses: FxHashMap<PathBuf, StatusPair> = FxHashMap::default();
 
         for entry in index.entries() {
             let path = PathBuf::from(OsStr::from_bytes(entry.path(&index).as_ref()));
-            set_status(
-                &mut statuses,
-                path,
-                if entry.stage_raw() == 0 {
-                    Status::Clean
-                } else {
-                    Status::Conflicted
-                },
-            );
+            // Every index entry is present, so a tracked-but-unchanged file
+            // reports `Clean` rather than disappearing from the map.
+            let pair = statuses.entry(path).or_default();
+            // A conflicted entry is a staged state: the index holds conflict
+            // stages rather than a resolved blob.
+            if entry.stage_raw() != 0 {
+                pair.record(Status::Conflicted, true);
+            }
         }
 
         let platform = self
@@ -76,6 +109,15 @@ impl Repository {
         Ok(statuses)
     }
 
+    /// Return the combined HEAD/index/worktree status for paths in this repository.
+    pub fn status(&self) -> Result<FxHashMap<PathBuf, Status>, Error> {
+        Ok(self
+            .status_pairs()?
+            .into_iter()
+            .map(|(path, pair)| (path, pair.combined()))
+            .collect())
+    }
+
     pub fn file_status(&self, path: &Path) -> Result<Status, Error> {
         let relative = path.strip_prefix(self.work_dir()).unwrap_or(path);
         let statuses = self.status()?;
@@ -85,16 +127,26 @@ impl Repository {
 
 fn map_tree_index_change(
     change: gix::diff::index::Change,
-    statuses: &mut FxHashMap<PathBuf, Status>,
+    statuses: &mut FxHashMap<PathBuf, StatusPair>,
 ) {
     use gix::diff::index::Change;
 
     match change {
         Change::Addition { location, .. } => {
-            set_status(statuses, path_from_git_bytes(&location), Status::Added);
+            set_status(
+                statuses,
+                path_from_git_bytes(&location),
+                Status::Added,
+                true,
+            );
         }
         Change::Deletion { location, .. } => {
-            set_status(statuses, path_from_git_bytes(&location), Status::Deleted);
+            set_status(
+                statuses,
+                path_from_git_bytes(&location),
+                Status::Deleted,
+                true,
+            );
         }
         Change::Modification {
             location,
@@ -109,7 +161,7 @@ fn map_tree_index_change(
             } else {
                 Status::Modified
             };
-            set_status(statuses, path_from_git_bytes(&location), status);
+            set_status(statuses, path_from_git_bytes(&location), status, true);
         }
         Change::Rewrite {
             source_location,
@@ -118,12 +170,18 @@ fn map_tree_index_change(
             ..
         } => {
             let destination_status = if copy { Status::Added } else { Status::Renamed };
-            set_status(statuses, path_from_git_bytes(&location), destination_status);
+            set_status(
+                statuses,
+                path_from_git_bytes(&location),
+                destination_status,
+                true,
+            );
             if !copy {
                 set_status(
                     statuses,
                     path_from_git_bytes(&source_location),
                     Status::Deleted,
+                    true,
                 );
             }
         }
@@ -132,7 +190,7 @@ fn map_tree_index_change(
 
 fn map_index_worktree_change(
     change: gix::status::index_worktree::Item,
-    statuses: &mut FxHashMap<PathBuf, Status>,
+    statuses: &mut FxHashMap<PathBuf, StatusPair>,
 ) {
     use gix::status::index_worktree::Item;
 
@@ -161,7 +219,7 @@ fn map_index_worktree_change(
                 gix::status::plumbing::index_as_worktree::EntryStatus::NeedsUpdate(_) => None,
             };
             if let Some(status) = status {
-                set_status(statuses, path, status);
+                set_status(statuses, path, status, false);
             }
         }
         Item::DirectoryContents { entry, .. } => {
@@ -172,7 +230,7 @@ fn map_index_worktree_change(
                 _ => None,
             };
             if let Some(status) = status {
-                set_status(statuses, path, status);
+                set_status(statuses, path, status, false);
             }
         }
         Item::Rewrite {
@@ -186,6 +244,7 @@ fn map_index_worktree_change(
                 statuses,
                 destination,
                 if copy { Status::Added } else { Status::Renamed },
+                false,
             );
             if let gix::status::index_worktree::RewriteSource::RewriteFromIndex {
                 source_rela_path,
@@ -197,6 +256,7 @@ fn map_index_worktree_change(
                     statuses,
                     path_from_git_bytes(&source_rela_path),
                     Status::Deleted,
+                    false,
                 );
             }
         }
@@ -207,15 +267,14 @@ fn path_from_git_bytes(path: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(path))
 }
 
-fn set_status(statuses: &mut FxHashMap<PathBuf, Status>, path: PathBuf, status: Status) {
-    let Some(current) = statuses.get_mut(&path) else {
-        statuses.insert(path, status);
-        return;
-    };
-
-    if status_precedence(status) > status_precedence(*current) {
-        *current = status;
-    }
+/// Record a staged (index) or worktree change for a path.
+fn set_status(
+    statuses: &mut FxHashMap<PathBuf, StatusPair>,
+    path: PathBuf,
+    status: Status,
+    staged: bool,
+) {
+    statuses.entry(path).or_default().record(status, staged);
 }
 
 const fn status_precedence(status: Status) -> u8 {

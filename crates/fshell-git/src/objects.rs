@@ -28,7 +28,12 @@ pub struct ParsedObject {
 pub struct CommitInfo {
     pub tree: [u8; 20],
     pub parents: Vec<[u8; 20]>,
+    /// `Name <email> <seconds> <timezone>`, exactly as the object stores it.
     pub author: String,
+    /// The committer identity, in the same shape as [`CommitInfo::author`].
+    pub committer: String,
+    /// When the commit was made, in seconds since the Unix epoch.
+    pub time: i64,
     pub message: String,
 }
 
@@ -36,6 +41,16 @@ pub struct CommitInfo {
 pub struct TreeEntry {
     pub oid: [u8; 20],
     pub mode: u32,
+}
+
+/// The commit time from a `Name <email> <seconds> <timezone>` identity line.
+fn commit_time(identity: &str) -> i64 {
+    let mut parts = identity.rsplit(' ');
+    let _timezone = parts.next();
+    parts
+        .next()
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(0)
 }
 
 impl Repository {
@@ -73,10 +88,13 @@ impl Repository {
             .map(|parent| parse_hex_oid(parent.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
 
+        let committer = String::from_utf8_lossy(decoded.committer.as_ref()).into_owned();
         Ok(CommitInfo {
             tree,
             parents,
             author: String::from_utf8_lossy(decoded.author.as_ref()).into_owned(),
+            time: commit_time(&committer),
+            committer,
             message: String::from_utf8_lossy(decoded.message.as_ref())
                 .trim_end()
                 .to_owned(),

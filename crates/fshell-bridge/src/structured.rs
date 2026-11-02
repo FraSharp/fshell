@@ -267,45 +267,6 @@ fn parse_mount_line(line: &str, _state: &mut ParseState) -> ParseResult {
     ParseResult::Fallthrough
 }
 
-/// Parse `git status --porcelain` output.
-fn parse_git_status_line(line: &str, _state: &mut ParseState) -> ParseResult {
-    let trimmed = line.trim_end();
-    if trimmed.len() < 4 || !is_git_status_prefix(&trimmed[..2]) {
-        return ParseResult::Fallthrough;
-    }
-
-    let status = &trimmed[..2];
-    let rest = trimmed[2..].trim();
-
-    // Detect renames: "R  old -> new"
-    if status.starts_with('R')
-        && let Some(arrow_pos) = rest.find(" -> ")
-    {
-        let old_path = rest[..arrow_pos].to_string();
-        let new_path = rest[arrow_pos + 4..].to_string();
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-        m.insert(ustr::ustr("status"), Val::String(status.to_string()));
-        m.insert(ustr::ustr("old_path"), Val::String(old_path));
-        m.insert(ustr::ustr("new_path"), Val::String(new_path));
-        return ParseResult::Data(Val::Map(m));
-    }
-
-    let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-    m.insert(ustr::ustr("status"), Val::String(status.to_string()));
-    m.insert(ustr::ustr("path"), Val::String(rest.to_string()));
-    ParseResult::Data(Val::Map(m))
-}
-
-/// Check if the first two chars look like git status porcelain codes.
-fn is_git_status_prefix(s: &str) -> bool {
-    let valid = |c: char| matches!(c, ' ' | 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?' | '!');
-    let mut chars = s.chars();
-    match (chars.next(), chars.next()) {
-        (Some(a), Some(b)) => valid(a) && valid(b),
-        _ => false,
-    }
-}
-
 /// Pre-execution flag injection: add flags for known tools that support JSON output.
 /// Never overrides user-specified flags. Returns the flag to inject, if any.
 ///
@@ -318,16 +279,6 @@ pub fn maybe_inject_flag(cmd: &str, args: &[Val]) -> Option<&'static str> {
     };
     match cmd {
         "fd" if !has_flag("--json") => Some("--json"),
-        "git"
-            if args
-                .iter()
-                .any(|a| matches!(a, Val::String(s) if s == "status"))
-                && !has_flag("--porcelain")
-                && !has_flag("--short")
-                && !has_flag("-s") =>
-        {
-            Some("--porcelain")
-        }
         _ => None,
     }
 }
@@ -339,14 +290,6 @@ pub fn is_known_structured_command(cmd: &str, args: &[String]) -> bool {
         "ls" => args
             .iter()
             .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('l')),
-        "git" => {
-            let is_status = args.iter().any(|a| a == "status");
-            let is_porcelain = args
-                .iter()
-                .any(|a| a == "--porcelain" || a == "--short" || a == "-s");
-            let is_log = args.iter().any(|a| a == "log") && args.iter().any(|a| a == "--oneline");
-            (is_status && is_porcelain) || is_log
-        }
         _ => false,
     }
 }
@@ -372,46 +315,10 @@ pub fn parse_line(cmd: &str, args: &[String], line: &str, state: &mut ParseState
         "ps" => parse_ps_line(line, state),
         "df" => parse_df_line(line, state),
         "mount" => parse_mount_line(line, state),
-        "git" => {
-            let is_status = args.iter().any(|a| a == "status");
-            let is_porcelain = args
-                .iter()
-                .any(|a| a == "--porcelain" || a == "--short" || a == "-s");
-            let is_log = args.iter().any(|a| a == "log") && args.iter().any(|a| a == "--oneline");
-            if is_status && is_porcelain {
-                parse_git_status_line(line, state)
-            } else if is_log {
-                parse_git_log_line(line, state)
-            } else {
-                ParseResult::Fallthrough
-            }
-        }
         _ => ParseResult::Fallthrough,
     }
 }
 
-/// Parse `git log --oneline` output.
-fn parse_git_log_line(line: &str, _state: &mut ParseState) -> ParseResult {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.len() < 8 {
-        return ParseResult::Fallthrough;
-    }
-
-    // Find the first space — everything before is the commit hash
-    if let Some(space_pos) = trimmed.find(' ') {
-        let commit = &trimmed[..space_pos];
-        let message = trimmed[space_pos + 1..].trim();
-
-        // Verify commit hash looks valid (hex chars)
-        if commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()) {
-            let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-            m.insert(ustr::ustr("commit"), Val::String(commit.to_string()));
-            m.insert(ustr::ustr("message"), Val::String(message.to_string()));
-            return ParseResult::Data(Val::Map(m));
-        }
-    }
-    ParseResult::Fallthrough
-}
 // Tests
 #[cfg(test)]
 mod tests {
@@ -650,57 +557,6 @@ mod tests {
         assert_eq!(parse_mount_line(line, &mut state), ParseResult::Fallthrough);
     }
 
-    // git status parser tests
-    #[test]
-    fn test_parse_git_status_line_modified() {
-        let line = " M src/main.rs";
-        let mut state = ParseState::default();
-        let map = assert_data_map(parse_git_status_line(line, &mut state));
-        assert_eq!(map.get(&ustr("status")), Some(&Val::String(" M".into())));
-        assert_eq!(
-            map.get(&ustr("path")),
-            Some(&Val::String("src/main.rs".into()))
-        );
-    }
-
-    #[test]
-    fn test_parse_git_status_line_untracked() {
-        let line = "?? new_file.txt";
-        let mut state = ParseState::default();
-        let map = assert_data_map(parse_git_status_line(line, &mut state));
-        assert_eq!(map.get(&ustr("status")), Some(&Val::String("??".into())));
-        assert_eq!(
-            map.get(&ustr("path")),
-            Some(&Val::String("new_file.txt".into()))
-        );
-    }
-
-    #[test]
-    fn test_parse_git_status_line_rename() {
-        let line = "R  old_name.rs -> new_name.rs";
-        let mut state = ParseState::default();
-        let map = assert_data_map(parse_git_status_line(line, &mut state));
-        assert_eq!(map.get(&ustr("status")), Some(&Val::String("R ".into())));
-        assert_eq!(
-            map.get(&ustr("old_path")),
-            Some(&Val::String("old_name.rs".into()))
-        );
-        assert_eq!(
-            map.get(&ustr("new_path")),
-            Some(&Val::String("new_name.rs".into()))
-        );
-    }
-
-    #[test]
-    fn test_parse_git_status_line_fallthrough() {
-        let line = "some random text";
-        let mut state = ParseState::default();
-        assert_eq!(
-            parse_git_status_line(line, &mut state),
-            ParseResult::Fallthrough
-        );
-    }
-
     // flag injection tests — rg injection disabled until NDJSON parser is added
     #[test]
     fn test_maybe_inject_flag_rg_no_flags() {
@@ -732,53 +588,6 @@ mod tests {
     fn test_maybe_inject_flag_fd_already_json() {
         let args = vec![Val::String("--json".into()), Val::String(".".into())];
         assert_eq!(maybe_inject_flag("fd", &args), None);
-    }
-
-    #[test]
-    fn test_maybe_inject_flag_git_status() {
-        let args = vec![Val::String("status".into())];
-        assert_eq!(maybe_inject_flag("git", &args), Some("--porcelain"));
-    }
-
-    #[test]
-    fn test_maybe_inject_flag_git_status_already_porcelain() {
-        let args = vec![
-            Val::String("status".into()),
-            Val::String("--porcelain".into()),
-        ];
-        assert_eq!(maybe_inject_flag("git", &args), None);
-    }
-
-    #[test]
-    fn test_maybe_inject_flag_git_log() {
-        let args = vec![Val::String("log".into())];
-        assert_eq!(maybe_inject_flag("git", &args), None);
-    }
-
-    // git log --oneline tests
-    #[test]
-    fn test_parse_git_log_line_basic() {
-        let line = "a1b2c3d fix: resolve login issue";
-        let mut state = ParseState::default();
-        let map = assert_data_map(parse_git_log_line(line, &mut state));
-        assert_eq!(
-            map.get(&ustr("commit")),
-            Some(&Val::String("a1b2c3d".into()))
-        );
-        assert_eq!(
-            map.get(&ustr("message")),
-            Some(&Val::String("fix: resolve login issue".into()))
-        );
-    }
-
-    #[test]
-    fn test_parse_git_log_line_fallthrough() {
-        let line = "not a log line";
-        let mut state = ParseState::default();
-        assert_eq!(
-            parse_git_log_line(line, &mut state),
-            ParseResult::Fallthrough
-        );
     }
 
     // dispatch function tests
