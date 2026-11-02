@@ -71,6 +71,7 @@ impl SearchRequest {
                         session: self.session.clone(),
                         host: self.host.clone(),
                         exit_code: None,
+                        invocation: None,
                     })
                     .ok()
             })
@@ -320,17 +321,19 @@ mod tests {
             fshell_history::init_at(directory.path().join("history.db")).expect("history database");
         for (index, command) in ["cargo build", "git status"].into_iter().enumerate() {
             store
-                .insert(&fshell_history::NewEntry {
+                .record(&fshell_history::NewEntry {
                     command,
-                    cwd: "/w",
                     timestamp_ms: index as i64,
-                    duration_ms: 1,
-                    exit_code: Some(0),
-                    hostname: "h",
-                    username: "u",
-                    session_id: "s",
+                    invocation: fshell_history::Invocation::Interactive,
+                    origin: &fshell_history::Origin {
+                        cwd: "/w".to_string(),
+                        session_id: "s".to_string(),
+                        hostname: "h".to_string(),
+                        username: "u".to_string(),
+                    },
                 })
-                .expect("logged");
+                .expect("logged")
+                .finish(0);
         }
 
         let mut mgr = HistoryManager::new();

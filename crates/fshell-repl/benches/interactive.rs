@@ -104,17 +104,21 @@ fn history_sqlite_bench(c: &mut Criterion) {
         b.iter(|| {
             i += 1;
             let command = format!("echo hello {i}");
-            let res = store.insert(&fshell_history::NewEntry {
-                command: &command,
-                cwd: "/tmp",
-                timestamp_ms: 1_600_000_000_000 + i,
-                duration_ms: 5,
-                exit_code: Some(0),
-                hostname: "localhost",
-                username: "user",
-                session_id: "sess_123",
-            });
-            black_box(res.expect("recorded"));
+            let run = store
+                .record(&fshell_history::NewEntry {
+                    command: &command,
+                    timestamp_ms: 1_600_000_000_000 + i,
+                    invocation: fshell_history::Invocation::Interactive,
+                    origin: &fshell_history::Origin {
+                        cwd: "/tmp".to_string(),
+                        session_id: "sess_123".to_string(),
+                        hostname: "localhost".to_string(),
+                        username: "user".to_string(),
+                    },
+                })
+                .expect("recorded");
+            black_box(run.id());
+            run.finish(0);
         })
     });
 
@@ -126,17 +130,19 @@ fn history_sqlite_bench(c: &mut Criterion) {
             format!("ls -la {i}")
         };
         store
-            .insert(&fshell_history::NewEntry {
+            .record(&fshell_history::NewEntry {
                 command: &command,
-                cwd: if i % 2 == 0 { "/tmp" } else { "/usr/bin" },
                 timestamp_ms: 1_600_000_000_000 + i as i64,
-                duration_ms: 10,
-                exit_code: Some(if i % 5 == 0 { 1 } else { 0 }),
-                hostname: "localhost",
-                username: "user",
-                session_id: &format!("sess_{}", i % 5),
+                invocation: fshell_history::Invocation::Interactive,
+                origin: &fshell_history::Origin {
+                    cwd: if i % 2 == 0 { "/tmp" } else { "/usr/bin" }.to_string(),
+                    session_id: format!("sess_{}", i % 5),
+                    hostname: "localhost".to_string(),
+                    username: "user".to_string(),
+                },
             })
-            .expect("seeded");
+            .expect("seeded")
+            .finish(if i % 5 == 0 { 1 } else { 0 });
     }
 
     c.bench_function("repl/history_query_all", |b| {

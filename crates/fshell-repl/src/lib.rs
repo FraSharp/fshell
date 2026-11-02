@@ -185,6 +185,7 @@ fn history_query(options: &HistoryOptions) -> history::HistoryQuery {
         session: options.filter_session.clone(),
         host: options.filter_host.clone(),
         exit_code: options.filter_exit,
+        invocation: None,
     }
 }
 
@@ -206,23 +207,19 @@ fn history_stats() -> Result<history::HistoryStats, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Record a prompt line before it runs. Returns the row `finish_prompt_line`
-/// completes once the command's duration and exit status are known.
+/// Record a prompt line before it runs. Returns the run `finish_prompt_line`
+/// completes once the command's exit status is known.
 ///
 /// `histignoredups` drops a line that repeats the previous one, which is what
-/// the editor convention expects of arrow-key recall; an empty result means
-/// the line was not recorded.
-#[allow(clippy::too_many_arguments)]
-fn record_prompt_line(
+/// the editor convention expects of arrow-key recall; no run means the line
+/// was not recorded.
+fn record_prompt_line<'a>(
+    store: &'a history::HistoryStore,
     env: &Env,
     command: &str,
-    cwd: &str,
     session_id: &str,
     timestamp_ms: i64,
-    hostname: &str,
-    username: &str,
-) -> Option<i64> {
-    let store = history::shared_store()?;
+) -> Option<history::Run<'a>> {
     if env.options.read().histignoredups {
         let repeats_previous =
             store
@@ -236,28 +233,20 @@ fn record_prompt_line(
             return None;
         }
     }
-    let row_id = store
-        .insert(&history::NewEntry {
+    // Recorded before the line runs: a command that replaces the process
+    // (`reload -bd`) is in the ledger, and reads as unfinished rather than as
+    // a success it never reported.
+    let origin = history::Origin::from_env(env).in_session(session_id);
+    let run = store
+        .record(&history::NewEntry {
             command,
-            cwd,
             timestamp_ms,
-            // Completed after execution; a command that replaces the process
-            // (`reload -bd`) leaves the placeholder, so it is recorded first.
-            duration_ms: 0,
-            exit_code: Some(0),
-            hostname,
-            username,
-            session_id,
+            invocation: history::Invocation::Interactive,
+            origin: &origin,
         })
         .ok()?;
     history::record_command_in_memory(command);
-    Some(row_id)
-}
-
-fn finish_prompt_line(row_id: i64, duration_ms: i64, exit_code: i64) {
-    if let Some(store) = history::shared_store() {
-        let _ = store.finish(row_id, duration_ms, exit_code);
-    }
+    Some(run)
 }
 
 pub fn history_builtin(
@@ -1699,32 +1688,19 @@ async fn handle_line_generic_inner(
         .store(false, std::sync::atomic::Ordering::SeqCst);
 
     let start_time = std::time::Instant::now();
-    let timestamp_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("SystemTime before UNIX_EPOCH")
-        .as_millis() as i64;
-    let cwd = env.cwd().to_string_lossy().to_string();
-    let username = std::env::var("USER")
-        .unwrap_or_else(|_| std::env::var("USERNAME").unwrap_or_else(|_| "unknown".to_string()));
-    let host = history::hostname();
+    let timestamp_ms = history::now_ms();
     let mut exit_code = Some(0);
 
     {
         let (nav_tx, _nav_rx) = tokio::sync::mpsc::channel(1);
         if try_bare_dir_cd(line_trimmed, env, nav_tx) {
             // A bare directory name runs `cd`, so it is recorded like any other
-            // command — but its duration and status are already known.
-            let duration_ms = start_time.elapsed().as_millis() as i64;
-            if let Some(row_id) = record_prompt_line(
-                env,
-                line_trimmed,
-                &cwd,
-                session_id,
-                timestamp_ms,
-                &host,
-                &username,
-            ) {
-                finish_prompt_line(row_id, duration_ms, 0);
+            // command — but it is already over by the time it is recorded.
+            if let Some(store) = history::shared_store()
+                && let Some(run) =
+                    record_prompt_line(&store, env, line_trimmed, session_id, timestamp_ms)
+            {
+                run.finish(0);
             }
             fshell_engine::invalidate_git_cache(env);
             prompt::clear_git_status_cache();
@@ -1744,15 +1720,10 @@ async fn handle_line_generic_inner(
         env.trace_mode,
         serde_json::Map::new(),
     );
-    let history_row_id = record_prompt_line(
-        env,
-        line_trimmed,
-        &cwd,
-        session_id,
-        timestamp_ms,
-        &host,
-        &username,
-    );
+    let history_store = history::shared_store();
+    let history_run = history_store
+        .as_deref()
+        .and_then(|store| record_prompt_line(store, env, line_trimmed, session_id, timestamp_ms));
     if let Some(span) = history_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
     }
@@ -2109,17 +2080,15 @@ async fn handle_line_generic_inner(
         }
     }
 
-    let duration_ms = start_time.elapsed().as_millis() as i64;
-
-    // Update history entry with real duration and exit code
+    // Complete the ledger row with how the line ended.
     let mut history_update_span = env.trace.span(
         env.trace_context,
         "history.update",
         env.trace_mode,
         serde_json::Map::new(),
     );
-    if let Some(row_id) = history_row_id {
-        finish_prompt_line(row_id, duration_ms, exit_code.unwrap_or(0));
+    if let Some(run) = history_run {
+        run.finish(exit_code.unwrap_or(0));
     }
     if let Some(span) = history_update_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
@@ -2131,11 +2100,9 @@ async fn handle_line_generic_inner(
     }
     env.set_exit_code(exit_code.unwrap_or(0));
 
-    // Note: History is logged BEFORE execution (see above) to ensure commands
-    // like `reload -bd` that call execvp to replace the process are logged.
-    // The pre-execution log has placeholder duration_ms=0 and exit_code=0.
-    // For most commands this is fine; for `reload -bd` it's essential since
-    // the process is replaced before any async logging can run.
+    // Note: History is recorded BEFORE execution (see above) so a command that
+    // replaces the process (`reload -bd`) is in the ledger. A row that never
+    // gets its exit status back reads as unfinished, which is what happened.
 
     let new_pwd = env.cwd();
     if prev_pwd != new_pwd {

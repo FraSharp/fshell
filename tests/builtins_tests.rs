@@ -655,17 +655,19 @@ async fn test_history_builtin_in_pipeline() {
         ("invalid_cmd", 3000, 1),
     ] {
         store
-            .insert(&fshell_history::NewEntry {
+            .record(&fshell_history::NewEntry {
                 command,
-                cwd: "/workspace",
                 timestamp_ms,
-                duration_ms: 50,
-                exit_code: Some(exit_code),
-                hostname: "myhost",
-                username: "myuser",
-                session_id: "sess1",
+                invocation: fshell_history::Invocation::Interactive,
+                origin: &fshell_history::Origin {
+                    cwd: "/workspace".to_string(),
+                    session_id: "sess1".to_string(),
+                    hostname: "myhost".to_string(),
+                    username: "myuser".to_string(),
+                },
             })
-            .unwrap();
+            .unwrap()
+            .finish(exit_code);
     }
 
     // Execute pipeline: history --global | filter exit_code == 0

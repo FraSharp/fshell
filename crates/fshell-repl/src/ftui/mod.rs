@@ -1051,7 +1051,12 @@ pub async fn run_ftui_repl(
                                                 Cell::from(entry.command.clone()),
                                                 Cell::from(entry.cwd.clone()),
                                                 status_cell,
-                                                Cell::from(format!("{}ms", entry.duration_ms)),
+                                                Cell::from(
+                                                    entry
+                                                        .duration_ms
+                                                        .map(|ms| format!("{ms}ms"))
+                                                        .unwrap_or_else(|| "—".to_string()),
+                                                ),
                                                 Cell::from(time_str),
                                             ])
                                             .style(style)

@@ -120,6 +120,7 @@ impl Filters {
             session: self.session.clone(),
             host: self.host.clone(),
             exit_code: None,
+            invocation: None,
             limit: None,
         }
     }
@@ -479,10 +480,10 @@ pub fn run_history_tui_with_theme(
                             None => Span::styled("? ", theme::status_warn_style(theme)),
                         };
 
-                        let duration_text = if entry.duration_ms < 1000 {
-                            format!("{:>5}ms", entry.duration_ms)
-                        } else {
-                            format!("{:>4.1}s", entry.duration_ms as f64 / 1000.0)
+                        let duration_text = match entry.duration_ms {
+                            None => "   —  ".to_string(),
+                            Some(ms) if ms < 1000 => format!("{ms:>5}ms"),
+                            Some(ms) => format!("{:>4.1}s", ms as f64 / 1000.0),
                         };
 
                         let dur_span =
@@ -578,7 +579,13 @@ pub fn run_history_tui_with_theme(
                         ]),
                         Line::from(vec![
                             Span::styled("Duration:    ", label_style),
-                            Span::styled(format!("{} ms", entry.duration_ms), val_style),
+                            Span::styled(
+                                match entry.duration_ms {
+                                    Some(ms) => format!("{ms} ms"),
+                                    None => "not reported".to_string(),
+                                },
+                                val_style,
+                            ),
                         ]),
                     ];
 
@@ -770,11 +777,12 @@ mod tests {
             command: format!("command {id}"),
             cwd: "/w".into(),
             timestamp_ms: id,
-            duration_ms: 1,
+            duration_ms: Some(1),
             exit_code: Some(0),
             hostname: "h".into(),
             username: "u".into(),
             session_id: "s".into(),
+            invocation: fshell_history::Invocation::Interactive,
         }
     }
 

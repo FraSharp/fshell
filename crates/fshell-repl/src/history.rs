@@ -13,7 +13,8 @@ use std::collections::HashSet;
 
 pub use fshell_history::{
     HistoryCursor, HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistoryStats,
-    HistoryStore, NewEntry, hostname, shared as shared_store,
+    HistoryStore, Invocation, NewEntry, Origin, Run, hostname, now_ms, shared as shared_store,
+    username,
 };
 
 /// Serializes tests that install the process-wide ledger handle.
@@ -165,17 +166,19 @@ mod tests {
             .enumerate()
         {
             store
-                .insert(&NewEntry {
+                .record(&NewEntry {
                     command,
-                    cwd: "/w",
                     timestamp_ms: index as i64,
-                    duration_ms: 1,
-                    exit_code: Some(0),
-                    hostname: "h",
-                    username: "u",
-                    session_id: "s",
+                    invocation: Invocation::Interactive,
+                    origin: &Origin {
+                        cwd: "/w".to_string(),
+                        session_id: "s".to_string(),
+                        hostname: "h".to_string(),
+                        username: "u".to_string(),
+                    },
                 })
-                .expect("recorded");
+                .expect("recorded")
+                .finish(0);
         }
         clear_history_mem_cache();
 

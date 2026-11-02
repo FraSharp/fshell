@@ -1,28 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::entry::HistoryEntry;
+use crate::entry::{HistoryEntry, Invocation};
 use crate::error::HistoryError;
+use crate::origin::Origin;
 use r2d2::{ManageConnection, Pool, PooledConnection};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A command about to be recorded.
 ///
-/// Recording is split in two steps — [`HistoryStore::insert`] before the
-/// command runs, [`HistoryStore::finish`] with its duration and exit status
-/// after — so a command that replaces the process (`exec`, `reload`) is still
-/// in the ledger.
+/// Recording is split in two steps — [`HistoryStore::record`] before the
+/// command runs, [`Run::finish`] with its exit status after — so a command
+/// that replaces the process (`exec`, `reload`) is in the ledger without
+/// pretending to have finished.
 pub struct NewEntry<'a> {
     pub command: &'a str,
-    pub cwd: &'a str,
     pub timestamp_ms: i64,
-    pub duration_ms: i64,
-    pub exit_code: Option<i64>,
-    pub hostname: &'a str,
-    pub username: &'a str,
-    pub session_id: &'a str,
+    pub invocation: Invocation,
+    pub origin: &'a Origin,
+}
+
+/// A recorded command that has not reported its end yet.
+///
+/// Dropping it without [`finish`](Self::finish) leaves the row open, which is
+/// what a command killed mid-run looked like. Recording is best-effort: a
+/// ledger that cannot be written must never fail the command it describes.
+pub struct Run<'a> {
+    store: &'a HistoryStore,
+    id: i64,
+    started: Instant,
+}
+
+impl Run<'_> {
+    /// The row this run occupies.
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// Complete the row with how the command ended.
+    pub fn finish(self, exit_code: i64) {
+        let duration_ms = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let _ = self.store.finish(self.id, duration_ms, exit_code);
+    }
 }
 
 /// Which entries a query returns. Every `Some` field narrows the result.
@@ -35,6 +56,7 @@ pub struct HistoryQuery {
     pub session: Option<String>,
     pub host: Option<String>,
     pub exit_code: Option<i64>,
+    pub invocation: Option<Invocation>,
 }
 
 impl HistoryQuery {
@@ -74,14 +96,18 @@ pub struct HistoryPage {
     pub has_more: bool,
 }
 
-const ENTRY_COLUMNS: &str =
-    "id, command, cwd, timestamp, duration_ms, exit_code, hostname, username, session_id";
+const ENTRY_COLUMNS: &str = "id, command, cwd, timestamp, duration_ms, exit_code, \
+     hostname, username, session_id, invocation";
 
 /// How long a caller waits for a free pooled connection.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long SQLite waits for another process holding the write lock. Several
 /// shells — including agents running `fsh -c` — write this file at once.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The schema this build reads and writes. Migrations go through
+/// [`HistoryStore::migrate`].
+const SCHEMA_VERSION: i64 = 2;
 
 /// A handle to the history database.
 pub struct HistoryStore {
@@ -103,6 +129,7 @@ impl HistoryStore {
             .connection_timeout(CONNECTION_TIMEOUT)
             .build(manager)?;
         let store = Self { path, pool };
+        store.connection()?.busy_timeout(BUSY_TIMEOUT)?;
         store.create_schema()?;
         Ok(store)
     }
@@ -129,54 +156,48 @@ impl HistoryStore {
         // Write-ahead logging is a property of the file, not the connection:
         // readers in another process keep working while this one writes.
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS history (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 command TEXT NOT NULL,
-                 cwd TEXT NOT NULL,
-                 timestamp INTEGER NOT NULL, -- milliseconds since epoch
-                 duration_ms INTEGER NOT NULL,
-                 exit_code INTEGER,
-                 hostname TEXT NOT NULL,
-                 username TEXT NOT NULL,
-                 session_id TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_history_command ON history(command);
-             CREATE INDEX IF NOT EXISTS idx_history_exit_code_command
-                 ON history(exit_code, command);
-             -- Paging reads by (timestamp, id): a plain timestamp index cannot
-             -- order the rows that share a millisecond.
-             DROP INDEX IF EXISTS idx_history_timestamp;
-             CREATE INDEX IF NOT EXISTS idx_history_timestamp_id
-                 ON history(timestamp DESC, id DESC);",
-        )?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if !table_exists(&conn, "history")? {
+            let transaction = conn.unchecked_transaction()?;
+            transaction.execute_batch(CREATE_SCHEMA)?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            transaction.commit()?;
+            return Ok(());
+        }
+        if version < SCHEMA_VERSION {
+            migrate(&conn, version)?;
+        }
         Ok(())
     }
 
-    /// Record a command that is about to run. Returns the row id that
-    /// [`finish`](Self::finish) later completes.
-    pub fn insert(&self, entry: &NewEntry<'_>) -> Result<i64, HistoryError> {
-        self.with_connection(|conn| {
+    /// Record a command that is about to run.
+    pub fn record(&self, entry: &NewEntry<'_>) -> Result<Run<'_>, HistoryError> {
+        let id = self.with_connection(|conn| {
             conn.execute(
                 "INSERT INTO history
-                     (command, cwd, timestamp, duration_ms, exit_code, hostname, username, session_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (command, cwd, timestamp, duration_ms, exit_code,
+                      hostname, username, session_id, invocation)
+                 VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5, ?6, ?7)",
                 params![
                     entry.command,
-                    entry.cwd,
+                    entry.origin.cwd,
                     entry.timestamp_ms,
-                    entry.duration_ms,
-                    entry.exit_code,
-                    entry.hostname,
-                    entry.username,
-                    entry.session_id,
+                    entry.origin.hostname,
+                    entry.origin.username,
+                    entry.origin.session_id,
+                    entry.invocation.as_str(),
                 ],
             )?;
             Ok(conn.last_insert_rowid())
+        })?;
+        Ok(Run {
+            store: self,
+            id,
+            started: Instant::now(),
         })
     }
 
-    /// Complete a row inserted by [`insert`](Self::insert).
+    /// Complete a row created by [`record`](Self::record).
     pub fn finish(&self, id: i64, duration_ms: i64, exit_code: i64) -> Result<(), HistoryError> {
         self.with_connection(|conn| {
             conn.execute(
@@ -279,7 +300,7 @@ impl HistoryStore {
                 "SELECT command, timestamp
                  FROM history
                  WHERE substr(command, 1, length(?1)) = ?1
-                 ORDER BY timestamp DESC
+                 ORDER BY timestamp DESC, id DESC
                  LIMIT 1",
             )?;
             let mut rows = stmt.query_map(params![prefix], |row| {
@@ -363,6 +384,78 @@ impl HistoryEntry {
     }
 }
 
+const CREATE_SCHEMA: &str = "
+    CREATE TABLE history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        command TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        timestamp INTEGER NOT NULL, -- milliseconds since epoch
+        duration_ms INTEGER,        -- NULL while running, or if it never ended
+        exit_code INTEGER,
+        hostname TEXT NOT NULL,
+        username TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        invocation TEXT NOT NULL
+    );
+    CREATE INDEX idx_history_command ON history(command);
+    CREATE INDEX idx_history_exit_code_command ON history(exit_code, command);
+    -- Paging reads by (timestamp, id): a plain timestamp index cannot order
+    -- the rows that share a millisecond.
+    CREATE INDEX idx_history_timestamp_id ON history(timestamp DESC, id DESC);
+";
+
+fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![name],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|found| found.is_some())
+}
+
+/// Bring an existing ledger up to [`SCHEMA_VERSION`].
+///
+/// Version 1 (published up to 0.2.0) required `duration_ms` and knew nothing
+/// about where a command came from; version 2 makes the duration nullable —
+/// an unfinished or killed command has no duration — and records the
+/// invocation. SQLite cannot drop a `NOT NULL` constraint in place, so the
+/// table is rebuilt, which is the documented way to alter a table.
+fn migrate(conn: &Connection, version: i64) -> Result<(), HistoryError> {
+    if version < 2 {
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE history_v2 (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 command TEXT NOT NULL,
+                 cwd TEXT NOT NULL,
+                 timestamp INTEGER NOT NULL,
+                 duration_ms INTEGER,
+                 exit_code INTEGER,
+                 hostname TEXT NOT NULL,
+                 username TEXT NOT NULL,
+                 session_id TEXT NOT NULL,
+                 invocation TEXT NOT NULL
+             );
+             INSERT INTO history_v2
+                 (id, command, cwd, timestamp, duration_ms, exit_code,
+                  hostname, username, session_id, invocation)
+                 SELECT id, command, cwd, timestamp, duration_ms, exit_code,
+                        hostname, username, session_id, 'interactive'
+                 FROM history;
+             DROP TABLE history;
+             ALTER TABLE history_v2 RENAME TO history;
+             CREATE INDEX idx_history_command ON history(command);
+             CREATE INDEX idx_history_exit_code_command ON history(exit_code, command);
+             CREATE INDEX idx_history_timestamp_id
+                 ON history(timestamp DESC, id DESC);",
+        )?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
 /// The `WHERE` clause and its parameters for a query.
 fn filter_clause(query: &HistoryQuery) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
     let mut clause = "WHERE 1=1".to_string();
@@ -393,6 +486,10 @@ fn filter_clause(query: &HistoryQuery) -> (String, Vec<Box<dyn rusqlite::ToSql>>
         clause.push_str(" AND exit_code = ?");
         params.push(Box::new(exit_code));
     }
+    if let Some(invocation) = query.invocation {
+        clause.push_str(" AND invocation = ?");
+        params.push(Box::new(invocation.as_str().to_string()));
+    }
     (clause, params)
 }
 
@@ -414,6 +511,8 @@ fn select_entries(
             hostname: row.get(6)?,
             username: row.get(7)?,
             session_id: row.get(8)?,
+            invocation: Invocation::parse(&row.get::<_, String>(9)?)
+                .unwrap_or(Invocation::Interactive),
         })
     })?;
     rows.collect()
@@ -458,19 +557,25 @@ mod tests {
         (directory, store)
     }
 
-    fn log(store: &HistoryStore, command: &str, cwd: &str, timestamp_ms: i64, exit_code: i64) {
+    fn origin() -> Origin {
+        Origin {
+            cwd: "/w".to_string(),
+            session_id: "session".to_string(),
+            hostname: "host".to_string(),
+            username: "user".to_string(),
+        }
+    }
+
+    fn log(store: &HistoryStore, command: &str, timestamp_ms: i64, exit_code: i64) {
         store
-            .insert(&NewEntry {
+            .record(&NewEntry {
                 command,
-                cwd,
                 timestamp_ms,
-                duration_ms: 1,
-                exit_code: Some(exit_code),
-                hostname: "host",
-                username: "user",
-                session_id: "session",
+                invocation: Invocation::Interactive,
+                origin: &origin(),
             })
-            .expect("recorded");
+            .expect("recorded")
+            .finish(exit_code);
     }
 
     #[test]
@@ -496,40 +601,44 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_command_is_open_until_it_finishes() {
+        let (_directory, store) = test_store();
+        let run = store
+            .record(&NewEntry {
+                command: "sleep 100",
+                timestamp_ms: 1000,
+                invocation: Invocation::Command,
+                origin: &origin(),
+            })
+            .expect("recorded");
+        assert!(run.id() > 0);
+
+        let running = store.query(&HistoryQuery::default()).expect("entries");
+        assert_eq!(running[0].duration_ms, None, "still running");
+        assert_eq!(running[0].exit_code, None, "still running");
+        assert_eq!(running[0].invocation, Invocation::Command);
+
+        run.finish(7);
+        let finished = store.query(&HistoryQuery::default()).expect("entries");
+        assert_eq!(finished[0].exit_code, Some(7));
+        assert!(
+            finished[0].duration_ms.is_some(),
+            "finishing records how long it took"
+        );
+    }
+
+    #[test]
     fn inserts_updates_and_queries_round_trip() {
         let (_directory, store) = test_store();
-        store
-            .insert(&NewEntry {
-                command: "cargo build",
-                cwd: "/workspace",
-                timestamp_ms: 1000,
-                duration_ms: 0,
-                exit_code: None,
-                hostname: "myhost",
-                username: "myuser",
-                session_id: "sess1",
-            })
-            .expect("inserted");
-        log(&store, "cargo test", "/workspace", 2000, 0);
-        log(&store, "invalid_cmd", "/workspace", 3000, 1);
-        log(&store, "cd ..", "/home", 4000, 0);
+        log(&store, "cargo build", 1000, 0);
+        log(&store, "cargo test", 2000, 0);
+        log(&store, "invalid_cmd", 3000, 1);
+        log(&store, "cd ..", 4000, 0);
 
-        // An unfinished row reports the values it was inserted with.
         let all = store.query(&HistoryQuery::default()).expect("all entries");
         assert_eq!(all.len(), 4);
         assert_eq!(all[0].command, "cd ..", "most recent first");
         assert_eq!(all[3].command, "cargo build");
-        assert_eq!(all[3].exit_code, None);
-
-        store.finish(all[3].id, 150, 0).expect("finished");
-        let finished = store
-            .query(&HistoryQuery {
-                command: Some("cargo build".into()),
-                ..HistoryQuery::default()
-            })
-            .expect("query");
-        assert_eq!(finished[0].duration_ms, 150);
-        assert_eq!(finished[0].exit_code, Some(0));
 
         let cargo = store
             .query(&HistoryQuery {
@@ -549,15 +658,14 @@ mod tests {
 
         let other_session = store
             .query(&HistoryQuery {
-                session: Some("sess1".into()),
+                session: Some("session".into()),
                 ..HistoryQuery::default()
             })
             .expect("session commands");
-        assert_eq!(other_session.len(), 1);
-        assert_eq!(other_session[0].command, "cargo build");
+        assert_eq!(other_session.len(), 4);
 
-        assert!(store.delete(all[0].id).expect("deleted"));
-        assert!(!store.delete(all[0].id).expect("deleted twice"));
+        assert!(store.delete(all[1].id).expect("deleted"));
+        assert!(!store.delete(all[1].id).expect("deleted twice"));
         assert_eq!(
             store
                 .query(&HistoryQuery::default())
@@ -568,11 +676,73 @@ mod tests {
     }
 
     #[test]
+    fn invocations_are_recorded_and_filterable() {
+        let (_directory, store) = test_store();
+        for invocation in Invocation::ALL {
+            store
+                .record(&NewEntry {
+                    command: invocation.as_str(),
+                    timestamp_ms: 1000,
+                    invocation,
+                    origin: &origin(),
+                })
+                .expect("recorded")
+                .finish(0);
+        }
+
+        let one_shot = store
+            .query(&HistoryQuery {
+                invocation: Some(Invocation::Command),
+                ..HistoryQuery::default()
+            })
+            .expect("entries");
+        assert_eq!(one_shot.len(), 1);
+        assert_eq!(one_shot[0].command, "command");
+    }
+
+    #[test]
+    fn pages_walk_the_whole_matching_set_once() {
+        let (_directory, store) = test_store();
+        // Two commands share a timestamp: the id is what keeps the page from
+        // repeating or skipping one of them.
+        for (index, command) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            log(&store, command, 1000 + (index as i64 / 2), 0);
+        }
+
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = store
+                .page(&HistoryQuery::default(), cursor, 2)
+                .expect("page");
+            seen.extend(page.entries.iter().map(|entry| entry.command.clone()));
+            cursor = page.entries.last().map(HistoryEntry::cursor);
+            if !page.has_more {
+                break;
+            }
+        }
+        assert_eq!(seen, ["e", "d", "c", "b", "a"], "every row exactly once");
+
+        let filtered = store
+            .page(
+                &HistoryQuery {
+                    command: Some("c".into()),
+                    ..HistoryQuery::default()
+                },
+                None,
+                10,
+            )
+            .expect("filtered page");
+        assert_eq!(filtered.entries.len(), 1);
+        assert!(!filtered.has_more, "a short page ends the walk");
+    }
+
+    #[test]
     fn prefixes_and_stats_read_the_ledger() {
         let (_directory, store) = test_store();
-        log(&store, "cargo build", "/w", 1000, 0);
-        log(&store, "cargo test", "/w", 2000, 0);
-        log(&store, "cargo build", "/w", 3000, 1);
+        log(&store, "cargo build", 1000, 0);
+        log(&store, "cargo test", 2000, 0);
+        log(&store, "cargo build", 3000, 1);
 
         assert_eq!(
             store.frequent_by_prefix("cargo t", 10).expect("prefix"),
@@ -632,7 +802,7 @@ mod tests {
             (4, "echo 100%"),
             (5, "echo 1000"),
         ] {
-            log(&store, command, "/w", at, 0);
+            log(&store, command, at, 0);
         }
 
         let listed: Vec<String> = store
@@ -657,46 +827,9 @@ mod tests {
     }
 
     #[test]
-    fn pages_walk_the_whole_matching_set_once() {
-        let (_directory, store) = test_store();
-        // Two commands share a timestamp: the id is what keeps the page from
-        // repeating or skipping one of them.
-        for (index, command) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
-            log(&store, command, "/w", 1000 + (index as i64 / 2), 0);
-        }
-
-        let mut seen = Vec::new();
-        let mut cursor = None;
-        loop {
-            let page = store
-                .page(&HistoryQuery::default(), cursor, 2)
-                .expect("page");
-            seen.extend(page.entries.iter().map(|entry| entry.command.clone()));
-            cursor = page.entries.last().map(HistoryEntry::cursor);
-            if !page.has_more {
-                break;
-            }
-        }
-        assert_eq!(seen, ["e", "d", "c", "b", "a"], "every row exactly once");
-
-        let filtered = store
-            .page(
-                &HistoryQuery {
-                    command: Some("c".into()),
-                    ..HistoryQuery::default()
-                },
-                None,
-                10,
-            )
-            .expect("filtered page");
-        assert_eq!(filtered.entries.len(), 1);
-        assert!(!filtered.has_more, "a short page ends the walk");
-    }
-
-    #[test]
     fn an_entry_becomes_a_pipeline_record() {
         let (_directory, store) = test_store();
-        log(&store, "ls", "/w", 1, 0);
+        log(&store, "ls", 1, 0);
         let entry = &store.query(&HistoryQuery::default()).expect("entries")[0];
         let value = entry.to_val();
         let fshell_core::Val::Map(fields) = &value else {
@@ -707,8 +840,54 @@ mod tests {
             Some(&fshell_core::Val::String("ls".into()))
         );
         assert_eq!(
-            fields.get(&ustr::ustr("exit_code")),
-            Some(&fshell_core::Val::Int(0))
+            fields.get(&ustr::ustr("invocation")),
+            Some(&fshell_core::Val::String("interactive".into()))
         );
+    }
+
+    #[test]
+    fn a_version_one_ledger_is_migrated_in_place() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("history.db");
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.execute_batch(
+                "CREATE TABLE history (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     command TEXT NOT NULL,
+                     cwd TEXT NOT NULL,
+                     timestamp INTEGER NOT NULL,
+                     duration_ms INTEGER NOT NULL,
+                     exit_code INTEGER,
+                     hostname TEXT NOT NULL,
+                     username TEXT NOT NULL,
+                     session_id TEXT NOT NULL
+                 );
+                 CREATE INDEX idx_history_timestamp ON history(timestamp DESC);
+                 INSERT INTO history
+                     (command, cwd, timestamp, duration_ms, exit_code,
+                      hostname, username, session_id)
+                 VALUES ('legacy', '/w', 1000, 12, 0, 'h', 'u', 's');",
+            )
+            .expect("version 1 schema");
+        }
+
+        let store = HistoryStore::open(&path).expect("open migrated ledger");
+        let entries = store.query(&HistoryQuery::default()).expect("entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].command, "legacy");
+        assert_eq!(entries[0].duration_ms, Some(12));
+        assert_eq!(
+            entries[0].invocation,
+            Invocation::Interactive,
+            "a ledger that predates invocations is all prompt history"
+        );
+
+        let version: i64 = store
+            .connection()
+            .expect("connection")
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
     }
 }

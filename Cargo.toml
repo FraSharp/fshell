@@ -115,6 +115,7 @@ fshell-bridge = { workspace = true }
 fshell-repl = { workspace = true }
 fshell-render = { workspace = true }
 fshell-hash = { workspace = true }
+fshell-history = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 clap = { workspace = true }

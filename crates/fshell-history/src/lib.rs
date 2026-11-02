@@ -16,11 +16,15 @@
 
 mod entry;
 mod error;
+mod origin;
 mod store;
 
-pub use entry::HistoryEntry;
+pub use entry::{HistoryEntry, Invocation};
 pub use error::HistoryError;
-pub use store::{HistoryCursor, HistoryPage, HistoryQuery, HistoryStats, HistoryStore, NewEntry};
+pub use origin::Origin;
+pub use store::{
+    HistoryCursor, HistoryPage, HistoryQuery, HistoryStats, HistoryStore, NewEntry, Run,
+};
 
 use fshell_core::lock::Mutex;
 use std::path::PathBuf;
@@ -29,6 +33,22 @@ use std::sync::Arc;
 /// Where the shell keeps its ledger: `<config dir>/history.db`.
 pub fn default_path() -> Option<PathBuf> {
     fshell_engine::config_dir().map(|dir| dir.join("history.db"))
+}
+
+/// Milliseconds since the Unix epoch, as recorded with every command.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// The user that ran a command.
+pub fn username() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "unknown".to_string())
 }
 
 /// The name recorded as the origin of a command.

@@ -32,7 +32,7 @@ fshell resolves its configuration directory in the following order of precedence
 ├── init.fsh        # startup script: aliases, custom functions, hooks
 ├── config.toml     # persistent shell options & limits
 ├── prompt.toml     # segment-based prompt layout & colors
-├── history.db      # sqlite command history
+├── history.db      # sqlite command ledger: what ran, where, and how it ended
 ├── frecency.db     # sqlite directory frecency database (z / zi)
 └── caps.json       # persistent capability tokens
 ```

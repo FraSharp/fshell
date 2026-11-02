@@ -15,22 +15,21 @@ async fn test_sqlite_history_insert_and_query() {
     let store =
         fshell_history::HistoryStore::open(temp_dir.path().join("test_history.db")).unwrap();
 
-    for (command, timestamp_ms, duration_ms) in [
-        ("cargo test --all", 1_000_000, 250),
-        ("git status", 1_005_000, 15),
-    ] {
+    for (command, timestamp_ms) in [("cargo test --all", 1_000_000), ("git status", 1_005_000)] {
         store
-            .insert(&fshell_history::NewEntry {
+            .record(&fshell_history::NewEntry {
                 command,
-                cwd: "/home/user/project",
                 timestamp_ms,
-                duration_ms,
-                exit_code: Some(0),
-                hostname: "test-host",
-                username: "test-user",
-                session_id: "sess-1",
+                invocation: fshell_history::Invocation::Interactive,
+                origin: &fshell_history::Origin {
+                    cwd: "/home/user/project".to_string(),
+                    session_id: "sess-1".to_string(),
+                    hostname: "test-host".to_string(),
+                    username: "test-user".to_string(),
+                },
             })
-            .unwrap();
+            .unwrap()
+            .finish(0);
     }
 
     let all_entries = store

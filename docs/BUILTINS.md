@@ -313,6 +313,36 @@ profile report          # prints latency breakdown across subsystems
 ### `session`
 saves or restores interactive session workspaces.
 
+### `history`
+queries the command ledger: every command the shell ran, with its duration, exit
+status, working directory and where it came from. The ledger lives in
+`<config dir>/history.db` and records prompt lines, `-c` invocations, scripts
+and POSIX programs, so it is an audit trail rather than only a recall list.
+
+```fsh
+history                              # fullscreen explorer when interactive
+explorer keys: Enter runs, e edits, Ctrl-R cycles the filter, Esc quits
+
+history --limit 20                   # as records, for a pipeline
+history --stats                      # totals, success rate, most used
+history --cwd                        # this directory
+history --session --limit 50         # this shell session
+history --host --global              # this machine, every directory and session
+history --exit 1 --limit 10          # the last ten failures
+history foo                          # commands containing "foo"
+```
+
+`history` emits one map per entry with `id`, `command`, `cwd`, `timestamp`,
+`duration_ms`, `exit_code`, `hostname`, `username`, `session_id` and
+`invocation` (`interactive`, `command`, `script` or `posix`). `duration_ms` and
+`exit_code` are null for a command that never reported back — one killed, or
+one that replaced the shell process with `exec`.
+
+```fsh
+history --global | filter invocation == "command" | sort duration_ms desc | limit 5
+history --global --exit 1 | sort timestamp desc | map command | limit 20
+```
+
 ---
 
 ## integrations
