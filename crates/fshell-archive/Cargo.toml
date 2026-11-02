@@ -9,7 +9,7 @@ description = "Bounded, capability-relative archive extraction for fshell"
 repository.workspace = true
 
 [dependencies]
-cap-std = "3.4"
+cap-std = "4.0"
 fshell-hash = { workspace = true }
 getrandom = { workspace = true }
 thiserror = { workspace = true }
