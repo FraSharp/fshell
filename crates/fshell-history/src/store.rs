@@ -129,7 +129,6 @@ impl HistoryStore {
             .connection_timeout(CONNECTION_TIMEOUT)
             .build(manager)?;
         let store = Self { path, pool };
-        store.connection()?.busy_timeout(BUSY_TIMEOUT)?;
         store.create_schema()?;
         Ok(store)
     }
@@ -511,6 +510,8 @@ fn select_entries(
             hostname: row.get(6)?,
             username: row.get(7)?,
             session_id: row.get(8)?,
+            // A kind written by a newer shell reads as prompt history rather
+            // than failing the whole query.
             invocation: Invocation::parse(&row.get::<_, String>(9)?)
                 .unwrap_or(Invocation::Interactive),
         })

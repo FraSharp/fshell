@@ -1888,24 +1888,22 @@ async fn handle_line_generic_inner(
                                     }
                                 }
                             }
+                            // `$?` is what the pipeline reported. A stage can
+                            // print an error without the executor recording a
+                            // status, so an error with a zero status still
+                            // fails, and a clean run keeps the status it
+                            // returned instead of being flattened to zero.
                             let last_ec = env.exit_code();
-                            exit_code = Some(
-                                if has_errors
-                                    || env
-                                        .prompt
-                                        .suggestion_deferred
-                                        .swap(false, Ordering::Acquire)
-                                {
-                                    let pipefail = env.options.read().pipefail;
-                                    if pipefail {
-                                        if last_ec != 0 { last_ec } else { 1 }
-                                    } else {
-                                        last_ec
-                                    }
-                                } else {
-                                    0
-                                },
-                            );
+                            let reported_error = has_errors
+                                || env
+                                    .prompt
+                                    .suggestion_deferred
+                                    .swap(false, Ordering::Acquire);
+                            exit_code = Some(if reported_error && last_ec == 0 {
+                                1
+                            } else {
+                                last_ec
+                            });
                             if let Some(mut span) = output_span.take() {
                                 span.add_attr("item_count", output_item_count);
                                 span.add_attr("byte_count", output_byte_count);
