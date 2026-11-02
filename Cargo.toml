@@ -163,7 +163,7 @@ arboard = "3.4"
 base64 = "0.23"
 thiserror = "2.0.18"
 toml_edit = { version = "0.25", features = ["serde"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 libc = "0.2.186"
 rusqlite = { version = "0.41.0", features = ["bundled"] }
 rayon = "1.12"
