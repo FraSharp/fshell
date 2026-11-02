@@ -142,6 +142,11 @@ pub const SPECIFICATION_TARGETS: &[(&str, Suite)] = &[
     ("cli_execution", Suite::Executable),
     ("auto_compatibility", Suite::Executable),
     ("complex_commands", Suite::Executable),
+    ("archive_extraction", Suite::Executable),
+    ("builtin_validation", Suite::Executable),
+    ("capability_enforcement", Suite::Executable),
+    ("process_signals", Suite::Executable),
+    ("sandbox_confinement", Suite::Executable),
 ];
 
 /// Crate-local replacement families exercised by the portable library slice.
