@@ -181,7 +181,7 @@ ureq = { version = "3.4.0", default-features = false, features = ["rustls", "gzi
 tempfile = "3"
 criterion = { version = "0.8.2", features = ["async_tokio", "html_reports"] }
 cc = "1.2"
-dirs = "6"
+dirs = "7"
 nu-ansi-term = "0.50.3"
 proptest = "1.6"
 regex = "1.12"
