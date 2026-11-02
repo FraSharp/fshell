@@ -78,6 +78,11 @@ struct Cli {
     #[arg(short = 'l', long = "login")]
     login: bool,
 
+    /// Run as an interactive shell: source the interactive startup files even
+    /// for `-c` or a script (`fsh -l -i -c '...'` behaves like a terminal shell)
+    #[arg(short = 'i', long = "interactive")]
+    interactive: bool,
+
     /// Run in POSIX compatibility mode (sh/bash execution via fshell-posix)
     #[arg(long = "posix")]
     posix: bool,
@@ -121,6 +126,15 @@ fn apply_cli_render_options(env: &fshell_engine::Env, cli: &Cli) {
         opts.interp_mode = fshell_engine::frontend::InterpMode::Posix;
     } else if cli.native {
         opts.interp_mode = fshell_engine::frontend::InterpMode::Native;
+    }
+}
+
+/// `-i`: mark the session interactive so startup-file resolution and the
+/// interactive-only diagnostics behave as they do at a prompt. The terminal
+/// UI still requires a TTY; this only sets the shell's own notion of mode.
+fn apply_interactive_flag(env: &fshell_engine::Env, cli: &Cli) {
+    if cli.interactive {
+        env.options.write().interactive = true;
     }
 }
 
@@ -252,11 +266,15 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         fshell_engine::populate_env_from_host(&env);
         finish_span(&mut timing, SpanOutcome::Ok);
 
+        apply_interactive_flag(&env, &cli);
         // Login / interactive semantics: even `fsh -c` can be run as
         // `fsh --login -c '...'` (e.g. via `su -` or `ssh host cmd`).
         // In that case the host login profiles must be visible to the
         // one-shot command — otherwise `$PATH` from ~/.zprofile is missing.
-        let is_interactive_cmd = false; // `-c` is always non-interactive
+        // `-i` widens that to the interactive rc files, which is what
+        // `fsh -l -i -c '...'` means to callers that spawn the user's shell
+        // to read the environment (editors, tmux, direnv).
+        let is_interactive_cmd = cli.interactive;
         let mut timing = trace_span(&trace, "startup.login_environment", TraceMode::Command);
         let login_result =
             fshell_engine::login::load_login_environment(&env, is_login, is_interactive_cmd).await;
@@ -429,8 +447,8 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
     // login-aware init (see fshell-repl/src/lib.rs).  For the script
     // path we must still bump $SHLVL and set $FSH_LOGIN now — scripts
     // may inspect them and `load_config_script` below may need
-    // SHLVL in env.  No sourcing here: scripts are non-interactive
-    // unless explicitly `--login`.
+    // SHLVL in env.  Startup files are sourced below only for a login
+    // script (`--login`) or an interactive one (`-i`).
     //
     // Kept in one place (`login::bump_shlvl` + FSH_LOGIN) so semantics
     // match the REPL.  The REPL will see the same values because it
@@ -444,12 +462,14 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         fshell_engine::login::bump_shlvl(&env);
     }
     set_fsh_login_flag(&env, is_login);
-    // Non-interactive `fsh script.fsh --login` should source login profiles
-    // before the script runs. Best-effort: if this fails the script still
-    // runs with host env.
-    if cli.script.is_some() && is_login {
+    apply_interactive_flag(&env, &cli);
+    // A login script must see the same startup files a login shell sources,
+    // and `-i` adds the interactive rc files on top. Best-effort: if this
+    // fails the script still runs with the host env.
+    if cli.script.is_some() && (is_login || cli.interactive) {
         let mut timing = trace_span(&trace, "startup.login_environment", env.trace_mode);
-        let result = fshell_engine::login::load_login_environment(&env, true, false).await;
+        let result =
+            fshell_engine::login::load_login_environment(&env, is_login, cli.interactive).await;
         finish_span(
             &mut timing,
             if result.is_ok() {

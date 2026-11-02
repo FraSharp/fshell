@@ -887,3 +887,119 @@ fn numeric_words_reach_word_taking_builtins_as_text() -> io::Result<()> {
     assert!(fixture.workspace().join("2026").is_file());
     fixture.close()
 }
+
+/// Editors, tmux and direnv read the user's environment by spawning
+/// `"$SHELL" -l -i -c '...'`. That invocation must accept both flags and run
+/// both startup layers before the command.
+#[test]
+fn login_interactive_command_sources_login_and_interactive_startup_files() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.home().join(".profile"),
+        b"export FSH_LOGIN_MARK=login\n",
+    )?;
+    std::fs::write(
+        fixture.home().join(".bashrc"),
+        b"export FSH_RC_MARK=interactive\n",
+    )?;
+    let output = command(&fixture)?
+        .args([
+            "-l",
+            "-i",
+            "-c",
+            "printf '%s/%s\\n' \"$FSH_LOGIN_MARK\" \"$FSH_RC_MARK\"",
+        ])
+        .run()
+        .expect("login interactive command");
+    // Host system profiles also run here, so only the user-controlled markers
+    // are asserted; their stderr is not this specification's contract.
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"login/interactive\n", "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn interactive_command_sources_interactive_startup_files_without_login_profiles() -> io::Result<()>
+{
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.home().join(".profile"),
+        b"export FSH_LOGIN_MARK=login\n",
+    )?;
+    std::fs::write(
+        fixture.home().join(".bashrc"),
+        b"export FSH_RC_MARK=interactive\n",
+    )?;
+    let output = command(&fixture)?
+        .args([
+            "-i",
+            "-c",
+            "printf '%s|%s\\n' \"$FSH_LOGIN_MARK\" \"$FSH_RC_MARK\"",
+        ])
+        .run()
+        .expect("interactive command");
+    assert_output(&output, 0, b"|interactive\n", b"");
+    fixture.close()
+}
+
+#[test]
+fn plain_command_skips_every_startup_file() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.home().join(".profile"),
+        b"export FSH_LOGIN_MARK=login\n",
+    )?;
+    std::fs::write(
+        fixture.home().join(".bashrc"),
+        b"export FSH_RC_MARK=interactive\n",
+    )?;
+    let output = command(&fixture)?
+        .args([
+            "-c",
+            "printf '%s|%s\\n' \"$FSH_LOGIN_MARK\" \"$FSH_RC_MARK\"",
+        ])
+        .run()
+        .expect("plain command");
+    assert_output(&output, 0, b"|\n", b"");
+    fixture.close()
+}
+
+#[test]
+fn interactive_shell_sources_startup_files_before_reading_stdin() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.home().join(".bashrc"),
+        b"export FSH_RC_MARK=interactive\n",
+    )?;
+    let output = command(&fixture)?
+        .arg("-i")
+        .stdin(b"printf '%s\\n' \"$FSH_RC_MARK\"".to_vec())
+        .run()
+        .expect("interactive stdin");
+    assert_output(&output, 0, b"interactive\n", b"");
+    fixture.close()
+}
+
+#[test]
+fn login_command_sources_login_profiles_without_interactive_startup_files() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.home().join(".profile"),
+        b"export FSH_LOGIN_MARK=login\n",
+    )?;
+    std::fs::write(
+        fixture.home().join(".bashrc"),
+        b"export FSH_RC_MARK=interactive\n",
+    )?;
+    let output = command(&fixture)?
+        .args([
+            "-l",
+            "-c",
+            "printf '%s|%s\\n' \"$FSH_LOGIN_MARK\" \"$FSH_RC_MARK\"",
+        ])
+        .run()
+        .expect("login command");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"login|\n", "{output:?}");
+    fixture.close()
+}

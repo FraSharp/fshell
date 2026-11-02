@@ -48,6 +48,7 @@ fshell resolves its configuration directory in the following order of precedence
 | `--strict` | `-s` | `bool` | strict capability mode — deny all access unless explicitly granted |
 | `--posix` | | `bool` | run in POSIX compatibility mode via `fshell-posix` |
 | `--login` | `-l` | `bool` | run as login shell (sources host login profiles) |
+| `--interactive` | `-i` | `bool` | run as an interactive shell: also sources the interactive rc files for `-c` or a script |
 | `--resume` | `-r` | `Option<String>` | resume saved session by ID or show interactive picker |
 | `--error-format` | | `String` | error format: `graphical`, `compact`, or `json` |
 | `--no-color` | | `bool` | disable colored terminal output |

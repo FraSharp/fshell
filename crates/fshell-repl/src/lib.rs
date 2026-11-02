@@ -1020,8 +1020,21 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
     let stdin_is_tty = fshell_terminal::is_stdin_tty();
     let stdout_is_tty = fshell_engine::is_stdout_a_tty();
     let is_interactive = !fshell_engine::is_test_mode() && stdin_is_tty && stdout_is_tty;
+    let is_login_shell = matches!(env.vars.read().get("FSH_LOGIN"), Some(Val::Bool(true)));
+    let forced_interactive = env.options.read().interactive;
 
     if !is_interactive {
+        // A login shell, and a shell forced interactive with `fsh -i`, still
+        // sources its startup files before commands arrive on stdin — only
+        // the prompt is impossible without a TTY.
+        if is_login_shell || forced_interactive {
+            let _ = fshell_engine::login::load_login_environment(
+                &env,
+                is_login_shell,
+                forced_interactive,
+            )
+            .await;
+        }
         // Redirecting only stdout is the one case where the user is sitting at
         // a terminal but no prompt can be drawn. Say so instead of appearing
         // to hang until Ctrl-D.
@@ -1073,8 +1086,6 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
             );
         }
     }
-
-    let is_login_shell = matches!(env.vars.read().get("FSH_LOGIN"), Some(Val::Bool(true)));
 
     let init_done = Arc::new(Notify::new());
     if is_resuming {
