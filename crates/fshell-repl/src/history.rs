@@ -12,8 +12,8 @@ use fshell_core::lock::{Mutex, RwLock};
 use std::collections::HashSet;
 
 pub use fshell_history::{
-    HistoryEntry, HistoryError, HistoryQuery, HistoryStats, HistoryStore, NewEntry, hostname,
-    shared as shared_store,
+    HistoryCursor, HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistoryStats,
+    HistoryStore, NewEntry, hostname, shared as shared_store,
 };
 
 /// Serializes tests that install the process-wide ledger handle.

@@ -20,7 +20,7 @@ mod store;
 
 pub use entry::HistoryEntry;
 pub use error::HistoryError;
-pub use store::{HistoryQuery, HistoryStats, HistoryStore, NewEntry};
+pub use store::{HistoryCursor, HistoryPage, HistoryQuery, HistoryStats, HistoryStore, NewEntry};
 
 use fshell_core::lock::Mutex;
 use std::path::PathBuf;

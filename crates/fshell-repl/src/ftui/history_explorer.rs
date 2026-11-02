@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! Fullscreen interactive SQLite history explorer and execution log viewer.
+//! Fullscreen interactive history explorer and execution log viewer.
+//!
+//! The ledger grows without bound, so the explorer reads it a page at a time:
+//! the newest page answers the first keystroke, and the next one is requested
+//! before the selection reaches the end of what is loaded. Queries run on
+//! their own thread, because a search over a large ledger must never stall the
+//! draw loop.
 
-use crate::history::{HistoryQuery, ledger};
+use crate::history::{HistoryCursor, HistoryEntry, HistoryQuery, ledger};
 use crate::terminal_mode::FullscreenTerminalGuard;
 use crate::tui::components::{KeyHint, ScrollState, SearchBarState, StatusFooter};
 use crate::tui::theme;
@@ -19,7 +25,15 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
 };
 use std::io;
+use std::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
+
+/// Rows per database read. Large enough that scrolling rarely waits, small
+/// enough that the first page arrives immediately.
+const PAGE_SIZE: usize = 200;
+/// How close to the end of the loaded rows the selection may come before the
+/// next page is requested.
+const PAGE_LOOKAHEAD: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiResult {
@@ -89,6 +103,139 @@ impl FilterMode {
     }
 }
 
+/// What the explorer asks the ledger for, apart from the cursor.
+#[derive(Debug, Clone, Default)]
+struct Filters {
+    command: Option<String>,
+    cwd: Option<String>,
+    session: Option<String>,
+    host: Option<String>,
+}
+
+impl Filters {
+    fn query(&self) -> HistoryQuery {
+        HistoryQuery {
+            command: self.command.clone(),
+            cwd: self.cwd.clone(),
+            session: self.session.clone(),
+            host: self.host.clone(),
+            exit_code: None,
+            limit: None,
+        }
+    }
+}
+
+struct PageRequest {
+    sequence: u64,
+    filters: Filters,
+    /// `None` asks for the first page; otherwise the page starts after it.
+    after: Option<HistoryCursor>,
+}
+
+/// The answer to one [`PageRequest`], tagged so a stale one is recognisable.
+struct PageAnswer {
+    sequence: u64,
+    result: Result<fshell_history::HistoryPage, String>,
+}
+
+impl PageRequest {
+    fn run(self) -> PageAnswer {
+        let result = ledger()
+            .and_then(|store| store.page(&self.filters.query(), self.after, PAGE_SIZE))
+            .map_err(|error| error.to_string());
+        PageAnswer {
+            sequence: self.sequence,
+            result,
+        }
+    }
+}
+
+/// Reads pages off the input thread, one request at a time.
+struct PageLoader {
+    requests: mpsc::Sender<PageRequest>,
+    answers: mpsc::Receiver<PageAnswer>,
+}
+
+impl PageLoader {
+    fn start() -> io::Result<Self> {
+        let (requests, incoming) = mpsc::channel::<PageRequest>();
+        let (answered, answers) = mpsc::channel::<PageAnswer>();
+        std::thread::Builder::new()
+            .name("history-page".into())
+            .spawn(move || {
+                for request in incoming {
+                    if answered.send(request.run()).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { requests, answers })
+    }
+
+    fn request(&self, request: PageRequest) -> Result<(), PageRequest> {
+        self.requests.send(request).map_err(|error| error.0)
+    }
+
+    fn try_answer(&self) -> Result<Option<PageAnswer>, ()> {
+        match self.answers.try_recv() {
+            Ok(answer) => Ok(Some(answer)),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => Err(()),
+        }
+    }
+}
+
+/// The rows currently on screen, and where the next page starts.
+struct Page {
+    entries: Vec<HistoryEntry>,
+    /// Cursor for the next page; `None` means the first page has not loaded.
+    after: Option<HistoryCursor>,
+    has_more: bool,
+    /// Sequence of the request in flight, if any.
+    waiting_for: Option<u64>,
+}
+
+impl Page {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            after: None,
+            has_more: true,
+            waiting_for: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn is_loading(&self) -> bool {
+        self.waiting_for.is_some()
+    }
+
+    /// Accept an answer if it belongs to the request still in flight.
+    /// Returns the error to show when the read failed.
+    fn accept(&mut self, answer: PageAnswer) -> Option<String> {
+        if self.waiting_for != Some(answer.sequence) {
+            return None;
+        }
+        self.waiting_for = None;
+        match answer.result {
+            Ok(page) => {
+                // Pages are read in order, so appending keeps the list sorted.
+                self.after = page.entries.last().map(HistoryEntry::cursor).or(self.after);
+                self.entries.extend(page.entries);
+                self.has_more = page.has_more;
+                None
+            }
+            Err(error) => {
+                self.has_more = false;
+                Some(error)
+            }
+        }
+    }
+}
+
 pub fn run_history_tui(
     current_cwd: &str,
     current_host: &str,
@@ -140,52 +287,63 @@ pub fn run_history_tui_with_theme(
     let mut list_scroll_state = ScrollState::new();
     let mut preview_scroll_state = ScrollState::new();
 
-    let mut should_requery = true;
-    let mut entries = Vec::new();
+    let mut page = Page::new();
+    let mut loader = PageLoader::start().ok();
+    let mut sequence = 0u64;
+    let mut status: Option<String> = None;
     let mut input = UnixEventSource::new();
 
     loop {
-        if should_requery {
-            let search_for_sql = if search_bar.query.trim().is_empty() {
-                None
-            } else {
-                Some(search_bar.query.trim())
-            };
-            entries = ledger()
-                .and_then(|store| {
-                    store.query(&HistoryQuery {
-                        limit: Some(300),
-                        command: search_for_sql.map(str::to_string),
-                        cwd: match filter_mode {
-                            FilterMode::Cwd => Some(current_cwd.to_string()),
-                            _ => None,
-                        },
-                        session: match filter_mode {
-                            FilterMode::Session => Some(current_session.to_string()),
-                            _ => None,
-                        },
-                        host: match filter_mode {
-                            FilterMode::Host => Some(current_host.to_string()),
-                            _ => None,
-                        },
-                        exit_code: None,
-                    })
-                })
-                .unwrap_or_default();
-            should_requery = false;
-
-            let len = entries.len();
-            if len == 0 {
-                list_state.select(None);
-            } else {
-                let cur = list_state.selected().unwrap_or(0);
-                if cur >= len {
-                    list_state.select(Some(len - 1));
-                }
+        // A finished read may have arrived; the draw below shows it.
+        let mut worker_died = false;
+        if let Some(loader) = &loader {
+            match loader.try_answer() {
+                Ok(Some(answer)) => match page.accept(answer) {
+                    Some(error) => status = Some(format!("history unavailable: {error}")),
+                    None => status = None,
+                },
+                Ok(None) => {}
+                // The worker is gone: read on this thread from now on.
+                Err(()) => worker_died = true,
             }
-            preview_scroll = 0;
+        }
+        if worker_died {
+            loader = None;
+            page.waiting_for = None;
         }
 
+        let needed = !page.is_loading()
+            && page.has_more
+            && (page.entries.is_empty()
+                || list_state.selected().unwrap_or(0) + PAGE_LOOKAHEAD >= page.entries.len());
+        if needed {
+            sequence += 1;
+            let request = PageRequest {
+                sequence,
+                filters: Filters {
+                    command: Some(search_bar.query.trim().to_string())
+                        .filter(|query| !query.is_empty()),
+                    cwd: (filter_mode == FilterMode::Cwd).then(|| current_cwd.to_string()),
+                    session: (filter_mode == FilterMode::Session)
+                        .then(|| current_session.to_string()),
+                    host: (filter_mode == FilterMode::Host).then(|| current_host.to_string()),
+                },
+                after: page.after,
+            };
+            page.waiting_for = Some(sequence);
+            let rejected = match &loader {
+                Some(loader) => loader.request(request).err(),
+                None => Some(request),
+            };
+            if let Some(request) = rejected {
+                // No thread to answer on: read here rather than show nothing.
+                if let Some(error) = page.accept(request.run()) {
+                    status = Some(format!("history unavailable: {error}"));
+                }
+            }
+        }
+
+        let entries = &page.entries;
         let len = entries.len();
 
         terminal
@@ -285,10 +443,12 @@ pub fn run_history_tui_with_theme(
                     theme::border_style(theme)
                 };
 
+                // A `+` means more rows exist than are loaded.
+                let more = if page.has_more { "+" } else { "" };
                 let list_block = Block::default()
                     .borders(Borders::RIGHT)
                     .border_style(list_border_style)
-                    .title(format!(" Commands ({len}) "))
+                    .title(format!(" Commands ({len}{more}) "))
                     .title_style(if list_focused {
                         theme::title_style(theme)
                     } else {
@@ -365,13 +525,15 @@ pub fn run_history_tui_with_theme(
 
                 let selected_entry = list_state.selected().and_then(|idx| entries.get(idx));
                 if let Some(entry) = selected_entry {
-                    let (status_text, status_style) = match entry.exit_code {
-                        Some(0) => ("Success (0)", theme::status_ok_style(theme)),
-                        Some(code) => (
-                            format!("Failure ({code})").leak() as &str,
-                            theme::status_error_style(theme),
-                        ),
-                        None => ("In Progress / Terminated", theme::status_warn_style(theme)),
+                    let exit_label = match entry.exit_code {
+                        Some(0) => "Success (0)".to_string(),
+                        Some(code) => format!("Failure ({code})"),
+                        None => "In Progress / Terminated".to_string(),
+                    };
+                    let status_style = match entry.exit_code {
+                        Some(0) => theme::status_ok_style(theme),
+                        Some(_) => theme::status_error_style(theme),
+                        None => theme::status_warn_style(theme),
                     };
 
                     let datetime = chrono::Utc
@@ -393,7 +555,7 @@ pub fn run_history_tui_with_theme(
                         Line::raw(""),
                         Line::from(vec![
                             Span::styled("Exit Code:   ", label_style),
-                            Span::styled(status_text, status_style),
+                            Span::styled(exit_label, status_style),
                         ]),
                         Line::from(vec![
                             Span::styled("Executed:    ", label_style),
@@ -449,10 +611,18 @@ pub fn run_history_tui_with_theme(
                     KeyHint::new("Esc", "Quit"),
                 ];
 
-                let status_label = format!("Focus: {}", focus.name());
-                StatusFooter::new(theme, hints)
-                    .with_status(Span::styled(status_label, theme::title_style(theme)))
-                    .render(footer_area, f.buffer_mut());
+                let footer = StatusFooter::new(theme, hints);
+                match &status {
+                    Some(status) => footer.with_status(Span::styled(
+                        status.clone(),
+                        theme::status_error_style(theme),
+                    )),
+                    None => footer.with_status(Span::styled(
+                        format!("Focus: {}", focus.name()),
+                        theme::title_style(theme),
+                    )),
+                }
+                .render(footer_area, f.buffer_mut());
             })
             .map_err(|e| format!("Failed to draw UI: {e}"))?;
 
@@ -476,7 +646,7 @@ pub fn run_history_tui_with_theme(
         if key.modifiers.contains(Modifiers::CONTROL) && key.key == Key::Character('r') {
             filter_mode = filter_mode.next();
             list_state.select(Some(0));
-            should_requery = true;
+            page.reset();
             continue;
         }
 
@@ -524,7 +694,7 @@ pub fn run_history_tui_with_theme(
                 _ => {
                     if search_bar.handle_key(&key) {
                         list_state.select(Some(0));
-                        should_requery = true;
+                        page.reset();
                     }
                 }
             },
@@ -587,5 +757,88 @@ pub fn run_history_tui_with_theme(
                 _ => {}
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: i64) -> HistoryEntry {
+        HistoryEntry {
+            id,
+            command: format!("command {id}"),
+            cwd: "/w".into(),
+            timestamp_ms: id,
+            duration_ms: 1,
+            exit_code: Some(0),
+            hostname: "h".into(),
+            username: "u".into(),
+            session_id: "s".into(),
+        }
+    }
+
+    fn answer(sequence: u64, entries: Vec<HistoryEntry>, has_more: bool) -> PageAnswer {
+        PageAnswer {
+            sequence,
+            result: Ok(fshell_history::HistoryPage { entries, has_more }),
+        }
+    }
+
+    #[test]
+    fn an_answer_to_a_superseded_request_is_ignored() {
+        let mut page = Page::new();
+        page.waiting_for = Some(2);
+
+        assert!(page.accept(answer(1, vec![entry(1)], true)).is_none());
+
+        assert!(page.entries.is_empty(), "the stale page never lands");
+        assert_eq!(page.waiting_for, Some(2), "the newer request still waits");
+    }
+
+    #[test]
+    fn pages_append_and_move_the_cursor() {
+        let mut page = Page::new();
+        page.waiting_for = Some(1);
+        assert!(
+            page.accept(answer(1, vec![entry(9), entry(8)], true))
+                .is_none()
+        );
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(
+            page.after,
+            Some(HistoryCursor {
+                timestamp_ms: 8,
+                id: 8
+            })
+        );
+        assert!(page.has_more);
+
+        page.waiting_for = Some(2);
+        assert!(page.accept(answer(2, vec![entry(7)], false)).is_none());
+        assert_eq!(page.entries.len(), 3, "a page adds to what is shown");
+        assert!(!page.has_more);
+        assert_eq!(
+            page.after,
+            Some(HistoryCursor {
+                timestamp_ms: 7,
+                id: 7
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_read_stops_paging_and_reports_why() {
+        let mut page = Page::new();
+        page.waiting_for = Some(1);
+
+        let error = page.accept(PageAnswer {
+            sequence: 1,
+            result: Err("database is locked".into()),
+        });
+
+        assert_eq!(error.as_deref(), Some("database is locked"));
+        assert!(!page.has_more, "a failed read must not keep asking");
+        assert!(!page.is_loading());
     }
 }

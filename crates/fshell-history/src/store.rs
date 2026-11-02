@@ -56,6 +56,24 @@ pub struct HistoryStats {
     pub top_commands: Vec<(String, i64)>,
 }
 
+/// A position in the ledger: the `(timestamp, id)` of an entry already read.
+///
+/// Timestamps repeat — a loop runs the same command many times in a
+/// millisecond, and two shells share one — so paging needs the id to keep its
+/// place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryCursor {
+    pub timestamp_ms: i64,
+    pub id: i64,
+}
+
+/// One page of entries, and whether the ledger holds more after it.
+#[derive(Debug, Clone)]
+pub struct HistoryPage {
+    pub entries: Vec<HistoryEntry>,
+    pub has_more: bool,
+}
+
 const ENTRY_COLUMNS: &str =
     "id, command, cwd, timestamp, duration_ms, exit_code, hostname, username, session_id";
 
@@ -126,8 +144,11 @@ impl HistoryStore {
              CREATE INDEX IF NOT EXISTS idx_history_command ON history(command);
              CREATE INDEX IF NOT EXISTS idx_history_exit_code_command
                  ON history(exit_code, command);
-             CREATE INDEX IF NOT EXISTS idx_history_timestamp
-                 ON history(timestamp DESC);",
+             -- Paging reads by (timestamp, id): a plain timestamp index cannot
+             -- order the rows that share a millisecond.
+             DROP INDEX IF EXISTS idx_history_timestamp;
+             CREATE INDEX IF NOT EXISTS idx_history_timestamp_id
+                 ON history(timestamp DESC, id DESC);",
         )?;
         Ok(())
     }
@@ -177,12 +198,46 @@ impl HistoryStore {
     /// Every matching entry, most recent first.
     pub fn query(&self, query: &HistoryQuery) -> Result<Vec<HistoryEntry>, HistoryError> {
         let (clause, params) = filter_clause(query);
-        let mut sql =
-            format!("SELECT {ENTRY_COLUMNS} FROM history {clause} ORDER BY timestamp DESC");
+        let mut sql = format!(
+            "SELECT {ENTRY_COLUMNS} FROM history {clause} ORDER BY timestamp DESC, id DESC"
+        );
         if let Some(limit) = query.limit {
             sql.push_str(&format!(" LIMIT {limit}"));
         }
         self.with_connection(|conn| select_entries(conn, &sql, &params))
+    }
+
+    /// One page of matching entries, starting after `after`.
+    ///
+    /// `limit` is the page size; `query.limit` is ignored in favour of it.
+    /// Paging by cursor rather than by offset keeps the scan on the index and
+    /// keeps rows from shifting when another shell records a command while
+    /// the page is being read.
+    pub fn page(
+        &self,
+        query: &HistoryQuery,
+        after: Option<HistoryCursor>,
+        limit: usize,
+    ) -> Result<HistoryPage, HistoryError> {
+        let limit = limit.max(1);
+        let (mut clause, mut params) = filter_clause(query);
+        if let Some(cursor) = after {
+            clause.push_str(" AND (timestamp < ? OR (timestamp = ? AND id < ?))");
+            params.push(Box::new(cursor.timestamp_ms));
+            params.push(Box::new(cursor.timestamp_ms));
+            params.push(Box::new(cursor.id));
+        }
+        // One row beyond the page tells the caller whether to ask again
+        // without a second COUNT over the whole ledger.
+        let sql = format!(
+            "SELECT {ENTRY_COLUMNS} FROM history {clause} \
+             ORDER BY timestamp DESC, id DESC LIMIT {}",
+            limit.saturating_add(1)
+        );
+        let mut entries = self.with_connection(|conn| select_entries(conn, &sql, &params))?;
+        let has_more = entries.len() > limit;
+        entries.truncate(limit);
+        Ok(HistoryPage { entries, has_more })
     }
 
     /// Each matching command once, as its most recent entry: what a search
@@ -192,7 +247,7 @@ impl HistoryStore {
         let mut sql = format!(
             "SELECT {ENTRY_COLUMNS} FROM history WHERE id IN \
              (SELECT MAX(id) FROM history {clause} GROUP BY command) \
-             ORDER BY timestamp DESC"
+             ORDER BY timestamp DESC, id DESC"
         );
         if let Some(limit) = query.limit {
             sql.push_str(&format!(" LIMIT {limit}"));
@@ -295,6 +350,16 @@ impl HistoryStore {
                 top_commands,
             })
         })
+    }
+}
+
+impl HistoryEntry {
+    /// Where to resume reading, with this entry as the last one shown.
+    pub fn cursor(&self) -> HistoryCursor {
+        HistoryCursor {
+            timestamp_ms: self.timestamp_ms,
+            id: self.id,
+        }
     }
 }
 
@@ -589,6 +654,43 @@ mod tests {
             .map(|entry| entry.command)
             .collect();
         assert_eq!(percent, ["echo 100%"], "`%` in a search is a character");
+    }
+
+    #[test]
+    fn pages_walk_the_whole_matching_set_once() {
+        let (_directory, store) = test_store();
+        // Two commands share a timestamp: the id is what keeps the page from
+        // repeating or skipping one of them.
+        for (index, command) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            log(&store, command, "/w", 1000 + (index as i64 / 2), 0);
+        }
+
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = store
+                .page(&HistoryQuery::default(), cursor, 2)
+                .expect("page");
+            seen.extend(page.entries.iter().map(|entry| entry.command.clone()));
+            cursor = page.entries.last().map(HistoryEntry::cursor);
+            if !page.has_more {
+                break;
+            }
+        }
+        assert_eq!(seen, ["e", "d", "c", "b", "a"], "every row exactly once");
+
+        let filtered = store
+            .page(
+                &HistoryQuery {
+                    command: Some("c".into()),
+                    ..HistoryQuery::default()
+                },
+                None,
+                10,
+            )
+            .expect("filtered page");
+        assert_eq!(filtered.entries.len(), 1);
+        assert!(!filtered.has_more, "a short page ends the walk");
     }
 
     #[test]
