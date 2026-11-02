@@ -1379,15 +1379,12 @@ dependencies = [
  "libc",
  "portable-pty",
  "proptest",
- "ratatui",
- "rmp-serde",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "toml_edit",
  "ustr",
- "yaml_serde",
 ]
 
 [[package]]
@@ -1419,7 +1416,6 @@ dependencies = [
  "miette",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "ustr",
 ]
@@ -1445,7 +1441,6 @@ dependencies = [
  "fshell-terminal",
  "futures",
  "getrandom 0.4.3",
- "globset",
  "indexmap",
  "libc",
  "miette",
@@ -1486,7 +1481,6 @@ dependencies = [
  "chrono",
  "criterion",
  "fshell-hash",
- "globset",
  "indexmap",
  "miette",
  "parking_lot 0.13.0",
@@ -1500,7 +1494,6 @@ dependencies = [
  "tokio",
  "toml_edit",
  "ustr",
- "walkdir",
  "yaml_serde",
 ]
 
@@ -1546,9 +1539,6 @@ dependencies = [
 name = "fshell-fuzz"
 version = "0.0.1"
 dependencies = [
- "brush-parser",
- "fshell-builtins",
- "fshell-capabilities",
  "fshell-core",
  "fshell-engine",
  "fshell-hash",
@@ -1558,7 +1548,6 @@ dependencies = [
  "rmp-serde",
  "serde_json",
  "tokio",
- "ustr",
  "yaml_serde",
 ]
 
@@ -1607,7 +1596,6 @@ version = "0.2.0"
 dependencies = [
  "async-recursion",
  "brush-parser",
- "bytes",
  "fshell-bridge",
  "fshell-core",
  "fshell-engine",
@@ -1649,7 +1637,6 @@ dependencies = [
  "fshell-render",
  "fshell-terminal",
  "fshell-tty",
- "futures",
  "hex",
  "hostname",
  "libc",
@@ -1707,9 +1694,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

@@ -27,7 +27,6 @@ bytes = { workspace = true }
 workspace = true
 
 [dev-dependencies]
-tempfile = { workspace = true }
 criterion = { workspace = true }
 fshell-builtins = { path = "../fshell-builtins" }
 

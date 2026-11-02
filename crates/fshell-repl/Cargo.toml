@@ -40,7 +40,6 @@ toml_edit = { workspace = true }
 dirs = { workspace = true }
 hex = { workspace = true }
 lscolors = { workspace = true }
-futures = { workspace = true }
 base64 = { workspace = true }
 strip-ansi-escapes = { workspace = true }
 notify = { workspace = true }
