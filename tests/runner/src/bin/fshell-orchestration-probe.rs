@@ -35,13 +35,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    let build_target = match std::env::var(fshell_test_runner::AMBIENT_TARGET_VARIABLE) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     let mut log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(root.join("calls"))?;
     serde_json::to_writer(
         &mut log,
-        &json!({"args": args, "executable": executable, "cwd": std::env::current_dir()?}),
+        &json!({
+            "args": args,
+            "executable": executable,
+            "build_target": build_target,
+            "cwd": std::env::current_dir()?,
+        }),
     )?;
     log.write_all(b"\n")?;
     let operation = args.iter().map(String::as_str).collect::<Vec<_>>();

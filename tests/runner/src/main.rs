@@ -5,8 +5,9 @@
 
 use clap::Parser;
 use fshell_test_runner::{
-    Arguments, Subcommand, Suite, build_arguments, native_target, nextest_arguments,
-    shell_artifact, validate_library_listing, validate_package_metadata, validate_target,
+    AMBIENT_TARGET_VARIABLE, Arguments, Subcommand, Suite, build_arguments, native_target,
+    nextest_arguments, shell_artifact, validate_library_listing, validate_package_metadata,
+    validate_target,
 };
 use std::io::{self, Write};
 use std::path::Path;
@@ -76,10 +77,11 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         let listing = Command::new(&cargo)
             .args(nextest_arguments(
                 &arguments,
-                &target,
+                target.as_deref(),
                 &root,
                 Subcommand::List,
             ))
+            .env_remove(AMBIENT_TARGET_VARIABLE)
             .current_dir(&root)
             .stdin(Stdio::null())
             .output()?;
@@ -94,7 +96,8 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     }
     let executable = if arguments.suite.needs_shell() {
         let output = Command::new(&cargo)
-            .args(build_arguments(&arguments, &target))
+            .args(build_arguments(&arguments, target.as_deref()))
+            .env_remove(AMBIENT_TARGET_VARIABLE)
             .current_dir(&root)
             .stdin(Stdio::null())
             .output()?;
@@ -118,11 +121,14 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     let mut nextest = Command::new(&cargo);
     nextest.args(nextest_arguments(
         &arguments,
-        &target,
+        target.as_deref(),
         &root,
         Subcommand::Run,
     ));
-    nextest.current_dir(&root).stdin(Stdio::null());
+    nextest
+        .env_remove(AMBIENT_TARGET_VARIABLE)
+        .current_dir(&root)
+        .stdin(Stdio::null());
     // Artifact-free selections must not accept a caller-supplied executable.
     nextest.env_remove("FSHELL_TEST_EXECUTABLE");
     if let Some(path) = executable {

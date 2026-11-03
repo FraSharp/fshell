@@ -22,6 +22,8 @@ fn runner(fixture: &ShellFixture, args: &[&str]) -> ProcessOutput {
     .env("RUSTC", env!("CARGO_BIN_EXE_fshell-orchestration-probe"))
     .env("FSHELL_ORCHESTRATION_PROBE_ROOT", fixture.workspace())
     .env("FSHELL_TEST_EXECUTABLE", "/stale/caller/fsh")
+    // Ambient target selection the runner must not let reach Cargo.
+    .env("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu")
     .args(args)
     .run()
     .expect("bounded runner invocation")
@@ -126,7 +128,7 @@ fn library_selection_never_builds_or_passes_a_shell_executable() -> io::Result<(
 }
 
 #[test]
-fn executable_selection_uses_only_the_selected_cargo_artifact_and_cli_target() -> io::Result<()> {
+fn executable_selection_uses_only_the_selected_cargo_artifact_and_host_layout() -> io::Result<()> {
     let fixture = fixture("success")?;
     let output = runner(&fixture, &["--suite", "executable", "--full", "--release"]);
     assert!(output.status.success(), "{output:?}");
@@ -144,7 +146,9 @@ fn executable_selection_uses_only_the_selected_cargo_artifact_and_cli_target() -
     let build = &calls[3];
     let run = &calls[4];
     for call in [build, run] {
-        assert!(has_pair(call, "--target", "aarch64-unknown-linux-gnu"));
+        // No explicit target: Cargo's host layout, shared with `cargo test`.
+        assert!(!has_flag(call, "--target"));
+        assert_eq!(call["build_target"], Value::Null);
         assert!(
             call["args"]
                 .as_array()
@@ -330,4 +334,25 @@ fn failed_prerequisites_and_nextest_verdicts_propagate_to_the_runner_exit() -> i
         fixture.close()?;
     }
     Ok(())
+}
+
+#[test]
+fn an_explicit_native_target_is_forwarded_to_build_and_run() -> io::Result<()> {
+    let fixture = fixture("success")?;
+    let output = runner(
+        &fixture,
+        &[
+            "--suite",
+            "executable",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let calls = calls(&fixture)?;
+    for call in &calls[3..] {
+        assert!(has_pair(call, "--target", "aarch64-unknown-linux-gnu"));
+        assert_eq!(call["build_target"], Value::Null);
+    }
+    fixture.close()
 }

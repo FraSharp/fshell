@@ -104,6 +104,8 @@ pub struct Arguments {
     #[arg(long)]
     pub release: bool,
     /// Explicit native Rust target. Cross execution is not supported here.
+    /// Without it, artifacts share Cargo's default host layout (`target/debug`)
+    /// with ordinary `cargo build`/`cargo test` instead of a second tree.
     #[arg(long)]
     pub target: Option<String>,
     /// Nextest filter expression. An empty selection fails.
@@ -206,7 +208,7 @@ pub fn all_selection_filter() -> String {
     )
 }
 
-pub fn build_arguments(arguments: &Arguments, target: &str) -> Vec<OsString> {
+pub fn build_arguments(arguments: &Arguments, target: Option<&str>) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "build",
         "--locked",
@@ -215,12 +217,13 @@ pub fn build_arguments(arguments: &Arguments, target: &str) -> Vec<OsString> {
         "--bin",
         "fsh",
         "--message-format=json-render-diagnostics",
-        "--target",
-        target,
     ]
     .into_iter()
     .map(Into::into)
     .collect();
+    if let Some(target) = target {
+        args.extend(["--target", target].map(OsString::from));
+    }
     if arguments.release {
         args.push("--release".into());
     }
@@ -232,7 +235,7 @@ pub fn build_arguments(arguments: &Arguments, target: &str) -> Vec<OsString> {
 
 pub fn nextest_arguments(
     arguments: &Arguments,
-    target: &str,
+    target: Option<&str>,
     root: &Path,
     subcommand: Subcommand,
 ) -> Vec<OsString> {
@@ -241,7 +244,9 @@ pub fn nextest_arguments(
         .map(Into::into)
         .collect();
     args.push(root.join("tests/nextest.toml").into_os_string());
-    args.extend(["--target", target].map(OsString::from));
+    if let Some(target) = target {
+        args.extend(["--target", target].map(OsString::from));
+    }
     for package in arguments.suite.packages() {
         args.extend(["--package", package].map(OsString::from));
     }
@@ -485,13 +490,23 @@ pub fn native_target(output: &[u8]) -> io::Result<String> {
     Ok(hosts[0].into())
 }
 
-pub fn validate_target(requested: Option<&str>, host: &str) -> io::Result<String> {
+/// Ambient target selection the runner overrides so a default run is native.
+/// `build.target` in a Cargo config file is the checkout's explicit choice and
+/// is honoured; a foreign one fails loudly when its binaries cannot execute.
+pub const AMBIENT_TARGET_VARIABLE: &str = "CARGO_BUILD_TARGET";
+
+/// The `--target` to forward, if any. Only an explicit request is forwarded:
+/// any `--target` makes Cargo build into `target/<triple>/`, a second full tree
+/// that ordinary `cargo build`/`cargo test` never reuse. A default run leaves
+/// the target unset (and clears [`AMBIENT_TARGET_VARIABLE`]), so Cargo builds
+/// for the host in its default layout.
+pub fn validate_target(requested: Option<&str>, host: &str) -> io::Result<Option<String>> {
     match requested {
         Some(target) if target != host => Err(io::Error::other(format!(
             "target {target} is not native ({host}); cross execution requires a separate adapter"
         ))),
-        Some(target) => Ok(target.into()),
-        None => Ok(host.into()),
+        Some(target) => Ok(Some(target.into())),
+        None => Ok(None),
     }
 }
 
@@ -551,12 +566,31 @@ mod tests {
     }
 
     #[test]
-    fn native_default_overrides_ambient_cargo_target_selection() {
+    fn only_an_explicit_native_target_is_forwarded() {
         assert_eq!(
-            validate_target(None, "aarch64-unknown-linux-gnu").expect("native target"),
-            "aarch64-unknown-linux-gnu"
+            validate_target(None, "aarch64-unknown-linux-gnu").expect("default host"),
+            None
+        );
+        assert_eq!(
+            validate_target(
+                Some("aarch64-unknown-linux-gnu"),
+                "aarch64-unknown-linux-gnu"
+            )
+            .expect("explicit native target")
+            .as_deref(),
+            Some("aarch64-unknown-linux-gnu")
         );
         assert!(validate_target(Some("x86_64-apple-darwin"), "aarch64-unknown-linux-gnu").is_err());
+    }
+
+    #[test]
+    fn default_selection_uses_cargos_host_layout() {
+        let arguments = arguments();
+        let build = build_arguments(&arguments, None);
+        let run = nextest_arguments(&arguments, None, Path::new("/workspace"), Subcommand::Run);
+        for args in [&build, &run] {
+            assert!(!has_flag(args, "--target"));
+        }
     }
 
     #[test]
@@ -573,10 +607,10 @@ mod tests {
     #[test]
     fn profile_target_and_full_features_are_forwarded_to_both_builds() {
         let arguments = Arguments::parse_from(["runner", "--release", "--full"]);
-        let build = build_arguments(&arguments, "aarch64-unknown-linux-gnu");
+        let build = build_arguments(&arguments, Some("aarch64-unknown-linux-gnu"));
         let run = nextest_arguments(
             &arguments,
-            "aarch64-unknown-linux-gnu",
+            Some("aarch64-unknown-linux-gnu"),
             Path::new("/workspace"),
             Subcommand::Run,
         );
@@ -598,12 +632,7 @@ mod tests {
     #[test]
     fn support_selection_builds_only_support_and_runner_tests() {
         let arguments = Arguments::parse_from(["runner", "--suite", "support"]);
-        let args = nextest_arguments(
-            &arguments,
-            "aarch64-unknown-linux-gnu",
-            Path::new("/workspace"),
-            Subcommand::Run,
-        );
+        let args = nextest_arguments(&arguments, None, Path::new("/workspace"), Subcommand::Run);
         assert!(args.contains(&OsString::from("fshell-test-support")));
         assert!(args.contains(&OsString::from("fshell-test-runner")));
         assert!(!args.contains(&OsString::from("fshell-specifications")));
@@ -615,12 +644,7 @@ mod tests {
     fn containment_selection_prepares_only_its_explicit_support_target() {
         let arguments = Arguments::parse_from(["runner", "--suite", "containment"]);
         assert!(!arguments.suite.needs_shell());
-        let args = nextest_arguments(
-            &arguments,
-            "aarch64-unknown-linux-gnu",
-            Path::new("/workspace"),
-            Subcommand::Run,
-        );
+        let args = nextest_arguments(&arguments, None, Path::new("/workspace"), Subcommand::Run);
         assert!(
             args.windows(2)
                 .any(|pair| pair == ["--test", "namespace_containment"])
@@ -643,12 +667,7 @@ mod tests {
     fn filters_are_forwarded_as_a_single_expression() {
         let mut arguments = arguments();
         arguments.filter = Some("test(arithmetic) | test(invocation)".into());
-        let args = nextest_arguments(
-            &arguments,
-            "aarch64-unknown-linux-gnu",
-            Path::new("/workspace"),
-            Subcommand::Run,
-        );
+        let args = nextest_arguments(&arguments, None, Path::new("/workspace"), Subcommand::Run);
         assert!(
             args.windows(2)
                 .any(|pair| pair == ["--filter-expr", "test(arithmetic) | test(invocation)"])
@@ -682,24 +701,15 @@ mod tests {
     fn run_selection_uses_the_suite_filter_and_list_uses_json() {
         for (name, suite) in [("all", Suite::All), ("library", Suite::Library)] {
             let arguments = Arguments::parse_from(["runner", "--suite", name]);
-            let run = nextest_arguments(
-                &arguments,
-                "aarch64-unknown-linux-gnu",
-                Path::new("/workspace"),
-                Subcommand::Run,
-            );
+            let run = nextest_arguments(&arguments, None, Path::new("/workspace"), Subcommand::Run);
             let filter = if suite == Suite::All {
                 all_selection_filter()
             } else {
                 library_selection_filter()
             };
             assert!(has_pair(&run, "--filter-expr", &filter), "{suite:?}");
-            let list = nextest_arguments(
-                &arguments,
-                "aarch64-unknown-linux-gnu",
-                Path::new("/workspace"),
-                Subcommand::List,
-            );
+            let list =
+                nextest_arguments(&arguments, None, Path::new("/workspace"), Subcommand::List);
             assert!(has_pair(&list, "--message-format", "json"), "{suite:?}");
             assert!(!has_flag(&list, "--filter-expr"), "{suite:?}");
             assert!(!has_flag(&list, "--profile"), "{suite:?}");
