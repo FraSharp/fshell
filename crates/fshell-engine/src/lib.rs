@@ -2158,7 +2158,9 @@ impl Env {
             exe_path,
         };
 
-        // Pre-populate capabilities maps + self vars
+        // Pre-populate the shell's self-describing variables. Capability
+        // modules (`net.all`, `process.spawn`) are not variables: they resolve
+        // by member access in every environment, `-c` included.
         {
             let mut vars = lock_vars!(env.vars.write());
             vars.insert(
@@ -2191,21 +2193,6 @@ impl Env {
                     Val::String(commit.to_string()),
                 );
             }
-            let mut process_map =
-                fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-            process_map.insert(
-                ustr::ustr("spawn"),
-                Val::Capability(fshell_core::ResourceHandle::ProcessSpawn),
-            );
-            vars.insert("process".to_string(), Val::Map(process_map));
-
-            let mut net_map =
-                fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-            net_map.insert(
-                ustr::ustr("all"),
-                Val::Capability(fshell_core::ResourceHandle::NetworkAll),
-            );
-            vars.insert("net".to_string(), Val::Map(net_map));
         }
 
         // Spawn central reactive scheduler only if tokio runtime is active

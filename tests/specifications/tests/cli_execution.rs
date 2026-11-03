@@ -335,6 +335,30 @@ fn native_file_execution_preserves_spaced_and_empty_positional_arguments() -> io
     fixture.close()
 }
 
+/// Capability modules resolve by member access, not through variables a
+/// script would see and a command would not.
+#[test]
+fn a_script_and_a_command_see_the_same_capability_modules() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let program = "let n = net.all; echo $n\n\
+                   try { echo $net } catch |e| { echo net-unbound }\n\
+                   try { echo $process } catch |e| { echo process-unbound }\n";
+    let file = fixture.create_file("modules.fsh", program.as_bytes())?;
+    let expected = b"Capability(NetworkAll)\nnet-unbound\nprocess-unbound\n";
+    let script = command(&fixture)?
+        .arg("--native")
+        .arg(file)
+        .run()
+        .expect("native script execution");
+    assert_output(&script, 0, expected, b"");
+    let inline = command(&fixture)?
+        .args(["--native", "-c", program])
+        .run()
+        .expect("native command execution");
+    assert_output(&inline, 0, expected, b"");
+    fixture.close()
+}
+
 #[test]
 fn posix_shebang_selects_the_file_frontend_without_a_mode_flag() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
