@@ -4,7 +4,7 @@
 //! and evaluator.  No "doesn't crash" tests, no mocks, no modifications to
 //! fsh source code.
 
-mod common;
+use crate::common;
 use common::*;
 use fshell_core::Stmt;
 

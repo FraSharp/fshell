@@ -1,6 +1,6 @@
 //! Comprehensive native engine robustness, pipeline edge cases, boundary formatters, and type safety tests.
 
-mod common;
+use crate::common;
 use common::*;
 use fshell_core::{FxIndexMap, Parser, Stmt, Val};
 use fshell_engine::{eval_expr, eval_stmt};

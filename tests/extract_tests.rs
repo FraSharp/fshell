@@ -1,6 +1,6 @@
 #![cfg(feature = "extract")]
 
-mod common;
+use crate::common;
 use common::FshCmd;
 use std::path::{Path, PathBuf};
 

@@ -63,7 +63,7 @@ Build profiles: `dev` keeps line tables (file:line in backtraces) for workspace 
 
 At minimum, check formatting and run the tests that directly cover your change. Contributors are not expected to reproduce the full multi-platform CI matrix locally; run broader workspace tests, fuzz checks, audits, or benchmarks when the change warrants them.
 
-The root package contains the command-line application and domain-split integration tests. `cargo test` runs that package; `cargo test --workspace` also runs available tests across workspace members.
+The root package contains the command-line application and domain-split integration tests. Each `tests/*_tests.rs` file is a module of one test binary, `integration` (`tests/integration.rs`), so the workspace links once for the whole suite; a new file must be declared there, and a test in that binary fails if one is not. Filter by module path. `cargo test` runs that package; `cargo test --workspace` also runs available tests across workspace members.
 
 | Command | What it checks |
 |---|---|
@@ -72,7 +72,7 @@ The root package contains the command-line application and domain-split integrat
 | `cargo test` | Root package unit and integration tests (default features) |
 | `cargo test --features full` | Root package tests with the full feature set (native archive dependencies required) |
 | `cargo test --workspace` | Available tests across workspace members |
-| `cargo test --test conformance_tests conformance_composition` | Pipeline and composition compatibility cases |
+| `cargo test --test integration conformance_tests::conformance_composition` | Pipeline and composition compatibility cases |
 | `cargo clippy --all-targets -- -D warnings` | Clippy checks for all root-package targets |
 | `cargo clippy --workspace --exclude fshell-archive --all-targets -- -D warnings` | Workspace libraries, tests, examples, benchmarks, and fuzz targets without native archive dependencies |
 | `cargo check -p fshell-fuzz` | Fuzz-target compilation |

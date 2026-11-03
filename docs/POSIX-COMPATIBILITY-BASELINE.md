@@ -8,7 +8,7 @@ itself in `tests/common/conformance/`. Each case runs with `fsh --posix`, `dash`
 Run it from the repository root:
 
 ```sh
-cargo test --test conformance_tests
+cargo test --test integration conformance_tests::
 ```
 
 There is no separate shell runner. `cargo test` is the authoritative compatibility signal, so the

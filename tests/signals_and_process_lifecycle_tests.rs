@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use fshell_core::Val;
 use fshell_engine::{Signal, run_script};

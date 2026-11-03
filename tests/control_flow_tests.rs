@@ -5,7 +5,7 @@
     clippy::needless_borrow
 )]
 
-mod common;
+use crate::common;
 use common::*;
 use fshell_core::{Expr, ResourceHandle, Stmt};
 use fshell_engine::{EngineError, ReactiveEvent, execute_pipeline};

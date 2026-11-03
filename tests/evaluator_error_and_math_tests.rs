@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use fshell_core::{Parser, Val};
 use fshell_engine::{eval_expr, run_script};

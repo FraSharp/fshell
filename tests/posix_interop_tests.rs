@@ -1,7 +1,7 @@
 //! Transparent fsh + POSIX interop, and agent-safe input, exercised through the
 //! real `fsh` binary.
 
-mod common;
+use crate::common;
 
 use common::{FshCmd, setup_test_env};
 

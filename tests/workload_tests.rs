@@ -24,7 +24,7 @@
 //! `known_failure` marker, so a compatibility bug is pinned rather than tolerated,
 //! and a marker whose bug is fixed fails the suite until it is removed.
 
-mod common;
+use crate::common;
 
 use common::conformance::{Case, Engine, assert_suite};
 

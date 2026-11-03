@@ -24,7 +24,7 @@
 //! generated variants of `echo foo` would tell us less than these cases, which
 //! are chosen to interact quoting, expansion, globbing and redirection.
 
-mod common;
+use crate::common;
 
 use common::conformance::{Case, Engine, assert_suite};
 

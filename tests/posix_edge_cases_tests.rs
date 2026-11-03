@@ -1,6 +1,6 @@
 //! Comprehensive POSIX compliance, edge cases, expansions, and robustness tests.
 
-mod common;
+use crate::common;
 use common::*;
 use fshell_posix::eval::{EvalConfig, eval_source, eval_source_stream};
 use fshell_posix::expand::split_ifs;

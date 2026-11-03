@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use common::*;
 use std::process::Command;
@@ -132,7 +132,11 @@ async fn public_run_entrypoint_child_body() {
 #[test]
 fn public_run_entrypoint_delegates_to_the_shared_router() {
     let output = Command::new(std::env::current_exe().expect("test executable path should exist"))
-        .args(["--exact", "public_run_entrypoint_child_body", "--nocapture"])
+        .args([
+            "--exact",
+            "entrypoint_tests::public_run_entrypoint_child_body",
+            "--nocapture",
+        ])
         .env("FSH_RUN_ENTRYPOINT_CHILD_BODY", "1")
         .output()
         .expect("run entrypoint child should start");
@@ -156,7 +160,11 @@ fn setup_panic_hook_child_body() {
 #[test]
 fn setup_panic_hook_reports_a_panic_in_a_child_process() {
     let output = Command::new(std::env::current_exe().expect("test executable path should exist"))
-        .args(["--exact", "setup_panic_hook_child_body", "--nocapture"])
+        .args([
+            "--exact",
+            "entrypoint_tests::setup_panic_hook_child_body",
+            "--nocapture",
+        ])
         .env("FSH_PANIC_HOOK_CHILD", "1")
         .env_remove("RUST_BACKTRACE")
         .output()

@@ -6,7 +6,7 @@
     unused_imports
 )]
 
-mod common;
+use crate::common;
 use common::*;
 use fshell_core::{ErrorCode, Expr, ResourceHandle, ShellError, Stmt};
 use fshell_engine::{BuiltinHandler, EngineError, ReactiveEvent, execute_pipeline};
@@ -751,10 +751,10 @@ async fn test_integration_standalone_input_redirection() {
 async fn test_integration_unset_propagation_to_child_process() {
     let env = setup_test_env();
 
-    // Set an initial variable in host environment
-    unsafe {
-        std::env::set_var("FSH_TEST_UNSET_VAR", "present");
-    }
+    // Set an initial variable in host environment; the guard serializes the
+    // mutation with every other test in the binary and restores it on drop.
+    let mut host_env = EnvVarGuard::new();
+    host_env.set("FSH_TEST_UNSET_VAR", "present");
 
     // Evaluate unset in fshell
     let script = "unset FSH_TEST_UNSET_VAR";
@@ -768,11 +768,6 @@ async fn test_integration_unset_propagation_to_child_process() {
     let vars = env.vars.read();
     if let Some(Val::Map(m)) = vars.get("env") {
         assert!(m.get(&ustr::ustr("FSH_TEST_UNSET_VAR")).is_none());
-    }
-
-    // Clean up host env
-    unsafe {
-        std::env::remove_var("FSH_TEST_UNSET_VAR");
     }
 }
 

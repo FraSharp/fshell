@@ -1,6 +1,7 @@
 //! Shared test utilities, RAII isolation guards, and assertions for fshell test suites.
 //!
-//! Import with `mod common;` and use `common::*`.
+//! Declared once in `tests/integration.rs`; test modules import it with
+//! `use crate::common;` and use `common::*`.
 
 #![allow(clippy::await_holding_lock, unused_imports, dead_code)]
 
@@ -28,6 +29,9 @@ pub use fshell_engine::{
 };
 pub use indexmap::IndexMap;
 pub use ustr::ustr;
+// `#[macro_export]` places these at the crate root; re-export them so test
+// modules get them from `use common::*` like every other helper.
+pub use crate::{assert_val_bool, assert_val_eq, assert_val_int, assert_val_str};
 
 /// Create an `Env` configured for testing: sandbox off, frecency DB isolated,
 /// FSH_TEST_ENV set, all builtins and bridge initialised.

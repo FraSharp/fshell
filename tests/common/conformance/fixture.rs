@@ -238,7 +238,7 @@ impl Fixture {
 ///
 /// The helpers are examples, not bins, so `cargo install` ships only `fsh`.
 /// A plain `cargo test` builds examples; a filtered run (`cargo test --test
-/// …`) does not, so build them on demand when they are missing.
+/// integration …`) does not, so build them on demand when they are missing.
 pub fn helper_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {

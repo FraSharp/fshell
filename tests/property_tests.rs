@@ -1,6 +1,6 @@
 //! Property-based testing suite for fshell parsers, serialization, and pipeline invariants.
 
-mod common;
+use crate::common;
 use common::*;
 use proptest::prelude::*;
 

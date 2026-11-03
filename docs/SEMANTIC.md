@@ -208,7 +208,7 @@ Run scoped:
 
 ```sh
 cargo test -p fshell-semantic
-cargo test --test semantic_tests
+cargo test --test integration semantic_tests::
 cargo clippy -p fshell-semantic --all-targets -- -D warnings
 ```
 

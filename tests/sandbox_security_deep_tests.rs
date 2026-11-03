@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use fshell_engine::run_script;
 use fshell_sandbox::{SandboxMode, SandboxProfile};

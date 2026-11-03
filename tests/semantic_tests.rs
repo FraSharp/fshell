@@ -4,7 +4,7 @@
 //! of every corpus prompt, the lowering of representative actions to both targets, and the
 //! safety behaviour of executing a structured action.
 
-mod common;
+use crate::common;
 use common::*;
 
 #[cfg(feature = "ff")]

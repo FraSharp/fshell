@@ -52,6 +52,8 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 autobins = false
+# The integration suite is one binary (tests/integration.rs); see that file.
+autotests = false
 default-run = "fsh"
 include = [
     "/src/**/*",
@@ -106,6 +108,12 @@ test = true
 [[example]]
 name = "emit"
 path = "tests/helpers/emit.rs"
+
+# Every tests/*.rs file is a module of this one target, so the workspace is
+# linked once for the whole suite instead of once per file.
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [dependencies]
 fshell-core = { workspace = true }
