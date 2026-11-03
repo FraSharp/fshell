@@ -1028,7 +1028,6 @@ fn member_access_dispatch(val: Val, member: &str) -> Result<Val, EngineError> {
 // `async_recursion` marks the boxed-future function `#[must_use]`, and the
 // returned future already is; the duplicate is generated, not written here.
 #[allow(clippy::double_must_use)]
-#[async_recursion::async_recursion]
 pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), EngineError> {
     let Expr::If {
         condition,
@@ -1069,8 +1068,9 @@ pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), 
     for stmt in body {
         let flow = match stmt.unpack() {
             // Nested `if` in statement position: recurse so its flow propagates.
+            // The recursive future is boxed so this one has a finite size.
             Stmt::Expr(e) if matches!(e.unpack(), Expr::If { .. }) => {
-                let (flow, val) = eval_if_stmt(e, env).await?;
+                let (flow, val) = Box::pin(eval_if_stmt(e, env)).await?;
                 result = val;
                 flow
             }

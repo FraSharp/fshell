@@ -5,7 +5,6 @@
 // returned future already is; the duplicate is generated, not written here.
 #![allow(clippy::double_must_use)]
 
-use async_recursion::async_recursion;
 use brush_parser::ast::*;
 use fshell_core::Val;
 use fshell_engine::descriptors::{self, ChildDescriptors, Descriptor};
@@ -288,7 +287,6 @@ pub(crate) fn check_cancelled(env: &Env) -> Result<(), PosixError> {
     }
 }
 
-#[async_recursion]
 async fn eval_program(program: &Program, env: &Env, cfg: &EvalConfig) -> Result<i32, PosixError> {
     let mut last_code = 0;
     for complete in &program.complete_commands {
@@ -304,7 +302,6 @@ fn skips_execution(env: &Env) -> bool {
     options.noexec && !options.interactive
 }
 
-#[async_recursion]
 async fn eval_compound_list(
     list: &CompoundList,
     env: &Env,
@@ -332,7 +329,6 @@ async fn eval_compound_list(
     Ok(last)
 }
 
-#[async_recursion]
 async fn eval_and_or_list(
     list: &AndOrList,
     env: &Env,
@@ -476,7 +472,6 @@ async fn redirection_failed(
     Ok(1)
 }
 
-#[async_recursion]
 async fn eval_pipeline(
     pipeline: &Pipeline,
     env: &Env,
@@ -581,8 +576,20 @@ fn redirect_items(list: &Option<RedirectList>) -> Vec<&IoRedirect> {
     list.iter().flat_map(|l| l.0.iter()).collect()
 }
 
-#[async_recursion]
-async fn eval_command(cmd: &Command, env: &Env, cfg: &EvalConfig) -> Result<i32, PosixError> {
+/// A boxed, explicitly `Send` evaluation future.
+type EvalFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<i32, PosixError>> + Send + 'a>>;
+
+/// Every recursive path through the evaluator — compound bodies, function
+/// calls, `eval`/`.` — reaches a command through here, and pipeline stages and
+/// function bodies run on `tokio::spawn`. Naming this future's type (boxed and
+/// `Send`) gives the recursion a finite size and lets the compiler prove the
+/// spawned futures `Send` without inferring through the cycle.
+fn eval_command<'a>(cmd: &'a Command, env: &'a Env, cfg: &'a EvalConfig) -> EvalFuture<'a> {
+    Box::pin(eval_command_inner(cmd, env, cfg))
+}
+
+async fn eval_command_inner(cmd: &Command, env: &Env, cfg: &EvalConfig) -> Result<i32, PosixError> {
     match cmd {
         Command::Simple(simple) => eval_simple_command(simple, env, cfg).await,
         Command::Compound(compound, redirects) => {
@@ -880,7 +887,6 @@ pub fn get_posix_function(env: &Env, name: &str) -> Option<Arc<FunctionBody>> {
     body.downcast::<FunctionBody>().ok()
 }
 
-#[async_recursion]
 async fn eval_compound_command(
     compound: &CompoundCommand,
     env: &Env,
@@ -1650,7 +1656,6 @@ fn store_array_element(
     Ok(())
 }
 
-#[async_recursion]
 async fn eval_simple_command(
     simple: &SimpleCommand,
     env: &Env,

@@ -40,7 +40,6 @@ bytes = { workspace = true }
 chrono = { workspace = true }
 fshell-tty = { workspace = true }
 stacker = { workspace = true }
-async-recursion = { workspace = true }
 
 [lints]
 workspace = true

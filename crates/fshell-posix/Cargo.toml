@@ -16,7 +16,6 @@ fshell-bridge = { path = "../fshell-bridge" }
 tokio = { workspace = true }
 brush-parser = { workspace = true }
 ustr.workspace = true
-async-recursion = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
