@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Where text becomes typed data: process output, documents and files read
+//! by builtins, decoded at the boundary into the records a native stage sees.
+//!
+//! A process writes a document line by line, so a boundary decoder must frame
+//! the whole document before parsing it; a record stream must reach a typed
+//! stage as records whoever produced the bytes. No reference shell models
+//! typed values, so every expectation here is literal.
+
+use fshell_specifications::compatibility::{Case, Engine};
+use fshell_specifications::compatibility_cases;
+
+compatibility_cases! {
+    // A pretty-printed document spans process lines; `@json` buffers it into
+    // one document instead of failing on its first line.
+    json_document_spanning_process_lines_decodes_as_one_value: Case::native(
+        "cat data.json | @json | map name stars | @json",
+        "{\"name\":\"fshell\",\"stars\":231}\n",
+        0,
+    )
+    .tree(&[("data.json", "{\n  \"name\": \"fshell\",\n  \"stars\": 231\n}\n")]);
+    // A top-level array is a sequence of values, one pipeline item each.
+    json_array_spreads_one_item_per_element: Case::native(
+        "echo '[{\"n\": 1}, {\"n\": 2}, {\"n\": 3}]' | @json | filter n > 1 | count",
+        "2\n",
+        0,
+    );
+    // The header row names the columns; numeric cells become numbers.
+    csv_document_spanning_process_lines_decodes_into_typed_records: Case::native(
+        "cat data.csv | @csv | @json",
+        "{\"age\":36,\"name\":\"ada\"}\n{\"age\":24,\"name\":\"bob\"}\n",
+        0,
+    )
+    .tree(&[("data.csv", "name,age\nada,36\nbob,24\n")]);
+    yaml_document_spanning_process_lines_decodes_as_one_value: Case::native(
+        "cat doc.yaml | @yaml | @json",
+        "{\"age\":36,\"name\":\"ada\"}\n",
+        0,
+    )
+    .tree(&[("doc.yaml", "name: ada\nage: 36\n")]);
+    // `---` separates documents within one stream.
+    yaml_stream_decodes_one_value_per_document: Case::native(
+        "cat multi.yaml | @yaml | @json",
+        "{\"name\":\"a\"}\n{\"name\":\"b\"}\n",
+        0,
+    )
+    .tree(&[("multi.yaml", "name: a\n---\nname: b\n")]);
+    // NDJSON from a process reaches a typed stage as records: `map` projects
+    // a field of each line rather than seeing text.
+    external_json_lines_reach_a_typed_stage_as_records: Case::native(
+        "emit --stdout '{\"id\": 42, \"status\": \"Running\"}' | map id",
+        "{\"id\":42}\n",
+        0,
+    );
+    // Who wrote the bytes must not decide their type: the same line from the
+    // `printf` builtin is the same record.
+    builtin_json_lines_reach_a_typed_stage_as_records: Case::native(
+        "printf '%s\\n' '{\"id\": 42, \"status\": \"Running\"}' | map id",
+        "{\"id\":42}\n",
+        0,
+    )
+    .known_failure(
+        "map-ignores-byte-stream-records",
+        "a builtin's byte output reaches `map` undecoded, and `map` forwards \
+         byte payloads as text lines without applying its projection, so the \
+         whole line passes through unchanged",
+        &[Engine::Native],
+    );
+    // A file search reports each matching line as a typed record.
+    grep_file_search_emits_one_record_per_matching_line: Case::native(
+        "grep -n needle haystack.txt | @json",
+        "{\"file\":\"haystack.txt\",\"line\":1,\"matched\":true,\"offset\":0,\"text\":\"a needle\"}\n\
+         {\"file\":\"haystack.txt\",\"line\":3,\"matched\":true,\"offset\":11,\"text\":\"needle c\"}\n",
+        0,
+    )
+    .tree(&[("haystack.txt", "a needle\nb\nneedle c\n")]);
+    // `help group-by` documents an aggregation builtin that is not registered.
+    group_by_aggregates_records_by_a_key: Case::native(
+        "let items = [{id: 1, category: \"A\"}, {id: 2, category: \"B\"}, {id: 3, category: \"A\"}]; \
+         $items | group-by category | @json",
+        "{\"A\":[{\"category\":\"A\",\"id\":1},{\"category\":\"A\",\"id\":3}],\"B\":[{\"category\":\"B\",\"id\":2}]}\n",
+        0,
+    )
+    .known_failure(
+        "group-by-not-registered",
+        "`help group-by` documents the builtin, but no handler is registered, \
+         so the name is an unknown command",
+        &[Engine::Native],
+    );
+    // `help join` documents an inner join of two record lists on a key.
+    join_merges_records_that_share_a_key: Case::native(
+        "let people = [{id: 1, name: \"Alice\"}, {id: 2, name: \"Bob\"}]; \
+         let roles = [{id: 1, role: \"Admin\"}, {id: 3, role: \"User\"}]; \
+         $people | join $roles id | @json",
+        "{\"id\":1,\"name\":\"Alice\",\"role\":\"Admin\"}\n",
+        0,
+    )
+    .known_failure(
+        "join-not-registered",
+        "`help join` documents the builtin, but no handler is registered, so \
+         `join` resolves to the external join(1) utility",
+        &[Engine::Native],
+    );
+}

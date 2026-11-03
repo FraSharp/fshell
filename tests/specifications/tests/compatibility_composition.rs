@@ -84,4 +84,38 @@ compatibility_cases! {
     case_matches_glob: Case::posix_only("case a.rs in *.rs) emit --stdout rust;; esac");
     if_with_test:
         Case::posix_only("if [ -f a.rs ]; then emit --stdout yes; else emit --stdout no; fi");
+    // --- native pipelines over processes -----------------------------------
+    // A builtin's output reaches an external reader's stdin through the pipe.
+    native_pipeline_feeds_an_external_reader: Case::native(
+        "echo hello | sh -c 'read line; echo \"got: $line\"'",
+        "got: hello\n",
+        0,
+    );
+    // An endless producer stops once its consumer has taken what it needs:
+    // the pipeline finishes instead of running into the deadline.
+    endless_producer_stops_when_the_builtin_consumer_is_done:
+        Case::native("yes | head -n 3", "y\ny\ny\n", 0);
+    endless_producer_stops_when_the_external_consumer_exits:
+        Case::native("yes | /usr/bin/head -n 3", "y\ny\ny\n", 0);
+    // `cat` passes its input through unchanged, so a final line without a
+    // newline stays without one, whoever wrote it and wherever it goes next.
+    cat_passes_an_unterminated_line_through_unchanged: Case::posix(
+        "sh -c 'printf x' | cat; sh -c 'printf y' | cat | cat; emit --stdout end",
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .known_failure(
+        "native-cat-frames-external-bytes",
+        "an external producer's bytes are decoded into line records for the \
+         `cat` builtin, which declares a records input preference, and each \
+         record is re-rendered with a newline; a pass-through stage has no \
+         way to inherit its consumer's preference",
+        &[Engine::Native],
+    );
+    // `2>&1` puts stderr into the pipe, where a native stage consumes it; the
+    // terminal's stderr stays silent.
+    merged_stderr_reaches_a_native_stage: Case::native(
+        "sh -c 'echo oops >&2' 2>&1 | grep oops",
+        "oops\n",
+        0,
+    );
 }

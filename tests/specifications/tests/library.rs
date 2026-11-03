@@ -7,6 +7,7 @@
 //! the workspace is linked once rather than once per file. A file's suite is
 //! the root that declares it; nextest still runs every test in its own process.
 
+mod boundary_serialization;
 mod builtin_registry;
 mod evaluation_effects;
 mod invocation_state;

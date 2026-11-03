@@ -227,6 +227,43 @@ async fn empty_source_closes_every_stage_and_the_output_without_phantom_values()
 }
 
 #[tokio::test]
+async fn execution_returns_only_after_every_stage_task_has_finished() {
+    let env = environment();
+    let finished = Arc::new(AtomicBool::new(false));
+    let observed = finished.clone();
+    env.register_async_builtin("slow-stage", move |_, _, _, tx, _| {
+        let observed = observed.clone();
+        async move {
+            // Suspend repeatedly so a detached task would still be pending.
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+            tx.send(data(Val::String("done".into())))
+                .await
+                .expect("stage output open");
+            observed.store(true, Ordering::Release);
+            Ok(())
+        }
+    });
+    // Capacity for the one payload, so the stage never waits on a consumer.
+    let (tx, rx) = mpsc::channel(1);
+    bounded(execute_pipeline(
+        &Pipeline::new(vec![command("slow-stage")]),
+        &env,
+        tx,
+    ))
+    .await
+    .expect("pipeline dispatch and task joins");
+    assert!(
+        finished.load(Ordering::Acquire),
+        "execution returned while its stage task was still running"
+    );
+    let output = bounded(drain(rx)).await;
+    assert_eq!(output.len(), 1, "the output closes after the one payload");
+    assert_data(&output[0], &Val::String("done".into()));
+}
+
+#[tokio::test]
 async fn full_channel_suspends_a_send_until_the_consumer_releases_capacity() {
     let env = environment();
     let (tx, mut rx) = mpsc::channel(1);

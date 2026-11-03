@@ -143,6 +143,43 @@ compatibility_cases! {
     command_not_found_does_not_decide_the_status:
         Case::posix("nosuchcmd_in_the_fixture | emit --stdout after; emit --stdout \"rc=$?\"")
             .expect_engine(Engine::Posix);
+    // --- the native engine's redirections ---------------------------------
+    // Applied left to right, exactly as in POSIX: `> file 2>&1` sends both
+    // streams to the file...
+    native_stdout_then_merge_sends_both_to_file: Case::native(
+        "sh -c 'echo out; echo err >&2' > both.txt 2>&1; cat both.txt",
+        "out\nerr\n",
+        0,
+    );
+    // ...while `2>&1 > file` duplicates stderr onto the original stdout first.
+    native_merge_then_stdout_keeps_stderr_on_the_original_stdout: Case::native(
+        "sh -c 'echo out; echo err >&2' 2>&1 > out.txt; cat out.txt",
+        "err\nout\n",
+        0,
+    );
+    // A redirection belongs to the pipeline segment it is written in.
+    native_redirection_binds_to_its_pipeline_segment: Case::native(
+        "printf 'left\\n' > left.txt | cat; printf 'right\\n' | > right.txt cat; cat left.txt right.txt",
+        "left\nright\n",
+        0,
+    );
+    // A command-less redirection copies its input to its output byte for
+    // byte, including NUL and bytes that are not UTF-8.
+    native_bare_redirection_copies_bytes_exactly: Case::native(
+        "printf '\\000\\377\\376\\200\\n' > in.bin; < in.bin > out.bin; cmp in.bin out.bin && emit --stdout identical",
+        "identical\n",
+        0,
+    );
+    // `>(consumer)` is a writable path whose bytes the consumer reads. The
+    // consumer runs asynchronously in every shell, so the producer waits
+    // (boundedly) for its effect before reporting it.
+    output_process_substitution_feeds_its_consumer: Case::posix(
+        "sh -c 'printf \"from-fifo\\n\" > \"$1\"; i=0; \
+         while [ ! -s consumed.txt ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i + 1)); done; \
+         cat consumed.txt' _ >(cat > consumed.txt)",
+    )
+    .bash_only()
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
     process_substitution_is_a_word:
         Case::posix("diff <(printf 'a\\n') <(printf 'a\\n') && emit --stdout same")
             .bash_only()

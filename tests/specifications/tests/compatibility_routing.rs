@@ -85,4 +85,37 @@ compatibility_cases! {
     tilde_user_posix_gap: Case::posix("echo ~root")
         .engines(&[Engine::Posix])
         .bash_posix_only();
+    // Input that begins in native syntax is native even when it is broken:
+    // a POSIX-looking word later on (`export`, `do`/`done`, `;;`) must not
+    // turn a native parse error into a POSIX run. Native reports it with
+    // status 1; a POSIX shell would have reported 2.
+    native_parse_error_is_not_rerouted_by_a_posix_builtin: Case::native(
+        "let x = | invalid; export foo",
+        "",
+        1,
+    )
+    .engines(&[Engine::Native, Engine::Auto])
+    .expect_diagnostic();
+    native_parse_error_is_not_rerouted_by_posix_keywords: Case::native(
+        "let x = | invalid; echo \"do\"; echo \"done\"",
+        "",
+        1,
+    )
+    .engines(&[Engine::Native, Engine::Auto])
+    .expect_diagnostic();
+    native_parse_error_is_not_rerouted_by_a_case_terminator: Case::native(
+        "let x = | invalid; echo \";;\"",
+        "",
+        1,
+    )
+    .engines(&[Engine::Native, Engine::Auto])
+    .expect_diagnostic();
+    // `find -exec` placeholders are plain words in every engine: `{}`, `+`
+    // and an escaped `;` reach the utility exactly as POSIX shells pass them.
+    find_exec_batch_placeholder_reaches_find:
+        Case::posix("find . -maxdepth 1 -name a.txt -exec argvdump {} +")
+            .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
+    find_exec_escaped_terminator_reaches_find:
+        Case::posix("find . -maxdepth 1 -name a.txt -exec argvdump {} \\;")
+            .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
 }

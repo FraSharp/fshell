@@ -28,7 +28,6 @@ mod history_and_frecency_tests;
 mod hybrid_and_posix_scripts_tests;
 mod job_control_tests;
 mod parameter_expansion_tests;
-mod pipelines_tests;
 mod posix_advanced_compliance_tests;
 mod posix_compliance_tests;
 mod posix_edge_cases_tests;

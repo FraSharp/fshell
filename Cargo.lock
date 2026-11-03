@@ -1725,6 +1725,7 @@ dependencies = [
  "fshell-builtins",
  "fshell-core",
  "fshell-engine",
+ "fshell-hash",
  "fshell-posix",
  "fshell-search",
  "fshell-test-support",
