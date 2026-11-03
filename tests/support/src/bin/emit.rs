@@ -24,12 +24,14 @@ fn main() {
         match flag.as_str() {
             "--stdout" => stdout_text = args.next(),
             "--stderr" => stderr_text = args.next(),
-            "--exit" => {
-                exit_code = args
-                    .next()
-                    .and_then(|value| value.parse::<i32>().ok())
-                    .unwrap_or(0);
-            }
+            "--exit" => match args.next().map(|value| value.parse::<i32>()) {
+                Some(Ok(code)) => exit_code = code,
+                // A malformed status must not silently become success.
+                other => {
+                    eprintln!("emit: --exit needs an integer status, got {other:?}");
+                    std::process::exit(64);
+                }
+            },
             other => {
                 eprintln!("emit: unrecognised argument {other:?}");
                 std::process::exit(64);

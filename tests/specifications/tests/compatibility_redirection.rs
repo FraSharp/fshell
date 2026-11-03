@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Redirection wiring, duplication and ordering.
+
+use fshell_specifications::compatibility::{Case, Engine};
+use fshell_specifications::compatibility_cases;
+
+compatibility_cases! {
+    stdout_to_file: Case::posix_only("emit --stdout payload > out.txt").files(&["out.txt"]);
+    // A redirect target must be established before the command runs, whether
+    // or not the command writes anything. `: > file` is the idiomatic way to
+    // create or truncate a file, so a lazily-opened target breaks a very
+    // common idiom (as well as `> build.log` on a silent command).
+    silent_command_still_creates_target: Case::posix_only(": > created.txt; if [ -f created.txt ]; then emit --stdout exists; else emit --stdout missing; fi")
+    .files(&["created.txt"]);
+    silent_command_still_truncates_target: Case::posix_only("emit --stdout payload > truncated.txt; : > truncated.txt; if [ -s truncated.txt ]; then emit --stdout nonempty; else emit --stdout empty; fi")
+    .files(&["truncated.txt"]);
+    append_to_file:
+        Case::posix_only("emit --stdout one > f.txt; emit --stdout two >> f.txt").files(&["f.txt"]);
+    stderr_to_file: Case::posix_only("emit --stderr err 2> err.txt")
+        .files(&["err.txt"])
+        .exact_stderr();
+    stderr_to_devnull: Case::posix_only("emit --stderr err 2> /dev/null").exact_stderr();
+    stdout_to_devnull: Case::posix_only("emit --stdout out > /dev/null");
+    // `2>&1` must merge stderr into whatever stdout currently is.
+    stderr_merged_to_stdout: Case::posix_only("emit --stdout o --stderr e 2>&1").exact_stderr();
+    // Ordering matters: `> out 2>&1` sends both streams to the file...
+    stdout_then_merge_sends_both_to_file:
+        Case::posix_only("emit --stdout o --stderr e > both.txt 2>&1")
+            .files(&["both.txt"])
+            .exact_stderr();
+    // ...while `2>&1 > out` merges first (keeping stderr on the terminal)
+    // and only then redirects stdout. The two must stay distinguishable.
+    merge_then_stdout_keeps_stderr: Case::posix_only("emit --stdout o --stderr e 2>&1 > both2.txt")
+        .files(&["both2.txt"])
+        .exact_stderr();
+    stdout_file_and_stderr_terminal: Case::posix_only("emit --stdout o --stderr e 1> out3.txt")
+        .files(&["out3.txt"])
+        .exact_stderr();
+    stderr_merged_into_pipeline:
+        Case::posix_only("emit --stdout o --stderr e 2>&1 | /usr/bin/sort").exact_stderr();
+    stdout_merged_to_stderr: Case::posix_only("emit --stdout o --stderr e 1>&2").exact_stderr();
+    merge_then_restore_to_stderr:
+        Case::posix_only("emit --stdout o --stderr e 1>&2 2>&1").exact_stderr();
+    close_stderr: Case::posix_only("emit --stdout o --stderr e 2>&-").exact_stderr();
+    // Unredirected stderr is output, not failure: the command's own bytes
+    // must reach the terminal with its status intact, on both engines.
+    stderr_unredirected_passthrough: Case::posix("emit --stderr err").exact_stderr();
+    // Rerouted stdout (`1>&2`) travels the stderr channel as stream
+    // content, so it must not abort the statement either.
+    stdout_rerouted_to_stderr_passthrough: Case::posix("emit --stdout o 1>&2").exact_stderr();
+    // `&>` is a bash extension, so bash alone is the oracle.
+    both_to_file: Case::posix_only("emit --stdout o --stderr e &> both3.txt")
+        .bash_posix_only()
+        .files(&["both3.txt"])
+        .exact_stderr();
+    // A builtin's own diagnostics must follow the descriptors it was given,
+    // not escape to the process's stderr. `> /dev/null 2>&1` sends both to
+    // /dev/null, so a correct shell is silent on both streams. The trailing
+    // `emit` pins the exit status, because dash and bash disagree about the
+    // status of a bare failed `cd`.
+    builtin_diagnostic_follows_redirection:
+        Case::posix_only("cd /definitely-not-a-directory > /dev/null 2>&1; emit --stdout done")
+            .exact_stderr();
+    subshell_stderr_merged: Case::posix_only("(emit --stderr e) 2>&1").exact_stderr();
+    non_standard_descriptor: Case::posix_only("emit --stdout o 3> fd3.txt").files(&["fd3.txt"]);
+    // --- the descriptor table ----------------------------------------------
+    // Descriptors are open file descriptions shared by every command that
+    // inherits them: input is consumed only as far as each reader reads.
+    group_input_shares_one_offset:
+        Case::posix_only("{ read -r a; read -r b; } < lines.txt; emit --stdout \"$a|$b\"");
+    while_read_from_file_iterates:
+        Case::posix_only("while read -r l; do emit --stdout \"[$l]\"; done < lines.txt");
+    while_read_from_pipe_iterates:
+        Case::posix_only("printf 'x\\ny\\n' | while read -r l; do emit --stdout \"[$l]\"; done");
+    piped_group_reads_successive_lines:
+        Case::posix_only("printf '1\\n2\\n' | { read -r a; read -r b; emit --stdout \"$a$b\"; }");
+    heredoc_loop_body_command_does_not_consume_input: Case::posix_only(
+        "while read -r l; do emit --stdout \"<$l>\"; done <<EOF\nfirst\nsecond\nEOF",
+    );
+    heredoc_is_seekable_for_head: Case::posix_only("{ head -n 1; cat; } <<EOF\na\nb\nc\nEOF");
+    exec_persists_descriptors:
+        Case::posix_only("exec 3> fd3.txt; emit --stdout via3 >&3; exec 3>&-; cat fd3.txt")
+            .files(&["fd3.txt"]);
+    exec_redirects_the_shell_itself:
+        Case::posix("exec > log.txt; emit --stdout hidden; exec >&2; cat log.txt >&2")
+            .files(&["log.txt"])
+            .exact_stderr()
+            .expect_engine(Engine::Posix);
+    exec_redirect_error_is_fatal: Case::posix("exec > missing/out\nemit --stdout after\n")
+        .bash_posix_only()
+        .expect_engine(Engine::Posix);
+    read_from_high_descriptor: Case::posix_only(
+        "exec 4< lines.txt; read -r a <&4; read -r b <&4; emit --stdout \"$a/$b\"",
+    );
+    closed_descriptor_fails_only_the_command:
+        Case::posix_only("emit --stdout x >&9 || emit --stdout failed; emit --stdout after");
+    function_definition_redirect_applies_per_call:
+        Case::posix_only("f() { emit --stdout in-f; } > fout.txt; f; cat fout.txt")
+            .files(&["fout.txt"]);
+    // POSIX requires only that the refused redirection fail, not its status.
+    noclobber_refuses_and_clobber_overrides: Case::posix_only(
+        "set -C; : > nc.txt; emit --stdout b > nc.txt || emit --stdout refused; \
+         emit --stdout c >| nc.txt; cat nc.txt",
+    )
+    .files(&["nc.txt"]);
+    builtin_write_to_closed_pipe_ends_the_stage:
+        Case::posix_only("while :; do echo y; done | head -n 2");
+    // --- here-document lines -------------------------------------------------
+    // Every body on a command line follows the newline that ends the line,
+    // in header order, so one line may declare several here-documents.
+    two_heredocs_on_one_line:
+        Case::posix("cat <<A; cat <<B\none\nA\ntwo\nB\n").expect_engine(Engine::Posix);
+    heredoc_bodies_pair_across_and_chain:
+        Case::posix("cat <<A && cat <<B\none\nA\ntwo\nB\n").expect_engine(Engine::Posix);
+    heredoc_body_may_start_with_a_blank_line:
+        Case::posix("cat <<A\n\nx\nA\n").expect_engine(Engine::Posix);
+    native_heredoc_in_block_reads_body_after_the_line:
+        Case::native("if true { cat <<EOF }\nhello\nEOF\n", "hello\n", 0)
+            .engines(&[Engine::Native, Engine::Auto])
+            .expect_engine(Engine::Native);
+    native_heredoc_inside_substitution: Case::native("echo $(cat <<EOF\nhi\nEOF\n)", "hi\n", 0)
+        .engines(&[Engine::Native])
+        .expect_engine(Engine::Native);
+    // A delimiter is one word after quote removal, and any quoted part
+    // suppresses expansion in the body.
+    native_heredoc_delimiter_is_a_word: Case::native("cat <<E.O.F\nbody\nE.O.F\n", "body\n", 0)
+        .engines(&[Engine::Native])
+        .expect_engine(Engine::Native);
+    native_heredoc_quoted_delimiter_part_is_literal:
+        Case::native("cat <<E\"O\"F\nbody $HOME\nEOF\n", "body $HOME\n", 0)
+            .engines(&[Engine::Native])
+            .expect_engine(Engine::Native);
+    // A redirection that cannot be opened fails its own command; the rest
+    // of the pipeline runs and the last command still decides the status.
+    failed_redirect_fails_only_its_command:
+        Case::posix("true > missing/out | emit --stdout after; emit --stdout \"rc=$?\"")
+            .expect_engine(Engine::Posix);
+    failed_redirect_in_the_last_command_decides_the_status:
+        Case::posix("emit --stdout x | true > missing/out || emit --stdout failed")
+            .expect_engine(Engine::Posix);
+    command_not_found_does_not_decide_the_status:
+        Case::posix("nosuchcmd_in_the_fixture | emit --stdout after; emit --stdout \"rc=$?\"")
+            .expect_engine(Engine::Posix);
+    process_substitution_is_a_word:
+        Case::posix("diff <(printf 'a\\n') <(printf 'a\\n') && emit --stdout same")
+            .bash_only()
+            .expect_engine(Engine::Posix);
+}

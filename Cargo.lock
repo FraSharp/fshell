@@ -1752,6 +1752,7 @@ dependencies = [
  "fshell-test-support",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

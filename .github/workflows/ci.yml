@@ -99,6 +99,10 @@ jobs:
         run: cargo test --features full --target ${{ matrix.target }}
       - name: Clippy (full features)
         run: cargo clippy --features full --target ${{ matrix.target }} --all-targets -- -D warnings
+      - name: Install reference shells (macOS)
+        # /bin/bash is 3.2; the compatibility oracle needs bash 5+. dash ships with macOS.
+        if: runner.os == 'macOS'
+        run: brew install bash
       - name: Run full-feature specifications
         run: cargo run --locked -p fshell-test-runner -- --full --target ${{ matrix.target }}
       - name: Upload full-feature specification results
@@ -125,6 +129,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.114
+      - name: Install reference shells (macOS)
+        # /bin/bash is 3.2; the compatibility oracle needs bash 5+. dash ships with macOS.
+        if: runner.os == 'macOS'
+        run: brew install bash
       - name: Run specifications
         run: cargo run --locked -p fshell-test-runner
       - name: Check test infrastructure

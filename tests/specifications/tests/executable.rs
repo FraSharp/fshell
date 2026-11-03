@@ -8,11 +8,18 @@
 //! specification file is declared in exactly one of the two roots.
 
 mod archive_extraction;
-mod auto_compatibility;
 mod bridge_execution;
 mod builtin_validation;
 mod capability_enforcement;
 mod cli_execution;
+mod compatibility_agent_commands;
+mod compatibility_composition;
+mod compatibility_dispatch;
+mod compatibility_native_words;
+mod compatibility_posix_programs;
+mod compatibility_redirection;
+mod compatibility_routing;
+mod compatibility_words;
 mod complex_commands;
 mod disk_usage;
 mod doctor;

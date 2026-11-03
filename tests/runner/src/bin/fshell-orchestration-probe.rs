@@ -30,11 +30,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|_| io::Error::other("non-Unicode probe argument"))
         })
         .collect::<Result<_, _>>()?;
-    let executable = match std::env::var("FSHELL_TEST_EXECUTABLE") {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
+    // Every artifact variable the runner may hand to tests, so a probe can
+    // prove both what was passed and that stale caller values were removed.
+    let mut artifacts = serde_json::Map::new();
+    for variable in fshell_test_runner::artifact_variables() {
+        match std::env::var(variable) {
+            Ok(value) => {
+                artifacts.insert(variable.to_string(), Value::from(value));
+            }
+            Err(std::env::VarError::NotPresent) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     let build_target = match std::env::var(fshell_test_runner::AMBIENT_TARGET_VARIABLE) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
@@ -48,7 +55,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         &mut log,
         &json!({
             "args": args,
-            "executable": executable,
+            "artifacts": artifacts,
             "build_target": build_target,
             "cwd": std::env::current_dir()?,
         }),
@@ -99,15 +106,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if mode == "build-fail" {
                 return Err(io::Error::other("injected build failure").into());
             }
-            let path = if mode == "artifact-missing" {
-                root.join("absent-fsh")
+            let names: Vec<&str> = if operation.contains(&"fshell-test-support") {
+                fshell_test_runner::INSTRUMENTS
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect()
             } else {
-                root.join("fake-fsh")
+                vec!["fsh"]
             };
-            println!(
-                "{}",
-                json!({"reason":"compiler-artifact","target":{"name":"fsh","kind":["bin"]},"executable":path})
-            );
+            for name in names {
+                let path = if mode == "artifact-missing" && name == "fsh"
+                    || mode == "instrument-missing" && name != "fsh"
+                {
+                    root.join(format!("absent-{name}"))
+                } else {
+                    root.join(format!("fake-{name}"))
+                };
+                println!(
+                    "{}",
+                    json!({"reason":"compiler-artifact","target":{"name":name,"kind":["bin"]},"executable":path})
+                );
+            }
         }
         ["nextest", "list", ..] => {
             let mut suites = serde_json::Map::new();

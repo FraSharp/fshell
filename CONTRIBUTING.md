@@ -72,7 +72,8 @@ The root package contains the command-line application and domain-split integrat
 | `cargo test` | Root package unit and integration tests (default features) |
 | `cargo test --features full` | Root package tests with the full feature set (native archive dependencies required) |
 | `cargo test --workspace` | Available tests across workspace members |
-| `cargo test --test integration conformance_tests::conformance_composition` | Pipeline and composition compatibility cases |
+| `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5+ and `dash` on `PATH`) |
+| `cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_composition::)'` | Pipeline and composition compatibility cases |
 | `cargo clippy --all-targets -- -D warnings` | Clippy checks for all root-package targets |
 | `cargo clippy --workspace --exclude fshell-archive --all-targets -- -D warnings` | Workspace libraries, tests, examples, benchmarks, and fuzz targets without native archive dependencies |
 | `cargo check -p fshell-fuzz` | Fuzz-target compilation |
@@ -108,13 +109,14 @@ cargo publish --workspace --exclude fshell-fuzz
 
 ## Treat shell compatibility as test data
 
-Integration tests are split across `tests/*_tests.rs`. The compatibility corpus is `tests/conformance_tests.rs`, with its harness under `tests/common/conformance/`. There are two frontends, `Native` and `Posix`; `Auto` invokes fsh without forcing either and tests runtime routing (including POSIX shebang detection), rather than representing a third language implementation.
+The compatibility corpus is `tests/specifications/tests/compatibility_*.rs`, with its harness in `tests/specifications/src/compatibility/`. Each case is one test, declared as data with `compatibility_cases!`. There are two frontends, `Native` and `Posix`; `Auto` invokes fsh without forcing either and tests runtime routing (including POSIX shebang detection), rather than representing a third language implementation.
 
-- Each case names the engine or engines it covers (`Native`, `Posix`, or `Auto`). Test each affected engine independently; success in one must not conceal a defect in another.
-- The POSIX oracle compares `bash --posix` with `dash` and judges a case only when they agree. Use the Bash-specific oracles for behavior POSIX shells do not define.
+- Each case names the engine or engines it covers (`Native`, `Posix`, or `Auto`). Test each affected engine independently; success in one must not conceal a defect in another. `expect_engine` additionally requires the engine auto mode routes to.
+- The POSIX oracle requires `bash --posix` and `dash` to agree, and a disagreement fails the case: rewrite it to observe only what POSIX specifies. Use the Bash-specific oracles for behavior POSIX shells do not define, and a literal expectation for native behavior no reference shell models.
+- Standard error is judged: fsh must write a diagnostic exactly when the expectation does (`exact_stderr()` compares bytes; `expect_diagnostic()` states one for a literal).
 - Mark an expected current failure with `known_failure(id, reason, engines)`. The marker is strict: remove it once the case passes.
 - Keep `argvdump` output non-JSON. The native engine can decode and re-encode JSON output before the harness observes it.
-- The fixture resets its environment and working tree between invocations. Preserve that isolation for cases that mutate files or depend on environment state.
+- The fixture resets its directories and tree before every invocation, keeping every absolute path. Preserve that isolation for cases that mutate files or depend on environment state.
 
 The native golden baseline lives in `scripts/fsh-language-baseline/` and is run in CI by `scripts/fsh-language-baseline.sh` on Ubuntu x86_64.
 

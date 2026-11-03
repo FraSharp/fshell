@@ -33,6 +33,7 @@ extract = ["fshell-builtins/extract"]
 
 [dependencies]
 fshell-test-support = { path = "../support" }
+tempfile.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

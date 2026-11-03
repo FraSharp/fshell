@@ -5,28 +5,45 @@ use fshell_test_support::fixture::ShellFixture;
 use fshell_test_support::process::{ProcessCommand, ProcessOutput};
 use serde_json::Value;
 use std::io;
+use std::path::Path;
 
 fn fixture(mode: &str) -> io::Result<ShellFixture> {
+    use std::os::unix::fs::PermissionsExt;
     let fixture = ShellFixture::new()?;
     fixture.create_file("mode", mode.as_bytes())?;
-    fixture.create_file("fake-fsh", b"not executed")?;
+    for name in ["fsh", "argvdump", "emit"] {
+        fixture.create_file(format!("fake-{name}"), b"not executed")?;
+    }
+    // Reference shells the runner resolves on PATH. Only bash is executed,
+    // for its version probe, and the stand-in answers it without a real bash.
+    let major: &[u8] = if mode == "bash-old" { b"3" } else { b"5" };
+    let mut shells = vec![("bash", [b"#!/bin/sh\nprintf ", major, b"\n"].concat())];
+    if mode != "dash-missing" {
+        shells.push(("dash", b"#!/bin/sh\nexit 99\n".to_vec()));
+    }
+    for (name, script) in shells {
+        let path = fixture.create_file(Path::new("tools").join(name), &script)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
     Ok(fixture)
 }
 
 fn runner(fixture: &ShellFixture, args: &[&str]) -> ProcessOutput {
-    ProcessCommand::new(
+    let mut command = ProcessCommand::new(
         env!("CARGO_BIN_EXE_fshell-test-runner"),
         fixture.workspace(),
     )
     .env("CARGO", env!("CARGO_BIN_EXE_fshell-orchestration-probe"))
     .env("RUSTC", env!("CARGO_BIN_EXE_fshell-orchestration-probe"))
     .env("FSHELL_ORCHESTRATION_PROBE_ROOT", fixture.workspace())
-    .env("FSHELL_TEST_EXECUTABLE", "/stale/caller/fsh")
+    .env("PATH", fixture.workspace().join("tools"))
     // Ambient target selection the runner must not let reach Cargo.
-    .env("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu")
-    .args(args)
-    .run()
-    .expect("bounded runner invocation")
+    .env("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu");
+    // Stale caller artifacts the runner must never forward.
+    for variable in fshell_test_runner::artifact_variables() {
+        command = command.env(variable, format!("/stale/caller/{variable}"));
+    }
+    command.args(args).run().expect("bounded runner invocation")
 }
 
 fn calls(fixture: &ShellFixture) -> io::Result<Vec<Value>> {
@@ -103,7 +120,7 @@ fn library_selection_never_builds_or_passes_a_shell_executable() -> io::Result<(
     assert!(!has_flag(listing, "--filter-expr"));
     assert!(!has_flag(listing, "--profile"));
     let run = calls.last().expect("nextest run");
-    assert_eq!(run["executable"], Value::Null);
+    assert_eq!(run["artifacts"], serde_json::json!({}));
     assert!(has_pair(run, "--profile", "library"));
     assert!(has_pair(run, "--features", "fshell-specifications/full"));
     assert!(has_pair(run, "--test", "library"));
@@ -140,12 +157,16 @@ fn executable_selection_uses_only_the_selected_cargo_artifact_and_host_layout() 
             "-vV",
             "metadata",
             "build",
+            "build",
             "nextest run"
         ]
     );
     let build = &calls[3];
-    let run = &calls[4];
-    for call in [build, run] {
+    let instruments = &calls[4];
+    let run = &calls[5];
+    assert!(has_pair(instruments, "--package", "fshell-test-support"));
+    assert!(!has_flag(instruments, "--features"));
+    for call in [build, instruments, run] {
         // No explicit target: Cargo's host layout, shared with `cargo test`.
         assert!(!has_flag(call, "--target"));
         assert_eq!(call["build_target"], Value::Null);
@@ -167,14 +188,27 @@ fn executable_selection_uses_only_the_selected_cargo_artifact_and_host_layout() 
     assert!(has_pair(run, "--profile", "executable"));
     assert!(has_pair(run, "--test", "executable"));
     assert!(!has_pair(run, "--test", "library"));
-    assert_eq!(
-        run["executable"],
-        fixture
-            .workspace()
-            .join("fake-fsh")
-            .to_str()
-            .expect("fixture path")
+    let path = |relative: &Path| {
+        Value::from(
+            fixture
+                .workspace()
+                .join(relative)
+                .to_str()
+                .expect("fixture path"),
+        )
+    };
+    let mut expected = serde_json::Map::new();
+    expected.insert(
+        fshell_test_runner::EXECUTABLE_VARIABLE.into(),
+        path(Path::new("fake-fsh")),
     );
+    for (name, variable) in fshell_test_runner::INSTRUMENTS {
+        expected.insert((*variable).into(), path(Path::new(&format!("fake-{name}"))));
+    }
+    for (name, variable) in fshell_test_runner::REFERENCE_SHELLS {
+        expected.insert((*variable).into(), path(&Path::new("tools").join(name)));
+    }
+    assert_eq!(run["artifacts"], Value::Object(expected));
     fixture.close()
 }
 
@@ -189,7 +223,7 @@ fn support_selection_neither_queries_specifications_nor_builds_the_shell() -> io
         ["nextest --version", "-vV", "nextest run"]
     );
     let run = calls.last().expect("nextest run");
-    assert_eq!(run["executable"], Value::Null);
+    assert_eq!(run["artifacts"], serde_json::json!({}));
     assert!(has_pair(run, "--profile", "support"));
     fixture.close()
 }
@@ -207,7 +241,7 @@ fn containment_selection_has_no_shell_artifact_or_specification_metadata_depende
         ["nextest --version", "-vV", "nextest run"]
     );
     let run = calls.last().expect("nextest run");
-    assert_eq!(run["executable"], Value::Null);
+    assert_eq!(run["artifacts"], serde_json::json!({}));
     assert!(has_pair(run, "--profile", "containment"));
     assert!(has_pair(run, "--test", "namespace_containment"));
     fixture.close()
@@ -272,16 +306,18 @@ fn unclassified_missing_or_ambiguous_specification_targets_fail_before_building(
 
 #[test]
 fn failed_builds_and_absent_artifacts_never_start_nextest_execution() -> io::Result<()> {
-    for mode in ["build-fail", "artifact-missing"] {
+    for (mode, builds) in [
+        ("build-fail", 1),
+        ("artifact-missing", 1),
+        ("instrument-missing", 2),
+    ] {
         let fixture = fixture(mode)?;
         let output = runner(&fixture, &["--suite", "executable"]);
         assert!(!output.status.success(), "{mode}: {output:?}");
         let calls = calls(&fixture)?;
-        assert_eq!(
-            operations(&calls),
-            ["nextest --version", "-vV", "metadata", "build"],
-            "{mode}"
-        );
+        let mut expected = vec!["nextest --version", "-vV", "metadata"];
+        expected.extend(std::iter::repeat_n("build", builds));
+        assert_eq!(operations(&calls), expected, "{mode}");
         fixture.close()?;
     }
     Ok(())
@@ -355,4 +391,25 @@ fn an_explicit_native_target_is_forwarded_to_build_and_run() -> io::Result<()> {
         assert_eq!(call["build_target"], Value::Null);
     }
     fixture.close()
+}
+
+#[test]
+fn missing_or_outdated_reference_shells_fail_before_any_build() -> io::Result<()> {
+    for (mode, reason) in [
+        ("dash-missing", "dash is required"),
+        ("bash-old", "reference bash 3 is too old"),
+    ] {
+        let fixture = fixture(mode)?;
+        let output = runner(&fixture, &["--suite", "executable"]);
+        assert!(!output.status.success(), "{mode}: {output:?}");
+        let stderr = std::str::from_utf8(&output.capture.stderr).expect("runner stderr");
+        assert!(stderr.contains(reason), "{mode}: {stderr}");
+        assert_eq!(
+            operations(&calls(&fixture)?),
+            ["nextest --version", "-vV", "metadata"],
+            "{mode}"
+        );
+        fixture.close()?;
+    }
+    Ok(())
 }

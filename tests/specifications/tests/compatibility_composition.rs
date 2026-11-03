@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Pipelines, logical operators, subshells and exit-status propagation.
+
+use fshell_specifications::compatibility::{Case, Engine};
+use fshell_specifications::compatibility_cases;
+
+compatibility_cases! {
+    semicolon_sequences: Case::posix_only("emit --stdout a; emit --stdout b");
+    and_short_circuits: Case::posix_only("false && emit --stdout nope");
+    // `set -e` is ignored for commands being tested, and that exemption
+    // reaches inside them: a function that fails is an answer, not an exit.
+    errexit_is_ignored_inside_a_tested_command:
+        Case::posix("set -e; f() { false; }; f || emit --stdout caught; emit --stdout after")
+            .expect_engine(Engine::Posix);
+    // `set -u` fails an unset parameter. The reference shells disagree on the
+    // status (bash 127 under `-c`, dash 2), so the expectation is literal:
+    // the command does not run and the shell leaves with status 1.
+    nounset_fails_an_unset_parameter: Case::native(
+        "set -u; emit --stdout $UNSET_IN_THE_FIXTURE; emit --stdout after",
+        "",
+        1,
+    )
+    .engines(&[Engine::Posix, Engine::Native, Engine::Auto])
+    .expect_engine(Engine::Posix)
+    .expect_diagnostic();
+    nounset_allows_the_empty_positional_list:
+        Case::posix("set -u; for x in \"$@\"; do emit --stdout $x; done; emit --stdout done")
+            .expect_engine(Engine::Posix);
+    // A recorded signal handler is never installed: the signal keeps its
+    // default action. Pinned until trap installs a real disposition.
+    signal_trap_runs_when_the_shell_is_signalled:
+        Case::posix_only("trap 'emit --stdout caught' USR1; kill -USR1 $$; emit --stdout after")
+            .known_failure(
+                "posix-signal-traps-not-installed",
+                "`trap` records the handler but installs no signal disposition, so a \
+             trapped signal keeps its default action and terminates the shell \
+             instead of running the action and continuing",
+                &[Engine::Posix],
+            );
+    or_short_circuits: Case::posix_only("true || emit --stdout nope");
+    or_runs_on_failure: Case::posix_only("false || emit --stdout yes");
+    exit_status_propagates: Case::posix_only("emit --exit 7; emit --stdout \"rc=$?\"");
+    exit_status_after_failure: Case::posix_only("false; emit --stdout \"rc=$?\"");
+    pipeline_passes_data: Case::posix_only("printf 'b\\na\\n' | /usr/bin/sort");
+    pipeline_status_is_last_stage:
+        Case::posix_only("emit --exit 3 | emit --exit 7; emit --stdout \"rc=$?\"");
+    pipeline_status_ignores_earlier_failure:
+        Case::posix_only("emit --exit 3 | emit --exit 0; emit --stdout \"rc=$?\"");
+    // With pipefail, choose the rightmost failing stage, not the first one.
+    pipefail_uses_rightmost_failure: Case::posix_only(
+        "set -o pipefail; emit --exit 3 | emit --exit 7 | emit --exit 0; emit --stdout \"rc=$?\"",
+    )
+    .bash_only();
+    subshell_runs: Case::posix_only("(emit --stdout sub)");
+    // `wait` reports the job's own status, including a signal death. POSIX
+    // fixes only that the latter exceeds 128 and that `kill -l` names it; the
+    // job-death notice some shells print is unspecified, so it is discarded.
+    wait_reports_the_job_status: Case::posix_only(
+        "sh -c 'exit 7' & wait $!; emit --stdout \"rc=$?\"; \
+         sh -c 'kill -9 $$' & wait $! 2>/dev/null; emit --stdout \"$(kill -l $?)\"",
+    );
+    // `cd` and `pwd` are logical: the path travelled, not the resolved one.
+    cd_is_logical_through_a_symlink: Case::posix_only(
+        "ln -s dir link && cd link && emit --stdout \"$(basename \"$(pwd)\") $(basename \"$(pwd -P)\")\"; cd .. && emit --stdout \"$(basename \"$PWD\")\" > /dev/null",
+    );
+    cd_dash_prints_the_new_directory: Case::posix_only("cd dir && cd .. && cd - | sed 's,.*/,,'");
+    cd_follows_cdpath_and_prints_it:
+        Case::posix_only("mkdir -p dir/deep && CDPATH=dir && cd deep | sed 's,.*/,,'");
+    subshell_cd_isolated: Case::posix_only(
+        "(cd dir && emit --stdout ok); emit --stdout \"pwd=$(basename \"$PWD\")\"",
+    );
+    function_and_return_status:
+        Case::posix_only("f() { emit --stdout in; return 3; }; f; emit --stdout \"rc=$?\"");
+    local_variable_in_function:
+        Case::posix_only("f() { local x=1; emit --stdout \"$x\"; }; f").exact_stderr();
+    // `local` declares a shell variable scoped to the call it was declared in.
+    local_does_not_leak_out_of_the_function:
+        Case::posix_only("f() { local x=1; }; f; argvdump \"${x-unset}\"");
+    while_read_loop:
+        Case::posix_only("while read -r line; do emit --stdout \"[$line]\"; done < a.txt");
+    for_over_glob: Case::posix_only("for f in *.rs; do emit --stdout \"$f\"; done");
+    case_matches_glob: Case::posix_only("case a.rs in *.rs) emit --stdout rust;; esac");
+    if_with_test:
+        Case::posix_only("if [ -f a.rs ]; then emit --stdout yes; else emit --stdout no; fi");
+}

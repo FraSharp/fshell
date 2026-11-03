@@ -5,12 +5,14 @@
 
 use clap::Parser;
 use fshell_test_runner::{
-    AMBIENT_TARGET_VARIABLE, Arguments, Subcommand, Suite, build_arguments, native_target,
-    nextest_arguments, shell_artifact, validate_library_listing, validate_package_metadata,
-    validate_target,
+    AMBIENT_TARGET_VARIABLE, Arguments, BASH_VERSION_PROBE, EXECUTABLE_VARIABLE, INSTRUMENTS,
+    REFERENCE_SHELLS, Subcommand, Suite, artifact_variables, bin_artifact, build_arguments,
+    find_program, instrument_build_arguments, native_target, nextest_arguments,
+    validate_bash_major, validate_library_listing, validate_package_metadata, validate_target,
 };
+use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 fn main() -> ExitCode {
@@ -94,30 +96,50 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         let selection = validate_library_listing(&listing.stdout)?;
         eprintln!("library selection: {selection}");
     }
-    let executable = if arguments.suite.needs_shell() {
-        let output = Command::new(&cargo)
-            .args(build_arguments(&arguments, target.as_deref()))
-            .env_remove(AMBIENT_TARGET_VARIABLE)
-            .current_dir(&root)
-            .stdin(Stdio::null())
-            .output()?;
-        io::stderr().write_all(&output.stderr)?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!("shell build failed: {}", output.status)).into());
+    // Artifacts handed to the executable suite, as (variable, absolute path).
+    let mut artifacts: Vec<(&str, PathBuf)> = Vec::new();
+    if arguments.suite.needs_shell() {
+        // Resolve the oracles first: they need no build, so a host without
+        // them fails in milliseconds instead of after compiling the shell.
+        for (name, variable) in REFERENCE_SHELLS {
+            let path = find_program(name, std::env::var_os("PATH").as_deref())?;
+            if *name == "bash" {
+                let probe = Command::new(&path)
+                    .args(BASH_VERSION_PROBE)
+                    .env_clear()
+                    .stdin(Stdio::null())
+                    .output()?;
+                if !probe.status.success() {
+                    return Err(io::Error::other(format!(
+                        "reference bash {} failed its version probe: {}",
+                        path.display(),
+                        probe.status
+                    ))
+                    .into());
+                }
+                validate_bash_major(&probe.stdout)?;
+            }
+            println!("reference shell: {}", path.display());
+            artifacts.push((variable, path));
         }
-        let path = shell_artifact(&output.stdout)?;
-        if !path.is_file() {
-            return Err(io::Error::other(format!(
-                "Cargo artifact does not exist: {}",
-                path.display()
-            ))
-            .into());
+        let shell = cargo_build(
+            &cargo,
+            &root,
+            build_arguments(&arguments, target.as_deref()),
+        )?;
+        artifacts.push((EXECUTABLE_VARIABLE, existing(bin_artifact(&shell, "fsh")?)?));
+        let instruments = cargo_build(
+            &cargo,
+            &root,
+            instrument_build_arguments(&arguments, target.as_deref()),
+        )?;
+        for (name, variable) in INSTRUMENTS {
+            artifacts.push((variable, existing(bin_artifact(&instruments, name)?)?));
         }
-        println!("shell artifact: {}", path.display());
-        Some(path)
-    } else {
-        None
-    };
+        for (variable, path) in &artifacts {
+            println!("artifact {variable}: {}", path.display());
+        }
+    }
     let mut nextest = Command::new(&cargo);
     nextest.args(nextest_arguments(
         &arguments,
@@ -129,14 +151,47 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         .env_remove(AMBIENT_TARGET_VARIABLE)
         .current_dir(&root)
         .stdin(Stdio::null());
-    // Artifact-free selections must not accept a caller-supplied executable.
-    nextest.env_remove("FSHELL_TEST_EXECUTABLE");
-    if let Some(path) = executable {
-        nextest.env("FSHELL_TEST_EXECUTABLE", path);
+    // Only artifacts this run prepared reach the tests; a caller's stale
+    // values never do, whatever the selection.
+    for variable in artifact_variables() {
+        nextest.env_remove(variable);
+    }
+    for (variable, path) in artifacts {
+        nextest.env(variable, path);
     }
     let status = nextest.status()?;
     if !status.success() {
         return Err(io::Error::other(format!("specifications failed: {status}")).into());
     }
     Ok(())
+}
+
+/// Run one Cargo build and return its JSON message stream.
+fn cargo_build(
+    cargo: &OsString,
+    root: &Path,
+    args: Vec<OsString>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let output = Command::new(cargo)
+        .args(args)
+        .env_remove(AMBIENT_TARGET_VARIABLE)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()?;
+    io::stderr().write_all(&output.stderr)?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("build failed: {}", output.status)).into());
+    }
+    Ok(output.stdout)
+}
+
+fn existing(path: PathBuf) -> io::Result<PathBuf> {
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(io::Error::other(format!(
+            "Cargo artifact does not exist: {}",
+            path.display()
+        )))
+    }
 }

@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Which engine auto mode commits input to, and why.
+//!
+//! Output equality cannot see dispatch: a case can pass because auto mode
+//! reached the *wrong* engine that happened to agree. These cases require an
+//! engine through `$FSH_ENGINE_TRACE`, so the semantic result and the routing
+//! result are judged separately.
+//!
+//! The rule the table obeys: native handling is the default, and diversion
+//! needs a capability native deliberately does not implement. Routing is not a
+//! place to park native bugs.
+
+use fshell_specifications::compatibility::{Case, Engine};
+use fshell_specifications::compatibility_cases;
+
+compatibility_cases! {
+    // Native owns this. Diverting because POSIX would also accept it is
+    // exactly how a router decays into "prefer POSIX whenever possible".
+    native_syntax_stays_native: Case::native("let x = 5; echo $x", "5\n", 0)
+        .engines(&[Engine::Native])
+        .expect_engine(Engine::Native);
+    // A native parse failure is a routing decision, not a fallback accident:
+    // POSIX is reached because native rejected the syntax outright, and the
+    // reason recorded says so.
+    posix_only_syntax_routes_to_posix: Case::posix("case x in x) echo y;; esac")
+        .engines(&[Engine::Auto])
+        .expect_engine(Engine::Posix);
+    // A POSIX reserved word where a command name belongs is POSIX syntax:
+    // native must reject it rather than run a command called `until`.
+    until_loop_routes_to_posix: Case::posix("until true; do echo never; done; emit --stdout done")
+        .engines(&[Engine::Auto])
+        .expect_engine(Engine::Posix);
+    while_as_pipeline_stage_routes_to_posix:
+        Case::posix("printf 'a\\nb\\n' | while read -r l; do emit --stdout \"[$l]\"; done")
+            .engines(&[Engine::Auto])
+            .expect_engine(Engine::Posix);
+    multiline_if_routes_to_posix: Case::posix("if true\nthen\n  emit --stdout yes\nfi")
+        .engines(&[Engine::Auto])
+        .expect_engine(Engine::Posix);
+    // Native models descriptors 0–2. Duplicating among them is native;
+    // naming any other descriptor is POSIX syntax and goes there.
+    stderr_duplication_stays_native: Case::posix("echo err >&2; echo out")
+        .exact_stderr()
+        .engines(&[Engine::Native, Engine::Auto])
+        .expect_engine(Engine::Posix);
+    high_descriptor_routes_to_posix: Case::posix("exec 3>&1; emit --stdout via3 >&3")
+        .engines(&[Engine::Auto])
+        .expect_engine(Engine::Posix);
+    brace_group_routes_to_posix: Case::posix("{ echo hi; }")
+        .engines(&[Engine::Auto])
+        .expect_engine(Engine::Posix);
+    // Native has no POSIX special parameters, so `"$@"` is diverted and the
+    // POSIX engine agrees with bash and dash. Both dimensions now pass: this
+    // row was the table's first fix.
+    special_parameter_prefers_posix: Case::posix("echo \"$@\"")
+        .engines(&[Engine::Posix, Engine::Auto])
+        .expect_engine(Engine::Posix);
+    // `~user` is not a native tilde form, so it is diverted. Routing is now
+    // correct; the *value* is still wrong, but for a different reason — the
+    // POSIX frontend's own `~user` defect, pinned just below. Keeping the
+    // two apart is the point: the router must not look green while the
+    // result is wrong.
+    tilde_user_prefers_posix: Case::posix("echo ~root")
+        .engines(&[Engine::Auto])
+        .bash_posix_only()
+        .expect_engine(Engine::Posix);
+    // Guard cases for the tilde row: the table must divert `~user` and
+    // nothing else about `~`. Native tilde forms stay native, and a quoted
+    // `~root` is literal in POSIX too, so it is not a divergence at all.
+    bare_tilde_stays_native: Case::native("argvdump ~", "argc=1\narg[0]=\"{HOME}\"\n", 0)
+        .engines(&[Engine::Native])
+        .expect_engine(Engine::Native);
+    tilde_home_path_stays_native:
+        Case::native("argvdump ~/src", "argc=1\narg[0]=\"{HOME}/src\"\n", 0)
+            .engines(&[Engine::Native])
+            .expect_engine(Engine::Native);
+    quoted_tilde_user_stays_native:
+        Case::native("argvdump '~root'", "argc=1\narg[0]=\"~root\"\n", 0)
+            .engines(&[Engine::Native])
+            .expect_engine(Engine::Native);
+    // The POSIX frontend's own `~user` defect, pinned so it cannot hide
+    // behind the routing row above: diverting to POSIX would not fix it.
+    tilde_user_posix_gap: Case::posix("echo ~root")
+        .engines(&[Engine::Posix])
+        .bash_posix_only();
+}

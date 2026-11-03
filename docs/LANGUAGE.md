@@ -234,7 +234,7 @@ and `"*.rs"` are all literal.
 > backslash before **every** escaped character. Native fsh therefore gives
 > `\*.rs` the text `\*.rs` where `bash` gives `*.rs`. Both are literal — the
 > difference is the *value*, not whether it globs. The divergence is pinned by
-> the `native/escaped-glob-is-not-expanded` conformance case.
+> the `compatibility_native_words::escaped_glob_is_not_expanded` specification.
 >
 > this is **one** rule, not a per-character policy: either fsh keeps unknown
 > escapes intact (today) or it strips the backslash for every metacharacter and

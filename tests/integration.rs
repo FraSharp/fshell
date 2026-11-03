@@ -16,7 +16,6 @@ mod builtins_extended_matrix_tests;
 mod builtins_tests;
 mod capability_security_matrix_tests;
 mod config_and_multicall_tests;
-mod conformance_tests;
 mod control_flow_tests;
 mod engine_robustness_tests;
 mod entrypoint_tests;
@@ -48,7 +47,6 @@ mod session_handoff_tests;
 mod signals_and_process_lifecycle_tests;
 mod system_and_bridge_tests;
 mod terminal_pipeline_tests;
-mod workload_tests;
 
 /// `autotests = false` means Cargo no longer discovers `tests/*.rs` itself; a
 /// file missing from the list above would compile into nothing and silently

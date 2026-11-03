@@ -1,45 +1,46 @@
 # POSIX compatibility baseline
 
-The differential baseline for non-interactive POSIX behaviour lives in the Rust conformance
-harness: suite `conformance_legacy_migrated` in `tests/conformance_tests.rs`, with the harness
-itself in `tests/common/conformance/`. Each case runs with `fsh --posix`, `dash`, and
-`bash --posix`; the reference shells must agree with each other before an fshell result is counted.
+Shell compatibility is measured differentially by the compatibility corpus in the specification
+package: `tests/specifications/tests/compatibility_*.rs`, with the harness in
+`tests/specifications/src/compatibility/`. A case is a script, the engines it runs in, and an
+oracle. For POSIX cases the oracle is `bash --posix` **and** `dash`, which must agree before fshell
+is judged; their shared stdout, exit status, captured files and stderr (presence by default, bytes
+when a case asks) are what every engine must reproduce.
 
 Run it from the repository root:
 
 ```sh
-cargo test --test integration conformance_tests::
+cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_)'
 ```
 
-There is no separate shell runner. `cargo test` is the authoritative compatibility signal, so the
-suite runs in CI with no extra wiring, and there is only ever one implementation to keep honest.
+The runner builds `fsh` and the `argvdump`/`emit` instruments, resolves `bash` (5 or newer) and
+`dash` from `PATH`, and hands all five to the specifications as absolute paths. Nothing is skipped:
+a missing reference shell fails the run before anything is built.
 
-## How it differs from the retired shell script
+## Rules the harness enforces
 
-This suite replaces `scripts/posix-compat-baseline.sh` and its committed fixtures. The behaviour it
-checks is the same; the enforcement is stronger:
-
-- **Expectations are derived from the reference shells at run time**, not from committed
-  `.stdout`/`.status` files. There is no golden file that can drift away from what `dash` and
-  `bash --posix` actually do.
-- **A missing `dash` downgrades, it does not abort.** The case is still judged against
-  `bash --posix`. The old script treated a missing reference as a fatal error (exit 2), which is why
-  it could only run on Linux.
-- **Reference disagreement is a skip, not a failure.** fshell is not judged against a contested
-  expectation.
-- **Every invocation runs in a fresh fixture**, so the file-creating cases no longer share one
-  working directory with each other. That removes an ordering coupling the old suite had.
-- **Stderr emptiness is still asserted** for every case, via `compare_stderr()` — a reference
-  produces no stderr, so a leaked fshell diagnostic fails the case.
+- **Expectations are derived from the reference shells at run time**, never from committed golden
+  files that could drift from what `dash` and `bash --posix` actually do.
+- **Reference disagreement fails the case.** It means the case observes something POSIX leaves
+  unspecified (an exact failure status, a job-death notice), so it is rewritten to observe only
+  what POSIX defines — `cmd || emit --stdout failed` instead of `echo "rc=$?"`.
+- **Each case is its own test**, and every invocation runs against the same fixture reset to the
+  same tree, so `$HOME`/`$PWD` observations are comparable and no shell sees another's effects.
+- **Stderr is judged by default**: fsh must write a diagnostic exactly when the expectation does.
+  `exact_stderr()` compares bytes for output an instrument produced; a literal expectation states
+  a due diagnostic with `expect_diagnostic()`.
+- **Known failures are strict**: a `known_failure` engine that starts passing fails the case until
+  the marker is removed.
 
 ## Current scope
 
-The 19 cases cover quoting and positionals; parameter defaulting, assignment, and pattern removal;
+`compatibility_posix_programs` holds 19 small complete programs. They cover quoting and positionals; parameter defaulting, assignment, and pattern removal;
 IFS splitting; pathname expansion; assignment-value whitespace and glob behavior; loops and
 conditionals; functions; command substitution; arithmetic; subshell isolation; `case`; pipeline
 status; quoted and expanding here-documents; file redirection; `break`/`continue`; negation; and
-`&&`/`||` short-circuiting. They use POSIX shell syntax and compare output, exit status, and
-unexpected stderr.
+`&&`/`||` short-circuiting. They use POSIX shell syntax and compare output, exit status and stderr
+bytes, run on the POSIX frontend only; whether such input also reaches the POSIX engine in auto
+mode is the `compatibility_dispatch` and `compatibility_routing` corpora's concern.
 
 This is a starter baseline, not a POSIX conformance suite. Passing it means only that these examples
 match the two reference shells. It does not cover interactive behavior, job control, traps, the full
@@ -50,14 +51,14 @@ builtin set, locale behavior, or all standards edge cases. Bash-only syntax belo
 
 Small reproducers are why these cases exist; keep compatibility corrections tied to them.
 
-- **`legacy/05-command-substitution`** first exposed that assignment values were being field-split:
+- **`compatibility_posix_programs::command_substitution`** first exposed that assignment values were being field-split:
   a captured embedded newline became a space. Assignment words now use their own expansion path,
   which preserves whitespace and skips field splitting and pathname expansion.
-- **`legacy/19-assignment-no-globbing`** pins the companion rule: a glob metacharacter in an
+- **`compatibility_posix_programs::assignment_no_globbing`** pins the companion rule: a glob metacharacter in an
   assignment value stays literal.
-- **`legacy/07-pipeline-status`** pins that a pipeline's status is the status of its **last** stage
+- **`compatibility_posix_programs::pipeline_status`** pins that a pipeline's status is the status of its **last** stage
   (`false | true` is `0`).
-- **`legacy/12-pathname-expansion`** exposed that a redirect target was only opened when the command
+- **`compatibility_posix_programs::pathname_expansion`** exposed that a redirect target was only opened when the command
   actually wrote something, so the script's `: > baseline-a.glob` never created the file and the
   following glob stayed literal. POSIX establishes the redirection *before* the command runs, so
   `: > file` (and `> build.log` on any silent command) must create or truncate it. Fixed by applying

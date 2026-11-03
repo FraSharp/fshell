@@ -517,7 +517,8 @@ struct CargoMessage {
     executable: Option<PathBuf>,
 }
 
-pub fn shell_artifact(output: &[u8]) -> io::Result<PathBuf> {
+/// The single executable artifact Cargo reported for bin target `name`.
+pub fn bin_artifact(output: &[u8], name: &str) -> io::Result<PathBuf> {
     let mut artifacts = Vec::new();
     for line in output
         .split(|byte| *byte == b'\n')
@@ -528,7 +529,7 @@ pub fn shell_artifact(output: &[u8]) -> io::Result<PathBuf> {
         if message.reason == "compiler-artifact"
             && message
                 .target
-                .is_some_and(|target| target.name == "fsh" && target.kind == ["bin"])
+                .is_some_and(|target| target.name == name && target.kind == ["bin"])
             && let Some(path) = message.executable
         {
             if !path.is_absolute() {
@@ -539,13 +540,109 @@ pub fn shell_artifact(output: &[u8]) -> io::Result<PathBuf> {
     }
     if artifacts.len() != 1 {
         return Err(io::Error::other(format!(
-            "expected exactly one fsh executable artifact, found {}",
+            "expected exactly one {name} executable artifact, found {}",
             artifacts.len()
         )));
     }
     artifacts
         .pop()
-        .ok_or_else(|| io::Error::other("missing fsh executable artifact"))
+        .ok_or_else(|| io::Error::other(format!("missing {name} executable artifact")))
+}
+
+/// Conformance instruments the executable suite observes shells through, as
+/// (`fshell-test-support` bin target, variable carrying its artifact path).
+pub const INSTRUMENTS: &[(&str, &str)] = &[
+    ("argvdump", "FSHELL_TEST_ARGVDUMP"),
+    ("emit", "FSHELL_TEST_EMIT"),
+];
+
+/// Reference shells the compatibility specifications judge fsh against, as
+/// (program name, variable carrying its resolved absolute path). Both are
+/// mandatory: a missing oracle fails the run instead of weakening the verdict.
+pub const REFERENCE_SHELLS: &[(&str, &str)] = &[
+    ("bash", "FSHELL_REFERENCE_BASH"),
+    ("dash", "FSHELL_REFERENCE_DASH"),
+];
+
+/// Oldest bash whose POSIX mode and extensions the corpus is written against.
+pub const MINIMUM_BASH_MAJOR: u32 = 5;
+
+/// Every variable through which the runner hands an artifact to a test. A
+/// selection that does not prepare them must not inherit a caller's values.
+pub fn artifact_variables() -> impl Iterator<Item = &'static str> {
+    std::iter::once(EXECUTABLE_VARIABLE)
+        .chain(INSTRUMENTS.iter().map(|(_, variable)| *variable))
+        .chain(REFERENCE_SHELLS.iter().map(|(_, variable)| *variable))
+}
+
+pub const EXECUTABLE_VARIABLE: &str = "FSHELL_TEST_EXECUTABLE";
+
+pub fn instrument_build_arguments(arguments: &Arguments, target: Option<&str>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "build",
+        "--locked",
+        "--package",
+        "fshell-test-support",
+        "--message-format=json-render-diagnostics",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    for (name, _) in INSTRUMENTS {
+        args.extend(["--bin", name].map(OsString::from));
+    }
+    if let Some(target) = target {
+        args.extend(["--target", target].map(OsString::from));
+    }
+    if arguments.release {
+        args.push("--release".into());
+    }
+    args
+}
+
+/// Resolve `name` against the caller's `PATH` to an absolute executable file.
+/// The developer's tool lookup belongs to orchestration; specifications only
+/// ever receive the resolved path.
+pub fn find_program(name: &str, path: Option<&std::ffi::OsStr>) -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path =
+        path.ok_or_else(|| io::Error::other(format!("cannot locate {name}: PATH is not set")))?;
+    std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(name))
+        .find(|candidate| {
+            std::fs::metadata(candidate).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "{name} is required as a reference shell for executable specifications \
+                 and was not found on PATH"
+            ))
+        })
+}
+
+/// Arguments that make bash report only its major version, `BASH_VERSINFO[0]`.
+pub const BASH_VERSION_PROBE: [&str; 4] = [
+    "--noprofile",
+    "--norc",
+    "-c",
+    "printf %s \"${BASH_VERSINFO[0]}\"",
+];
+
+/// Validate the probe's output against [`MINIMUM_BASH_MAJOR`].
+pub fn validate_bash_major(output: &[u8]) -> io::Result<u32> {
+    let major = std::str::from_utf8(output)
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .ok_or_else(|| io::Error::other("reference bash did not report its version"))?;
+    if major < MINIMUM_BASH_MAJOR {
+        return Err(io::Error::other(format!(
+            "reference bash {major} is too old; bash {MINIMUM_BASH_MAJOR} or newer must come first on PATH"
+        )));
+    }
+    Ok(major)
 }
 
 #[cfg(test)]
@@ -825,20 +922,80 @@ mod tests {
 {"reason":"build-finished","success":true}
 "#;
         assert_eq!(
-            shell_artifact(output).expect("selected executable"),
+            bin_artifact(output, "fsh").expect("selected executable"),
             Path::new("/custom-target/release/fsh")
         );
     }
 
     #[test]
     fn absent_ambiguous_relative_and_malformed_artifacts_fail() {
-        assert!(shell_artifact(b"{\"reason\":\"build-finished\"}\n").is_err());
+        assert!(bin_artifact(b"{\"reason\":\"build-finished\"}\n", "fsh").is_err());
         let duplicate = br#"{"reason":"compiler-artifact","target":{"name":"fsh","kind":["bin"]},"executable":"/one/fsh"}
 {"reason":"compiler-artifact","target":{"name":"fsh","kind":["bin"]},"executable":"/two/fsh"}"#;
-        assert!(shell_artifact(duplicate).is_err());
+        assert!(bin_artifact(duplicate, "fsh").is_err());
         assert!(
-            shell_artifact(br#"{"reason":"compiler-artifact","target":{"name":"fsh","kind":["bin"]},"executable":"relative/fsh"}"#).is_err()
+            bin_artifact(br#"{"reason":"compiler-artifact","target":{"name":"fsh","kind":["bin"]},"executable":"relative/fsh"}"#, "fsh").is_err()
         );
-        assert!(shell_artifact(b"not a Cargo record").is_err());
+        assert!(bin_artifact(b"not a Cargo record", "fsh").is_err());
+    }
+
+    #[test]
+    fn instruments_are_selected_by_bin_name_from_one_support_build() {
+        let arguments = Arguments::parse_from(["runner", "--release", "--full"]);
+        let build = instrument_build_arguments(&arguments, None);
+        assert!(has_pair(&build, "--package", "fshell-test-support"));
+        for (name, _) in INSTRUMENTS {
+            assert!(has_pair(&build, "--bin", name), "{name}");
+        }
+        assert!(has_flag(&build, "--release"));
+        // Instruments carry no shell features; `--full` must not reach them.
+        assert!(!has_flag(&build, "--features"));
+        let output = br#"{"reason":"compiler-artifact","target":{"name":"argvdump","kind":["bin"]},"executable":"/t/argvdump"}
+{"reason":"compiler-artifact","target":{"name":"emit","kind":["bin"]},"executable":"/t/emit"}"#;
+        assert_eq!(
+            bin_artifact(output, "emit").expect("emit"),
+            Path::new("/t/emit")
+        );
+        assert!(bin_artifact(output, "fsh").is_err());
+    }
+
+    #[test]
+    fn every_artifact_variable_is_distinct() {
+        let mut variables: Vec<_> = artifact_variables().collect();
+        let count = variables.len();
+        variables.sort_unstable();
+        variables.dedup();
+        assert_eq!(variables.len(), count);
+        assert_eq!(count, 1 + INSTRUMENTS.len() + REFERENCE_SHELLS.len());
+    }
+
+    #[test]
+    fn programs_resolve_only_to_absolute_executable_files() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir()?;
+        let plain = directory.path().join("plain");
+        std::fs::create_dir(&plain)?;
+        std::fs::write(plain.join("dash"), b"")?;
+        let tools = directory.path().join("tools");
+        std::fs::create_dir(&tools)?;
+        let dash = tools.join("dash");
+        std::fs::write(&dash, b"")?;
+        std::fs::set_permissions(&dash, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::create_dir(tools.join("bash"))?;
+        let path = std::env::join_paths(["relative".as_ref(), plain.as_path(), tools.as_path()])
+            .map_err(io::Error::other)?;
+        assert_eq!(find_program("dash", Some(&path))?, dash);
+        assert!(find_program("bash", Some(&path)).is_err());
+        assert!(find_program("dash", None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reference_bash_must_report_a_supported_major_version() {
+        assert_eq!(validate_bash_major(b"5").expect("bash 5"), 5);
+        assert_eq!(validate_bash_major(b"6\n").expect("bash 6"), 6);
+        assert!(validate_bash_major(b"3").is_err());
+        assert!(validate_bash_major(b"").is_err());
+        assert!(validate_bash_major(b"5.2").is_err());
     }
 }

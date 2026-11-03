@@ -26,3 +26,14 @@ test = false
 name = "fshell-process-supervisor"
 path = "src/bin/fshell-process-supervisor.rs"
 test = false
+
+# Conformance instruments. Specifications reach them only through the paths the
+# runner passes (`FSHELL_TEST_ARGVDUMP`, `FSHELL_TEST_EMIT`), never via PATH.
+[[bin]]
+name = "argvdump"
+path = "src/bin/argvdump.rs"
+
+[[bin]]
+name = "emit"
+path = "src/bin/emit.rs"
+test = false

@@ -57,7 +57,6 @@ autotests = false
 default-run = "fsh"
 include = [
     "/src/**/*",
-    "/tests/helpers/**/*",
     "/build.rs",
     "/LICENSE",
     "/COPYING",
@@ -92,22 +91,6 @@ extract = ["fshell-builtins/extract"]
 [[bin]]
 name = "fsh"
 path = "src/main.rs"
-
-# Deterministic argv inspector used by the differential conformance suite
-# (`tests/conformance_tests.rs`). It is a test instrument, not a shipping
-# utility: it exists so shell word expansion can be observed without the
-# semantics of a real utility obscuring the result. Declared as an example so
-# `cargo install fshell` ships only `fsh`.
-[[example]]
-name = "argvdump"
-path = "tests/helpers/argvdump.rs"
-test = true
-
-# Deterministic stdout/stderr/exit emitter used by the differential conformance
-# suite for redirection, stream-merging and exit-status cases.
-[[example]]
-name = "emit"
-path = "tests/helpers/emit.rs"
 
 # Every tests/*.rs file is a module of this one target, so the workspace is
 # linked once for the whole suite instead of once per file.
