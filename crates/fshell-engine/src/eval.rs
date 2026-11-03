@@ -2017,7 +2017,8 @@ fn try_eval_stmt_sync_inner(
                     }
                 }
             } else {
-                0
+                // A bare `exit` leaves with the last command's status.
+                env.exit_code() as i32
             };
             env.set_exit_code(code as i64);
             Some(Ok(Flow::Exit(code)))
@@ -2878,7 +2879,8 @@ async fn eval_stmt_inner(
                     }
                 }
             } else {
-                0
+                // A bare `exit` leaves with the last command's status.
+                env.exit_code() as i32
             };
             env.set_exit_code(code as i64);
             Ok(Flow::Exit(code))

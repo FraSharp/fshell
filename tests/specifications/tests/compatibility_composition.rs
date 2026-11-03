@@ -43,6 +43,12 @@ compatibility_cases! {
     or_runs_on_failure: Case::posix_only("false || emit --stdout yes");
     exit_status_propagates: Case::posix_only("emit --exit 7; emit --stdout \"rc=$?\"");
     exit_status_after_failure: Case::posix_only("false; emit --stdout \"rc=$?\"");
+    // `exit` is the same command in both engines: it ends the script with its
+    // operand, or with the last command's status when it has none.
+    exit_ends_the_script_with_its_status: Case::posix("echo hi; exit 3; echo no")
+        .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
+    exit_without_a_status_keeps_the_last_status: Case::posix("false; exit; echo no")
+        .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
     pipeline_passes_data: Case::posix_only("printf 'b\\na\\n' | /usr/bin/sort");
     pipeline_status_is_last_stage:
         Case::posix_only("emit --exit 3 | emit --exit 7; emit --stdout \"rc=$?\"");
