@@ -54,6 +54,7 @@ impl Suite {
                 "fshell-posix",
                 "fshell-core",
                 "fshell-engine",
+                "fshell-repl",
             ],
             Self::Support => &["fshell-test-support", "fshell-test-runner"],
             Self::Library => &[
@@ -61,6 +62,7 @@ impl Suite {
                 "fshell-posix",
                 "fshell-core",
                 "fshell-engine",
+                "fshell-repl",
             ],
             Self::Executable => &["fshell-specifications"],
             Self::Containment => &["fshell-test-support"],
@@ -176,6 +178,12 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     // descriptor helpers, and its tests moved with it.
     "read_input::tests::",
 ];
+/// The line editor's own models: what a keystroke does to a list whose rows the
+/// widget windows, and how a scroll offset is clamped.
+const REPL_LIBRARY_FAMILIES: &[&str] = &[
+    "ftui::history_explorer::tests::",
+    "tui::components::scrollable_pane::tests::",
+];
 
 /// Package-to-family manifest consumed by both the runner guard and the
 /// orchestration fault probe.
@@ -184,6 +192,7 @@ pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static
         ("fshell-posix", POSIX_LIBRARY_FAMILIES),
         ("fshell-core", CORE_LIBRARY_FAMILIES),
         ("fshell-engine", ENGINE_LIBRARY_FAMILIES),
+        ("fshell-repl", REPL_LIBRARY_FAMILIES),
     ]
 }
 

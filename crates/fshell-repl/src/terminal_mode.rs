@@ -17,10 +17,21 @@ pub struct FullscreenTerminalGuard {
 
 impl FullscreenTerminalGuard {
     pub fn enter(hide_cursor: bool) -> io::Result<Self> {
+        Self::enter_with(hide_cursor, false)
+    }
+
+    /// Enter fullscreen with the wheel and clicks reported as input events.
+    /// The terminal stops handling text selection itself while this is active.
+    pub fn enter_capturing_mouse() -> io::Result<Self> {
+        Self::enter_with(true, true)
+    }
+
+    fn enter_with(hide_cursor: bool, enable_mouse: bool) -> io::Result<Self> {
         let device = TerminalDevice::auto()?;
         let options = fshell_terminal::session::TerminalSessionOptions {
             mode: TerminalMode::Fullscreen,
             hide_cursor,
+            enable_mouse,
             ..Default::default()
         };
         let session = TerminalSession::enter(device, options).map_err(io::Error::other)?;

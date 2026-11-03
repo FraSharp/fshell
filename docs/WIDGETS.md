@@ -157,20 +157,23 @@ setopt keymap emacs    # switch to Emacs modeless editing (default)
 an interactive full-screen TUI for analyzing command history:
 
 ```
-┌─── History Explorer (SQLite) ───────────────────────────────────────────────────────────┐
-│ Filter: git commit                                                    Total: 4,821 rows │
-├──────┬─────────────────────┬──────┬──────────┬──────────────────────────────────────────┤
-│ ID   │ Timestamp           │ Code │ Duration │ Command                                  │
-├──────┼─────────────────────┼──────┼──────────┼──────────────────────────────────────────┤
-│ 4821 │ 2026-08-24 16:15:22 │ 0    │ 42ms     │ git commit -am "docs: update language"   │
-│ 4820 │ 2026-08-24 16:12:01 │ 0    │ 120ms    │ git commit -am "fix: resolver bug"       │
-│ 4815 │ 2026-08-24 15:45:10 │ 1    │ 890ms    │ cargo test -p fshell-engine              │
-└──────┴─────────────────────┴──────┴──────────┴──────────────────────────────────────────┘
+┌─ History Explorer ─────────────────────────────────────────────────────────────┐
+│/ git                                       Filter: GLOBAL                     │
+├──────────────────────────────────────────────┬─────────────────────────────────┤
+│ Commands (200+)                          ┃   │ Execution Context               │
+│❯ ✔ git commit -am "docs: update"     42ms    │ Command      git status         │
+│  ✘ cargo test -p fshell-engine      890ms    │ Exit         failure (2)        │
+│  ✔ git status                         18ms   │ Executed     2026-08-24 16:15:22│
+│  ? git push                              —   │ Directory    ~/dev/fshell       │
+│                                              │ Host         me @ laptop        │
+└──────────────────────────────────────────────┴─────────────────────────────────┘
 ```
 
-- **interactive navigation**: <kbd>Up</kbd> / <kbd>Down</kbd> / <kbd>PageUp</kbd> / <kbd>PageDown</kbd>
-- **search filter**: type to filter by command text, directory, or exit status
-- **actions**: <kbd>Enter</kbd> to copy command into current prompt; <kbd>Ctrl+Y</kbd> to copy to system clipboard; <kbd>Esc</kbd> to exit
+- **search**: type in the search bar to filter; <kbd>Ctrl+R</kbd> cycles the filter between global, host, directory and session scope. what you type is a query, never a command.
+- **panes**: <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> move focus between search, list and preview; the footer only lists the keys the focused pane answers to.
+- **scrolling**: the wheel scrolls the pane it points at, a click selects a row, <kbd>j</kbd>/<kbd>k</kbd> (or the arrows) move the selection, <kbd>PageUp</kbd>/<kbd>PageDown</kbd> move a screenful, <kbd>g</kbd>/<kbd>G</kbd> jump to the newest or oldest loaded row. the window always follows the selection.
+- **paging**: the ledger is read a page at a time, so the title reads `Commands (200+)` when older rows are still on disk; reaching the end of the loaded rows asks for the next page.
+- **actions**: <kbd>Enter</kbd> runs the selected command, <kbd>e</kbd> (or <kbd>Ctrl+E</kbd>) opens it in the editor, <kbd>Esc</kbd> / <kbd>Ctrl+C</kbd> leaves without running anything.
 
 ### fuzzy search & picker (`Ctrl+R`)
 

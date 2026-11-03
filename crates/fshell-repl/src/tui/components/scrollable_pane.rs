@@ -40,6 +40,12 @@ impl ScrollState {
         self.offset = self.offset.saturating_sub(lines);
     }
 
+    /// Move by a signed number of lines, clamped to the content.
+    pub fn apply(&mut self, lines: isize) {
+        let max_offset = self.total.saturating_sub(self.visible);
+        self.offset = self.offset.saturating_add_signed(lines).min(max_offset);
+    }
+
     pub fn page_down(&mut self) {
         let page = self.visible.saturating_sub(2).max(1);
         self.scroll_down(page);
@@ -92,5 +98,34 @@ impl ScrollState {
             .style(track_style)
             .thumb_style(thumb_style)
             .render(scrollbar_area, buf, &mut state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applying_a_delta_stops_at_the_content_edges() {
+        let mut scroll = ScrollState::new();
+        scroll.update(100, 10);
+
+        scroll.apply(5);
+        assert_eq!(scroll.offset, 5);
+
+        scroll.apply(-50);
+        assert_eq!(
+            scroll.offset, 0,
+            "the viewport cannot start above the content"
+        );
+
+        scroll.apply(500);
+        assert_eq!(scroll.offset, 90, "the last screenful stops at the end");
+
+        scroll.update(4, 10);
+        assert_eq!(
+            scroll.offset, 0,
+            "content shorter than the viewport scrolls nowhere"
+        );
     }
 }
