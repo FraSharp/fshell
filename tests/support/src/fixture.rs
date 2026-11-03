@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const FIXTURE_DIRECTORIES: [&str; 7] = ["work", "home", "config", "cache", "data", "state", "tmp"];
 
 #[derive(Debug)]
 pub struct ShellFixture {
@@ -28,7 +29,7 @@ impl ShellFixture {
             .prefix("fshell-specification-")
             .tempdir()?;
         let root = directory.path().canonicalize()?;
-        for name in ["work", "home", "config", "cache", "data", "state", "tmp"] {
+        for name in FIXTURE_DIRECTORIES {
             std::fs::create_dir(root.join(name))?;
         }
         Ok(Self { directory, root })
@@ -144,6 +145,20 @@ impl ShellFixture {
             return Err(invalid("fixture file exceeds 16 MiB observation limit"));
         }
         Ok(bytes)
+    }
+
+    /// Return every fixture directory to its freshly created, empty state while
+    /// keeping all absolute paths. A differential comparison runs several shells
+    /// against one fixture, and both requirements hold only together: identical
+    /// paths make `$HOME`/`$PWD` observations comparable, and the reset keeps one
+    /// shell's effects from reaching the next. Removal does not follow symlinks.
+    pub fn reset(&self) -> io::Result<()> {
+        for name in FIXTURE_DIRECTORIES {
+            let directory = self.root.join(name);
+            std::fs::remove_dir_all(&directory)?;
+            std::fs::create_dir(&directory)?;
+        }
+        Ok(())
     }
 
     /// Report ordinary teardown errors. Drop still provides best-effort cleanup

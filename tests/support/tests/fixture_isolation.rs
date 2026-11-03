@@ -304,3 +304,37 @@ fn explicit_close_removes_the_entire_fixture() -> io::Result<()> {
     assert!(!root.exists());
     Ok(())
 }
+
+#[test]
+fn reset_empties_every_directory_and_keeps_every_path() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let outside = tempfile::tempdir()?;
+    std::fs::write(outside.path().join("kept"), b"external")?;
+    fixture.create_file("nested/effect", b"first run")?;
+    std::fs::write(fixture.home().join(".history"), b"state")?;
+    std::fs::write(fixture.temporary().join("scratch"), b"state")?;
+    // A shell may leave a symlink behind; resetting must remove the link, not
+    // what it points at.
+    std::os::unix::fs::symlink(outside.path(), fixture.workspace().join("link"))?;
+    let paths = [fixture.workspace(), fixture.home(), fixture.temporary()];
+
+    fixture.reset()?;
+
+    assert_eq!(
+        [fixture.workspace(), fixture.home(), fixture.temporary()],
+        paths
+    );
+    for directory in [
+        fixture.workspace(),
+        fixture.home(),
+        fixture.config(),
+        fixture.state(),
+        fixture.temporary(),
+    ] {
+        assert_eq!(std::fs::read_dir(&directory)?.count(), 0, "{directory:?}");
+    }
+    assert_eq!(std::fs::read(outside.path().join("kept"))?, b"external");
+    fixture.create_file("nested/effect", b"second run")?;
+    assert_eq!(fixture.read_file("nested/effect")?, b"second run");
+    fixture.close()
+}
