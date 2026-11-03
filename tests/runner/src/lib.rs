@@ -126,33 +126,13 @@ impl Subcommand {
     }
 }
 
-// Explicit classification: additions/removals must update the execution plan.
-// Cargo metadata is checked before builds, so an unclassified target fails.
+// One test binary per suite: each specification file is a module of the root
+// that classifies it (`tests/specifications/tests/{library,executable}.rs`),
+// and a test in `library` fails if a file is declared in neither or both.
+// Cargo metadata is checked before builds, so an unexpected target fails.
 pub const SPECIFICATION_TARGETS: &[(&str, Suite)] = &[
-    ("builtin_registry", Suite::Library),
-    ("invocation_state", Suite::Library),
-    ("native_evaluation", Suite::Library),
-    ("evaluation_effects", Suite::Library),
-    ("native_parsing", Suite::Library),
-    ("pipeline_values", Suite::Library),
-    ("pipeline_execution", Suite::Library),
-    ("posix_expansion", Suite::Library),
-    ("posix_evaluation", Suite::Library),
-    ("posix_io_control", Suite::Library),
-    ("search_streams", Suite::Library),
-    ("bridge_execution", Suite::Executable),
-    ("cli_execution", Suite::Executable),
-    ("auto_compatibility", Suite::Executable),
-    ("complex_commands", Suite::Executable),
-    ("disk_usage", Suite::Executable),
-    ("doctor", Suite::Executable),
-    ("git_repository", Suite::Executable),
-    ("last_result", Suite::Executable),
-    ("archive_extraction", Suite::Executable),
-    ("builtin_validation", Suite::Executable),
-    ("capability_enforcement", Suite::Executable),
-    ("process_signals", Suite::Executable),
-    ("sandbox_confinement", Suite::Executable),
+    ("library", Suite::Library),
+    ("executable", Suite::Executable),
 ];
 
 /// Crate-local replacement families exercised by the portable library slice.

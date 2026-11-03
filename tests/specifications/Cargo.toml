@@ -5,6 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+# Specifications compile into one binary per runner suite (tests/library.rs,
+# tests/executable.rs) instead of one per file; see those roots.
+autotests = false
+
+[[test]]
+name = "library"
+path = "tests/library.rs"
+
+[[test]]
+name = "executable"
+path = "tests/executable.rs"
 
 [features]
 default = []

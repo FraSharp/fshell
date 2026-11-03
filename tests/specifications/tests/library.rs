@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Library specifications: the engine, parser and builtins exercised in-process.
+//!
+//! One test binary per runner suite (`fshell-test-runner --suite library`), so
+//! the workspace is linked once rather than once per file. A file's suite is
+//! the root that declares it; nextest still runs every test in its own process.
+
+mod builtin_registry;
+mod evaluation_effects;
+mod invocation_state;
+mod native_evaluation;
+mod native_parsing;
+mod pipeline_execution;
+mod pipeline_values;
+mod posix_evaluation;
+mod posix_expansion;
+mod posix_io_control;
+mod search_streams;
+
+/// `autotests = false` means Cargo no longer discovers `tests/*.rs` itself.
+/// Every file must be a module of exactly one suite binary, or it would compile
+/// into nothing (or run twice) without any failure.
+#[test]
+fn every_specification_file_belongs_to_exactly_one_suite() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let roots = ["library", "executable"];
+    let declared: Vec<String> = roots
+        .iter()
+        .flat_map(|root| {
+            std::fs::read_to_string(dir.join(format!("{root}.rs")))
+                .expect("read suite root")
+                .lines()
+                .filter_map(|line| Some(line.strip_prefix("mod ")?.strip_suffix(';')?.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("read tests directory")
+        .map(|entry| entry.expect("tests directory entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+        .filter(|stem| !roots.contains(&stem.as_str()))
+        .collect();
+    let mut modules = declared;
+    files.sort_unstable();
+    modules.sort_unstable();
+    assert_eq!(
+        modules, files,
+        "each tests/*.rs must be declared once, in library.rs or executable.rs"
+    );
+}

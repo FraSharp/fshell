@@ -104,8 +104,8 @@ fn library_selection_never_builds_or_passes_a_shell_executable() -> io::Result<(
     assert_eq!(run["executable"], Value::Null);
     assert!(has_pair(run, "--profile", "library"));
     assert!(has_pair(run, "--features", "fshell-specifications/full"));
-    assert!(has_pair(run, "--test", "native_evaluation"));
-    assert!(!has_pair(run, "--test", "cli_execution"));
+    assert!(has_pair(run, "--test", "library"));
+    assert!(!has_pair(run, "--test", "executable"));
     assert!(
         run["args"]
             .as_array()
@@ -161,9 +161,8 @@ fn executable_selection_uses_only_the_selected_cargo_artifact_and_cli_target() -
     assert!(has_pair(build, "--features", "full"));
     assert!(has_pair(run, "--features", "fshell-specifications/full"));
     assert!(has_pair(run, "--profile", "executable"));
-    assert!(has_pair(run, "--test", "cli_execution"));
-    assert!(has_pair(run, "--test", "bridge_execution"));
-    assert!(!has_pair(run, "--test", "native_evaluation"));
+    assert!(has_pair(run, "--test", "executable"));
+    assert!(!has_pair(run, "--test", "library"));
     assert_eq!(
         run["executable"],
         fixture

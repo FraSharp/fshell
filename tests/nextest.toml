@@ -31,7 +31,9 @@ store-success-output = false
 store-failure-output = true
 
 [profile.executable]
-default-filter = "package(=fshell-specifications) & (binary(=bridge_execution) | binary(=cli_execution) | binary(=archive_extraction) | binary(=builtin_validation) | binary(=capability_enforcement) | binary(=disk_usage) | binary(=doctor) | binary(=git_repository) | binary(=last_result) | binary(=process_signals) | binary(=sandbox_confinement))"
+# The suite is a binary: `tests/specifications/tests/executable.rs` declares its
+# files, so this filter cannot drift from the runner's classification.
+default-filter = "package(=fshell-specifications) & binary(=executable)"
 
 [profile.executable.junit]
 path = "specifications.xml"
