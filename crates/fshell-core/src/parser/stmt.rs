@@ -872,8 +872,13 @@ impl Parser {
                 bash = true;
                 self.skip_horizontal_whitespace();
             }
-            let path = self.parse_expr_with_pipeline(false)?;
-            Ok(Stmt::Source { path, bash })
+            // The operand is a command word, so a bare `config.fsh` is a path,
+            // not member access on a variable named `config`.
+            let saved_arg = self.cmd_arg_mode;
+            self.cmd_arg_mode = true;
+            let path = self.parse_expr_with_pipeline(false);
+            self.cmd_arg_mode = saved_arg;
+            Ok(Stmt::Source { path: path?, bash })
         } else if self.match_keyword("while") {
             let saved_arg = self.cmd_arg_mode;
             let saved_redirect = self.redirect_mode;

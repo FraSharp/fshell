@@ -594,3 +594,20 @@ fn a_line_that_starts_with_a_path_is_a_new_statement() {
         "{statements:#?}"
     );
 }
+
+#[test]
+fn a_source_operand_is_a_command_word_so_a_dotted_name_is_a_path() {
+    for (source, path) in [
+        ("source lib.fsh", literal("lib.fsh", QuoteKind::Unquoted)),
+        ("source \"lib.fsh\"", literal("lib.fsh", QuoteKind::Double)),
+    ] {
+        let statements = Parser::new(source).parse_statements().expect("source");
+        let [Stmt::Source { path: parsed, bash }] =
+            statements.iter().map(Stmt::unpack).collect::<Vec<_>>()[..]
+        else {
+            unreachable!("`source` is one statement")
+        };
+        assert!(!bash, "{source}");
+        assert_eq!(parsed.unpack(), &path, "{source}");
+    }
+}
