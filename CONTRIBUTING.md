@@ -49,6 +49,16 @@ cargo build
 
 The default build enables no optional features and needs only the Rust toolchain and a C compiler. The `full` feature set (`cargo build --features full`) adds native archive extraction and the other optional builtins, and requires `pkg-config`, Clang/libclang, libarchive 3.6+ development headers, and static libarchive and codec libraries. See the installation section in [README.md](README.md) for platform-specific packages.
 
+The history store compiles SQLite from source (rusqlite's `bundled` feature), so the default build needs no system libraries; that C compile is the longest single step of a clean build. Where a system SQLite 3.45.3 or newer is present — always on macOS — you can link it instead:
+
+```sh
+export LIBSQLITE3_SYS_USE_PKG_CONFIG=1   # or put it under [env] in ~/.cargo/config.toml
+```
+
+This is `libsqlite3-sys`'s own switch; it only changes where SQLite comes from, and release binaries keep the bundled copy.
+
+Build profiles: `dev` keeps line tables (file:line in backtraces) for workspace crates and no debug info for dependencies; `release` uses thin LTO so local release builds and `cargo install` stay parallel; `dist` (whole-program LTO, one codegen unit) is what the release workflow publishes. `cargo build --release --timings` writes a per-crate timing report to `target/cargo-timings/`.
+
 ## Choose checks for your change
 
 At minimum, check formatting and run the tests that directly cover your change. Contributors are not expected to reproduce the full multi-platform CI matrix locally; run broader workspace tests, fuzz checks, audits, or benchmarks when the change warrants them.
@@ -82,7 +92,7 @@ CI runs on pushes and pull requests to `main`. Both the default (no optional fea
 | `macos-15-intel` | `x86_64-apple-darwin` |
 | `macos-latest` | `aarch64-apple-darwin` |
 
-An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--features full`; the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
+An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist --features full` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
 
 ## Publish to crates.io
 

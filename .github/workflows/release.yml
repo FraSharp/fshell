@@ -43,16 +43,16 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install pkg-config libarchive libb2 xz zstd lz4
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --features full --target ${{ matrix.target }}
+      - run: cargo build --profile dist --features full --target ${{ matrix.target }}
       - name: Verify portable archive linkage
-        run: scripts/check-archive-linkage.sh target/${{ matrix.target }}/release/fsh
+        run: scripts/check-archive-linkage.sh target/${{ matrix.target }}/dist/fsh
       - name: Package
         shell: bash
         run: |
-          cd target/${{ matrix.target }}/release
+          cd target/${{ matrix.target }}/dist
           tar czf "fsh-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" fsh -C "$GITHUB_WORKSPACE" LICENSE docs/licenses
       - name: Upload
         uses: softprops/action-gh-release@v2
         with:
-          files: target/${{ matrix.target }}/release/fsh-*.tar.gz
+          files: target/${{ matrix.target }}/dist/fsh-*.tar.gz
           generate_release_notes: true

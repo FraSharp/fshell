@@ -209,12 +209,27 @@ panic = "warn"
 expect_used = "allow"
 
 
+# Line tables keep file:line in backtraces for workspace code; full DWARF for
+# 590 dependencies multiplied every test binary to ~100 MB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# `cargo install` and local release builds: parallel codegen, thin LTO.
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 strip = true
 panic = "abort"
+
+# Published binaries (release.yml): whole-program LTO in one codegen unit.
+# Serial and slow by design, so it is kept out of everyday release builds.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 
 [dev-dependencies]
 portable-pty = { workspace = true }
