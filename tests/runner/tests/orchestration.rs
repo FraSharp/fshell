@@ -296,10 +296,14 @@ fn listing_guard_fails_before_build_or_execution_when_a_family_disappears() -> i
     );
     let stderr = std::str::from_utf8(&output.capture.stderr).expect("runner stderr");
     assert!(stderr.contains("lost curated families"), "{stderr}");
-    assert!(
-        stderr.contains("posix_builtins::read_cmd::tests::"),
-        "{stderr}"
-    );
+    // The probe drops the first family of this package, whatever it is now
+    // called: a hardcoded name here goes stale every time a suite moves.
+    let dropped = fshell_test_runner::guarded_library_families()
+        .iter()
+        .find(|(package, _)| *package == "fshell-posix")
+        .map(|(_, families)| families[0])
+        .expect("a curated posix family");
+    assert!(stderr.contains(dropped), "{stderr}");
     assert!(!operations(&calls).contains(&"nextest run".to_string()));
     fixture.close()
 }

@@ -62,26 +62,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if mode == "metadata-fail" {
                 return Err(io::Error::other("injected metadata failure").into());
             }
-            let mut targets: Vec<Value> = [
-                "builtin_registry",
-                "invocation_state",
-                "native_evaluation",
-                "evaluation_effects",
-                "native_parsing",
-                "pipeline_values",
-                "pipeline_execution",
-                "posix_expansion",
-                "posix_evaluation",
-                "posix_io_control",
-                "search_streams",
-                "bridge_execution",
-                "cli_execution",
-                "auto_compatibility",
-                "complex_commands",
-            ]
-            .into_iter()
-            .map(|name| json!({"name":name,"kind":["test"]}))
-            .collect();
+            // The classification is the runner's, so the stand-in reads it
+            // instead of keeping a second copy that can drift out of date.
+            let mut targets: Vec<Value> = fshell_test_runner::SPECIFICATION_TARGETS
+                .iter()
+                .map(|(name, _)| json!({"name": name, "kind": ["test"]}))
+                .collect();
             if mode == "metadata-unknown" {
                 targets.push(json!({"name":"unclassified","kind":["test"]}));
             }
