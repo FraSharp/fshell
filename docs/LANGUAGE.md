@@ -815,6 +815,8 @@ source --bash .venv/bin/activate
 
 when sourcing files, fshell inspects the shebang. a POSIX/Bash shebang routes through the POSIX engine; a file without one is parsed as fsh source and follows the script policy, so shell syntax inside it runs on the POSIX engine. `source --bash` forces the shell engine.
 
+`source https://…` fetches the script over HTTP(S), subject to the `source` network capability. it is part of the `http` feature: a build without it carries no HTTP or TLS stack and reports that the URL cannot be sourced.
+
 ---
 
 ## pipelines & stream processing

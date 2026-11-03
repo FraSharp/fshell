@@ -8,6 +8,10 @@ license.workspace = true
 description = "Evaluator and pipeline executor for fshell"
 repository.workspace = true
 
+[features]
+# `source <url>`: pulls in the HTTP client and its TLS stack.
+http = ["dep:ureq"]
+
 [dependencies]
 fshell-core = { workspace = true }
 fshell-capabilities = { workspace = true }
@@ -28,7 +32,7 @@ fshell-hash = { workspace = true }
 csv = { workspace = true }
 tempfile = { workspace = true }
 terminal_size = { workspace = true }
-ureq = { workspace = true }
+ureq = { workspace = true, optional = true }
 rand = { workspace = true }
 hostname = { workspace = true }
 regex = { workspace = true }

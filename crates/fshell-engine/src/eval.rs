@@ -2271,29 +2271,9 @@ pub(crate) async fn eval_publishing_block(
 /// the trust profile and executed.
 async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineError> {
     let content = if spelled.starts_with("http://") || spelled.starts_with("https://") {
-        let host = spelled
-            .parse::<ureq::http::Uri>()
-            .ok()
-            .and_then(|uri| uri.host().map(str::to_string));
-        let Some(host) = host else {
-            return source_failure(env, format!("{spelled}: invalid URL"));
-        };
-        env.enforce_capability("source", crate::CapAction::Network(host))?;
-        let url = spelled.to_string();
-        match tokio::task::spawn_blocking(move || {
-            let response = ureq::get(&url)
-                .call()
-                .map_err(|error| format!("failed to fetch {url}: {error}"))?;
-            response
-                .into_body()
-                .read_to_string()
-                .map_err(|error| format!("failed to read response: {error}"))
-        })
-        .await
-        {
-            Ok(Ok(content)) => SourceText::Remote(content),
-            Ok(Err(error)) => return source_failure(env, error),
-            Err(error) => return source_failure(env, format!("task failed: {error}")),
+        match fetch_source(spelled, env).await? {
+            Ok(content) => SourceText::Remote(content),
+            Err(error) => return source_failure(env, error),
         }
     } else {
         let path = if spelled == "~" {
@@ -2376,6 +2356,46 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineErro
     } else {
         run.await
     }
+}
+
+/// Fetch a `source` URL. The outer error is a capability denial; the inner one
+/// is a fetch failure reported like any other unreadable source.
+#[cfg(feature = "http")]
+async fn fetch_source(spelled: &str, env: &Env) -> Result<Result<String, String>, EngineError> {
+    let host = spelled
+        .parse::<ureq::http::Uri>()
+        .ok()
+        .and_then(|uri| uri.host().map(str::to_string));
+    let Some(host) = host else {
+        return Ok(Err(format!("{spelled}: invalid URL")));
+    };
+    env.enforce_capability("source", crate::CapAction::Network(host))?;
+    let url = spelled.to_string();
+    Ok(
+        match tokio::task::spawn_blocking(move || {
+            let response = ureq::get(&url)
+                .call()
+                .map_err(|error| format!("failed to fetch {url}: {error}"))?;
+            response
+                .into_body()
+                .read_to_string()
+                .map_err(|error| format!("failed to read response: {error}"))
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("task failed: {error}")),
+        },
+    )
+}
+
+/// Without the `http` feature the binary carries no HTTP or TLS stack, so a
+/// URL is refused before any capability or network decision is made.
+#[cfg(not(feature = "http"))]
+async fn fetch_source(spelled: &str, _env: &Env) -> Result<Result<String, String>, EngineError> {
+    Ok(Err(format!(
+        "{spelled}: sourcing a URL requires fsh built with the `http` feature"
+    )))
 }
 
 enum SourceText {
