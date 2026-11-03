@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Native bindings observed through the shell: declarations and updates,
+//! declared types, interpolation, member access, `unset`, `export`,
+//! `source`, the shell's own special variables and `trap` bookkeeping.
+//!
+//! No reference shell models these, so every expectation is literal.
+
+use fshell_specifications::compatibility::{Case, Engine};
+use fshell_specifications::compatibility_cases;
+
+compatibility_cases! {
+    // Every compound operator updates the binding in place, and a later
+    // expression statement prints the value it computes.
+    compound_assignments_update_the_binding: Case::native(
+        "let a = 10; a = 5; a += 3; echo $a; a -= 2; echo $a; a *= 3; echo $a; a /= 2; echo $a; a + 1",
+        "8\n6\n18\n9\n10\n",
+        0,
+    );
+    negation_is_a_boolean_value: Case::native(
+        "let n = !true; let m = !!true; echo $n $m",
+        "false true\n",
+        0,
+    );
+    // A declared type checks the bound value: primitive, or structural with
+    // `..` admitting extra fields.
+    declared_types_admit_matching_values: Case::native(
+        "let port: Int = 8080\n\
+         let cfg: { host: String, port: Int, .. } = {\"host\": \"localhost\", \"port\": 80, \"extra\": true}\n\
+         echo \"port {port} cfg {cfg.port}\"",
+        "port 8080 cfg 80\n",
+        0,
+    );
+    primitive_declared_type_rejects_another_type: Case::native(
+        "let port: Int = \"nope\"; echo after",
+        "",
+        1,
+    )
+    .expect_diagnostic();
+    structural_declared_type_rejects_a_missing_field: Case::native(
+        "let cfg: { host: String, port: Int, .. } = {\"host\": \"localhost\"}; echo after",
+        "",
+        1,
+    )
+    .expect_diagnostic();
+    // Interpolation accepts a name, a `$name` and an expression, and renders
+    // values in their display form, never a debug form.
+    interpolation_renders_names_and_expressions: Case::native(
+        "let name = \"World\"; let n = 42; echo \"Hello, {$name} {name} {n} {n + 1}\"",
+        "Hello, World World 42 43\n",
+        0,
+    );
+    member_access_reads_nested_fields: Case::native(
+        "let d = {meta: {name: \"nested\"}, name: \"top\"}; echo $d.name $d.meta.name",
+        "top nested\n",
+        0,
+    );
+    // A binding never shadows the command of the same name.
+    a_binding_does_not_shadow_a_command: Case::native(
+        "let emit = 3; emit --stdout ran; echo $emit",
+        "ran\n3\n",
+        0,
+    );
+    unset_removes_the_binding: Case::native(
+        "let t = \"v\"; unset t; try { echo $t } catch |e| { echo unbound }",
+        "unbound\n",
+        0,
+    );
+    export_publishes_to_the_env_map_and_children: Case::native(
+        "export FOO=bar; echo $env.FOO; printenv FOO",
+        "bar\nbar\n",
+        0,
+    );
+    // `source` runs the file in the caller's scope; its operand is a command
+    // word, so a bare dotted file name is a path.
+    source_binds_in_the_callers_scope: Case::native(
+        "source lib.fsh; echo $sourced; let p = \"lib.fsh\"; source $p; echo $sourced",
+        "99\n99\n",
+        0,
+    )
+    .tree(&[("lib.fsh", "let sourced = 99\n")]);
+    // `$'…'` expands C escapes, unlike double quotes.
+    ansi_c_quoting_expands_escapes: Case::native(
+        "argvdump $'\\x48\\x65\\x6c\\x6c\\x6f' $'a\\tb'",
+        "argc=2\narg[0]=\"Hello\"\narg[1]=\"a\\tb\"\n",
+        0,
+    );
+    // The arithmetic opener is `$((`, so a parenthesised first operand
+    // nests rather than starting a command substitution.
+    arithmetic_admits_a_parenthesised_first_operand: Case::native(
+        "let n = $(((2 + 3) * 4)); echo $n",
+        "20\n",
+        0,
+    );
+    // `$status` is the native spelling of `$?`.
+    status_spells_the_last_exit_status: Case::native(
+        "sh -c 'exit 42'; echo $? $status; true; echo $? $status",
+        "42 42\n0 0\n",
+        0,
+    );
+    special_variables_describe_the_running_shell: Case::native(
+        "let r = $RANDOM\n\
+         if $r >= 0 && $r <= 32767 { echo random }\n\
+         if $FSHPID == $$ { echo pid }\n\
+         if $OSTYPE == \"macos\" || $OSTYPE == \"linux\" { echo ostype }",
+        "random\npid\nostype\n",
+        0,
+    );
+    // Capability modules are values in every invocation mode.
+    capability_modules_are_values: Case::native(
+        "let n = net.all; let p = process.spawn; echo $n $p",
+        "Capability(NetworkAll) Capability(ProcessSpawn)\n",
+        0,
+    );
+    // `trap` with no operands lists the recorded actions; `-` removes one.
+    trap_lists_and_removes_recorded_actions: Case::native(
+        "trap \"echo hi\" INT; trap; trap - INT; trap; echo done",
+        "trap -- 'echo hi' INT\ndone\n",
+        0,
+    );
+    // An `EXIT` action runs when the shell leaves, in either engine.
+    trap_exit_action_runs_when_the_script_ends:
+        Case::posix("trap 'echo bye' EXIT; echo body")
+            .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .known_failure(
+        "native-trap-actions-never-run",
+        "the native `trap` builtin stores actions in the POSIX signal table \
+         (EXIT keyed as a signal) that the native engine never consults, so \
+         the action is accepted and silently never runs",
+        &[Engine::Native],
+    );
+}

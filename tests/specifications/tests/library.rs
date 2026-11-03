@@ -9,6 +9,7 @@
 
 mod boundary_serialization;
 mod builtin_registry;
+mod capability_values;
 mod evaluation_effects;
 mod invocation_state;
 mod native_evaluation;

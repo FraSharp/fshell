@@ -158,3 +158,18 @@ async fn compound_append_extends_strings_and_lists_and_starts_unset_names() {
     assert_eq!(vars.get("n"), Some(&Val::Int(3)));
     assert_eq!(vars.get("t"), Some(&Val::String("x".into())));
 }
+
+#[tokio::test]
+async fn match_without_a_fitting_arm_is_a_located_non_exhaustive_failure() {
+    let env = Env::for_command();
+    let source = "match 42 { 99 => { let hit = true } }";
+    let statements = Parser::new(source).parse_statements().expect("match");
+    let error = eval_stmt(&statements[0], &env, false)
+        .await
+        .expect_err("no arm fits");
+    assert!(
+        matches!(error, EngineError::MatchNonExhaustive { span: Some(_) }),
+        "{error:?}"
+    );
+    assert!(!env.vars.read().contains_key("hit"));
+}

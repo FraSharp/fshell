@@ -16,7 +16,6 @@ mod builtins_extended_matrix_tests;
 mod builtins_tests;
 mod capability_security_matrix_tests;
 mod config_and_multicall_tests;
-mod control_flow_tests;
 mod engine_robustness_tests;
 mod entrypoint_tests;
 mod evaluator_error_and_math_tests;

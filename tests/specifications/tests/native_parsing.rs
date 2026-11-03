@@ -596,6 +596,25 @@ fn a_line_that_starts_with_a_path_is_a_new_statement() {
 }
 
 #[test]
+fn an_operator_without_a_right_operand_is_an_expected_expression_error() {
+    let source = "1++";
+    assert_eq!(
+        Parser::new(source)
+            .parse_statements()
+            .expect_err("dangling operator"),
+        ParseError::ExpectedToken {
+            expected: "expression".into(),
+            found: "'+'".into(),
+            span: (2, 1).into()
+        }
+    );
+    assert!(matches!(
+        fshell_core::validate_input(source),
+        fshell_core::ValidationResult::Invalid { .. }
+    ));
+}
+
+#[test]
 fn a_source_operand_is_a_command_word_so_a_dotted_name_is_a_path() {
     for (source, path) in [
         ("source lib.fsh", literal("lib.fsh", QuoteKind::Unquoted)),
