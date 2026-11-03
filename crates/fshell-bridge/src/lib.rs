@@ -577,13 +577,12 @@ pub async fn run_external(
     has_next: bool,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    // Register on the pipeline's launch barrier immediately. Every branch below
+    // Join the pipeline's launch barrier immediately. Every branch below
     // (destructive guard, capability denial, sandbox hand-off, spawn failure,
-    // command-not-found) is terminal for this stage, so registering here keeps
-    // sibling stages from waiting forever in `wait_for_launch`.
-    if let Some(job) = env.pipeline_job.as_ref() {
-        job.register_spawn_attempt();
-    }
+    // command-not-found) ends this stage and drops the ticket, so siblings in
+    // `wait_for_launch` are always released; the spawn path settles it as soon
+    // as `spawn` returns.
+    let launch_ticket = env.pipeline_job.as_ref().map(|job| job.launch_ticket());
     let cnf_debug = std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1");
     let ext_start = std::time::Instant::now();
     if cnf_debug {
@@ -924,6 +923,8 @@ pub async fn run_external(
     );
     let spawn_result =
         spawn_external_command(&mut cmd, pipeline_job.as_deref(), has_controlling_terminal);
+    // The launch has settled: this stage is in the job's group or never will be.
+    drop(launch_ticket);
     if let Some(trace_span) = spawn_span.take() {
         trace_span.finish(if spawn_result.is_ok() {
             fshell_engine::trace::SpanOutcome::Ok
