@@ -20,7 +20,6 @@ pub enum AgentPhase {
 }
 
 pub struct AgentModeState {
-    pub active: bool,
     pub prompt: String,
     phase: AgentPhase,
     result: Answer,
@@ -36,7 +35,6 @@ impl Default for AgentModeState {
 impl AgentModeState {
     pub fn new() -> Self {
         Self {
-            active: false,
             prompt: String::new(),
             phase: AgentPhase::Idle,
             result: Arc::new(Mutex::new(None)),
@@ -63,7 +61,6 @@ impl AgentModeState {
 
     pub fn reset(&mut self) {
         self.cancel();
-        self.active = false;
         self.prompt.clear();
     }
 
@@ -91,7 +88,6 @@ impl AgentModeState {
 
     pub fn trigger_query(&mut self, user_prompt: &str, env: &Env) {
         let qid = self.cancel();
-        self.active = true;
         self.prompt = user_prompt.to_string();
 
         let prompt_clone = user_prompt.to_string();

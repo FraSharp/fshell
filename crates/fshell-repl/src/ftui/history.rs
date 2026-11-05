@@ -45,7 +45,6 @@ pub enum HistoryView {
 }
 
 pub struct HistoryManager {
-    pub active: bool,
     view: HistoryView,
     pub query: String,
     pub filter_mode: HistoryFilterMode,
@@ -125,7 +124,6 @@ impl SearchWorker {
 impl Default for HistoryManager {
     fn default() -> Self {
         Self {
-            active: false,
             view: HistoryView::default(),
             query: String::new(),
             filter_mode: HistoryFilterMode::Global,
@@ -158,7 +156,6 @@ impl HistoryManager {
         current_session: &str,
     ) {
         self.reset();
-        self.active = true;
         self.view = view;
         self.update_results(current_cwd, current_host, current_session);
     }
@@ -269,7 +266,6 @@ impl HistoryManager {
     }
 
     pub fn reset(&mut self) {
-        self.active = false;
         self.view = HistoryView::default();
         self.query.clear();
         self.selected_idx = 0;

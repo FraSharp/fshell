@@ -13,6 +13,7 @@ pub mod cursor;
 pub mod history;
 pub mod history_explorer;
 pub mod margins;
+pub mod modal;
 pub mod mouse;
 pub mod prompt;
 pub mod raw;
@@ -181,6 +182,7 @@ use buffer::TextBuffer;
 use completions::CompletionsManager;
 use cursor::{Coord, CursorConfig, CursorState};
 use history::{HistoryManager, HistoryView};
+use modal::Modal;
 use prompt::PromptManager;
 use statusbar::{StatusBar, StatusBarWidget};
 
@@ -303,6 +305,7 @@ pub async fn run_ftui_repl(
     let mut filtered_history: Vec<String> = Vec::new();
     let mut text_scroll_offset = 0;
     let mut help_visible = false;
+    let mut modal: Option<Modal> = None;
     let mut widget_explorer = widget_explorer::WidgetExplorerManager::new();
     let mut output_lines: Vec<String> = Vec::new();
     // Bound retained output in anchored mode independently from the current
@@ -513,24 +516,23 @@ pub async fn run_ftui_repl(
                     0
                 };
                 let content_cap = stream_height_cap.saturating_sub(status_height).max(1);
-                let popup_needed_lines: u16 =
-                    if history_mgr.active || agent_state.active || widget_explorer.active {
-                        10.min(content_cap.saturating_sub(prompt_h))
-                    } else if comp_mgr.visible {
-                        let needed_rows = comp_mgr
-                            .session
-                            .as_ref()
-                            .map(|s| s.display_rows.len())
-                            .unwrap_or(comp_mgr.suggestions.len());
-                        let chrome_lines = 4u16;
-                        let needed_h = (needed_rows as u16).saturating_add(chrome_lines);
-                        let max_cap = content_cap.saturating_sub(prompt_h);
-                        needed_h.clamp(4, 18).min(max_cap)
-                    } else if help_visible {
-                        6.min(content_cap.saturating_sub(prompt_h))
-                    } else {
-                        0
-                    };
+                let popup_needed_lines: u16 = if modal.is_some() {
+                    10.min(content_cap.saturating_sub(prompt_h))
+                } else if comp_mgr.visible {
+                    let needed_rows = comp_mgr
+                        .session
+                        .as_ref()
+                        .map(|s| s.display_rows.len())
+                        .unwrap_or(comp_mgr.suggestions.len());
+                    let chrome_lines = 4u16;
+                    let needed_h = (needed_rows as u16).saturating_add(chrome_lines);
+                    let max_cap = content_cap.saturating_sub(prompt_h);
+                    needed_h.clamp(4, 18).min(max_cap)
+                } else if help_visible {
+                    6.min(content_cap.saturating_sub(prompt_h))
+                } else {
+                    0
+                };
 
                 let prompt_and_popup_h = (prompt_h + popup_needed_lines).max(1).min(content_cap);
                 let content_height = if output_lines.is_empty() {
@@ -971,7 +973,7 @@ pub async fn run_ftui_repl(
                             }
 
                             // Render overlays / popups above the prompt line
-                            if history_mgr.active {
+                            if modal == Some(Modal::History) {
                                 let hist_area = popup_area;
                                 if history_mgr.view() == HistoryView::Explorer {
                                     let hist_block = Block::default()
@@ -1188,7 +1190,7 @@ pub async fn run_ftui_repl(
                                     let list_widget = List::new(items).block(hist_block);
                                     f.render_widget(list_widget, hist_area);
                                 }
-                            } else if agent_state.active {
+                            } else if modal == Some(Modal::Agent) {
                                 let agent_area = popup_area;
                                 let agent_block = Block::default()
                                     .borders(Borders::ALL)
@@ -1238,7 +1240,8 @@ pub async fn run_ftui_repl(
                                     Paragraph::new(content).block(agent_block),
                                     agent_area,
                                 );
-                            } else if comp_mgr.visible
+                            } else if modal.is_none()
+                                && comp_mgr.visible
                                 && (!comp_mgr.suggestions.is_empty() || comp_mgr.loading)
                             {
                                 let total_items = comp_mgr.suggestions.len();
@@ -1534,7 +1537,7 @@ pub async fn run_ftui_repl(
                                     Paragraph::new(Line::from(empty_msg)).block(empty_block),
                                     popup_area,
                                 );
-                            } else if widget_explorer.active {
+                            } else if modal == Some(Modal::WidgetExplorer) {
                                 let exp_area = popup_area;
                                 let title_str = if widget_explorer.query.is_empty() {
                                     " [Keybindings & Widget Palette] ".to_string()
@@ -1861,29 +1864,32 @@ pub async fn run_ftui_repl(
                     if key.action == KeyAction::Release {
                         continue;
                     }
-                    if history_mgr.active {
-                        match key.key {
-                            Key::Escape => {
-                                history_mgr.reset();
-                                redraw = true;
-                            }
+                    if modal == Some(Modal::History) {
+                        let close = match key.key {
+                            Key::Escape => true,
+                            // Bug 1.2: Ctrl+C in history overlays = exit
                             Key::Character('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-                                // Bug 1.2: Ctrl+C in history overlays = exit
-                                history_mgr.reset();
-                                redraw = true;
+                                true
                             }
                             Key::Function(1) => {
-                                history_mgr.reset();
                                 help_visible = !help_visible;
-                                redraw = true;
+                                true
                             }
                             Key::Enter => {
                                 if let Some(cmd) = history_mgr.get_selected() {
                                     text_buf.replace_content(&cmd);
                                 }
-                                history_mgr.reset();
-                                redraw = true;
+                                true
                             }
+                            _ => false,
+                        };
+                        if close {
+                            history_mgr.reset();
+                            modal = None;
+                            redraw = true;
+                            continue;
+                        }
+                        match key.key {
                             Key::Up => {
                                 history_mgr.select_prev();
                                 let max_h = current_viewport_height.saturating_sub(3) as usize;
@@ -1948,21 +1954,23 @@ pub async fn run_ftui_repl(
                         continue;
                     }
 
-                    if agent_state.active {
+                    if modal == Some(Modal::Agent) {
                         match key.key {
                             Key::Escape => {
                                 agent_state.reset();
+                                modal = None;
                                 redraw = true;
                             }
                             Key::Character('c') if key.modifiers.contains(Modifiers::CONTROL) => {
                                 // Bug 1.2: Ctrl+C in agent overlay = exit
                                 agent_state.reset();
+                                modal = None;
                                 redraw = true;
                             }
                             Key::Enter => {
                                 match agent_state.phase() {
                                     AgentPhase::Loading(_) => {}
-                                    AgentPhase::Ready(_) => agent_state.active = false,
+                                    AgentPhase::Ready(_) => modal = None,
                                     AgentPhase::Idle | AgentPhase::Failed(_) => {
                                         let prompt_str = agent_state.prompt.clone();
                                         agent_state.trigger_query(&prompt_str, &env);
@@ -1975,14 +1983,16 @@ pub async fn run_ftui_repl(
                         continue;
                     }
 
-                    if widget_explorer.active {
+                    if modal == Some(Modal::WidgetExplorer) {
                         match key.key {
                             Key::Escape | Key::Function(1) => {
                                 widget_explorer.close();
+                                modal = None;
                                 redraw = true;
                             }
                             Key::Character('c') if key.modifiers.contains(Modifiers::CONTROL) => {
                                 widget_explorer.close();
+                                modal = None;
                                 redraw = true;
                             }
                             Key::Up => {
@@ -2028,6 +2038,7 @@ pub async fn run_ftui_repl(
                                 if let Some(target_widget) = widget_explorer.get_selected_widget() {
                                     let target = target_widget.to_string();
                                     widget_explorer.close();
+                                    modal = None;
                                     let mut mode = env.keybindings.read().active_mode;
                                     let mut last_kill = None;
                                     let mut ctx = widgets::WidgetContext {
@@ -2041,6 +2052,7 @@ pub async fn run_ftui_repl(
                                         hostname: &hostname,
                                         session_id: &session_id,
                                         help_visible: &mut help_visible,
+                                        modal: &mut modal,
                                         last_kill: &mut last_kill,
                                         current_hint: &current_hint,
                                         history_index: &mut history_index,
@@ -2060,6 +2072,7 @@ pub async fn run_ftui_repl(
                                     }
                                 } else {
                                     widget_explorer.close();
+                                    modal = None;
                                 }
                                 redraw = true;
                             }
@@ -2236,6 +2249,7 @@ pub async fn run_ftui_repl(
                                     hostname: &hostname,
                                     session_id: &session_id,
                                     help_visible: &mut help_visible,
+                                    modal: &mut modal,
                                     last_kill: &mut last_kill,
                                     current_hint: &current_hint,
                                     history_index: &mut history_index,
@@ -2750,6 +2764,7 @@ pub async fn run_ftui_repl(
                                 &hostname,
                                 &session_id,
                             );
+                            modal = Some(Modal::History);
                             redraw = true;
                         }
 
@@ -2761,12 +2776,14 @@ pub async fn run_ftui_repl(
                                 &hostname,
                                 &session_id,
                             );
+                            modal = Some(Modal::History);
                             redraw = true;
                         }
                         Key::Character('a') if key.modifiers.contains(Modifiers::ALT) => {
                             history_index = None;
                             let prompt = text_buf.text();
                             agent_state.trigger_query(&prompt, &env);
+                            modal = Some(Modal::Agent);
                             redraw = true;
                         }
                         Key::Enter
@@ -2924,8 +2941,9 @@ pub async fn run_ftui_repl(
 
         comp_mgr.clear();
         help_visible = false;
+        modal = None;
         history_mgr.reset();
-        agent_state.active = false;
+        agent_state.reset();
 
         if exit_repl {
             // Clear only the prompt-owned region before restoring the session.

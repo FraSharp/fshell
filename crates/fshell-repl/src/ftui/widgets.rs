@@ -73,6 +73,7 @@ pub struct WidgetContext<'a> {
     pub hostname: &'a str,
     pub session_id: &'a str,
     pub help_visible: &'a mut bool,
+    pub modal: &'a mut Option<super::modal::Modal>,
     pub last_kill: &'a mut Option<String>,
     pub current_hint: &'a str,
     pub history_index: &'a mut Option<usize>,
@@ -496,6 +497,7 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                 ctx.hostname,
                 ctx.session_id,
             );
+            *ctx.modal = Some(super::modal::Modal::History);
             WidgetAction::Redraw
         }
         "history-explorer" => {
@@ -505,6 +507,7 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                 ctx.hostname,
                 ctx.session_id,
             );
+            *ctx.modal = Some(super::modal::Modal::History);
             WidgetAction::Redraw
         }
         "aborted-history-search" => {
@@ -514,13 +517,16 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                 ctx.hostname,
                 ctx.session_id,
             );
+            *ctx.modal = Some(super::modal::Modal::History);
             WidgetAction::Redraw
         }
         "toggle-help" => {
-            if ctx.widget_explorer.active {
+            if *ctx.modal == Some(super::modal::Modal::WidgetExplorer) {
                 ctx.widget_explorer.close();
+                *ctx.modal = None;
             } else {
                 ctx.widget_explorer.open(ctx.env);
+                *ctx.modal = Some(super::modal::Modal::WidgetExplorer);
             }
             WidgetAction::Redraw
         }
@@ -727,6 +733,7 @@ mod tests {
         let hostname = "test".to_string();
         let session_id = "test".to_string();
         let mut help_visible = false;
+        let mut modal = None;
         let mut last_kill = None;
         let current_hint = String::new();
         let mut history_index = None;
@@ -744,6 +751,7 @@ mod tests {
             hostname: &hostname,
             session_id: &session_id,
             help_visible: &mut help_visible,
+            modal: &mut modal,
             last_kill: &mut last_kill,
             current_hint: &current_hint,
             history_index: &mut history_index,
@@ -771,6 +779,7 @@ mod tests {
         let hostname = "test".to_string();
         let session_id = "test".to_string();
         let mut help_visible = false;
+        let mut modal = None;
         let mut last_kill = None;
         let current_hint = String::new();
         let mut history_index = None;
@@ -788,6 +797,7 @@ mod tests {
             hostname: &hostname,
             session_id: &session_id,
             help_visible: &mut help_visible,
+            modal: &mut modal,
             last_kill: &mut last_kill,
             current_hint: &current_hint,
             history_index: &mut history_index,
@@ -818,6 +828,7 @@ mod tests {
         let hostname = "test".to_string();
         let session_id = "test".to_string();
         let mut help_visible = false;
+        let mut modal = None;
         let mut last_kill = None;
         let current_hint = String::new();
         let mut history_index = None;
@@ -835,6 +846,7 @@ mod tests {
             hostname: &hostname,
             session_id: &session_id,
             help_visible: &mut help_visible,
+            modal: &mut modal,
             last_kill: &mut last_kill,
             current_hint: &current_hint,
             history_index: &mut history_index,
@@ -866,5 +878,54 @@ mod tests {
         let action3 = execute_widget("reverse-menu-complete", &mut ctx);
         assert!(matches!(action3, WidgetAction::Redraw));
         assert_eq!(ctx.comp_mgr.selected_idx, 0);
+    }
+
+    #[test]
+    fn overlay_widgets_open_one_modal_at_a_time() {
+        use crate::ftui::history::HistoryView;
+        use crate::ftui::modal::Modal;
+
+        let env = Env::new();
+        let mut buf = TextBuffer::new();
+        let mut mode = KeyMapMode::Emacs;
+        let mut hist_mgr = HistoryManager::new();
+        let mut comp_mgr = CompletionsManager::new(env.clone());
+        let mut explorer = WidgetExplorerManager::new();
+        let hostname = "test".to_string();
+        let session_id = "test".to_string();
+        let mut help_visible = false;
+        let mut modal = None;
+        let mut last_kill = None;
+        let current_hint = String::new();
+        let mut history_index = None;
+        let mut filtered_history = Vec::new();
+        let mut temp_input = String::new();
+        let mut ctx = WidgetContext {
+            text_buf: &mut buf,
+            env: &env,
+            keymap_mode: &mut mode,
+            history_mgr: &mut hist_mgr,
+            comp_mgr: &mut comp_mgr,
+            widget_explorer: &mut explorer,
+            current_dir: "/tmp",
+            hostname: &hostname,
+            session_id: &session_id,
+            help_visible: &mut help_visible,
+            modal: &mut modal,
+            last_kill: &mut last_kill,
+            current_hint: &current_hint,
+            history_index: &mut history_index,
+            filtered_history: &mut filtered_history,
+            temp_input: &mut temp_input,
+        };
+
+        execute_widget("toggle-help", &mut ctx);
+        assert_eq!(*ctx.modal, Some(Modal::WidgetExplorer));
+        execute_widget("toggle-help", &mut ctx);
+        assert_eq!(*ctx.modal, None);
+
+        execute_widget("aborted-history-search", &mut ctx);
+        assert_eq!(*ctx.modal, Some(Modal::History));
+        assert_eq!(ctx.history_mgr.view(), HistoryView::Aborted);
     }
 }

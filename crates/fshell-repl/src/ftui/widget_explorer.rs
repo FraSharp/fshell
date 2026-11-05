@@ -14,7 +14,6 @@ pub struct WidgetExplorerItem {
 
 #[derive(Default)]
 pub struct WidgetExplorerManager {
-    pub active: bool,
     pub query: String,
     pub selected_idx: usize,
     pub scroll_offset: usize,
@@ -27,7 +26,6 @@ impl WidgetExplorerManager {
     }
 
     pub fn open(&mut self, env: &Env) {
-        self.active = true;
         self.query.clear();
         self.selected_idx = 0;
         self.scroll_offset = 0;
@@ -35,7 +33,6 @@ impl WidgetExplorerManager {
     }
 
     pub fn close(&mut self) {
-        self.active = false;
         self.query.clear();
         self.selected_idx = 0;
         self.scroll_offset = 0;
