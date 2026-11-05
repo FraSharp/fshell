@@ -134,7 +134,7 @@ async fn test_empty_path_argument_lists_the_current_directory() {
 
     assert_eq!(buffer.text(), "ls fshell-public/");
     assert!(
-        manager.visible,
+        manager.is_visible(),
         "directory completion should open its child list"
     );
     assert!(
@@ -1088,14 +1088,14 @@ async fn test_completion_manager_live_typing_and_backspace() {
 
     // 1. User types "echo" and presses Tab
     comp_mgr.update("echo", 4, true);
-    assert!(comp_mgr.visible);
-    assert!(comp_mgr.session_active);
+    assert!(comp_mgr.is_visible());
+    assert!(comp_mgr.is_open());
     assert!(!comp_mgr.suggestions.is_empty());
 
     // 2. User deletes 'o' -> line is "ech"
     comp_mgr.update("ech", 3, false);
-    assert!(comp_mgr.visible);
-    assert!(comp_mgr.session_active);
+    assert!(comp_mgr.is_visible());
+    assert!(comp_mgr.is_open());
     assert!(
         comp_mgr
             .suggestions
@@ -1105,13 +1105,13 @@ async fn test_completion_manager_live_typing_and_backspace() {
 
     // 3. User types non-matching characters "ech_nonexistent_xyz"
     comp_mgr.update("ech_nonexistent_xyz", 19, false);
-    assert!(!comp_mgr.visible);
-    assert!(comp_mgr.session_active);
+    assert!(!comp_mgr.is_visible());
+    assert!(comp_mgr.is_open());
 
     // 4. User backspaces back to "ech" -> completions seamlessly reappear
     comp_mgr.update("ech", 3, false);
-    assert!(comp_mgr.visible);
-    assert!(comp_mgr.session_active);
+    assert!(comp_mgr.is_visible());
+    assert!(comp_mgr.is_open());
     assert!(
         comp_mgr
             .suggestions
@@ -1121,8 +1121,8 @@ async fn test_completion_manager_live_typing_and_backspace() {
 
     // 5. User deletes all chars -> line is ""
     comp_mgr.update("", 0, false);
-    assert!(!comp_mgr.visible);
-    assert!(!comp_mgr.session_active);
+    assert!(!comp_mgr.is_visible());
+    assert!(!comp_mgr.is_open());
     assert!(comp_mgr.suggestions.is_empty());
 }
 
@@ -1206,7 +1206,7 @@ async fn test_first_selected_completion_candidate_available_for_enter() {
     let mut comp_mgr = fshell_repl::ftui::completions::CompletionsManager::new(env.clone());
     comp_mgr.update("ls pat", 6, true);
 
-    assert!(comp_mgr.visible, "completion popup must be visible");
+    assert!(comp_mgr.is_visible(), "completion popup must be visible");
     assert!(
         comp_mgr.suggestions.len() >= 2,
         "must have at least 2 suggestions"
@@ -1395,10 +1395,10 @@ async fn test_filesystem_completions_use_grid_layout_and_multi_column_geometry()
     let prefix = format!("cat {}/", tmp.path().display());
     mgr.update(&prefix, prefix.len(), true);
 
-    assert!(mgr.visible);
+    assert!(mgr.is_visible());
     assert_eq!(mgr.suggestions.len(), 30);
     assert_eq!(
-        mgr.layout_kind,
+        mgr.layout_kind(),
         fshell_repl::ftui::completions::CompletionLayoutKind::Grid
     );
 
@@ -1448,7 +1448,7 @@ async fn test_layout_stability_while_typing_in_grid_session() {
     mgr.update(&prefix, prefix.len(), true);
 
     assert_eq!(
-        mgr.layout_kind,
+        mgr.layout_kind(),
         fshell_repl::ftui::completions::CompletionLayoutKind::Grid
     );
 
@@ -1459,7 +1459,7 @@ async fn test_layout_stability_while_typing_in_grid_session() {
 
     // Layout kind must stay strictly Grid — no shape-shifting while filtering!
     assert_eq!(
-        mgr.layout_kind,
+        mgr.layout_kind(),
         fshell_repl::ftui::completions::CompletionLayoutKind::Grid
     );
     let session = mgr.session.as_ref().expect("active session");

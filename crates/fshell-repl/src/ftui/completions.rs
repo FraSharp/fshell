@@ -643,6 +643,26 @@ fn describe_path(path: &std::path::Path, shown: &str) -> String {
     format!("{shown} — {} (file)", format_file_size(meta.len()))
 }
 
+/// The completion menu's lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    /// Typing does not ask for completions.
+    Closed,
+    /// A requested menu: edits keep it in step with the buffer.
+    Open(OpenMenu),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct OpenMenu {
+    /// The current generation's answer has not fully arrived.
+    loading: bool,
+    /// Chosen from the first non-empty result and kept while the menu is open,
+    /// so filtering never flips it between list and grid.
+    layout: Option<CompletionLayoutKind>,
+    /// Tab already filled in the candidates' longest common prefix.
+    prefix_accepted: bool,
+}
+
 pub struct CompletionsManager {
     completer: FshellCompleter,
     waker: Option<std::task::Waker>,
@@ -651,7 +671,7 @@ pub struct CompletionsManager {
     completion_result_rx: Option<mpsc::UnboundedReceiver<CompletionResponse>>,
     generation: u64,
     cancellation: Arc<crate::autocomplete::types::CompletionGeneration>,
-    pub loading: bool,
+    menu: Menu,
     pub session: Option<CompletionSession>,
     /// Last published query result, not a complete provider/source snapshot.
     pub all_suggestions: Vec<CompletionCandidate>,
@@ -663,18 +683,12 @@ pub struct CompletionsManager {
     nucleo_matcher: Matcher,
     pub selected_idx: usize,
     pub scroll_offset: usize,
-    pub visible: bool,
-    pub session_active: bool,
     pub lscolors: LsColors,
-    /// True when the longest common prefix has already been filled in by a previous Tab
-    pub prefix_accepted: bool,
     pub theme: Arc<Theme>,
-    pub layout_kind: CompletionLayoutKind,
     pub inner_width: usize,
     /// Context of the published result, never the request still in flight.
     last_context_key: Option<String>,
     last_result_at: Option<std::time::Instant>,
-    layout_initialized: bool,
 }
 
 impl CompletionsManager {
@@ -705,7 +719,7 @@ impl CompletionsManager {
             completion_result_rx: worker.map(|(_, rx)| rx),
             generation: 0,
             cancellation,
-            loading: false,
+            menu: Menu::Closed,
             session: None,
             all_suggestions: Vec::new(),
             suggestions: Vec::new(),
@@ -713,16 +727,63 @@ impl CompletionsManager {
             nucleo_matcher: Matcher::new(NucleoConfig::DEFAULT),
             selected_idx: 0,
             scroll_offset: 0,
-            visible: false,
-            session_active: false,
             lscolors: LsColors::from_env().unwrap_or_default(),
-            prefix_accepted: false,
             theme: Arc::new(Theme::default_theme()),
-            layout_kind: CompletionLayoutKind::List,
             inner_width: 80,
             last_context_key: None,
             last_result_at: None,
-            layout_initialized: false,
+        }
+    }
+
+    /// Whether edits keep asking for completions.
+    pub fn is_open(&self) -> bool {
+        matches!(self.menu, Menu::Open(_))
+    }
+
+    /// Whether the popup has something to show: candidates, or a pending answer.
+    pub fn is_visible(&self) -> bool {
+        match self.menu {
+            Menu::Closed => false,
+            Menu::Open(menu) => menu.loading || !self.suggestions.is_empty(),
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self.menu, Menu::Open(OpenMenu { loading: true, .. }))
+    }
+
+    pub fn prefix_accepted(&self) -> bool {
+        matches!(
+            self.menu,
+            Menu::Open(OpenMenu {
+                prefix_accepted: true,
+                ..
+            })
+        )
+    }
+
+    /// Record that Tab filled in the longest common prefix, so the next Tab
+    /// selects a candidate instead.
+    pub fn accept_prefix(&mut self) {
+        if let Menu::Open(menu) = &mut self.menu {
+            menu.prefix_accepted = true;
+        }
+    }
+
+    pub(crate) fn open(&mut self) {
+        if self.menu == Menu::Closed {
+            self.menu = Menu::Open(OpenMenu::default());
+        }
+    }
+
+    /// The open menu's layout, list until a result has chosen one.
+    pub fn layout_kind(&self) -> CompletionLayoutKind {
+        match self.menu {
+            Menu::Open(OpenMenu {
+                layout: Some(layout),
+                ..
+            }) => layout,
+            _ => CompletionLayoutKind::List,
         }
     }
 
@@ -731,7 +792,7 @@ impl CompletionsManager {
     }
 
     pub fn update(&mut self, line: &str, cursor_pos: usize, force_visible: bool) {
-        if !force_visible && !self.session_active {
+        if !force_visible && !self.is_open() {
             return;
         }
         self.update_owned(line.to_string(), cursor_pos, force_visible);
@@ -742,7 +803,7 @@ impl CompletionsManager {
         text_buf: &crate::ftui::buffer::TextBuffer,
         force_visible: bool,
     ) {
-        if !force_visible && !self.session_active {
+        if !force_visible && !self.is_open() {
             return;
         }
         self.update_owned(text_buf.text(), text_buf.cursor(), force_visible);
@@ -750,7 +811,7 @@ impl CompletionsManager {
 
     fn update_owned(&mut self, line: String, cursor_pos: usize, force_visible: bool) {
         if force_visible {
-            self.session_active = true;
+            self.open();
         }
 
         if line.trim().is_empty() && !force_visible {
@@ -796,11 +857,12 @@ impl CompletionsManager {
             request_tx.send_replace(Some(request));
             // Stale-while-revalidate: keep old suggestions visible with a
             // loading title. Clearing here is what caused the per-char flash.
-            self.loading = true;
-            self.visible = true;
+            if let Menu::Open(menu) = &mut self.menu {
+                menu.loading = true;
+            }
         } else {
             let batch = compute_completion_candidates(&self.completer.env, &request, None);
-            self.apply_result(&request, batch.candidates);
+            self.apply_result(&request, batch.candidates, batch.pending);
         }
     }
 
@@ -823,8 +885,11 @@ impl CompletionsManager {
             if response.request.generation != self.generation {
                 continue;
             }
-            self.apply_result(&response.request, response.batch.candidates);
-            self.loading = response.batch.pending;
+            self.apply_result(
+                &response.request,
+                response.batch.candidates,
+                response.batch.pending,
+            );
             changed = true;
         }
         changed
@@ -892,8 +957,16 @@ impl CompletionsManager {
         self.generation
     }
 
-    fn apply_result(&mut self, request: &CompletionRequest, suggestions: Vec<CompletionCandidate>) {
-        self.loading = false;
+    /// Publish an answer to `request`; `pending` when more of it is coming.
+    fn apply_result(
+        &mut self,
+        request: &CompletionRequest,
+        suggestions: Vec<CompletionCandidate>,
+        pending: bool,
+    ) {
+        if let Menu::Open(menu) = &mut self.menu {
+            menu.loading = pending;
+        }
         self.last_context_key = Some(
             completion_context_key(&request.line, request.cursor_pos, &self.completer.env.cwd()).0,
         );
@@ -906,45 +979,48 @@ impl CompletionsManager {
         self.all_suggestions = suggestions;
 
         if request.line.trim().is_empty() && request.force_visible {
-            self.layout_kind = CompletionLayoutKind::List;
-            self.layout_initialized = true;
+            if let Menu::Open(menu) = &mut self.menu {
+                menu.layout.get_or_insert(CompletionLayoutKind::List);
+            }
             self.filter(extract_partial_word(&request.line, request.cursor_pos));
             // `filter()` already preserved by value; only reset scroll when
             // selection fell back to zero.
             if self.selected_idx == 0 {
                 self.scroll_offset = 0;
             }
-            self.visible = !self.suggestions.is_empty();
-            self.session_active = self.visible;
+            if self.suggestions.is_empty() && !pending {
+                self.menu = Menu::Closed;
+            }
             return;
         }
 
         // Context-driven layout: establish layout mode upon session opening, and keep stable
         // across filter-only keystrokes and worker swaps to avoid List/Grid flicker.
-        if !self.layout_initialized && !self.all_suggestions.is_empty() {
-            let is_fs = !self.all_suggestions.is_empty()
-                && self.all_suggestions.iter().all(|suggestion| {
-                    matches!(
-                        categorize(suggestion),
-                        CompletionCategory::Directory | CompletionCategory::File
-                    )
-                });
-            self.layout_kind = if is_fs {
+        if let Menu::Open(OpenMenu {
+            layout: layout @ None,
+            ..
+        }) = &mut self.menu
+            && !self.all_suggestions.is_empty()
+        {
+            let is_fs = self.all_suggestions.iter().all(|suggestion| {
+                matches!(
+                    categorize(suggestion),
+                    CompletionCategory::Directory | CompletionCategory::File
+                )
+            });
+            *layout = Some(if is_fs {
                 CompletionLayoutKind::Grid
             } else {
                 CompletionLayoutKind::List
-            };
-            self.layout_initialized = true;
+            });
         }
 
         let partial = extract_partial_word(&request.line, request.cursor_pos);
         self.filter(partial);
         if self.suggestions.is_empty() {
-            self.visible = false;
             self.selected_idx = 0;
             self.scroll_offset = 0;
         } else {
-            self.visible = true;
             // `filter()` preserved by value; if the previous selection is gone
             // but the index is still in range, keep scroll to avoid jumping.
             // Only reset when out of bounds.
@@ -1040,7 +1116,9 @@ impl CompletionsManager {
     /// survives filtering; scroll is clamped, with render-time adjustment
     /// keeping the selection visible.
     pub fn filter(&mut self, partial: &str) {
-        self.prefix_accepted = false;
+        if let Menu::Open(menu) = &mut self.menu {
+            menu.prefix_accepted = false;
+        }
         self.filter_query = partial.to_string();
         let prev_selected_value = self
             .suggestions
@@ -1065,7 +1143,7 @@ impl CompletionsManager {
 
         self.suggestions = ranked.iter().map(|r| r.candidate.clone()).collect();
 
-        let layout = match self.layout_kind {
+        let layout = match self.layout_kind() {
             CompletionLayoutKind::List => CompletionLayout::List,
             CompletionLayoutKind::Grid => {
                 let (cols, col_width) = compute_grid_geometry(&self.suggestions, self.inner_width);
@@ -1078,7 +1156,6 @@ impl CompletionsManager {
         self.session = Some(session);
 
         if self.suggestions.is_empty() {
-            self.visible = false;
             self.selected_idx = 0;
             self.scroll_offset = 0;
         } else if let Some(prev) = prev_selected_value
@@ -1121,7 +1198,7 @@ impl CompletionsManager {
     }
 
     pub fn get_selected_suggestion(&self) -> Option<&CompletionCandidate> {
-        if self.visible && !self.loading && !self.suggestions.is_empty() {
+        if self.is_visible() && !self.is_loading() {
             self.suggestions.get(self.selected_idx)
         } else {
             None
@@ -1201,26 +1278,21 @@ impl CompletionsManager {
         if let Some(request_tx) = &self.completion_request_tx {
             request_tx.send_replace(None);
         }
-        self.loading = false;
+        self.menu = Menu::Closed;
         self.suggestions.clear();
         self.all_suggestions.clear();
         self.session = None;
         self.selected_idx = 0;
         self.scroll_offset = 0;
-        self.visible = false;
-        self.session_active = false;
-        self.prefix_accepted = false;
-        self.layout_kind = CompletionLayoutKind::List;
         self.last_context_key = None;
         self.last_result_at = None;
-        self.layout_initialized = false;
     }
 
     /// Revalidate an open filesystem menu on Tab after its source TTL. Cycling
     /// remains cheap while fresh; providers with their own policies are not
     /// arbitrarily rerun just because the user is navigating their results.
     pub fn refresh_files_if_stale(&mut self, buffer: &crate::ftui::buffer::TextBuffer) {
-        if !self.loading
+        if !self.is_loading()
             && self.is_all_files_or_dirs()
             && self.last_result_at.is_some_and(|time| {
                 time.elapsed() >= crate::autocomplete::files::DIRECTORY_SNAPSHOT_TTL
@@ -1974,7 +2046,7 @@ mod tests {
             manager.apply_pending_results(),
             "wake preceded result publication"
         );
-        assert!(!manager.loading);
+        assert!(!manager.is_loading());
     }
 
     #[tokio::test]
@@ -2005,7 +2077,7 @@ mod tests {
         assert_ne!(manager.generation(), stale_generation);
 
         let completed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while manager.loading {
+            while manager.is_loading() {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                 manager.apply_pending_results();
             }
@@ -2152,7 +2224,56 @@ mod tests {
             .borrow()
             .clone()
             .unwrap();
-        manager.apply_result(&request, manager.all_suggestions.clone());
+        manager.apply_result(&request, manager.all_suggestions.clone(), false);
+    }
+
+    #[test]
+    fn a_blank_line_menu_closes_only_on_a_complete_empty_answer() {
+        let mut mgr = deferred_manager();
+        mgr.open();
+        let request = CompletionRequest {
+            generation: mgr.generation(),
+            line: String::new(),
+            cursor_pos: 0,
+            force_visible: true,
+        };
+        mgr.apply_result(&request, Vec::new(), true);
+        assert!(mgr.is_open());
+        assert!(mgr.is_visible(), "a pending answer shows the loading popup");
+        mgr.apply_result(&request, Vec::new(), false);
+        assert!(!mgr.is_open());
+        assert!(!mgr.is_visible());
+    }
+
+    #[test]
+    fn closing_the_menu_forgets_its_layout_and_accepted_prefix() {
+        let mut mgr = deferred_manager();
+        mgr.open();
+        mgr.apply_result(
+            &CompletionRequest {
+                generation: mgr.generation(),
+                line: "ls r".to_string(),
+                cursor_pos: 4,
+                force_visible: true,
+            },
+            vec![CompletionCandidate::new(
+                "runner/",
+                CompletionKind::Directory,
+                TextSpan::new(3, 4),
+            )],
+            false,
+        );
+        mgr.accept_prefix();
+        assert_eq!(mgr.layout_kind(), CompletionLayoutKind::Grid);
+        assert!(mgr.prefix_accepted());
+
+        mgr.clear();
+        mgr.accept_prefix();
+        assert!(
+            !mgr.prefix_accepted(),
+            "a closed menu has no prefix to accept"
+        );
+        assert_eq!(mgr.layout_kind(), CompletionLayoutKind::List);
     }
 
     #[test]
@@ -2165,7 +2286,7 @@ mod tests {
             .map(|v| CompletionCandidate::new(v, CompletionKind::Builtin, TextSpan::new(4, 6)))
             .collect();
         mgr.all_suggestions = candidates;
-        mgr.session_active = true;
+        mgr.open();
         mgr.last_context_key = Some(completion_context_key("git ch", 6, &cwd).0);
         mgr.filter("ch");
         assert!(!mgr.suggestions.is_empty());
@@ -2176,9 +2297,9 @@ mod tests {
         // complete source set, or accept it before the new result arrives.
         mgr.update("git che", 7, false);
         assert_ne!(mgr.generation(), gen_before);
-        assert!(mgr.loading);
+        assert!(mgr.is_loading());
         assert!(mgr.get_selected_suggestion().is_none());
-        assert!(mgr.visible);
+        assert!(mgr.is_visible());
         assert!(!mgr.suggestions.is_empty());
         // Selection preserved by value when possible, or reset without clearing.
         assert!(
@@ -2199,7 +2320,7 @@ mod tests {
                 ("ls \"r", "ls \"runn", 8, "ls \"runner/"),
             ] {
                 let mut mgr = deferred_manager();
-                mgr.session_active = true;
+                mgr.open();
                 let value = if initial.contains('"') {
                     "\"runner/"
                 } else if edited.contains('ü') {
@@ -2220,6 +2341,7 @@ mod tests {
                         CompletionKind::Directory,
                         TextSpan::new(initial.len() - partial.len(), initial.len()),
                     )],
+                    false,
                 );
                 let generation = mgr.generation();
                 mgr.update(edited, cursor, force_visible);
@@ -2255,7 +2377,7 @@ mod tests {
     #[test]
     fn test_common_prefix_completion_updates_replacement_span() {
         let mut mgr = deferred_manager();
-        mgr.session_active = true;
+        mgr.open();
         mgr.apply_result(
             &CompletionRequest {
                 generation: mgr.generation(),
@@ -2269,12 +2391,13 @@ mod tests {
                     CompletionCandidate::new(value, CompletionKind::Directory, TextSpan::new(3, 4))
                 })
                 .collect(),
+            false,
         );
         let mut buffer = crate::ftui::buffer::TextBuffer::new();
         buffer.replace_content("ls r");
         super::super::render::accept_first_tab_completion(&mut mgr, &mut buffer);
         assert_eq!(buffer.text(), "ls run");
-        assert!(mgr.prefix_accepted);
+        assert!(mgr.prefix_accepted());
         assert!(mgr.get_selected_suggestion().is_none());
         publish_preview(&mut mgr);
         let suggestion = mgr
@@ -2303,11 +2426,12 @@ mod tests {
                 CompletionKind::ExternalCommand,
                 TextSpan::new(4, 6),
             )],
+            false,
         );
-        mgr.session_active = true;
+        mgr.open();
         mgr.update("echo ./", 7, false);
         mgr.update("echo ./f", 8, false);
-        assert!(mgr.loading);
+        assert!(mgr.is_loading());
         assert!(mgr.suggestions.is_empty());
         assert!(mgr.get_selected_suggestion().is_none());
     }
@@ -2394,7 +2518,7 @@ mod path_detail_tests {
             CompletionKind::Directory,
             TextSpan::new(0, 0),
         )];
-        manager.visible = true;
+        manager.open();
 
         assert_eq!(manager.selected_path_detail(), None);
         assert!(manager.track_path_detail(), "the read finishes inline");

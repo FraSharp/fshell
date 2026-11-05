@@ -284,7 +284,7 @@ pub(crate) fn accept_first_tab_completion(
     comp_mgr: &mut CompletionsManager,
     text_buf: &mut buffer::TextBuffer,
 ) {
-    if comp_mgr.loading || !comp_mgr.visible || comp_mgr.suggestions.is_empty() {
+    if comp_mgr.is_loading() || !comp_mgr.is_visible() || comp_mgr.suggestions.is_empty() {
         return;
     }
 
@@ -294,7 +294,7 @@ pub(crate) fn accept_first_tab_completion(
             apply_completion(text_buf, &line, suggestion);
         }
         comp_mgr.refresh_after_completion(&text_buf.text(), text_buf.cursor());
-    } else if !comp_mgr.prefix_accepted {
+    } else if !comp_mgr.prefix_accepted() {
         if let (Some(prefix), Some(first)) = (
             comp_mgr.longest_common_prefix(),
             comp_mgr.suggestions.first(),
@@ -312,7 +312,7 @@ pub(crate) fn accept_first_tab_completion(
                 comp_mgr.update_from_buffer(text_buf, false);
             }
         }
-        comp_mgr.prefix_accepted = true;
+        comp_mgr.accept_prefix();
     } else {
         comp_mgr.select_next();
     }
@@ -493,7 +493,7 @@ mod tests {
                 )
             })
             .collect();
-        manager.visible = true;
+        manager.open();
         let mut text_buf = buffer::TextBuffer::new();
         text_buf.insert_str(line);
         accept_first_tab_completion(&mut manager, &mut text_buf);

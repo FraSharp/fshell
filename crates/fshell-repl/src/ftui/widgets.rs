@@ -574,11 +574,11 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
         // --- Completion Widgets ---
         "expand-or-complete" => {
             *ctx.history_index = None;
-            if !ctx.comp_mgr.visible {
+            if !ctx.comp_mgr.is_visible() {
                 ctx.comp_mgr
                     .update(&ctx.text_buf.text(), ctx.text_buf.cursor(), true);
-                if !ctx.comp_mgr.loading
-                    && ctx.comp_mgr.visible
+                if !ctx.comp_mgr.is_loading()
+                    && ctx.comp_mgr.is_visible()
                     && !ctx.comp_mgr.suggestions.is_empty()
                 {
                     if ctx.comp_mgr.suggestions.len() == 1 {
@@ -588,7 +588,7 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                         }
                         ctx.comp_mgr
                             .refresh_after_completion(&ctx.text_buf.text(), ctx.text_buf.cursor());
-                    } else if !ctx.comp_mgr.prefix_accepted {
+                    } else if !ctx.comp_mgr.prefix_accepted() {
                         if let Some(prefix) = ctx.comp_mgr.longest_common_prefix() {
                             let line = ctx.text_buf.text();
                             let current_word = crate::ftui::completions::extract_partial_word(
@@ -602,18 +602,18 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                                 }
                                 super::append_slash_if_dir(ctx.text_buf, &prefix);
                                 ctx.comp_mgr.update_from_buffer(ctx.text_buf, false);
-                                ctx.comp_mgr.prefix_accepted = true;
+                                ctx.comp_mgr.accept_prefix();
                             } else {
-                                ctx.comp_mgr.prefix_accepted = true;
+                                ctx.comp_mgr.accept_prefix();
                             }
                         } else {
-                            ctx.comp_mgr.prefix_accepted = true;
+                            ctx.comp_mgr.accept_prefix();
                         }
                     } else {
                         ctx.comp_mgr.select_next();
                     }
                 }
-            } else if !ctx.comp_mgr.loading {
+            } else if !ctx.comp_mgr.is_loading() {
                 ctx.comp_mgr.select_next();
                 ctx.comp_mgr.refresh_files_if_stale(ctx.text_buf);
             }
@@ -621,7 +621,7 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
         }
         "reverse-menu-complete" => {
             *ctx.history_index = None;
-            if ctx.comp_mgr.visible && !ctx.comp_mgr.suggestions.is_empty() {
+            if ctx.comp_mgr.is_visible() && !ctx.comp_mgr.suggestions.is_empty() {
                 ctx.comp_mgr.select_prev();
             }
             WidgetAction::Redraw
@@ -857,7 +857,7 @@ mod tests {
         // First Tab: brings up completions
         let action = execute_widget("expand-or-complete", &mut ctx);
         assert!(matches!(action, WidgetAction::Redraw));
-        assert!(ctx.comp_mgr.visible);
+        assert!(ctx.comp_mgr.is_visible());
         assert!(ctx.comp_mgr.suggestions.len() >= 2);
         assert_eq!(ctx.comp_mgr.selected_idx, 0);
 

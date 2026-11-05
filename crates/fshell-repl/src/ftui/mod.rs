@@ -416,7 +416,7 @@ pub async fn run_ftui_repl(
             }
 
             if comp_mgr.apply_pending_results() {
-                if pending_completion_tab == Some(comp_mgr.generation()) && !comp_mgr.loading {
+                if pending_completion_tab == Some(comp_mgr.generation()) && !comp_mgr.is_loading() {
                     pending_completion_tab = None;
                     accept_first_tab_completion(&mut comp_mgr, &mut text_buf);
                 }
@@ -518,7 +518,7 @@ pub async fn run_ftui_repl(
                 let content_cap = stream_height_cap.saturating_sub(status_height).max(1);
                 let popup_needed_lines: u16 = if modal.is_some() {
                     10.min(content_cap.saturating_sub(prompt_h))
-                } else if comp_mgr.visible {
+                } else if comp_mgr.is_visible() {
                     let needed_rows = comp_mgr
                         .session
                         .as_ref()
@@ -639,7 +639,7 @@ pub async fn run_ftui_repl(
                     // Derived ghost text: when completion popup is visible and cursor is at end of line,
                     // project the suffix of the currently selected candidate directly after the cursor.
                     // The TextBuffer is never mutated until acceptance.
-                    if comp_mgr.visible {
+                    if comp_mgr.is_visible() {
                         current_hint.clear();
                         if !in_continuation
                             && text_buf.cursor() == text_buf.len()
@@ -1240,10 +1240,7 @@ pub async fn run_ftui_repl(
                                     Paragraph::new(content).block(agent_block),
                                     agent_area,
                                 );
-                            } else if modal.is_none()
-                                && comp_mgr.visible
-                                && (!comp_mgr.suggestions.is_empty() || comp_mgr.loading)
-                            {
+                            } else if modal.is_none() && comp_mgr.is_visible() {
                                 let total_items = comp_mgr.suggestions.len();
                                 let max_w = size.width.saturating_sub(2);
 
@@ -1323,23 +1320,24 @@ pub async fn run_ftui_repl(
                                     // cached suggestions with a loading title.
                                     // Only show the placeholder when there is
                                     // nothing cached to display.
-                                    let (list_items, total_display) =
-                                        if comp_mgr.loading && comp_mgr.suggestions.is_empty() {
-                                            (
-                                                vec![ListItem::new(Line::from(Span::styled(
-                                                    "Loading completions…",
-                                                    theme.status.muted.to_style_dim(),
-                                                )))],
-                                                1,
-                                            )
-                                        } else {
-                                            comp_mgr.render_popup(popup_w, visible_rows)
-                                        };
+                                    let (list_items, total_display) = if comp_mgr.is_loading()
+                                        && comp_mgr.suggestions.is_empty()
+                                    {
+                                        (
+                                            vec![ListItem::new(Line::from(Span::styled(
+                                                "Loading completions…",
+                                                theme.status.muted.to_style_dim(),
+                                            )))],
+                                            1,
+                                        )
+                                    } else {
+                                        comp_mgr.render_popup(popup_w, visible_rows)
+                                    };
 
                                     let is_files = comp_mgr.is_all_files_or_dirs();
                                     let header_label =
                                         if is_files { "Files" } else { "Completions" };
-                                    let title_text = if comp_mgr.loading {
+                                    let title_text = if comp_mgr.is_loading() {
                                         " Loading completions… ".to_string()
                                     } else {
                                         format!(
@@ -1524,7 +1522,7 @@ pub async fn run_ftui_repl(
                                         );
                                     }
                                 }
-                            } else if comp_mgr.visible {
+                            } else if comp_mgr.is_visible() {
                                 let empty_msg = Span::styled(
                                     "  No completions match",
                                     theme.status.muted.to_style(),
@@ -1754,8 +1752,8 @@ pub async fn run_ftui_repl(
             // (zero bytes).
             let external_busy = agent_state.is_loading()
                 || history_mgr.is_searching()
-                || comp_mgr.loading
-                || (comp_mgr.visible
+                || comp_mgr.is_loading()
+                || (comp_mgr.is_visible()
                     && comp_mgr
                         .suggestions
                         .iter()
@@ -2094,7 +2092,7 @@ pub async fn run_ftui_repl(
                         continue;
                     }
 
-                    if comp_mgr.visible {
+                    if comp_mgr.is_visible() {
                         let is_grid = matches!(
                             comp_mgr.session.as_ref().map(|s| s.layout),
                             Some(crate::ftui::completions::CompletionLayout::Grid { .. })
@@ -2115,7 +2113,7 @@ pub async fn run_ftui_repl(
                                 continue;
                             }
                             Key::Tab => {
-                                if !comp_mgr.loading {
+                                if !comp_mgr.is_loading() {
                                     comp_mgr.select_next();
                                     comp_mgr.refresh_files_if_stale(&text_buf);
                                 }
@@ -2191,7 +2189,7 @@ pub async fn run_ftui_repl(
                                 continue;
                             }
                             Key::Enter => {
-                                if comp_mgr.loading {
+                                if comp_mgr.is_loading() {
                                     continue;
                                 }
                                 if let Some(s) = comp_mgr.get_selected_suggestion().cloned() {
@@ -2329,7 +2327,7 @@ pub async fn run_ftui_repl(
                                         continue;
                                     }
                                     widgets::WidgetAction::Redraw => {
-                                        if comp_mgr.session_active
+                                        if comp_mgr.is_open()
                                             && (text_buf.text() != prev_text
                                                 || text_buf.cursor() != prev_cursor)
                                         {
@@ -2371,7 +2369,7 @@ pub async fn run_ftui_repl(
                                             }
                                         } else {
                                             text_buf.insert_str(&m);
-                                            if comp_mgr.session_active {
+                                            if comp_mgr.is_open() {
                                                 comp_mgr.update_from_buffer(&text_buf, false);
                                             }
                                             redraw = true;
@@ -2897,14 +2895,14 @@ pub async fn run_ftui_repl(
                         }
                         Key::Tab => {
                             history_index = None;
-                            if !comp_mgr.visible {
+                            if !comp_mgr.is_visible() {
                                 comp_mgr.update_from_buffer(&text_buf, true);
-                                if comp_mgr.loading {
+                                if comp_mgr.is_loading() {
                                     pending_completion_tab = Some(comp_mgr.generation());
                                 } else {
                                     accept_first_tab_completion(&mut comp_mgr, &mut text_buf);
                                 }
-                            } else if !comp_mgr.loading {
+                            } else if !comp_mgr.is_loading() {
                                 // Cycle the current menu, then refresh an expired
                                 // filesystem source without accepting stale values.
                                 comp_mgr.select_next();
