@@ -6,7 +6,8 @@
 //! One SQLite database file holds every recorded command. A [`HistoryStore`]
 //! is a handle to such a file, so tests and tools open their own; the shell
 //! installs a single process-wide handle with [`init`] and reads it back with
-//! [`shared`].
+//! [`shared`]. A one-shot process records its invocation with
+//! [`begin_invocation`] and [`end_invocation`] instead, off its critical path.
 //!
 //! Recording happens from two places and neither owns the other: the
 //! interactive loop logs the line the user typed, and the one-shot entry
@@ -16,11 +17,13 @@
 
 mod entry;
 mod error;
+mod invocation;
 mod origin;
 mod store;
 
 pub use entry::{HistoryEntry, Invocation};
 pub use error::HistoryError;
+pub use invocation::{begin_invocation, end_invocation};
 pub use origin::Origin;
 pub use store::{
     HistoryCursor, HistoryPage, HistoryQuery, HistoryStats, HistoryStore, NewEntry, Run,

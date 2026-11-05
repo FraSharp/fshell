@@ -156,6 +156,7 @@ fn finish_span(span: &mut Option<fshell_engine::trace::TraceSpan>, outcome: Span
 }
 
 fn exit_with_trace(trace: &Arc<TraceSink>, code: i32, mode: TraceMode, outcome: SpanOutcome) -> ! {
+    fshell_history::end_invocation(None);
     TraceSink::exit_process(trace, trace.root_context(), mode, code, outcome)
 }
 
@@ -256,7 +257,6 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         }
         init_posix_handler();
         fshell_engine::setup_signal_handlers(env.clone());
-        init_ledger();
         let _g = ProfilerState::guard(&env.profiler, "populate env", ProfilerCategory::Init);
         let mut timing = trace_span(&trace, "startup.host_environment", TraceMode::Command);
         fshell_engine::populate_env_from_host(&env);
@@ -298,10 +298,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                 fshell_engine::frontend::reason::EXPLICIT_POSIX,
             );
             let mut timing = trace_span(&trace, "command.posix_execute", TraceMode::Posix);
-            let ledger = fshell_history::shared();
-            let run = ledger.as_deref().and_then(|store| {
-                record_invocation(store, &env, fshell_history::Invocation::Posix, cmd)
-            });
+            record_invocation(&env, fshell_history::Invocation::Posix, cmd);
             let parsed = fshell_posix::parser::parse_posix_script(cmd).unwrap_or_else(|e| {
                 eprintln!("POSIX parse error: {e}");
                 exit_with_trace(&trace, 2, TraceMode::Posix, SpanOutcome::Error);
@@ -317,9 +314,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                 exit_with_trace(&trace, 1, TraceMode::Posix, SpanOutcome::Error);
             });
             finish_span(&mut timing, SpanOutcome::Ok);
-            if let Some(run) = run {
-                run.finish(code as i64);
-            }
+            fshell_history::end_invocation(Some(code as i64));
             exit_with_trace(&trace, code, TraceMode::Posix, SpanOutcome::Exit);
         }
 
@@ -334,10 +329,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         } else {
             env.clone()
         };
-        let ledger = fshell_history::shared();
-        let run = ledger.as_deref().and_then(|store| {
-            record_invocation(store, &env, fshell_history::Invocation::Command, cmd)
-        });
+        record_invocation(&env, fshell_history::Invocation::Command, cmd);
         let (code, outcome) = match fshell_engine::run_script(cmd, &command_env).await {
             Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
             Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
@@ -351,9 +343,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             }
         };
         finish_span(&mut timing, outcome);
-        if let Some(run) = run {
-            run.finish(code as i64);
-        }
+        fshell_history::end_invocation(Some(code as i64));
         let code = fshell_engine::run_exit_hooks(&env, code).await;
         exit_with_trace(&trace, code, TraceMode::Command, SpanOutcome::Exit);
     }
@@ -463,10 +453,6 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
 
     apply_cli_render_options(&env, &cli);
 
-    // Scripts and the prompt both record into the ledger; opening it once here
-    // covers both.
-    init_ledger();
-
     if let Some(script_path) = &cli.script {
         env.set_invocation_arguments(script_path, &cli.args);
         let mut command_span = trace.command_span(
@@ -499,16 +485,13 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             Ok(content) => {
                 // POSIX file dispatch: shebang auto-detect or --posix flag
                 let use_posix = cli.posix || fshell_posix::parser::is_posix_shebang(&content);
-                let ledger = fshell_history::shared();
                 let invocation_line = script_invocation(script_path, &cli.args);
                 let invocation = if use_posix {
                     fshell_history::Invocation::Posix
                 } else {
                     fshell_history::Invocation::Script
                 };
-                let run = ledger.as_deref().and_then(|store| {
-                    record_invocation(store, &command_env, invocation, &invocation_line)
-                });
+                record_invocation(&command_env, invocation, &invocation_line);
                 if use_posix {
                     let reason = if cli.posix {
                         fshell_engine::frontend::reason::EXPLICIT_POSIX
@@ -540,9 +523,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                                 });
                             finish_span(&mut execution, SpanOutcome::Ok);
                             finish_span(&mut command_span, SpanOutcome::Ok);
-                            if let Some(run) = run {
-                                run.finish(code as i64);
-                            }
+                            fshell_history::end_invocation(Some(code as i64));
                             exit_with_trace(&trace, code, TraceMode::Posix, SpanOutcome::Exit);
                         }
                         Err(e) => {
@@ -568,9 +549,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                 };
                 finish_span(&mut timing, outcome);
                 finish_span(&mut command_span, outcome);
-                if let Some(run) = run {
-                    run.finish(code as i64);
-                }
+                fshell_history::end_invocation(Some(code as i64));
                 let code = fshell_engine::run_exit_hooks(&env, code).await;
                 exit_with_trace(&trace, code, TraceMode::Script, SpanOutcome::Exit);
             }
@@ -594,33 +573,19 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
     }
 }
 
-/// Open the command ledger for this process, or report why it stays closed.
-///
-/// History is best-effort: a shell whose ledger cannot be opened still runs
-/// commands, it just cannot record them.
-fn init_ledger() {
-    if let Err(error) = fshell_history::init() {
-        eprintln!("warning: command history disabled: {error}");
-    }
-}
-
-/// Record a one-shot invocation — `-c`, a script, or a POSIX program — before
-/// it runs. Returns the run to complete once its exit status is known.
-fn record_invocation<'a>(
-    store: &'a fshell_history::HistoryStore,
+/// Record a one-shot invocation — `-c`, a script, or a POSIX program — as it
+/// starts; [`fshell_history::end_invocation`] completes it once its exit status
+/// is known.
+fn record_invocation(
     env: &fshell_engine::Env,
     invocation: fshell_history::Invocation,
     command: &str,
-) -> Option<fshell_history::Run<'a>> {
-    let origin = fshell_history::Origin::from_env(env);
-    store
-        .record(&fshell_history::NewEntry {
-            command,
-            timestamp_ms: fshell_history::now_ms(),
-            invocation,
-            origin: &origin,
-        })
-        .ok()
+) {
+    fshell_history::begin_invocation(
+        command.to_string(),
+        invocation,
+        fshell_history::Origin::from_env(env),
+    );
 }
 
 /// The invocation line a script run is recorded as: its path and arguments,
