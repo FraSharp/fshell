@@ -108,6 +108,14 @@ pub enum PendingAction {
     HookDeleted(String, String),
 }
 
+/// Why the configuration screen closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Quit,
+    /// Hand over to the prompt studio once the screen has been torn down.
+    PromptStudio,
+}
+
 pub struct App<'a> {
     pub env: &'a Env,
     pub categories: Vec<Category>,
@@ -115,7 +123,8 @@ pub struct App<'a> {
     pub sidebar_selected: usize,
     pub content_selected: usize,
     pub scroll_offset: usize,
-    pub running: bool,
+    /// Set once the screen should close; the loop runs until then.
+    pub exit: Option<Exit>,
     pub dirty: bool,
     pub search_query: String,
     pub options: Vec<OptionItem>,
@@ -123,7 +132,6 @@ pub struct App<'a> {
     pub modal: ModalType,
     pub pending_actions: Vec<PendingAction>,
     pub status_message: Option<(String, bool)>, // (msg, is_error)
-    pub launch_prompt_studio: bool,
     pub original_theme: String,
 }
 
@@ -144,7 +152,7 @@ impl<'a> App<'a> {
             sidebar_selected: 0,
             content_selected: 0,
             scroll_offset: 0,
-            running: true,
+            exit: None,
             dirty: false,
             search_query: String::new(),
             options,
@@ -152,7 +160,6 @@ impl<'a> App<'a> {
             modal: ModalType::None,
             pending_actions: Vec::new(),
             status_message: None,
-            launch_prompt_studio: false,
             original_theme,
         }
     }
@@ -261,7 +268,7 @@ impl<'a> App<'a> {
                         message: "Save changes to init.fsh before exiting?".into(),
                     };
                 } else {
-                    self.running = false;
+                    self.exit = Some(Exit::Quit);
                 }
             }
             Key::Character('?') => {
@@ -355,8 +362,7 @@ impl<'a> App<'a> {
             }
             Key::Character('p') => {
                 if matches!(self.current_category(), Category::Prompt) {
-                    self.launch_prompt_studio = true;
-                    self.running = false;
+                    self.exit = Some(Exit::PromptStudio);
                 }
             }
             _ => {}
@@ -452,8 +458,7 @@ impl<'a> App<'a> {
                 self.handle_edit();
             }
             Category::Prompt => {
-                self.launch_prompt_studio = true;
-                self.running = false;
+                self.exit = Some(Exit::PromptStudio);
             }
             Category::EnvVars => {}
         }
@@ -617,7 +622,7 @@ impl<'a> App<'a> {
                 match key.key {
                     Key::Character('y') | Key::Character('Y') | Key::Enter => {
                         self.save_and_persist();
-                        self.running = false;
+                        self.exit = Some(Exit::Quit);
                     }
                     Key::Character('n') | Key::Character('N') => {
                         // Revert theme if changed
@@ -626,7 +631,7 @@ impl<'a> App<'a> {
                         if let Ok(theme) = Theme::load(&self.original_theme, &config_dir) {
                             self.env.set_theme(Arc::new(theme));
                         }
-                        self.running = false;
+                        self.exit = Some(Exit::Quit);
                     }
                     Key::Escape => {
                         self.modal = ModalType::None;
@@ -959,11 +964,10 @@ pub fn run(env: &Env) -> Result<(), String> {
 
     res?;
 
-    if app.launch_prompt_studio {
-        return crate::prompt_customizer::run_prompt_customizer(env);
+    match app.exit {
+        Some(Exit::PromptStudio) => crate::prompt_customizer::run_prompt_customizer(env),
+        Some(Exit::Quit) | None => Ok(()),
     }
-
-    Ok(())
 }
 
 fn run_loop<B: ratatui::backend::Backend>(
@@ -971,7 +975,7 @@ fn run_loop<B: ratatui::backend::Backend>(
     app: &mut App,
 ) -> Result<(), String> {
     let mut input = UnixEventSource::new();
-    while app.running {
+    while app.exit.is_none() {
         terminal
             .draw(|f| {
                 let size = f.area();

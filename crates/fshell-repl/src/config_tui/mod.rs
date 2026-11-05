@@ -16,7 +16,7 @@ pub fn run_config_tui(env: &Env) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config_tui::app::{App, Category, Focus, ModalType};
+    use crate::config_tui::app::{App, Category, Exit, Focus, ModalType};
     use crate::config_tui::schema::OptionItem;
     use fshell_core::theme::Theme;
     use fshell_terminal::input::{Key, KeyEvent, Modifiers};
@@ -47,6 +47,27 @@ mod tests {
         assert_eq!(Category::Hooks.label(), "Hooks");
         assert_eq!(Category::EnvVars.label(), "Environment Vars");
         assert_eq!(Category::Prompt.label(), "Prompt & Studio");
+    }
+
+    #[test]
+    fn the_screen_closes_with_the_reason_it_was_left() {
+        let env = Env::new();
+        let mut app = App::new(&env);
+        app.handle_key(KeyEvent::new(Key::Character('p'), Modifiers::empty()));
+        assert_eq!(
+            app.exit, None,
+            "p opens the studio only from the prompt category"
+        );
+        app.handle_key(KeyEvent::new(Key::Character('q'), Modifiers::empty()));
+        assert_eq!(app.exit, Some(Exit::Quit));
+
+        let mut app = App::new(&env);
+        app.sidebar_selected = Category::all()
+            .iter()
+            .position(|category| *category == Category::Prompt)
+            .expect("prompt category");
+        app.handle_key(KeyEvent::new(Key::Character('p'), Modifiers::empty()));
+        assert_eq!(app.exit, Some(Exit::PromptStudio));
     }
 
     #[test]
