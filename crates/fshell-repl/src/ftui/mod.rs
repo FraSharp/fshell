@@ -176,7 +176,7 @@ use self::render::{
     split_spans_by_newline, try_inline_alias_expansion,
 };
 use self::schedule::RenderScheduler;
-use agent::AgentModeState;
+use agent::{AgentModeState, AgentPhase};
 use buffer::TextBuffer;
 use completions::CompletionsManager;
 use cursor::{Coord, CursorConfig, CursorState};
@@ -404,17 +404,10 @@ pub async fn run_ftui_repl(
                 break 'repl_loop;
             }
             // Poll for background AI agent results owned by this session.
-            if let Some(res) = agent_state.take_result() {
-                agent_state.is_loading = false;
-                match res {
-                    Ok(cmd) => {
-                        agent_state.result_command = Some(cmd.clone());
-                        text_buf.clear();
-                        text_buf.insert_str(&cmd);
-                    }
-                    Err(err) => {
-                        agent_state.error_msg = Some(err);
-                    }
+            if agent_state.poll() {
+                if let AgentPhase::Ready(cmd) = agent_state.phase() {
+                    text_buf.clear();
+                    text_buf.insert_str(cmd);
                 }
                 redraw = true;
             }
@@ -1203,13 +1196,12 @@ pub async fn run_ftui_repl(
                                         theme.syntax.keyword.to_style_bold(),
                                     ));
 
-                                let content = if agent_state.is_loading {
-                                    vec![
+                                let content = match agent_state.phase() {
+                                    AgentPhase::Loading(_) => vec![
                                         Line::from("  Translating request into fsh command..."),
                                         Line::from("  Please wait while the AI provider responds."),
-                                    ]
-                                } else if let Some(err) = &agent_state.error_msg {
-                                    vec![
+                                    ],
+                                    AgentPhase::Failed(err) => vec![
                                         Line::from(vec![
                                             Span::styled(
                                                 "  Error: ",
@@ -1220,9 +1212,8 @@ pub async fn run_ftui_repl(
                                         Line::from(
                                             "  Press Esc to return, Alt+Enter to try again.",
                                         ),
-                                    ]
-                                } else {
-                                    vec![
+                                    ],
+                                    AgentPhase::Ready(cmd) => vec![
                                         Line::from(format!("  Query: {}", agent_state.prompt)),
                                         Line::from(vec![
                                             Span::styled(
@@ -1230,12 +1221,15 @@ pub async fn run_ftui_repl(
                                                 theme.status.ok.to_style(),
                                             ),
                                             Span::styled(
-                                                agent_state.result_command.as_deref().unwrap_or(""),
+                                                cmd.as_str(),
                                                 theme.widgets.title.to_style_bold(),
                                             ),
                                         ]),
                                         Line::from("  Press Enter to edit/run, Esc to exit."),
-                                    ]
+                                    ],
+                                    AgentPhase::Idle => {
+                                        vec![Line::from(format!("  Query: {}", agent_state.prompt))]
+                                    }
                                 };
 
                                 f.render_widget(
@@ -1753,7 +1747,7 @@ pub async fn run_ftui_repl(
             // busy widgets 50ms, clock on second boundary), otherwise slow
             // idle poll. `update()` diffing above keeps idle wakeups silent
             // (zero bytes).
-            let external_busy = agent_state.is_loading
+            let external_busy = agent_state.is_loading()
                 || history_mgr.is_searching()
                 || comp_mgr.loading
                 || (comp_mgr.visible
@@ -1968,13 +1962,13 @@ pub async fn run_ftui_repl(
                                 redraw = true;
                             }
                             Key::Enter => {
-                                if agent_state.is_loading {
-                                    // Bug 8.11: Ignore Enter while loading
-                                } else if agent_state.result_command.is_some() {
-                                    agent_state.active = false;
-                                } else {
-                                    let prompt_str = agent_state.prompt.clone();
-                                    agent_state.trigger_query(&prompt_str, &env);
+                                match agent_state.phase() {
+                                    AgentPhase::Loading(_) => {}
+                                    AgentPhase::Ready(_) => agent_state.active = false,
+                                    AgentPhase::Idle | AgentPhase::Failed(_) => {
+                                        let prompt_str = agent_state.prompt.clone();
+                                        agent_state.trigger_query(&prompt_str, &env);
+                                    }
                                 }
                                 redraw = true;
                             }

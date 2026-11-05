@@ -8,15 +8,22 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// The latest finished answer, tagged with the query generation it answers.
+type Answer = Arc<Mutex<Option<(usize, Result<String, String>)>>>;
+
+/// Where the current natural-language query stands.
+pub enum AgentPhase {
+    Idle,
+    Loading(tokio::task::JoinHandle<()>),
+    Ready(String),
+    Failed(String),
+}
+
 pub struct AgentModeState {
     pub active: bool,
     pub prompt: String,
-    pub is_loading: bool,
-    pub result_command: Option<String>,
-    pub error_msg: Option<String>,
-    pub query_id: usize,
-    active_handle: Option<tokio::task::JoinHandle<()>>,
-    result: Arc<Mutex<Option<Result<String, String>>>>,
+    phase: AgentPhase,
+    result: Answer,
     generation: Arc<AtomicUsize>,
 }
 
@@ -31,48 +38,61 @@ impl AgentModeState {
         Self {
             active: false,
             prompt: String::new(),
-            is_loading: false,
-            result_command: None,
-            error_msg: None,
-            query_id: 0,
-            active_handle: None,
+            phase: AgentPhase::Idle,
             result: Arc::new(Mutex::new(None)),
             generation: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    pub fn reset(&mut self) {
-        if let Some(h) = self.active_handle.take() {
-            h.abort();
-        }
-        self.active = false;
-        self.prompt.clear();
-        self.is_loading = false;
-        self.result_command = None;
-        self.error_msg = None;
-        self.query_id = self.query_id.wrapping_add(1);
-        self.generation.store(self.query_id, Ordering::Release);
-        self.result.lock().take();
+    pub fn phase(&self) -> &AgentPhase {
+        &self.phase
     }
 
-    pub fn take_result(&self) -> Option<Result<String, String>> {
-        self.result.lock().take()
+    pub fn is_loading(&self) -> bool {
+        matches!(self.phase, AgentPhase::Loading(_))
+    }
+
+    /// Abandon the current query: a late answer can no longer publish.
+    fn cancel(&mut self) -> usize {
+        if let AgentPhase::Loading(handle) = std::mem::replace(&mut self.phase, AgentPhase::Idle) {
+            handle.abort();
+        }
+        self.result.lock().take();
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn reset(&mut self) {
+        self.cancel();
+        self.active = false;
+        self.prompt.clear();
+    }
+
+    /// Move a finished query to `Ready` or `Failed`. Returns whether the
+    /// phase changed.
+    pub fn poll(&mut self) -> bool {
+        if !self.is_loading() {
+            return false;
+        }
+        let current = self.generation.load(Ordering::Acquire);
+        let Some(result) = self
+            .result
+            .lock()
+            .take()
+            .and_then(|(generation, result)| (generation == current).then_some(result))
+        else {
+            return false;
+        };
+        self.phase = match result {
+            Ok(command) => AgentPhase::Ready(command),
+            Err(error) => AgentPhase::Failed(error),
+        };
+        true
     }
 
     pub fn trigger_query(&mut self, user_prompt: &str, env: &Env) {
+        let qid = self.cancel();
         self.active = true;
         self.prompt = user_prompt.to_string();
-        self.is_loading = true;
-        self.result_command = None;
-        self.error_msg = None;
-
-        if let Some(h) = self.active_handle.take() {
-            h.abort();
-        }
-        self.query_id = self.query_id.wrapping_add(1);
-        let qid = self.query_id;
-        self.generation.store(qid, Ordering::Release);
-        self.result.lock().take();
 
         let prompt_clone = user_prompt.to_string();
         let env_clone = env.clone();
@@ -81,22 +101,19 @@ impl AgentModeState {
 
         let handle = tokio::spawn(async move {
             let result = query_ai_backend(&prompt_clone, &env_clone).await;
-            // A cancelled spawn_blocking request may still finish later. The
-            // generation check prevents it from publishing into a newer query.
+            // A cancelled spawn_blocking request may still finish later.
+            let mut slot = result_slot.lock();
             if generation.load(Ordering::Acquire) == qid {
-                *result_slot.lock() = Some(result);
+                *slot = Some((qid, result));
             }
         });
-        self.active_handle = Some(handle);
+        self.phase = AgentPhase::Loading(handle);
     }
 }
 
 impl Drop for AgentModeState {
     fn drop(&mut self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        if let Some(handle) = self.active_handle.take() {
-            handle.abort();
-        }
+        self.cancel();
     }
 }
 
@@ -139,4 +156,40 @@ async fn query_ai_backend(_prompt: &str, _env: &Env) -> Result<String, String> {
         "AI features are disabled in this build. Rebuild fshell with '--features ai' to enable."
             .to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loading(state: &mut AgentModeState) -> usize {
+        let generation = state.cancel();
+        state.phase = AgentPhase::Loading(tokio::spawn(std::future::pending()));
+        generation
+    }
+
+    #[tokio::test]
+    async fn an_answer_moves_the_query_to_ready_or_failed() {
+        let mut state = AgentModeState::new();
+        let generation = loading(&mut state);
+        assert!(!state.poll());
+        *state.result.lock() = Some((generation, Ok("ls".to_string())));
+        assert!(state.poll());
+        assert!(matches!(state.phase(), AgentPhase::Ready(command) if command == "ls"));
+
+        let generation = loading(&mut state);
+        *state.result.lock() = Some((generation, Err("offline".to_string())));
+        assert!(state.poll());
+        assert!(matches!(state.phase(), AgentPhase::Failed(error) if error == "offline"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_an_abandoned_query_is_ignored() {
+        let mut state = AgentModeState::new();
+        let stale = loading(&mut state);
+        loading(&mut state);
+        *state.result.lock() = Some((stale, Ok("rm -rf /".to_string())));
+        assert!(!state.poll());
+        assert!(state.is_loading());
+    }
 }
