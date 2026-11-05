@@ -490,33 +490,30 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
 
         // --- History & Overlays ---
         "interactive-history-search" | "history-incremental-search-backward" => {
-            ctx.history_mgr.active = true;
-            ctx.history_mgr.explorer_active = false;
-            ctx.history_mgr.aborted_active = false;
-            ctx.history_mgr.query.clear();
-            ctx.history_mgr.selected_idx = 0;
-            ctx.history_mgr
-                .update_results(ctx.current_dir, ctx.hostname, ctx.session_id);
+            ctx.history_mgr.open(
+                super::history::HistoryView::Search,
+                ctx.current_dir,
+                ctx.hostname,
+                ctx.session_id,
+            );
             WidgetAction::Redraw
         }
         "history-explorer" => {
-            ctx.history_mgr.active = true;
-            ctx.history_mgr.explorer_active = true;
-            ctx.history_mgr.aborted_active = false;
-            ctx.history_mgr.query.clear();
-            ctx.history_mgr.selected_idx = 0;
-            ctx.history_mgr
-                .update_results(ctx.current_dir, ctx.hostname, ctx.session_id);
+            ctx.history_mgr.open(
+                super::history::HistoryView::Explorer,
+                ctx.current_dir,
+                ctx.hostname,
+                ctx.session_id,
+            );
             WidgetAction::Redraw
         }
         "aborted-history-search" => {
-            ctx.history_mgr.active = true;
-            ctx.history_mgr.explorer_active = false;
-            ctx.history_mgr.aborted_active = true;
-            ctx.history_mgr.query.clear();
-            ctx.history_mgr.selected_idx = 0;
-            ctx.history_mgr
-                .update_results(ctx.current_dir, ctx.hostname, ctx.session_id);
+            ctx.history_mgr.open(
+                super::history::HistoryView::Aborted,
+                ctx.current_dir,
+                ctx.hostname,
+                ctx.session_id,
+            );
             WidgetAction::Redraw
         }
         "toggle-help" => {

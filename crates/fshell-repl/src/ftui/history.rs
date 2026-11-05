@@ -32,9 +32,21 @@ impl HistoryFilterMode {
     }
 }
 
+/// What the history overlay lists and how.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum HistoryView {
+    /// Incremental search over the history database.
+    #[default]
+    Search,
+    /// The same search laid out as a table with its metadata.
+    Explorer,
+    /// Commands aborted with Ctrl-C this session, newest first.
+    Aborted,
+}
+
 pub struct HistoryManager {
     pub active: bool,
-    pub explorer_active: bool,
+    view: HistoryView,
     pub query: String,
     pub filter_mode: HistoryFilterMode,
     pub selected_idx: usize,
@@ -42,7 +54,6 @@ pub struct HistoryManager {
     pub results: Vec<HistoryEntry>,
     // Alt+R stack: Cache of commands aborted via Ctrl-C
     pub aborted_commands: Vec<String>,
-    pub aborted_active: bool,
     /// The query `results` will answer once its search finishes.
     generation: u64,
     searching: bool,
@@ -115,14 +126,13 @@ impl Default for HistoryManager {
     fn default() -> Self {
         Self {
             active: false,
-            explorer_active: false,
+            view: HistoryView::default(),
             query: String::new(),
             filter_mode: HistoryFilterMode::Global,
             selected_idx: 0,
             scroll_offset: 0,
             results: Vec::new(),
             aborted_commands: Vec::new(),
-            aborted_active: false,
             generation: 0,
             searching: false,
             worker: None,
@@ -133,6 +143,24 @@ impl Default for HistoryManager {
 impl HistoryManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn view(&self) -> HistoryView {
+        self.view
+    }
+
+    /// Show `view` from a fresh query and the first entry.
+    pub fn open(
+        &mut self,
+        view: HistoryView,
+        current_cwd: &str,
+        current_host: &str,
+        current_session: &str,
+    ) {
+        self.reset();
+        self.active = true;
+        self.view = view;
+        self.update_results(current_cwd, current_host, current_session);
     }
 
     pub fn add_aborted(&mut self, cmd: &str) {
@@ -148,7 +176,7 @@ impl HistoryManager {
     /// through [`receive_results`](Self::receive_results); until then the
     /// previous results stay on screen.
     pub fn update_results(&mut self, current_cwd: &str, current_host: &str, current_session: &str) {
-        if self.aborted_active {
+        if self.view == HistoryView::Aborted {
             return;
         }
         self.generation += 1;
@@ -213,7 +241,7 @@ impl HistoryManager {
     /// For aborted commands, this is the count of aborted commands.
     /// For normal history, this is the count of results.
     pub fn active_count(&self) -> usize {
-        if self.aborted_active {
+        if self.view == HistoryView::Aborted {
             self.aborted_commands.len()
         } else {
             self.results.len()
@@ -242,8 +270,7 @@ impl HistoryManager {
 
     pub fn reset(&mut self) {
         self.active = false;
-        self.explorer_active = false;
-        self.aborted_active = false;
+        self.view = HistoryView::default();
         self.query.clear();
         self.selected_idx = 0;
         self.scroll_offset = 0;
@@ -251,7 +278,7 @@ impl HistoryManager {
     }
 
     pub fn get_selected(&self) -> Option<String> {
-        if self.aborted_active {
+        if self.view == HistoryView::Aborted {
             if self.selected_idx < self.aborted_commands.len() {
                 // Return in reverse order (newest first)
                 let rev_idx = self.aborted_commands.len() - 1 - self.selected_idx;
@@ -287,7 +314,7 @@ impl HistoryManager {
     }
 
     pub fn delete_selected(&mut self) {
-        if self.aborted_active || self.selected_idx >= self.results.len() {
+        if self.view == HistoryView::Aborted || self.selected_idx >= self.results.len() {
             return;
         }
         let id = self.results[self.selected_idx].id;
@@ -355,14 +382,25 @@ mod tests {
     }
 
     #[test]
-    fn test_history_explorer_state() {
+    fn opening_a_view_starts_from_a_fresh_query() {
+        let _lock = crate::history::TEST_DB_LOCK.blocking_lock();
+        let directory = tempfile::tempdir().expect("temporary directory");
+        fshell_history::init_at(directory.path().join("history.db")).expect("history database");
         let mut mgr = HistoryManager::new();
-        assert!(!mgr.explorer_active);
+        mgr.add_aborted("make deploy");
+        mgr.open(HistoryView::Aborted, "/w", "h", "s");
+        mgr.query = "deploy".into();
+        mgr.selected_idx = 3;
+        mgr.scroll_offset = 2;
+        assert_eq!(mgr.get_selected(), None);
 
-        mgr.explorer_active = true;
-        assert!(mgr.explorer_active);
+        mgr.open(HistoryView::Explorer, "/w", "h", "s");
+        assert_eq!(mgr.view(), HistoryView::Explorer);
+        assert!(mgr.query.is_empty());
+        assert_eq!((mgr.selected_idx, mgr.scroll_offset), (0, 0));
 
         mgr.reset();
-        assert!(!mgr.explorer_active);
+        assert_eq!(mgr.view(), HistoryView::Search);
+        fshell_history::reset_shared();
     }
 }

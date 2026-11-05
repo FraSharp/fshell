@@ -180,7 +180,7 @@ use agent::{AgentModeState, AgentPhase};
 use buffer::TextBuffer;
 use completions::CompletionsManager;
 use cursor::{Coord, CursorConfig, CursorState};
-use history::HistoryManager;
+use history::{HistoryManager, HistoryView};
 use prompt::PromptManager;
 use statusbar::{StatusBar, StatusBarWidget};
 
@@ -973,7 +973,7 @@ pub async fn run_ftui_repl(
                             // Render overlays / popups above the prompt line
                             if history_mgr.active {
                                 let hist_area = popup_area;
-                                if history_mgr.explorer_active {
+                                if history_mgr.view() == HistoryView::Explorer {
                                     let hist_block = Block::default()
                                         .borders(Borders::ALL)
                                         .border_type(BorderType::Rounded)
@@ -1086,7 +1086,9 @@ pub async fn run_ftui_repl(
                                     let hist_scroll_offset = history_mgr.scroll_offset; // B8: pre-computed
                                     let hist_selected_idx = history_mgr.selected_idx;
                                     let max_h = hist_area.height.saturating_sub(2) as usize;
-                                    let items: Vec<ListItem> = if history_mgr.aborted_active {
+                                    let items: Vec<ListItem> = if history_mgr.view()
+                                        == HistoryView::Aborted
+                                    {
                                         let reversed_cmds: Vec<&String> =
                                             history_mgr.aborted_commands.iter().rev().collect();
 
@@ -1862,19 +1864,16 @@ pub async fn run_ftui_repl(
                     if history_mgr.active {
                         match key.key {
                             Key::Escape => {
-                                history_mgr.active = false;
-                                history_mgr.aborted_active = false;
+                                history_mgr.reset();
                                 redraw = true;
                             }
                             Key::Character('c') if key.modifiers.contains(Modifiers::CONTROL) => {
                                 // Bug 1.2: Ctrl+C in history overlays = exit
-                                history_mgr.active = false;
-                                history_mgr.aborted_active = false;
+                                history_mgr.reset();
                                 redraw = true;
                             }
                             Key::Function(1) => {
-                                history_mgr.active = false;
-                                history_mgr.aborted_active = false;
+                                history_mgr.reset();
                                 help_visible = !help_visible;
                                 redraw = true;
                             }
@@ -1882,8 +1881,7 @@ pub async fn run_ftui_repl(
                                 if let Some(cmd) = history_mgr.get_selected() {
                                     text_buf.replace_content(&cmd);
                                 }
-                                history_mgr.active = false;
-                                history_mgr.aborted_active = false;
+                                history_mgr.reset();
                                 redraw = true;
                             }
                             Key::Up => {
@@ -2746,18 +2744,23 @@ pub async fn run_ftui_repl(
                         }
                         Key::Character('r') if key.modifiers.contains(Modifiers::CONTROL) => {
                             history_index = None;
-                            history_mgr.active = true;
-                            history_mgr.query.clear();
-                            history_mgr.selected_idx = 0;
-                            history_mgr.update_results(&current_dir, &hostname, &session_id);
+                            history_mgr.open(
+                                HistoryView::Search,
+                                &current_dir,
+                                &hostname,
+                                &session_id,
+                            );
                             redraw = true;
                         }
 
                         Key::Character('r') if key.modifiers.contains(Modifiers::ALT) => {
                             history_index = None;
-                            history_mgr.active = true;
-                            history_mgr.aborted_active = true;
-                            history_mgr.selected_idx = 0;
+                            history_mgr.open(
+                                HistoryView::Aborted,
+                                &current_dir,
+                                &hostname,
+                                &session_id,
+                            );
                             redraw = true;
                         }
                         Key::Character('a') if key.modifiers.contains(Modifiers::ALT) => {
