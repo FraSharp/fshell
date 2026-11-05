@@ -4022,15 +4022,10 @@ pub(crate) fn start_path_watcher() {
     });
 }
 
-/// The PATH directories the watcher thread follows.
-///
-/// `desired` is every directory any PATH has named — the union, so a
-/// mid-session `export PATH=...` keeps earlier directories covered — with one
-/// string per filesystem identity, so `/bin` and `/usr/bin` cost one watch.
-/// `watched` is what the watcher holds now. Only the difference is applied,
-/// as one batch: a backend such as FSEvents rebuilds its stream on every change
-/// and keeps a path added twice twice, so re-adding held directories on a
-/// timer grew its path list, and the cost of each rebuild, without bound.
+/// The PATH directories the watcher thread follows: `desired` is every
+/// directory any PATH has named, one per filesystem identity; `watched` is what
+/// the watcher holds. Only the difference is applied, as one batch, because the
+/// FSEvents backend rebuilds its stream per change and keeps duplicate paths.
 #[derive(Default)]
 struct PathWatches {
     desired: std::collections::HashSet<String>,
@@ -4050,9 +4045,7 @@ impl PathWatches {
         }
     }
 
-    /// Watch desired directories that exist and are not yet watched, and
-    /// release watched ones that no longer exist so they are watched afresh
-    /// if they come back.
+    /// Watch desired directories that exist and release vanished ones.
     fn sync(&mut self, watcher: &mut notify::RecommendedWatcher) {
         use notify::Watcher;
         let is_dir = |dir: &String| std::path::Path::new(dir).is_dir();
@@ -4394,24 +4387,19 @@ mod tests {
         let mut watcher = notify::recommended_watcher(|_| {}).expect("watcher");
         let mut watches = PathWatches::default();
 
-        // A directory named twice is wanted once; one that does not exist yet
-        // is wanted but not watched.
         watches.want(vec![text(&present), text(&present), text(&late)]);
         watches.sync(&mut watcher);
         assert_eq!(watches.watched, [text(&present)].into_iter().collect());
         assert_eq!(watches.desired.len(), 2);
 
-        // Nothing changed: nothing is re-added.
         watches.sync(&mut watcher);
         assert_eq!(watches.watched.len(), 1);
 
-        // It appears: watched. The first one vanishes: released.
         std::fs::create_dir(&late).expect("mkdir late");
         std::fs::remove_dir(&present).expect("rmdir");
         watches.sync(&mut watcher);
         assert_eq!(watches.watched, [text(&late)].into_iter().collect());
 
-        // It comes back: watched again.
         std::fs::create_dir(&present).expect("mkdir again");
         watches.sync(&mut watcher);
         assert_eq!(watches.watched.len(), 2);

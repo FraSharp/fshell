@@ -2328,7 +2328,6 @@ fn brace_iterable(iter: Expr) -> Expr {
         return Expr::Range(range);
     }
     let words = expand_braces(text);
-    // Braces that expand to nothing but themselves (`{x}`) are a literal word.
     if words.len() == 1 && words[0] == *text {
         return iter;
     }

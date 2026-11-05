@@ -2380,8 +2380,6 @@ mod tests {
 
         let vals: Vec<String> = suggestions.iter().map(|s| s.value.clone()).collect();
         let dir = temp_dir.path().to_string_lossy();
-        // Each name is written so the shell reads it back exactly: spaces take
-        // a backslash, and a name with quotes or backslashes is single-quoted.
         for expected in [
             format!("{dir}/file\\ name\\ with\\ spaces.txt"),
             format!("{dir}/'file\"with\"quotes.txt'"),

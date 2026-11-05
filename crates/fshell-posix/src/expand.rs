@@ -27,9 +27,8 @@ enum Piece {
     Arithmetic(ArithmeticBody),
 }
 
-/// The body of `$(( … ))`. A body with nothing to expand is parsed once, when
-/// the word is compiled; one with parameters, substitutions or quotes is text
-/// expanded on every evaluation and parsed after that.
+/// The body of `$(( … ))`: parsed at compile time unless it has something to
+/// expand first.
 enum ArithmeticBody {
     Parsed(fshell_engine::arithmetic::Arithmetic),
     Text(String),
@@ -81,9 +80,7 @@ fn compile_pieces(pieces: Vec<word::WordPieceWithSource>) -> Vec<Piece> {
 /// it without bound.
 const COMPILED_WORDS_CAPACITY: usize = 4096;
 
-/// Compiled words by their text. Brush's syntax tree keeps every word as
-/// text, so this table is where a word's compiled form lives: a loop body
-/// expands the same words on every iteration and compiles each only once.
+/// Compiled words by their text: brush's syntax tree keeps words as text.
 static COMPILED_WORDS: LazyLock<fshell_core::RwLock<FxHashMap<Box<str>, CompiledWord>>> =
     LazyLock::new(Default::default);
 

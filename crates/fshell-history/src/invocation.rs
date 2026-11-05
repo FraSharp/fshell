@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! Recording a one-shot invocation (`-c`, a script) without delaying it.
-//!
-//! Opening the ledger means connecting to SQLite and checking its schema,
-//! which costs more than many one-shot commands take to run. Nothing the
-//! command does depends on its own history row, so a worker thread opens the
-//! store and inserts the row while the command runs, and the process joins it
-//! only to record how the command ended.
+//! Recording a one-shot invocation (`-c`, a script) on a worker thread, so
+//! opening the ledger never delays the command.
 
 use crate::{HistoryError, HistoryStore, Invocation, NewEntry, Origin};
 use fshell_core::lock::Mutex;

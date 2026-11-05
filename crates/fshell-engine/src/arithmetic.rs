@@ -48,11 +48,8 @@ pub fn eval_arithmetic_expr(expr: &str, env: &Env) -> Result<i64, String> {
     Arithmetic::parse(expr)?.eval(env)
 }
 
-/// A parsed arithmetic expression, evaluated as often as needed.
-///
-/// Parsing is separate from evaluation so text that is fixed in a program is
-/// parsed once, and so `&&`, `||` and `? :` evaluate only the operands that
-/// decide the result, as POSIX requires: `$((1 || x++))` leaves `x` alone.
+/// A parsed arithmetic expression. `&&`, `||` and `? :` evaluate only the
+/// operands that decide the result, as POSIX requires.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arithmetic(Node);
 
@@ -398,7 +395,6 @@ fn resolve_var(env: &Env, name: &str) -> Result<i64, String> {
     if let Ok(n) = text.trim().parse::<i64>() {
         return Ok(n);
     }
-    // A value that is itself an expression is evaluated as one.
     if text.is_empty() {
         Ok(0)
     } else {
@@ -503,8 +499,7 @@ fn eval_node(node: &Node, env: &Env) -> Result<i64, String> {
     })
 }
 
-/// Recursive-descent parser over the token list, one function per precedence
-/// level from the comma operator down to primaries.
+/// Recursive descent, one function per precedence level.
 struct ArithParser {
     tokens: Vec<Token>,
     pos: usize,
@@ -543,7 +538,6 @@ impl ArithParser {
         Ok(left)
     }
 
-    // Comma operator: expr, expr, ...
     fn parse_comma(&mut self) -> Result<Node, String> {
         let mut node = self.parse_assignment()?;
         while self.peek() == Some(&Token::Comma) {
@@ -553,7 +547,6 @@ impl ArithParser {
         Ok(node)
     }
 
-    // Assignment: ident = expr, ident += expr, ... (right-associative)
     fn parse_assignment(&mut self) -> Result<Node, String> {
         if let Some(Token::Ident(name)) = self.peek()
             && let Some(op) = self.tokens.get(self.pos + 1).and_then(assign_op)
@@ -566,7 +559,6 @@ impl ArithParser {
         self.parse_conditional()
     }
 
-    // Conditional: cond ? true_val : false_val
     fn parse_conditional(&mut self) -> Result<Node, String> {
         let condition = self.parse_logical_or()?;
         if self.peek() != Some(&Token::Question) {
@@ -665,7 +657,6 @@ impl ArithParser {
         })
     }
 
-    // Power: ** (right-associative)
     fn parse_power(&mut self) -> Result<Node, String> {
         let base = self.parse_unary()?;
         if self.peek() != Some(&Token::Power) {
@@ -680,7 +671,6 @@ impl ArithParser {
         ))
     }
 
-    // Unary: +, -, ~, !, ++x, --x
     fn parse_unary(&mut self) -> Result<Node, String> {
         let unary = |op, parser: &mut Self| -> Result<Node, String> {
             parser.next_tok();
@@ -712,8 +702,7 @@ impl ArithParser {
         }
     }
 
-    // Postfix: x++, x-- on a bare name; after anything else, including a
-    // parenthesized name, the operator yields the operand unchanged.
+    // `(x)++` steps nothing: only a bare name is a step target.
     fn parse_postfix(&mut self) -> Result<Node, String> {
         let primary = self.parse_primary()?;
         let delta = match self.peek() {
@@ -729,7 +718,6 @@ impl ArithParser {
         })
     }
 
-    // Primary: Number, Ident, ( expr )
     fn parse_primary(&mut self) -> Result<Node, String> {
         match self.next_tok() {
             Some(Token::Number(n)) => Ok(Node::Number(n)),

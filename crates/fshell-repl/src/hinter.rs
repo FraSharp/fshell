@@ -153,7 +153,6 @@ mod tests {
         let env = fshell_engine::Env::new();
         env.set_cwd(dir.path().to_path_buf());
         let mut h = FshellHinter::default().with_env(env);
-        // The first request starts the background read.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while h.path_hint("x ./").is_none() && std::time::Instant::now() < deadline {
             std::thread::yield_now();

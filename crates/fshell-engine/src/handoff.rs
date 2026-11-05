@@ -58,10 +58,8 @@ impl HandoffState {
 
 /// Write handoff state for `reload --full` and return its path.
 ///
-/// The file only carries state from this process to the one that replaces it
-/// moments later, so it is written atomically but never synced: surviving a
-/// crash is not its job. It is private (0600 in a 0700 directory) because it
-/// holds the shell's variables.
+/// Written atomically but not synced: it only needs to reach the process that
+/// replaces this one. Private (0600 in a 0700 directory): it holds variables.
 pub fn save_handoff(state: &HandoffState) -> Result<PathBuf, String> {
     let cache_dir = private_dir()?;
     let final_path = cache_dir.join("handoff.json");

@@ -170,9 +170,7 @@ impl ProfilerState {
         Self::guard_with(profiler, category, || label.to_string())
     }
 
-    /// [`guard`](Self::guard) for a label that costs something to build: it is
-    /// built only while profiling, so a disabled profiler costs one shared
-    /// lock check.
+    /// [`guard`](Self::guard) with a label built only while profiling.
     pub fn guard_with(
         profiler: &Arc<RwLock<ProfilerState>>,
         category: ProfilerCategory,

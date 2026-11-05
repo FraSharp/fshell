@@ -522,9 +522,7 @@ fn wait_child(target: i32, flags: libc::c_int) -> std::io::Result<(i32, ProcessS
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Retain {
     No,
-    /// The process leads its pipeline's process group: it stays unreaped
-    /// until the pipeline finishes, so stages launched later can still join
-    /// the group.
+    /// The pipeline's group leader: left unreaped until the pipeline finishes.
     GroupLeader,
 }
 
@@ -542,10 +540,8 @@ const _: () = assert!(
 
 /// The next change of `pid`, leaving it unreaped when it has ended.
 ///
-/// An ended process stays a zombie, which keeps the process group it leads
-/// in existence: processes can still join it, until [`reap_ended`]. A stop
-/// is consumed as usual, and only a stop: an exit that lands meanwhile is
-/// observed on the next round, never reaped by accident.
+/// The zombie keeps the group it leads joinable until [`reap_ended`]. Stops
+/// are consumed with `WSTOPPED` alone, so a racing exit is never reaped here.
 fn wait_child_retaining(pid: i32) -> std::io::Result<ProcessState> {
     let wait = |flags| -> std::io::Result<libc::siginfo_t> {
         loop {

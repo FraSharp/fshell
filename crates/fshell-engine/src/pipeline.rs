@@ -783,7 +783,6 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
 }
 
 /// Whether a stage may launch an external process: any command stage can,
-/// directly or through a builtin, function or alias that reaches a utility,
 /// once an external fallback is registered.
 fn may_launch_processes(stages: &[PlannedStage], env: &Env) -> bool {
     (env.get_async_fallback_handler().is_some() || env.get_fallback_handler().is_some())
@@ -2332,10 +2331,7 @@ async fn execute_pipeline_inner(
                             return;
                         }
                     }
-                    // Read each item's key once into its own column and sort
-                    // positions by it: comparisons then touch only the keys, not
-                    // a field lookup per item per comparison. The sort is
-                    // stable, so equal keys keep their input order.
+                    // One key lookup per item, not per comparison.
                     let column = ustr::ustr(&column);
                     let keys: Vec<&Val> =
                         items.iter().map(|item| sort_key(item, &column)).collect();

@@ -60,12 +60,9 @@ pub fn configure_child_launch(cmd: &mut std::process::Command, pgid: i32, take_t
 /// stages use `launch` to join the same group while the executor restores the
 /// terminal after every stage has completed.
 ///
-/// The group is the first launched process's: its pid is the group id, and a
-/// group exists only while a member does. Stages launch whenever they reach a
-/// utility — a builtin handing a call over, a function body running several —
-/// so the leader is never reaped by its stage: the stage observes its exit
-/// and leaves it a zombie, which keeps the group joinable, and [`finish`]
-/// reaps it once no stage of the pipeline can launch any more.
+/// The group is the first launched process's, and exists only while a member
+/// does. Stages can launch at any time, so the leader's stage leaves it a
+/// zombie when it exits, and [`finish`] reaps it after the pipeline.
 ///
 /// [`finish`]: Self::finish
 pub struct PipelineJobContext {
@@ -105,9 +102,8 @@ impl PipelineJobContext {
         self.release();
     }
 
-    /// Give the terminal back to the shell and reap the group's leader if it
-    /// has ended; a leader still alive (a stopped job) is reaped by whoever
-    /// waits for the job.
+    /// Give the terminal back and reap the leader if it has ended; a stopped
+    /// job's leader is reaped by whoever waits for the job.
     fn release(&self) {
         if self.finished.swap(true, Ordering::AcqRel) {
             return;

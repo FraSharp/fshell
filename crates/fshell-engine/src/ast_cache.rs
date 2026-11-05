@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! Parsed `source` files, so a file sourced repeatedly is parsed once.
-//!
-//! An entry is valid only for the exact text it was parsed from: the file is
-//! read on every `source` anyway, and comparing that text with the stored one
-//! is exact and costs less than hashing it. Statements are shared, never
-//! copied, between the cache and every evaluation of them.
+//! Parsed `source` files. An entry is valid only for the exact text it was
+//! parsed from, and its statements are shared with every evaluation.
 
 use fshell_core::Stmt;
 use fshell_hash::FxHashMap;

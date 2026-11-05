@@ -12,8 +12,7 @@ use std::sync::{Arc, LazyLock};
 /// built from data cannot grow it without bound.
 const CAPACITY: usize = 256;
 
-/// Compiled patterns are shared, not copied: a copied `Regex` starts with an
-/// empty pool of match scratch space instead of the warm one.
+/// Shared, not cloned: a cloned `Regex` starts with a cold scratch pool.
 type Cache<T> = LazyLock<RwLock<FxHashMap<Box<str>, Arc<T>>>>;
 
 static REGEXES: Cache<regex::Regex> = LazyLock::new(Default::default);

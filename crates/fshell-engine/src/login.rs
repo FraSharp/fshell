@@ -344,15 +344,12 @@ fn next_non_newline(markers: &[PosixMarker], mut index: usize) -> Option<usize> 
     (index < markers.len()).then_some(index)
 }
 
-/// Whether a reserved word starts a command (after a boundary, or after
-/// `then`/`do`/`else`/`elif`) when markers are scanned from some position.
+/// Where `then`, `do` and `in` occur at command position, from one pass.
 ///
-/// Scanning from `start`, command position at a word is set by the nearest
-/// word or boundary before it, provided that marker is at or after `start`:
-/// before any such marker the scan is not at a command start. So a keyword at
-/// command position is visible from `start` exactly when the marker that put
-/// it there is at or after `start`, and keeping the latest such marker per
-/// keyword answers every question in one pass instead of one scan per `if`.
+/// Scanning from `start`, a word's command position is decided by the nearest
+/// word or boundary before it, if that marker is at or after `start`. So
+/// keeping the latest deciding marker per keyword answers "is there one from
+/// `start` on?" with a comparison.
 struct LaterKeywords {
     then: Option<usize>,
     do_: Option<usize>,
@@ -675,8 +672,7 @@ mod tests {
         assert!(!looks_like_posix("# function greet() {\necho ready\n"));
     }
 
-    /// The per-keyword scan `LaterKeywords` replaces, kept as the definition
-    /// its answers must match.
+    /// The definition `LaterKeywords` must agree with.
     fn command_word_from(markers: &[PosixMarker], start: usize, expected: &str) -> bool {
         let mut command_start = false;
         for marker in markers.iter().skip(start) {

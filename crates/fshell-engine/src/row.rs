@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! `filter` predicates and `map` projections, compiled once per stage.
-//!
-//! A record stage evaluates the same expression for every record. Run through
-//! the general evaluator, each record needs a scope frame binding its fields
-//! before the expression can name them. A [`RowExpr`] instead resolves each
-//! name it reads to an interned field key up front and reads the record in
-//! place, so evaluating a record allocates nothing beyond its result.
-//!
-//! Only value expressions compile: literals, names, operators, negation and
-//! member access. Anything that can run code or reach the environment in
-//! another way — calls, pipelines, interpolation, `$variables` — is left to the
-//! general evaluator, which a stage falls back to when [`RowExpr::compile`]
-//! returns `None`. Every operation reuses the evaluator's own implementation,
-//! so both paths agree on values and errors.
+//! `filter` predicates and `map` projections, compiled once per stage to read
+//! record fields in place. Only value expressions compile; anything else uses
+//! the general evaluator. Operators are the evaluator's own, so both paths
+//! agree on values and errors.
 
 use crate::eval::{
     eval_binop, member_access_dispatch, negate, regex_matches, resolve_ident_value, val_to_bool,

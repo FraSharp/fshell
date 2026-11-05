@@ -115,15 +115,9 @@ pub use fast_hash::{MapBuildHasher, MapHasher};
 
 /// Randomly seeded hasher for maps that may contain attacker-controlled keys.
 ///
-/// Every process draws a random global seed and every map its own per-map
-/// seed, so no input collides in every instance: a file crafted in advance
-/// cannot flood the maps it is parsed into, and tables do not share probe
-/// patterns. That is the threat a shell faces. It does not claim resistance to
-/// an attacker who observes hash outputs interactively — hash values are never
-/// exposed, and maps iterate in insertion order rather than hash order.
-///
-/// Keys that hash a precomputed value, such as interned `Ustr` strings, cost a
-/// single folded multiply.
+/// Seeded per process and per map, so input crafted in advance cannot flood a
+/// map. It does not resist an attacker observing hash values interactively;
+/// fsh never exposes them.
 #[cfg(feature = "std")]
 pub type RandomBuildHasher = foldhash::fast::RandomState;
 

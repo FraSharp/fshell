@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! Integer brace ranges (`{1..5}`, `{10..1..3}`) as a value that is iterated,
-//! never stored as the list of every number it stands for.
+//! Integer brace ranges (`{1..5}`, `{10..1..3}`), iterated without listing.
 
 /// The integers `start`, `start ± step`, … up to and including `end`,
 /// counting towards `end`. Stepping past either end of `i64` ends the range
@@ -48,7 +47,6 @@ impl IntRange {
         Some((range, padded(first) || padded(second)))
     }
 
-    /// How many integers the range holds.
     pub fn len(&self) -> u64 {
         (self.end.abs_diff(self.start) / self.step.unsigned_abs()) + 1
     }
@@ -66,7 +64,6 @@ impl IntRange {
     }
 }
 
-/// The range as it is written in source.
 impl std::fmt::Display for IntRange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.step == 1 {
@@ -86,7 +83,6 @@ impl IntoIterator for IntRange {
     }
 }
 
-/// Iterator over an [`IntRange`].
 #[derive(Debug, Clone)]
 pub struct IntRangeIter {
     next: Option<i64>,
