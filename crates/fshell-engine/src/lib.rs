@@ -1096,25 +1096,11 @@ impl StageSlot {
     }
 }
 
-#[derive(Clone)]
-pub struct Env {
-    pub scope: scope::Scope,
-    pub job_control: job_control::JobControl,
+/// State an environment shares with every environment derived from it:
+/// created once and never re-pointed.
+pub struct Shared {
     pub reactive: reactive::Reactivity,
-    pub caps: caps::Caps,
     pub hooks: hooks::Hooks,
-    pub prompt: prompt::Prompt,
-    /// Status for the command currently being evaluated.  It is replaced at
-    /// invocation boundaries and shared only by clones of that invocation
-    /// (pipeline stages, scoped evaluators, and their waiters).
-    pub(crate) execution: Arc<execution::ExecutionState>,
-    /// Process group shared by external commands launched from one pipeline.
-    pub pipeline_job: Option<Arc<job_control::PipelineJobContext>>,
-    /// True for an environment created for a command invocation.  Nested
-    /// invocations merge into their parent execution state instead of
-    /// publishing directly to the interactive prompt.
-    pub(crate) is_invocation: bool,
-    pub options: Arc<RwLock<ShellOptions>>,
     /// Count of pipeline backpressure events (channel full).
     pub backpressure_count: Arc<AtomicU64>,
     /// Gate: true while sourcing init.fsh at startup.
@@ -1134,6 +1120,57 @@ pub struct Env {
     pub is_command_running: Arc<AtomicBool>,
     pub chat_mode: Arc<Mutex<Option<ChatConfig>>>,
     pub prompt_config: Arc<RwLock<PromptConfig>>,
+    pub completions: Arc<RwLock<fshell_hash::FxHashMap<String, fshell_core::CommandCompletion>>>,
+    pub ast_cache: Arc<RwLock<crate::ast_cache::AstCache>>,
+    pub(crate) suggestion_cache: Arc<Mutex<Option<crate::glob::SuggestionCache>>>,
+    pub special_vars: Arc<special_vars::SpecialVars>,
+    /// The POSIX `trap … EXIT` handler, if one is set.
+    ///
+    /// `EXIT` is not a signal, so it cannot live in [`posix_traps`]: it fires once,
+    /// when the shell that set it leaves the script, rather than on a signal.
+    pub posix_exit_trap: Arc<RwLock<Option<String>>>,
+    /// `set -u` as the POSIX engine tracks it.
+    ///
+    /// It is deliberately separate from [`ShellOptions::nounset`], whose
+    /// default is native's: a POSIX script starts with `-u` off and turns it on
+    /// with `set -u`, whatever native's configuration says.
+    pub posix_nounset: Arc<AtomicBool>,
+    /// Names marked `readonly` by the POSIX engine.
+    pub posix_readonly: Arc<RwLock<fshell_hash::FxHashSet<String>>>,
+    pub preview_theme: Arc<RwLock<Option<Arc<fshell_core::theme::Theme>>>>,
+    pub profiler: Arc<RwLock<crate::profiler::ProfilerState>>,
+    /// Best-effort per-process timing sink. Disabled unless FSH_TRACE_FILE is set.
+    pub trace: Arc<crate::trace::TraceSink>,
+    pub temp_files: Arc<Mutex<Vec<tempfile::TempPath>>>,
+    pub keybindings: Arc<RwLock<keybindings::KeybindingRegistry>>,
+    pub exe_path: Arc<PathBuf>,
+    pub builtins: Arc<RwLock<FxHashMap<String, BuiltinHandler>>>,
+    pub command_contracts: Arc<RwLock<FxHashMap<String, crate::BuiltinContract>>>,
+    pub async_builtins: Arc<RwLock<FxHashMap<String, AsyncBuiltinHandler>>>,
+    pub aliases: Arc<RwLock<indexmap::IndexMap<String, String>>>,
+    pub fallback: Arc<RwLock<Option<FallbackHandler>>>,
+    pub async_fallback: Arc<RwLock<Option<AsyncFallbackHandler>>>,
+    pub config_tui_handler: Arc<RwLock<Option<ConfigTuiHandler>>>,
+    pub builtins_cache: Arc<Mutex<Option<Vec<String>>>>,
+}
+
+#[derive(Clone)]
+pub struct Env {
+    pub scope: scope::Scope,
+    pub job_control: job_control::JobControl,
+    pub caps: caps::Caps,
+    pub prompt: prompt::Prompt,
+    /// Status for the command currently being evaluated.  It is replaced at
+    /// invocation boundaries and shared only by clones of that invocation
+    /// (pipeline stages, scoped evaluators, and their waiters).
+    pub(crate) execution: Arc<execution::ExecutionState>,
+    /// Process group shared by external commands launched from one pipeline.
+    pub pipeline_job: Option<Arc<job_control::PipelineJobContext>>,
+    /// True for an environment created for a command invocation.  Nested
+    /// invocations merge into their parent execution state instead of
+    /// publishing directly to the interactive prompt.
+    pub(crate) is_invocation: bool,
+    pub options: Arc<RwLock<ShellOptions>>,
     /// Set by `prompt tui` for the REPL to open the prompt customizer once
     /// the command finishes; see [`Env::take_prompt_customizer_request`].
     prompt_customizer_requested: Arc<AtomicBool>,
@@ -1158,40 +1195,16 @@ pub struct Env {
     /// `$(...)` statement list. Unbounded so a producer never blocks on a
     /// consumer that is not draining yet.
     pub output: Option<tokio::sync::mpsc::UnboundedSender<PipelinePayload>>,
-    pub completions: Arc<RwLock<fshell_hash::FxHashMap<String, fshell_core::CommandCompletion>>>,
-    pub ast_cache: Arc<RwLock<crate::ast_cache::AstCache>>,
-    pub(crate) suggestion_cache: Arc<Mutex<Option<crate::glob::SuggestionCache>>>,
-    pub special_vars: Arc<special_vars::SpecialVars>,
     pub posix_traps: Arc<RwLock<FxHashMap<Signal, String>>>,
-    /// The POSIX `trap … EXIT` handler, if one is set.
-    ///
-    /// `EXIT` is not a signal, so it cannot live in [`posix_traps`]: it fires once,
-    /// when the shell that set it leaves the script, rather than on a signal.
-    pub posix_exit_trap: Arc<RwLock<Option<String>>>,
-    /// `set -u` as the POSIX engine tracks it.
-    ///
-    /// It is deliberately separate from [`ShellOptions::nounset`], whose
-    /// default is native's: a POSIX script starts with `-u` off and turns it on
-    /// with `set -u`, whatever native's configuration says.
-    pub posix_nounset: Arc<AtomicBool>,
-    /// Names marked `readonly` by the POSIX engine.
-    pub posix_readonly: Arc<RwLock<fshell_hash::FxHashSet<String>>>,
     pub posix_fns: Arc<RwLock<FxHashMap<String, Arc<dyn std::any::Any + Send + Sync>>>>,
     /// This shell execution environment's descriptor table. Clones of an `Env`
     /// share it; a subshell gets a copy (see [`Env::with_descriptors`]).
     pub descriptors: Arc<RwLock<descriptors::DescriptorTable>>,
     pub theme: Arc<RwLock<Arc<fshell_core::theme::Theme>>>,
-    pub preview_theme: Arc<RwLock<Option<Arc<fshell_core::theme::Theme>>>>,
-    pub profiler: Arc<RwLock<crate::profiler::ProfilerState>>,
-    /// Best-effort per-process timing sink. Disabled unless FSH_TRACE_FILE is set.
-    pub trace: Arc<crate::trace::TraceSink>,
     /// Explicit trace ancestry for work launched from this environment clone.
     pub trace_context: crate::trace::SpanContext,
     /// Execution mode attached to spans created through this environment.
     pub trace_mode: crate::trace::TraceMode,
-    pub temp_files: Arc<Mutex<Vec<tempfile::TempPath>>>,
-    pub keybindings: Arc<RwLock<keybindings::KeybindingRegistry>>,
-    pub exe_path: Arc<PathBuf>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -2048,18 +2061,31 @@ impl Env {
             .ok()
             .filter(|p| p.exists())
             .unwrap_or_else(|| PathBuf::from("/"));
-        let env = Env {
-            scope: scope::Scope::new(initial_cwd.clone()),
-            job_control: job_control::JobControl {
-                jobs: Arc::new(RwLock::new(jobs::JobTable::default())),
-                job_events: Arc::new(Notify::new()),
-                fg_mutex: Arc::new(Mutex::new(None)),
-                fg_cvar: Arc::new(Condvar::new()),
-                sigint_pending: Arc::new(AtomicBool::new(false)),
-                cancellation: Arc::new(AtomicBool::new(false)),
-                cancellation_notify: Arc::new(Notify::new()),
-                exit_request: Arc::new(Mutex::new(None)),
+        let trace_context = trace.root_context();
+        let shared = Arc::new(Shared {
+            suggestion_cache: Arc::new(Mutex::new(None)),
+            ast_cache: Arc::new(RwLock::new(crate::ast_cache::AstCache::new(64))),
+            auto_declare_warned: Arc::new(AtomicBool::new(false)),
+            backpressure_count: Arc::new(AtomicU64::new(0)),
+            chat_mode: Arc::new(Mutex::new(None)),
+            completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
+            exe_path,
+            hooks: hooks::Hooks {
+                registry: Arc::new(RwLock::new(FxHashMap::default())),
             },
+            is_command_running: Arc::new(AtomicBool::new(false)),
+            is_env_modified: Arc::new(AtomicBool::new(false)),
+            is_loading_init_script: Arc::new(AtomicBool::new(false)),
+            keybindings: Arc::new(RwLock::new(keybindings::KeybindingRegistry::new())),
+            last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            posix_exit_trap: Arc::new(RwLock::new(None)),
+            posix_nounset: Arc::new(AtomicBool::new(false)),
+            posix_readonly: Arc::new(RwLock::new(Default::default())),
+            preview_theme: Arc::new(RwLock::new(None)),
+            profiler: Arc::new(RwLock::new(crate::profiler::ProfilerState::new(
+                std::env::var("FSH_PROFILE").is_ok(),
+            ))),
+            prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
             reactive: reactive::Reactivity {
                 cells: Arc::new(RwLock::new(FxHashMap::default())),
                 tx: Arc::new(reactive_tx),
@@ -2070,6 +2096,30 @@ impl Env {
                 tracking_active: Arc::new(AtomicBool::new(false)),
                 has_cells: Arc::new(AtomicBool::new(false)),
             },
+            special_vars: Arc::new(special_vars::SpecialVars::new()),
+            temp_files: Arc::new(Mutex::new(Vec::new())),
+            trace,
+            aliases: Arc::new(RwLock::new(indexmap::IndexMap::new())),
+            async_builtins: Arc::new(RwLock::new(FxHashMap::default())),
+            async_fallback: Arc::new(RwLock::new(None)),
+            builtins: Arc::new(RwLock::new(FxHashMap::default())),
+            builtins_cache: Arc::new(Mutex::new(None)),
+            command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
+            config_tui_handler: Arc::new(RwLock::new(None)),
+            fallback: Arc::new(RwLock::new(None)),
+        });
+        let env = Env {
+            scope: scope::Scope::new(initial_cwd.clone(), Arc::clone(&shared)),
+            job_control: job_control::JobControl {
+                jobs: Arc::new(RwLock::new(jobs::JobTable::default())),
+                job_events: Arc::new(Notify::new()),
+                fg_mutex: Arc::new(Mutex::new(None)),
+                fg_cvar: Arc::new(Condvar::new()),
+                sigint_pending: Arc::new(AtomicBool::new(false)),
+                cancellation: Arc::new(AtomicBool::new(false)),
+                cancellation_notify: Arc::new(Notify::new()),
+                exit_request: Arc::new(Mutex::new(None)),
+            },
             caps: caps::Caps {
                 caps: Arc::new(RwLock::new(CapsRegistry::new_with_defaults(
                     initial_cwd.clone(),
@@ -2078,9 +2128,6 @@ impl Env {
                 audit_log: Arc::new(Mutex::new(std::collections::VecDeque::new())),
                 cap_prompt_tx: Arc::new(cap_prompt_tx),
                 cap_prompt_rx: Arc::new(Mutex::new(Some(cap_prompt_rx))),
-            },
-            hooks: hooks::Hooks {
-                registry: Arc::new(RwLock::new(FxHashMap::default())),
             },
             prompt: prompt::Prompt {
                 git_branch_cache: Arc::new(RwLock::new(None)),
@@ -2096,14 +2143,6 @@ impl Env {
             pipeline_job: None,
             is_invocation: false,
             options: Arc::new(RwLock::new(ShellOptions::default())),
-            backpressure_count: Arc::new(AtomicU64::new(0)),
-            is_loading_init_script: Arc::new(AtomicBool::new(false)),
-            is_env_modified: Arc::new(AtomicBool::new(false)),
-            auto_declare_warned: Arc::new(AtomicBool::new(false)),
-            last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            is_command_running: Arc::new(AtomicBool::new(false)),
-            chat_mode: Arc::new(Mutex::new(None)),
-            prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
             stdio_plan: None,
@@ -2112,29 +2151,14 @@ impl Env {
             call_depth: 0,
             is_captured: false,
             output: None,
-            completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
-            ast_cache: Arc::new(RwLock::new(crate::ast_cache::AstCache::new(64))),
-            suggestion_cache: Arc::new(Mutex::new(None)),
-            special_vars: Arc::new(special_vars::SpecialVars::new()),
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
-            posix_exit_trap: Arc::new(RwLock::new(None)),
-            posix_nounset: Arc::new(AtomicBool::new(false)),
-            posix_readonly: Arc::new(RwLock::new(Default::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
             theme: Arc::new(RwLock::new(Arc::new(
                 fshell_core::theme::Theme::default_theme(),
             ))),
-            preview_theme: Arc::new(RwLock::new(None)),
-            profiler: Arc::new(RwLock::new(crate::profiler::ProfilerState::new(
-                std::env::var("FSH_PROFILE").is_ok(),
-            ))),
-            trace_context: trace.root_context(),
+            trace_context,
             trace_mode: crate::trace::TraceMode::Interactive,
-            trace,
-            temp_files: Arc::new(Mutex::new(Vec::new())),
-            keybindings: Arc::new(RwLock::new(keybindings::KeybindingRegistry::new())),
-            exe_path,
         };
 
         // Pre-populate the shell's self-describing variables. Capability
@@ -2202,18 +2226,29 @@ impl Env {
     /// Construct a one-shot command environment with a caller-owned trace sink.
     pub fn for_command_with_trace(trace: Arc<crate::trace::TraceSink>) -> Self {
         let initial_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        let env = Env {
-            scope: scope::Scope::new(initial_cwd.clone()),
-            job_control: job_control::JobControl {
-                jobs: Arc::new(RwLock::new(jobs::JobTable::default())),
-                job_events: Arc::new(Notify::new()),
-                fg_mutex: Arc::new(Mutex::new(None)),
-                fg_cvar: Arc::new(Condvar::new()),
-                sigint_pending: Arc::new(AtomicBool::new(false)),
-                cancellation: Arc::new(AtomicBool::new(false)),
-                cancellation_notify: Arc::new(Notify::new()),
-                exit_request: Arc::new(Mutex::new(None)),
+        let trace_context = trace.root_context();
+        let shared = Arc::new(Shared {
+            suggestion_cache: Arc::new(Mutex::new(None)),
+            ast_cache: Arc::new(RwLock::new(crate::ast_cache::AstCache::new(64))),
+            auto_declare_warned: Arc::new(AtomicBool::new(false)),
+            backpressure_count: Arc::new(AtomicU64::new(0)),
+            chat_mode: Arc::new(Mutex::new(None)),
+            completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
+            exe_path: Arc::new(crate::exe::resolve_exe()),
+            hooks: hooks::Hooks {
+                registry: Arc::new(RwLock::new(FxHashMap::default())),
             },
+            is_command_running: Arc::new(AtomicBool::new(false)),
+            is_env_modified: Arc::new(AtomicBool::new(false)),
+            is_loading_init_script: Arc::new(AtomicBool::new(false)),
+            keybindings: Arc::new(RwLock::new(keybindings::KeybindingRegistry::new())),
+            last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            posix_exit_trap: Arc::new(RwLock::new(None)),
+            posix_nounset: Arc::new(AtomicBool::new(false)),
+            posix_readonly: Arc::new(RwLock::new(Default::default())),
+            preview_theme: Arc::new(RwLock::new(None)),
+            profiler: Arc::new(RwLock::new(crate::profiler::ProfilerState::new(true))),
+            prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
             reactive: reactive::Reactivity {
                 cells: Arc::new(RwLock::new(FxHashMap::default())),
                 tx: Arc::new(tokio::sync::mpsc::channel(1).0),
@@ -2223,6 +2258,30 @@ impl Env {
                 tracked_cells: Arc::new(RwLock::new(None)),
                 tracking_active: Arc::new(AtomicBool::new(false)),
                 has_cells: Arc::new(AtomicBool::new(false)),
+            },
+            special_vars: Arc::new(special_vars::SpecialVars::new()),
+            temp_files: Arc::new(Mutex::new(Vec::new())),
+            trace,
+            aliases: Arc::new(RwLock::new(indexmap::IndexMap::new())),
+            async_builtins: Arc::new(RwLock::new(FxHashMap::default())),
+            async_fallback: Arc::new(RwLock::new(None)),
+            builtins: Arc::new(RwLock::new(FxHashMap::default())),
+            builtins_cache: Arc::new(Mutex::new(None)),
+            command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
+            config_tui_handler: Arc::new(RwLock::new(None)),
+            fallback: Arc::new(RwLock::new(None)),
+        });
+        let env = Env {
+            scope: scope::Scope::new(initial_cwd.clone(), Arc::clone(&shared)),
+            job_control: job_control::JobControl {
+                jobs: Arc::new(RwLock::new(jobs::JobTable::default())),
+                job_events: Arc::new(Notify::new()),
+                fg_mutex: Arc::new(Mutex::new(None)),
+                fg_cvar: Arc::new(Condvar::new()),
+                sigint_pending: Arc::new(AtomicBool::new(false)),
+                cancellation: Arc::new(AtomicBool::new(false)),
+                cancellation_notify: Arc::new(Notify::new()),
+                exit_request: Arc::new(Mutex::new(None)),
             },
             caps: {
                 let mut caps = fshell_capabilities::CapsRegistry::new_permissive();
@@ -2234,9 +2293,6 @@ impl Env {
                     cap_prompt_tx: Arc::new(tokio::sync::mpsc::channel(1).0),
                     cap_prompt_rx: Arc::new(Mutex::new(None)),
                 }
-            },
-            hooks: hooks::Hooks {
-                registry: Arc::new(RwLock::new(FxHashMap::default())),
             },
             prompt: prompt::Prompt {
                 git_branch_cache: Arc::new(RwLock::new(None)),
@@ -2252,14 +2308,6 @@ impl Env {
             pipeline_job: None,
             is_invocation: false,
             options: Arc::new(RwLock::new(ShellOptions::default())),
-            backpressure_count: Arc::new(AtomicU64::new(0)),
-            is_loading_init_script: Arc::new(AtomicBool::new(false)),
-            is_env_modified: Arc::new(AtomicBool::new(false)),
-            auto_declare_warned: Arc::new(AtomicBool::new(false)),
-            last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            is_command_running: Arc::new(AtomicBool::new(false)),
-            chat_mode: Arc::new(Mutex::new(None)),
-            prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
             stdio_plan: None,
@@ -2268,27 +2316,14 @@ impl Env {
             call_depth: 0,
             is_captured: false,
             output: None,
-            completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
-            ast_cache: Arc::new(RwLock::new(crate::ast_cache::AstCache::new(64))),
-            suggestion_cache: Arc::new(Mutex::new(None)),
-            special_vars: Arc::new(special_vars::SpecialVars::new()),
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
-            posix_exit_trap: Arc::new(RwLock::new(None)),
-            posix_nounset: Arc::new(AtomicBool::new(false)),
-            posix_readonly: Arc::new(RwLock::new(Default::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
             theme: Arc::new(RwLock::new(Arc::new(
                 fshell_core::theme::Theme::default_theme(),
             ))),
-            preview_theme: Arc::new(RwLock::new(None)),
-            profiler: Arc::new(RwLock::new(crate::profiler::ProfilerState::new(true))),
-            trace_context: trace.root_context(),
+            trace_context,
             trace_mode: crate::trace::TraceMode::Command,
-            trace,
-            temp_files: Arc::new(Mutex::new(Vec::new())),
-            keybindings: Arc::new(RwLock::new(keybindings::KeybindingRegistry::new())),
-            exe_path: Arc::new(crate::exe::resolve_exe()),
         };
 
         {
@@ -2360,33 +2395,16 @@ impl Env {
                 local_vars: Some(local_vars),
                 vars: self.scope.vars.clone(),
                 fns: self.scope.fns.clone(),
-                builtins: self.scope.builtins.clone(),
-                command_contracts: self.scope.command_contracts.clone(),
-                async_builtins: self.scope.async_builtins.clone(),
-                aliases: self.scope.aliases.clone(),
-                fallback: self.scope.fallback.clone(),
-                async_fallback: self.scope.async_fallback.clone(),
-                config_tui_handler: self.scope.config_tui_handler.clone(),
-                builtins_cache: self.scope.builtins_cache.clone(),
                 cwd: self.scope.cwd.clone(),
+                shared: Arc::clone(&self.scope.shared),
             },
             job_control: self.job_control.clone(),
-            reactive: self.reactive.clone(),
             caps: self.caps.clone(),
-            hooks: self.hooks.clone(),
             prompt: self.prompt.clone(),
             execution: self.execution.clone(),
             pipeline_job: self.pipeline_job.clone(),
             is_invocation: self.is_invocation,
             options: self.options.clone(),
-            backpressure_count: self.backpressure_count.clone(),
-            is_loading_init_script: self.is_loading_init_script.clone(),
-            is_env_modified: self.is_env_modified.clone(),
-            auto_declare_warned: self.auto_declare_warned.clone(),
-            last_bg_pid: self.last_bg_pid.clone(),
-            is_command_running: self.is_command_running.clone(),
-            chat_mode: self.chat_mode.clone(),
-            prompt_config: self.prompt_config.clone(),
             prompt_customizer_requested: self.prompt_customizer_requested.clone(),
             is_last_stage: self.is_last_stage,
             stdio_plan: self.stdio_plan.clone(),
@@ -2395,25 +2413,12 @@ impl Env {
             call_depth: self.call_depth,
             is_captured: self.is_captured,
             output: self.output.clone(),
-            completions: self.completions.clone(),
-            ast_cache: self.ast_cache.clone(),
-            suggestion_cache: self.suggestion_cache.clone(),
-            special_vars: self.special_vars.clone(),
             posix_traps: self.posix_traps.clone(),
-            posix_exit_trap: self.posix_exit_trap.clone(),
-            posix_nounset: self.posix_nounset.clone(),
-            posix_readonly: self.posix_readonly.clone(),
             posix_fns: self.posix_fns.clone(),
             descriptors: self.descriptors.clone(),
             theme: self.theme.clone(),
-            preview_theme: self.preview_theme.clone(),
-            profiler: self.profiler.clone(),
-            trace: self.trace.clone(),
             trace_context: self.trace_context,
             trace_mode: self.trace_mode,
-            temp_files: self.temp_files.clone(),
-            keybindings: self.keybindings.clone(),
-            exe_path: self.exe_path.clone(),
         }
     }
 

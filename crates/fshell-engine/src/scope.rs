@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::lock::{Mutex, RwLock};
+use fshell_core::lock::RwLock;
 use fshell_hash::FxHashMap;
 use std::sync::Arc;
 
-use crate::{
-    AsyncBuiltinHandler, AsyncFallbackHandler, BuiltinHandler, FallbackHandler, Stmt, Val,
-};
+use crate::{Stmt, Val};
 use fshell_core::Param;
 use ustr::Ustr;
 
@@ -24,12 +22,8 @@ pub type FnTable = FxHashMap<String, Arc<FnDef>>;
 
 pub type ConfigTuiHandler = Arc<dyn Fn(&crate::Env) -> Result<(), String> + Send + Sync>;
 
-/// The bindings of one lexical frame, in declaration order.
-///
-/// A frame holds a handful of names — a function's parameters, a loop
-/// variable, a pattern's captures — so it is a flat list scanned in place:
-/// building one is a single allocation and finding a name compares a few short
-/// strings, where a hash table would allocate buckets and hash every lookup.
+/// The bindings of one lexical frame, in declaration order. Frames hold a
+/// handful of names, so a linear scan beats hashing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
     bindings: Vec<(Ustr, Val)>,
@@ -40,14 +34,12 @@ impl Frame {
         Self::default()
     }
 
-    /// An empty frame with room for `capacity` bindings.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             bindings: Vec::with_capacity(capacity),
         }
     }
 
-    /// A frame holding exactly `name`.
     pub fn single(name: &str, val: Val) -> Self {
         Self {
             bindings: vec![(Ustr::from(name), val)],
@@ -214,34 +206,28 @@ impl LocalScope {
 pub struct Scope {
     pub vars: Arc<RwLock<FxHashMap<String, Val>>>,
     pub fns: Arc<RwLock<FnTable>>,
-    pub builtins: Arc<RwLock<FxHashMap<String, BuiltinHandler>>>,
-    pub command_contracts: Arc<RwLock<FxHashMap<String, crate::BuiltinContract>>>,
-    pub async_builtins: Arc<RwLock<FxHashMap<String, AsyncBuiltinHandler>>>,
-    pub aliases: Arc<RwLock<indexmap::IndexMap<String, String>>>,
-    pub fallback: Arc<RwLock<Option<FallbackHandler>>>,
-    pub async_fallback: Arc<RwLock<Option<AsyncFallbackHandler>>>,
-    pub config_tui_handler: Arc<RwLock<Option<ConfigTuiHandler>>>,
     pub local_vars: Option<Arc<LocalScope>>,
-    pub builtins_cache: Arc<Mutex<Option<Vec<String>>>>,
     pub cwd: Arc<RwLock<std::path::PathBuf>>,
+    /// State every environment derived from this one shares.
+    pub shared: Arc<crate::Shared>,
 }
 
 impl Scope {
-    pub(crate) fn new(cwd: std::path::PathBuf) -> Self {
+    pub(crate) fn new(cwd: std::path::PathBuf, shared: Arc<crate::Shared>) -> Self {
         Self {
             vars: Arc::new(RwLock::new(FxHashMap::default())),
             fns: Arc::new(RwLock::new(FxHashMap::default())),
-            builtins: Arc::new(RwLock::new(FxHashMap::default())),
-            command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
-            async_builtins: Arc::new(RwLock::new(FxHashMap::default())),
-            aliases: Arc::new(RwLock::new(indexmap::IndexMap::new())),
-            fallback: Arc::new(RwLock::new(None)),
-            async_fallback: Arc::new(RwLock::new(None)),
-            config_tui_handler: Arc::new(RwLock::new(None)),
-            builtins_cache: Arc::new(Mutex::new(None)),
             local_vars: None,
             cwd: Arc::new(RwLock::new(cwd)),
+            shared,
         }
+    }
+}
+
+impl std::ops::Deref for Scope {
+    type Target = crate::Shared;
+    fn deref(&self) -> &crate::Shared {
+        &self.shared
     }
 }
 
