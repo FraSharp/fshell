@@ -1451,3 +1451,62 @@ async fn test_layout_stability_while_typing_in_grid_session() {
         fshell_repl::ftui::completions::CompletionLayout::Grid { .. }
     ));
 }
+
+#[tokio::test]
+async fn cd_completes_and_drills_into_directories_whose_names_need_quoting() {
+    let root = tempfile::tempdir().unwrap();
+    let support = root.path().join("Application Support");
+    std::fs::create_dir_all(support.join("Inner Dir")).unwrap();
+    std::fs::create_dir_all(root.path().join("Plain")).unwrap();
+    std::fs::write(root.path().join("Application notes"), b"").unwrap();
+
+    let mut c = make_completer();
+    c.env.set_cwd(root.path().canonicalize().unwrap());
+    let values = |results: Vec<CompletionCandidate>| -> Vec<String> {
+        results
+            .into_iter()
+            .map(|candidate| candidate.value)
+            .collect()
+    };
+    let found = values(c.complete("cd Appl", 7));
+    assert_eq!(
+        found,
+        ["Application\\ Support/"],
+        "cd offers directories only"
+    );
+
+    let mut manager = fshell_repl::ftui::completions::CompletionsManager::new(c.env.clone());
+    manager.update("cd Appl", 7, true);
+    let suggestion = manager
+        .suggestions
+        .iter()
+        .find(|candidate| candidate.kind == CompletionKind::Directory)
+        .unwrap()
+        .clone();
+    let mut buffer = fshell_repl::ftui::buffer::TextBuffer::new();
+    buffer.insert_str("cd Appl");
+    let line = buffer.text();
+    fshell_repl::ftui::apply_completion(&mut buffer, &line, &suggestion);
+    manager.refresh_after_completion(&buffer.text(), buffer.cursor());
+    assert_eq!(buffer.text(), "cd Application\\ Support/");
+    assert!(
+        manager
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.value == "Application\\ Support/Inner\\ Dir/"),
+        "accepting the directory drills into it, got {:?}",
+        manager
+            .suggestions
+            .iter()
+            .map(|c| &c.value)
+            .collect::<Vec<_>>()
+    );
+
+    for typed in ["cd \"Application Support/In", "cd 'Application Support'/In"] {
+        let found = values(c.complete(typed, typed.len()));
+        assert!(
+            found.iter().any(|value| value.ends_with("Inner\\ Dir/")),
+            "{typed:?} continues inside the quoted directory, got {found:?}"
+        );
+    }
+}

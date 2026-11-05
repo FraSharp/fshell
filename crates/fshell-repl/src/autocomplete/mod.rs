@@ -328,7 +328,7 @@ impl FshellCompleter {
                 }
             }
             let mut results = self.files_at(if starting_new_arg { "" } else { last_word }, pos);
-            results.retain(|s| s.value.ends_with('/'));
+            results.retain(|s| s.kind == CompletionKind::Directory);
             return results;
         }
 
@@ -336,7 +336,7 @@ impl FshellCompleter {
         if is_cd {
             let file_word = if starting_new_arg { "" } else { last_word };
             let mut results = self.files_at(file_word, pos);
-            results.retain(|s| s.value.ends_with('/'));
+            results.retain(|s| s.kind == CompletionKind::Directory);
             return results;
         }
 

@@ -28,76 +28,6 @@ struct DirectorySnapshot {
 static DIRECTORY_SNAPSHOTS: LazyLock<Mutex<FxIndexMap<std::path::PathBuf, DirectorySnapshot>>> =
     LazyLock::new(|| Mutex::new(FxIndexMap::default()));
 
-/// Expand `$VAR` and `${VAR}` patterns using environment variables.
-pub fn expand_env_vars(s: &str) -> String {
-    let mut result = String::new();
-    let mut chars = s.char_indices().peekable();
-    while let Some((_, c)) = chars.next() {
-        if c == '$' {
-            if let Some(&(_, '$')) = chars.peek() {
-                chars.next();
-                result.push('$');
-                continue;
-            }
-            if let Some(&(_, '{')) = chars.peek() {
-                chars.next();
-                let mut name = String::new();
-                for (_, c) in chars.by_ref() {
-                    if c == '}' {
-                        break;
-                    }
-                    name.push(c);
-                }
-                match std::env::var(&name) {
-                    Ok(val) => result.push_str(&val),
-                    Err(_) => {
-                        result.push('$');
-                        result.push('{');
-                        result.push_str(&name);
-                        result.push('}');
-                    }
-                }
-                continue;
-            }
-            let mut name = String::new();
-            let mut trailing = None;
-            for (_, c) in chars.by_ref() {
-                if c.is_alphanumeric() || c == '_' {
-                    name.push(c);
-                } else {
-                    trailing = Some(c);
-                    break;
-                }
-            }
-            if name.is_empty() {
-                result.push('$');
-                if let Some(t) = trailing {
-                    result.push(t);
-                }
-            } else {
-                match std::env::var(&name) {
-                    Ok(val) => {
-                        result.push_str(&val);
-                        if let Some(t) = trailing {
-                            result.push(t);
-                        }
-                    }
-                    Err(_) => {
-                        result.push('$');
-                        result.push_str(&name);
-                        if let Some(t) = trailing {
-                            result.push(t);
-                        }
-                    }
-                }
-            }
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
 pub fn complete_files(last_word: &str, pos: usize) -> Vec<CompletionCandidate> {
     complete_files_at(last_word, pos, std::path::Path::new("."), None)
 }
@@ -110,62 +40,17 @@ pub fn complete_files_at(
     cancel: Option<&CompletionCancel>,
 ) -> Vec<CompletionCandidate> {
     let word_len = last_word.len();
-    let has_opening_double_quote = last_word.starts_with('"');
-    let has_opening_single_quote = last_word.starts_with('\'');
-
-    let unquoted = if has_opening_double_quote {
-        last_word
-            .strip_prefix('"')
-            .unwrap_or(last_word)
-            .trim_end_matches('"')
-    } else if has_opening_single_quote {
-        last_word
-            .strip_prefix('\'')
-            .unwrap_or(last_word)
-            .trim_end_matches('\'')
+    let typed = TypedPath::parse(last_word);
+    let search_dir = if typed.directory.is_empty() {
+        // An empty directory part means "the current directory". Treating it
+        // as `cwd.join("")` and taking that path's parent would turn the cwd
+        // itself into a filename prefix.
+        cwd.to_path_buf()
     } else {
-        last_word
+        cwd.join(&typed.directory)
     };
-
-    let unquoted_owned = unquoted.to_string();
-
-    let expanded = if unquoted_owned.starts_with('~') {
-        if let Ok(home) = std::env::var("HOME") {
-            unquoted_owned.replacen('~', &home, 1)
-        } else {
-            unquoted_owned.clone()
-        }
-    } else {
-        unquoted_owned.clone()
-    };
-    let expanded = expand_env_vars(&expanded);
-
-    let raw_path = std::path::PathBuf::from(&expanded);
-    let (search_dir, file_prefix) = if expanded.is_empty() {
-        // An empty argument means "the current directory".  Treating it as
-        // `cwd.join("")` and then taking that path's parent turns the cwd
-        // itself into a filename prefix, which makes `ls <Tab>` complete the
-        // cwd name from its parent instead of listing the cwd's entries.
-        (cwd.to_path_buf(), String::new())
-    } else {
-        let path = if raw_path.is_absolute() {
-            raw_path
-        } else {
-            cwd.join(raw_path)
-        };
-        if expanded.ends_with('/') {
-            (path, String::new())
-        } else if let Some(parent) = path.parent() {
-            let prefix = path
-                .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or("")
-                .to_string();
-            (parent.to_path_buf(), prefix)
-        } else {
-            (cwd.to_path_buf(), expanded.clone())
-        }
-    };
+    let file_prefix = typed.name;
+    let written_directory = typed.written_directory;
     let dir_to_read = search_dir;
 
     let perform_read = move || {
@@ -192,35 +77,14 @@ pub fn complete_files_at(
             return Vec::new();
         }
 
-        let user_prefix = match unquoted_owned.rfind('/') {
-            Some(idx) => &unquoted_owned[..=idx],
-            None => "",
-        };
-
         scored
             .into_sorted_vec()
             .into_iter()
             .map(|(_, name, is_dir)| {
-                let mut path_str = format!("{}{}", user_prefix, name);
+                let mut final_value = format!("{written_directory}{}", spell_name(&name));
                 if is_dir {
-                    path_str.push('/');
+                    final_value.push('/');
                 }
-
-                let final_value = if has_opening_single_quote {
-                    format!("'{}", path_str)
-                } else if has_opening_double_quote {
-                    let escaped = path_str.replace('\\', "\\\\").replace('"', "\\\"");
-                    format!("\"{}", escaped)
-                } else if path_str.contains(' ')
-                    || path_str.contains('\'')
-                    || path_str.contains('"')
-                    || path_str.contains('\\')
-                {
-                    let escaped = path_str.replace('\\', "\\\\").replace('"', "\\\"");
-                    format!("\"{}\"", escaped)
-                } else {
-                    path_str
-                };
 
                 // Skip per-entry metadata syscalls once superseded; the worker
                 // discards this generation anyway.
@@ -251,6 +115,264 @@ pub fn complete_files_at(
     };
 
     perform_read()
+}
+
+/// The path a partially typed word names, split where completion works on it.
+struct TypedPath {
+    /// The text of the directory part (up to and including the last `/`),
+    /// with quotes and escapes removed and `~`/`$VAR` expanded.
+    directory: String,
+    /// The text after the last `/`: what entry names are matched against.
+    name: String,
+    /// The directory part exactly as typed, with a quote still open at its
+    /// end closed, so a completed name can follow it as written.
+    written_directory: String,
+    /// The quote still open at the end of the word, if any.
+    open_quote: Option<char>,
+    /// Whether the word ends by closing a quote.
+    ends_closed: bool,
+}
+
+impl TypedPath {
+    /// Decode `word` the way the shell will read it: single quotes are
+    /// literal; inside double quotes a backslash escapes `"`, `\`, `$`, `{`
+    /// and `}`; outside quotes a backslash escapes a space or a shell syntax
+    /// character and is kept before anything else (see docs/LANGUAGE.md); a
+    /// leading unquoted `~` is the home directory and unquoted `$VAR` and
+    /// `${VAR}` are environment variables. A quote left open is completed
+    /// against.
+    fn parse(word: &str) -> Self {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Quote {
+            None,
+            Single,
+            Double,
+        }
+        let mut quote = Quote::None;
+        let mut text = String::new();
+        // Text length and quote state after the last `/` seen, and its byte
+        // position in `word`.
+        let mut split: Option<(usize, Quote, usize)> = None;
+        let mut chars = word.char_indices().peekable();
+        while let Some((index, c)) = chars.next() {
+            match (quote, c) {
+                (Quote::Single, '\'') | (Quote::Double, '"') => quote = Quote::None,
+                (Quote::None, '\'') => quote = Quote::Single,
+                (Quote::None, '"') => quote = Quote::Double,
+                (Quote::Double, '\\') => match chars.peek() {
+                    Some(&(_, next @ ('"' | '\\' | '$' | '{' | '}'))) => {
+                        text.push(next);
+                        chars.next();
+                    }
+                    _ => text.push('\\'),
+                },
+                (Quote::None, '\\') => match chars.peek() {
+                    Some(&(_, next)) if is_structural_escape(next) => {
+                        text.push(next);
+                        chars.next();
+                    }
+                    _ => text.push('\\'),
+                },
+                (Quote::None, '~') if index == 0 => match std::env::var("HOME") {
+                    Ok(home) => text.push_str(&home),
+                    Err(_) => text.push('~'),
+                },
+                (Quote::None, '$') => {
+                    let braced = chars.peek().is_some_and(|&(_, next)| next == '{');
+                    if braced {
+                        chars.next();
+                    }
+                    let mut name = String::new();
+                    while let Some(&(_, next)) = chars.peek() {
+                        if braced && next == '}' {
+                            chars.next();
+                            break;
+                        }
+                        if !braced && !(next.is_alphanumeric() || next == '_') {
+                            break;
+                        }
+                        name.push(next);
+                        chars.next();
+                    }
+                    match std::env::var(&name) {
+                        Ok(value) if !name.is_empty() => text.push_str(&value),
+                        _ if braced => text.push_str(&format!("${{{name}}}")),
+                        _ => {
+                            text.push('$');
+                            text.push_str(&name);
+                        }
+                    }
+                }
+                (_, c) => {
+                    text.push(c);
+                    if c == '/' {
+                        split = Some((text.len(), quote, index + 1));
+                    }
+                }
+            }
+        }
+        let open_quote = match quote {
+            Quote::None => None,
+            Quote::Single => Some('\''),
+            Quote::Double => Some('"'),
+        };
+        let ends_closed = open_quote.is_none() && word.ends_with(['\'', '"']);
+        match split {
+            None => TypedPath {
+                directory: String::new(),
+                name: text,
+                written_directory: String::new(),
+                open_quote,
+                ends_closed,
+            },
+            Some((text_len, quote, word_len)) => {
+                let mut written_directory = word[..word_len].to_string();
+                match quote {
+                    Quote::None => {}
+                    Quote::Single => written_directory.push('\''),
+                    Quote::Double => written_directory.push('"'),
+                }
+                TypedPath {
+                    directory: text[..text_len].to_string(),
+                    name: text[text_len..].to_string(),
+                    written_directory,
+                    open_quote,
+                    ends_closed,
+                }
+            }
+        }
+    }
+}
+
+/// The text that would complete `word` to the shortest entry of its
+/// directory that extends what was typed, written for the quoting the word is
+/// in, or `None` when there is no such entry or the directory has not been
+/// read yet. Prompt redraws call this, so it never waits on the filesystem: a
+/// directory without a fresh snapshot is read in the background and hinted on
+/// a later redraw.
+pub fn path_hint(word: &str, cwd: &std::path::Path) -> Option<String> {
+    let typed = TypedPath::parse(word);
+    if typed.ends_closed {
+        return None;
+    }
+    let dir = if typed.directory.is_empty() {
+        cwd.to_path_buf()
+    } else {
+        cwd.join(&typed.directory)
+    };
+    let entries = snapshot_or_refresh(&dir)?;
+    let (name, is_dir) = entries
+        .iter()
+        .filter(|(name, _)| name.len() > typed.name.len() && name.starts_with(&typed.name))
+        .min_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))?;
+    let rest = &name[typed.name.len()..];
+    let mut hint = match typed.open_quote {
+        Some('\'') if rest.contains('\'') => return None,
+        Some('\'') => rest.to_string(),
+        Some(_) => {
+            let mut escaped = String::with_capacity(rest.len());
+            for c in rest.chars() {
+                if matches!(c, '"' | '\\' | '$' | '`' | '{' | '}') {
+                    escaped.push('\\');
+                }
+                escaped.push(c);
+            }
+            escaped
+        }
+        None => {
+            let mut escaped = String::with_capacity(rest.len());
+            for c in rest.chars() {
+                if is_structural_escape(c) {
+                    escaped.push('\\');
+                } else if matches!(c, '\'' | '"' | '\\' | '$' | '`' | '*' | '?' | '#' | '!') {
+                    return None;
+                }
+                escaped.push(c);
+            }
+            escaped
+        }
+    };
+    if *is_dir {
+        hint.push('/');
+    }
+    Some(hint)
+}
+
+/// A fresh snapshot of `dir`, or `None` after starting a background read that
+/// publishes one. Concurrent requests for the same directory share one read.
+fn snapshot_or_refresh(dir: &std::path::Path) -> Option<DirectoryEntries> {
+    static READING: LazyLock<Mutex<std::collections::HashSet<std::path::PathBuf>>> =
+        LazyLock::new(Default::default);
+    let fresh = DIRECTORY_SNAPSHOTS.lock().ok().and_then(|cache| {
+        cache
+            .get(dir)
+            .filter(|snapshot| snapshot.loaded_at.elapsed() < DIRECTORY_SNAPSHOT_TTL)
+            .map(|snapshot| Arc::clone(&snapshot.entries))
+    });
+    if fresh.is_some() {
+        return fresh;
+    }
+    let dir = dir.to_path_buf();
+    if READING
+        .lock()
+        .is_ok_and(|mut reading| reading.insert(dir.clone()))
+    {
+        std::thread::spawn(move || {
+            visit_directory(&dir, None, |_, _, _| {});
+            if let Ok(mut reading) = READING.lock() {
+                reading.remove(&dir);
+            }
+        });
+    }
+    None
+}
+
+/// Characters a backslash makes literal in an unquoted word in both native
+/// fsh and POSIX shells; native fsh keeps the backslash before any other.
+fn is_structural_escape(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '{' | '}' | '[' | ']'
+    )
+}
+
+/// Spell an entry name so the shell reads it back exactly.
+///
+/// A name of ordinary characters is written as is. Spaces and shell syntax
+/// characters take a backslash, which both engines remove. Any other special
+/// character — a quote, `$`, a glob character, a backslash — means the name
+/// is single-quoted, or double-quoted when it holds a single quote. The quote
+/// is closed around the name alone, so a directory's `/` follows it and the
+/// path can be continued.
+fn spell_name(name: &str) -> String {
+    let ordinary = |c: char| {
+        c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | ',' | '@' | '%' | ':' | '=')
+    };
+    if name.chars().all(ordinary) && !name.starts_with('~') {
+        return name.to_string();
+    }
+    if name.chars().all(|c| ordinary(c) || is_structural_escape(c)) && !name.starts_with('~') {
+        let mut spelled = String::with_capacity(name.len() + 4);
+        for c in name.chars() {
+            if is_structural_escape(c) {
+                spelled.push('\\');
+            }
+            spelled.push(c);
+        }
+        return spelled;
+    }
+    if !name.contains('\'') {
+        return format!("'{name}'");
+    }
+    let mut spelled = String::from('"');
+    for c in name.chars() {
+        if matches!(c, '"' | '\\' | '$' | '`' | '{' | '}') {
+            spelled.push('\\');
+        }
+        spelled.push(c);
+    }
+    spelled.push('"');
+    spelled
 }
 
 /// Visit every entry, caching only complete small snapshots. Large directories
@@ -440,6 +562,51 @@ pub fn get_val_keys(val: &Val) -> Vec<String> {
 mod tests {
     use super::super::types::CompletionGeneration;
     use super::*;
+
+    #[test]
+    fn typed_words_decode_to_the_path_the_shell_reads() {
+        let parse = |word| {
+            let typed = TypedPath::parse(word);
+            (typed.directory, typed.name, typed.written_directory)
+        };
+        let owned = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(parse("Appl"), owned("", "Appl", ""));
+        assert_eq!(parse("a\\ b/c"), owned("a b/", "c", "a\\ b/"));
+        assert_eq!(parse("\"a b/c"), owned("a b/", "c", "\"a b/\""));
+        assert_eq!(parse("'a b'/c d"), owned("a b/", "c d", "'a b'/"));
+        assert_eq!(parse("x\\*/y"), owned("x\\*/", "y", "x\\*/"));
+        assert_eq!(parse("\"a\\\"b/"), owned("a\"b/", "", "\"a\\\"b/\""));
+        if let Ok(home) = std::env::var("HOME") {
+            assert_eq!(parse("~/x").0, format!("{home}/"));
+            assert_eq!(parse("'~'/x").0, "~/");
+        }
+    }
+
+    #[test]
+    fn names_are_spelled_so_the_shell_reads_them_back() {
+        assert_eq!(spell_name("plain-name.txt"), "plain-name.txt");
+        assert_eq!(spell_name("Application Support"), "Application\\ Support");
+        assert_eq!(spell_name("a(b)[c]"), "a\\(b\\)\\[c\\]");
+        assert_eq!(spell_name("glob*"), "'glob*'");
+        assert_eq!(spell_name("$HOME"), "'$HOME'");
+        assert_eq!(spell_name("~tilde"), "'~tilde'");
+        assert_eq!(spell_name("it's \"x\""), "\"it's \\\"x\\\"\"");
+        for name in [
+            "Application Support",
+            "a(b)",
+            "glob*",
+            "it's",
+            "x\\y",
+            "~t",
+            "{a}",
+        ] {
+            let spelled = spell_name(name);
+            assert_eq!(
+                TypedPath::parse(&format!("{spelled}/")).directory,
+                format!("{name}/")
+            );
+        }
+    }
 
     #[test]
     fn large_directory_matches_beyond_the_snapshot_limit() {

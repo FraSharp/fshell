@@ -273,11 +273,7 @@ pub fn apply_completion(
 ) {
     let token = completion_token(text_buf, line, suggestion.span);
     replace_chars(text_buf, token, &suggestion.value);
-    append_completion_tail(
-        text_buf,
-        &suggestion.value,
-        suggestion.kind.append_whitespace(),
-    );
+    append_completion_tail(text_buf, suggestion);
 }
 
 pub(crate) fn accept_first_tab_completion(
@@ -308,7 +304,7 @@ pub(crate) fn accept_first_tab_completion(
                 && prefix.to_lowercase().starts_with(&typed.to_lowercase())
             {
                 replace_chars(text_buf, token, &prefix);
-                append_slash_if_dir(text_buf, &prefix);
+                append_slash_if_dir(text_buf, &prefix, &comp_mgr.suggestions);
                 comp_mgr.update_from_buffer(text_buf, false);
             }
         }
@@ -318,26 +314,38 @@ pub(crate) fn accept_first_tab_completion(
     }
 }
 
-pub(crate) fn append_slash_if_dir(text_buf: &mut buffer::TextBuffer, value: &str) {
-    if text_buf.cursor() == text_buf.len() && !value.ends_with('/') && is_dir_expanded(value) {
+/// After a shared prefix is inserted, continue into the directory it names
+/// when one of the candidates is exactly that directory.
+pub(crate) fn append_slash_if_dir(
+    text_buf: &mut buffer::TextBuffer,
+    prefix: &str,
+    suggestions: &[crate::autocomplete::CompletionCandidate],
+) {
+    let names_directory = suggestions.iter().any(|candidate| {
+        candidate.kind == crate::autocomplete::CompletionKind::Directory
+            && candidate.value.strip_suffix('/') == Some(prefix)
+    });
+    if text_buf.cursor() == text_buf.len() && names_directory {
         text_buf.insert_char('/');
     }
 }
 
-/// Complete the accepted suggestion at the cursor: directories get a trailing
-/// '/', command/flag completions that request it get a trailing space, so
-/// `git<Tab>` leaves `git ` and the user can keep typing.
+/// Complete the accepted suggestion at the cursor: a directory continues with
+/// its trailing '/', and command/flag completions that request it get a
+/// trailing space, so `git<Tab>` leaves `git ` and the user can keep typing.
 pub(crate) fn append_completion_tail(
     text_buf: &mut buffer::TextBuffer,
-    value: &str,
-    append_whitespace: bool,
+    suggestion: &crate::autocomplete::CompletionCandidate,
 ) {
     if text_buf.cursor() != text_buf.len() {
         return;
     }
-    if !value.ends_with('/') && is_dir_expanded(value) {
-        text_buf.insert_char('/');
-    } else if append_whitespace && !value.ends_with(' ') {
+    let value = &suggestion.value;
+    if suggestion.kind == crate::autocomplete::CompletionKind::Directory {
+        if !value.ends_with('/') {
+            text_buf.insert_char('/');
+        }
+    } else if suggestion.kind.append_whitespace() && !value.ends_with(' ') {
         text_buf.insert_char(' ');
     }
 }
@@ -392,22 +400,6 @@ pub(crate) fn try_inline_alias_expansion(
         word_start + expansion.len(),
     );
     true
-}
-
-pub(crate) fn is_dir_expanded(path: &str) -> bool {
-    let expanded = if let Some(rest) = path.strip_prefix('~') {
-        if let Some(home) = std::env::var("HOME")
-            .ok()
-            .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().to_string()))
-        {
-            format!("{home}{rest}")
-        } else {
-            path.to_string()
-        }
-    } else {
-        path.to_string()
-    };
-    std::path::Path::new(&expanded).is_dir()
 }
 
 // Feature 8: multi-line gutter helpers

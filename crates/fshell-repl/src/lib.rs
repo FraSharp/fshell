@@ -2378,19 +2378,17 @@ mod tests {
         let search_prefix = format!("{}/file", temp_dir.path().to_string_lossy());
         let suggestions = complete_files(&search_prefix, search_prefix.len());
 
-        assert!(!suggestions.is_empty());
         let vals: Vec<String> = suggestions.iter().map(|s| s.value.clone()).collect();
-        println!("Path suggestions: {:?}", vals);
-
-        assert!(vals.iter().any(|v| v.starts_with('"')
-            && v.ends_with('"')
-            && v.contains("file name with spaces.txt")));
-        assert!(vals.iter().any(|v| v.starts_with('"')
-            && v.ends_with('"')
-            && v.contains("file\\\"with\\\"quotes.txt")));
-        assert!(vals.iter().any(|v| v.starts_with('"')
-            && v.ends_with('"')
-            && v.contains("file\\\\with\\\\backslash.txt")));
+        let dir = temp_dir.path().to_string_lossy();
+        // Each name is written so the shell reads it back exactly: spaces take
+        // a backslash, and a name with quotes or backslashes is single-quoted.
+        for expected in [
+            format!("{dir}/file\\ name\\ with\\ spaces.txt"),
+            format!("{dir}/'file\"with\"quotes.txt'"),
+            format!("{dir}/'file\\with\\backslash.txt'"),
+        ] {
+            assert!(vals.contains(&expected), "missing {expected:?} in {vals:?}");
+        }
     }
 
     #[test]
