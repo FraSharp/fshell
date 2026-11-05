@@ -247,8 +247,8 @@ pub fn reload_builtin(
 
     {
         let jobs = env.job_control.jobs.read();
-        for job in jobs.values() {
-            for &pid in &job.pids {
+        for job in jobs.jobs() {
+            for pid in job.pids() {
                 // SAFETY: SIGTERM is sent to children to clean them up before process replacement
                 // to avoid leaving zombie or orphaned background processes.
                 unsafe { libc::kill(pid, libc::SIGTERM) };

@@ -5,7 +5,7 @@ use fshell_core::lock::{Condvar, Mutex, RwLock};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::Job;
+use crate::jobs::JobTable;
 
 /// Serializes descriptor creation with child launches where the platform
 /// cannot create a close-on-exec pipe atomically.
@@ -223,7 +223,9 @@ pub enum ExitRequest {
 
 #[derive(Default)]
 pub struct JobControl {
-    pub jobs: Arc<RwLock<fshell_hash::FxHashMap<i32, Job>>>,
+    pub jobs: Arc<RwLock<JobTable>>,
+    /// Woken whenever the job table changes, for `wait`.
+    pub job_events: Arc<tokio::sync::Notify>,
     pub fg_mutex: Arc<Mutex<Option<usize>>>,
     pub fg_cvar: Arc<Condvar>,
     pub sigint_pending: Arc<AtomicBool>,
@@ -234,9 +236,6 @@ pub struct JobControl {
     /// The statement driver observes it after the pipeline completes and turns
     /// it into `Flow::Exit`.
     pub exit_request: Arc<Mutex<Option<ExitRequest>>>,
-    /// Exit statuses of background jobs that finished, by pid, kept until a
-    /// `wait` collects them — what makes `wait $!` report the job's status.
-    pub finished: Arc<Mutex<fshell_hash::FxHashMap<i32, i32>>>,
 }
 
 impl std::fmt::Debug for JobControl {
@@ -253,13 +252,13 @@ impl Clone for JobControl {
     fn clone(&self) -> Self {
         Self {
             jobs: self.jobs.clone(),
+            job_events: self.job_events.clone(),
             fg_mutex: self.fg_mutex.clone(),
             fg_cvar: self.fg_cvar.clone(),
             sigint_pending: self.sigint_pending.clone(),
             cancellation: self.cancellation.clone(),
             cancellation_notify: self.cancellation_notify.clone(),
             exit_request: self.exit_request.clone(),
-            finished: self.finished.clone(),
         }
     }
 }

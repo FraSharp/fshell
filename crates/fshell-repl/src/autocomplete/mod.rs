@@ -355,20 +355,21 @@ impl FshellCompleter {
             || prefix.trim_end() == "bg";
         if is_fg_bg || last_word.starts_with('%') {
             let jobs = self.env.job_control.jobs.read();
-            if !jobs.is_empty() {
+            if jobs.count() > 0 {
                 let typed_job = last_word.strip_prefix('%').unwrap_or("");
                 let results: Vec<CompletionCandidate> = jobs
-                    .iter()
-                    .filter(|(_, job)| {
-                        typed_job.is_empty() || job.id.to_string().starts_with(typed_job)
+                    .jobs()
+                    .filter(|job| {
+                        !job.disowned
+                            && (typed_job.is_empty() || job.id.to_string().starts_with(typed_job))
                     })
-                    .map(|(_, job)| {
+                    .map(|job| {
                         CompletionCandidate::new(
                             format!("%{}", job.id),
                             CompletionKind::Job,
                             TextSpan::new(pos.saturating_sub(last_word.len()), pos),
                         )
-                        .with_description(format!("Job {}: {}", job.id, job.cmd))
+                        .with_description(format!("Job {}: {}", job.id, job.command))
                     })
                     .collect();
                 return results;

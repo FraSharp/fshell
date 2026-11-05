@@ -1050,69 +1050,29 @@ pub async fn run_external(
     let cmd_str = format!("{} {}", name, arg_strs.join(" "));
 
     let job_id = {
-        let mut jobs = env.job_control.jobs.write();
-        let existing = jobs.values().find(|job| job.pgid == job_pgid).cloned();
-        let next_id = if let Some(job) = &pipeline_job {
-            let current = job.job_id.load(Ordering::Acquire);
-            if current != 0 {
-                current
-            } else {
-                let proposed = existing
-                    .as_ref()
-                    .map(|job| job.id)
-                    .unwrap_or_else(|| jobs.values().map(|j| j.id).max().unwrap_or(0) + 1);
-                job.job_id
-                    .compare_exchange(0, proposed, Ordering::AcqRel, Ordering::Acquire)
-                    .unwrap_or_else(|actual| actual)
-            }
-        } else {
-            existing
-                .as_ref()
-                .map(|job| job.id)
-                .unwrap_or_else(|| jobs.values().map(|j| j.id).max().unwrap_or(0) + 1)
-        };
-        let mut pids = existing
+        // Every stage of a pipeline belongs to one job, even when an earlier
+        // stage has already finished by the time a later one joins.
+        let pipeline_id = pipeline_job
             .as_ref()
-            .map(|job| job.pids.clone())
-            .or_else(|| pipeline_job.as_ref().map(|job| job.pids.lock().clone()))
-            .unwrap_or_default();
-        if !pids.contains(&pid) {
-            pids.push(pid);
-        }
-        let full_cmd = existing
-            .as_ref()
-            .map(|job| format!("{} | {}", job.cmd, cmd_str))
-            .unwrap_or_else(|| cmd_str.clone());
-        let last_stage_pid = if env.is_last_stage {
-            Some(pid)
-        } else {
-            existing.as_ref().and_then(|job| job.last_stage_pid)
-        };
-        let last_stage_exit_code = existing.as_ref().and_then(|job| job.last_stage_exit_code);
-        for job in jobs.values_mut().filter(|job| job.pgid == job_pgid) {
-            job.pids = pids.clone();
-            job.cmd = full_cmd.clone();
-            job.last_stage_pid = last_stage_pid;
-            job.last_stage_exit_code = last_stage_exit_code;
-        }
-        jobs.insert(
+            .map(|job| job.job_id.load(Ordering::Acquire))
+            .filter(|id| *id != 0);
+        let id = env.job_control.add_process(fshell_engine::jobs::Launch {
+            pgid: job_pgid,
             pid,
-            fshell_engine::Job {
-                id: next_id,
-                pgid: job_pgid,
-                pids,
-                last_stage_pid,
-                last_stage_exit_code,
-                cmd: full_cmd,
-                status: fshell_engine::JobStatus::Running,
-                disowned: false,
-                started_at: Some(std::time::Instant::now()),
-            },
-        );
-        if has_controlling_terminal {
-            let _ = env.set_foreground_job(Some(next_id));
+            command: &cmd_str,
+            last_stage: env.is_last_stage,
+            id: pipeline_id,
+            disposition: fshell_engine::jobs::Disposition::Foreground,
+        });
+        if let Some(job) = &pipeline_job {
+            let _ = job
+                .job_id
+                .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire);
         }
-        next_id
+        if has_controlling_terminal {
+            let _ = env.set_foreground_job(Some(id));
+        }
+        id
     };
 
     // Child stdio is a pipe, not a regular file. Register nonblocking readiness
@@ -1325,7 +1285,6 @@ pub async fn run_external(
         job.wait_for_launch().await;
     }
     let wait_env = env.clone();
-    let wait_cmd = cmd_str.clone();
     let pipeline_wait = pipeline_job.is_some();
     let mut wait_span = env.trace.span(
         env.trace_context,
@@ -1335,15 +1294,9 @@ pub async fn run_external(
     );
     let wait_task = tokio::task::spawn_blocking(move || {
         if pipeline_wait {
-            fshell_engine::wait_for_pipeline_stage_sync(&wait_env, pid, job_id, &wait_cmd)
+            fshell_engine::wait_for_pipeline_stage_sync(&wait_env, pid, job_id)
         } else {
-            fshell_engine::wait_for_job_sync(
-                &wait_env,
-                pid,
-                job_id,
-                &wait_cmd,
-                has_controlling_terminal,
-            )
+            fshell_engine::wait_for_job_sync(&wait_env, pid, job_id, has_controlling_terminal)
         }
     });
     let wait_result = wait_task.await.map_err(|error| {
@@ -1364,12 +1317,10 @@ pub async fn run_external(
     }
     let _exit_code = wait_result?;
 
-    let child_suspended = env
-        .job_control
-        .jobs
-        .read()
-        .get(&pid)
-        .is_some_and(|job| job.status == fshell_engine::JobStatus::Suspended);
+    let child_suspended = matches!(
+        env.job_control.jobs.read().process_state(pid),
+        Some(fshell_engine::jobs::ProcessState::Stopped { .. })
+    );
     if child_suspended {
         // A stopped child keeps its pipe descriptors open, so output readers
         // and upstream writers cannot reach EOF until it resumes. Release the

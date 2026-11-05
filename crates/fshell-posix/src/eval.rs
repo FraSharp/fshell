@@ -2991,26 +2991,29 @@ fn handle_posix_trap(args: &[String], env: &Env) -> Result<String, PosixError> {
 /// job and succeed; otherwise the status of the last operand's job, or 127
 /// when it is not a job of this shell.
 async fn handle_posix_wait(args: &[String], env: &Env) -> Result<i32, PosixError> {
+    use fshell_engine::jobs::WaitTarget;
     if args.is_empty() {
-        fshell_engine::background::wait_all_jobs(env).await;
+        env.job_control.wait_for_all().await;
         return Ok(0);
     }
     let mut last_code = 0;
     for arg in args {
-        let job = fshell_engine::background::wait_operand_pid(env, arg);
-        last_code = match job {
-            Some(pid) => match fshell_engine::background::wait_job(env, pid).await {
-                Some(code) => code,
-                None => {
-                    report(
-                        env,
-                        &format!("wait: pid {pid} is not a child of this shell"),
-                    )
-                    .await;
-                    127
-                }
-            },
-            None => {
+        let target = WaitTarget::parse(arg);
+        let waited = match target {
+            Some(target) => env.job_control.wait_for(target).await,
+            None => None,
+        };
+        last_code = match (target, waited) {
+            (_, Some(code)) => code,
+            (Some(WaitTarget::Pid(pid)), None) => {
+                report(
+                    env,
+                    &format!("wait: pid {pid} is not a child of this shell"),
+                )
+                .await;
+                127
+            }
+            _ => {
                 report(env, &format!("wait: {arg}: no such job")).await;
                 127
             }
@@ -3019,43 +3022,33 @@ async fn handle_posix_wait(args: &[String], env: &Env) -> Result<i32, PosixError
     Ok(last_code)
 }
 
+/// A foreground external command's job, for as long as this engine waits for
+/// the command itself.
 struct PosixForegroundGuard<'a> {
     env: &'a Env,
     job_id: Option<usize>,
-    pid: Option<i32>,
     is_interactive: bool,
 }
 
 impl<'a> PosixForegroundGuard<'a> {
     fn new(env: &'a Env, pid: Option<i32>, cmd_name: &str, is_interactive: bool) -> Self {
-        let job_id = if let Some(p) = pid {
-            let mut jobs = env.job_control.jobs.write();
-            let next_id = jobs.values().map(|j| j.id).max().unwrap_or(0) + 1;
-            jobs.insert(
-                p,
-                fshell_engine::Job {
-                    id: next_id,
-                    pgid: p,
-                    pids: vec![p],
-                    last_stage_pid: Some(p),
-                    last_stage_exit_code: None,
-                    cmd: cmd_name.to_string(),
-                    status: fshell_engine::JobStatus::Running,
-                    disowned: false,
-                    started_at: Some(std::time::Instant::now()),
-                },
-            );
+        let job_id = pid.map(|pid| {
+            let id = env.job_control.add_process(fshell_engine::jobs::Launch {
+                pgid: pid,
+                pid,
+                command: cmd_name,
+                last_stage: true,
+                id: None,
+                disposition: fshell_engine::jobs::Disposition::Foreground,
+            });
             if is_interactive {
-                let _ = env.set_foreground_job(Some(next_id));
+                let _ = env.set_foreground_job(Some(id));
             }
-            Some(next_id)
-        } else {
-            None
-        };
+            id
+        });
         Self {
             env,
             job_id,
-            pid,
             is_interactive,
         }
     }
@@ -3063,12 +3056,9 @@ impl<'a> PosixForegroundGuard<'a> {
 
 impl<'a> Drop for PosixForegroundGuard<'a> {
     fn drop(&mut self) {
-        if let Some(jid) = self.job_id {
-            let _ = self.env.clear_foreground(jid);
-        }
-        if let Some(p) = self.pid {
-            let mut jobs = self.env.job_control.jobs.write();
-            jobs.remove(&p);
+        if let Some(id) = self.job_id {
+            let _ = self.env.clear_foreground(id);
+            self.env.job_control.forget(id);
         }
         if self.is_interactive {
             #[cfg(unix)]

@@ -5,9 +5,9 @@ use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::jobs::{Disposition, JobState, WaitTarget};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 pub fn jobs_builtin(
@@ -17,18 +17,22 @@ pub fn jobs_builtin(
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let jobs = env.job_control.jobs.read().clone();
-    tokio::spawn(async move {
-        let mut listed = HashSet::new();
-        for (_, job) in jobs {
-            if job.disowned || !listed.insert(job.id) {
-                continue;
-            }
-            let status_str = match job.status {
-                fshell_engine::JobStatus::Running => "Running",
-                fshell_engine::JobStatus::Suspended => "Suspended",
+    let lines: Vec<String> = env
+        .job_control
+        .jobs
+        .read()
+        .jobs()
+        .filter(|job| !job.disowned)
+        .map(|job| {
+            let state = match job.state() {
+                JobState::Running => "Running",
+                JobState::Stopped => "Suspended",
             };
-            let line = format!("[{:>3}] {:<10} {}", job.id, status_str, job.cmd);
+            format!("[{:>3}] {:<10} {}", job.id, state, job.command)
+        })
+        .collect();
+    tokio::spawn(async move {
+        for line in lines {
             let _ = tx
                 .send(PipelinePayload::Data(Arc::new(Val::String(line))))
                 .await;
@@ -57,20 +61,19 @@ fn resolve_job(args: &[Val], env: &Env, cmd: &str) -> Result<(usize, i32, String
             }
         }
     } else {
-        let jobs = env.job_control.jobs.read();
-        jobs.values()
-            .filter(|j| !j.disowned && j.pgid > 0)
-            .map(|j| j.id)
-            .max()
+        env.job_control
+            .jobs
+            .read()
+            .current()
+            .map(|job| job.id)
             .ok_or_else(|| format!("{cmd}: no current job"))?
     };
 
     let jobs = env.job_control.jobs.read();
-    let job = jobs
-        .iter()
-        .find(|(_, j)| j.id == job_id && !j.disowned && j.pgid > 0)
-        .ok_or_else(|| format!("{cmd}: job {job_id} not found"))?;
-    Ok((job_id, job.1.pgid, job.1.cmd.clone()))
+    jobs.get(job_id)
+        .filter(|job| !job.disowned)
+        .and_then(|job| Some((job_id, job.pgid?, job.command.clone())))
+        .ok_or_else(|| format!("{cmd}: job {job_id} not found").into())
 }
 
 pub fn fg_builtin(
@@ -142,6 +145,12 @@ pub fn fg_builtin(
 
     let _guard = FgTerminalGuard::new(restore_terminal);
 
+    // The job's watcher releases the foreground when it stops or finishes, so
+    // the job must be marked running and in the foreground before it resumes.
+    env.job_control.resume(job_id, Disposition::Foreground);
+    env.set_foreground_job(Some(job_id))
+        .map_err(|e| e.to_string())?;
+
     if restore_terminal {
         unsafe {
             libc::signal(libc::SIGTTOU, libc::SIG_IGN);
@@ -154,29 +163,10 @@ pub fn fg_builtin(
         libc::kill(-pgid, libc::SIGCONT);
     }
 
-    let is_pipeline_job = {
-        let mut jobs = env.job_control.jobs.write();
-        let pids = jobs
-            .values()
-            .find(|job| job.id == job_id)
-            .map(|job| job.pids.len())
-            .unwrap_or(1);
-        for job in jobs.values_mut().filter(|job| job.pgid == pgid) {
-            job.status = fshell_engine::JobStatus::Running;
-        }
-        pids > 1
-    };
-
-    env.set_foreground_job(Some(job_id))
-        .map_err(|e| e.to_string())?;
-
-    if is_pipeline_job {
-        fshell_engine::spawn_job_group_waiter(env.clone(), pgid, job_id, true);
-    } else {
-        fshell_engine::spawn_job_waiter(env.clone(), cmd, pgid, job_id, restore_terminal);
-    }
-
     env.wait_foreground(job_id)?;
+    if let Some(status) = env.job_control.take_foreground_status(job_id) {
+        env.report_stage_error_code(i64::from(status));
+    }
 
     Ok(())
 }
@@ -191,29 +181,10 @@ pub fn bg_builtin(
     let (job_id, pgid, cmd) = resolve_job(&args, env, "bg")?;
 
     println!("[{}] + Resuming background {}", job_id, cmd);
+    env.job_control.resume(job_id, Disposition::Background);
     unsafe {
         libc::kill(-pgid, libc::SIGCONT);
     }
-
-    let is_pipeline_job = {
-        let mut jobs = env.job_control.jobs.write();
-        let pids = jobs
-            .values()
-            .find(|job| job.id == job_id)
-            .map(|job| job.pids.len())
-            .unwrap_or(1);
-        for job in jobs.values_mut().filter(|job| job.pgid == pgid) {
-            job.status = fshell_engine::JobStatus::Running;
-        }
-        pids > 1
-    };
-
-    if is_pipeline_job {
-        fshell_engine::spawn_job_group_waiter(env.clone(), pgid, job_id, false);
-    } else {
-        fshell_engine::spawn_job_waiter(env.clone(), cmd, pgid, job_id, false);
-    }
-
     Ok(())
 }
 
@@ -287,44 +258,24 @@ fn signal_process(pid: libc::pid_t, signal: libc::c_int) -> Result<(), String> {
 }
 
 /// Signal a job's process group. A stopped job is continued so a
-/// terminating signal can take effect; it has no waiter left, so once it is
-/// ended this reaps it and forgets the job. A running job's waiter does that
-/// itself, and probing, stopping or continuing a job leaves it in place.
+/// terminating signal can take effect; its watcher records how it ends.
 fn signal_job(env: &Env, job_id: usize, signal: libc::c_int) -> Result<(), String> {
-    let (pgid, suspended) = env
+    let (pgid, stopped) = env
         .job_control
         .jobs
         .read()
-        .values()
-        .find(|job| job.id == job_id && !job.disowned && job.pgid > 0)
-        .map(|job| (job.pgid, job.status == fshell_engine::JobStatus::Suspended))
+        .get(job_id)
+        .filter(|job| !job.disowned)
+        .and_then(|job| Some((job.pgid?, job.state() == JobState::Stopped)))
         .ok_or_else(|| format!("%{job_id}: no such job"))?;
     signal_process(-pgid, signal)?;
     let terminating = !matches!(
         signal,
         0 | libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU | libc::SIGCONT
     );
-    if !(suspended && terminating) {
-        return Ok(());
+    if stopped && terminating {
+        signal_process(-pgid, libc::SIGCONT)?;
     }
-    signal_process(-pgid, libc::SIGCONT)?;
-    env.job_control
-        .jobs
-        .write()
-        .retain(|_, job| job.id != job_id);
-    std::thread::spawn(move || {
-        loop {
-            let mut status = 0;
-            // SAFETY: reaps only children in the job's own process group.
-            let result = unsafe { libc::waitpid(-pgid, &mut status, 0) };
-            if result <= 0 {
-                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                break;
-            }
-        }
-    });
     Ok(())
 }
 
@@ -478,27 +429,29 @@ pub fn wait_builtin(
         // Holding the output sender keeps the stage open until waiting ends.
         let _stage_open = tx;
         if operands.is_empty() {
-            fshell_engine::background::wait_all_jobs(&env).await;
+            env.job_control.wait_for_all().await;
             return;
         }
         let mut status = 0;
         for operand in &operands {
-            let job = fshell_engine::background::wait_operand_pid(&env, operand);
-            status = match job {
-                Some(pid) => match fshell_engine::background::wait_job(&env, pid).await {
-                    Some(code) => code,
-                    None => {
-                        env.record_command_failure(
-                            ShellError::new(
-                                ErrorCode::NotFound,
-                                format!("wait: pid {pid} is not a child of this shell"),
-                            )
-                            .with_exit_status(127),
-                        );
-                        return;
-                    }
-                },
-                None => {
+            let target = WaitTarget::parse(operand);
+            let waited = match target {
+                Some(target) => env.job_control.wait_for(target).await,
+                None => None,
+            };
+            status = match (target, waited) {
+                (_, Some(code)) => code,
+                (Some(WaitTarget::Pid(pid)), None) => {
+                    env.record_command_failure(
+                        ShellError::new(
+                            ErrorCode::NotFound,
+                            format!("wait: pid {pid} is not a child of this shell"),
+                        )
+                        .with_exit_status(127),
+                    );
+                    return;
+                }
+                _ => {
                     env.record_command_failure(
                         ShellError::new(
                             ErrorCode::NotFound,
@@ -522,16 +475,9 @@ pub fn disown_builtin(
     _tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let (job_id, pgid, _) = resolve_job(&args, env, "disown")?;
-    // The job table is keyed by pid and a pipeline contributes one entry per
-    // stage pid, so mark every entry that belongs to this job rather than a
-    // single lookup by the (pgid-named) id.
+    let (job_id, _, _) = resolve_job(&args, env, "disown")?;
     // Like every shell's, `disown` is silent.
-    for job in env.job_control.jobs.write().values_mut() {
-        if job.id == job_id || job.pgid == pgid {
-            job.disowned = true;
-        }
-    }
+    env.job_control.disown(job_id);
     Ok(())
 }
 
@@ -557,36 +503,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disown_marks_every_stage_entry() {
-        // The job table is keyed by pid; a two-stage pipeline has one entry per
-        // stage pid, so disown must mark both (the old code looked up by pgid).
+    async fn disown_releases_the_whole_pipeline_job() {
         let env = fshell_engine::Env::new();
-        {
-            let mut jobs = env.job_control.jobs.write();
-            for pid in [10, 11] {
-                jobs.insert(
-                    pid,
-                    fshell_engine::Job {
-                        id: 7,
-                        pgid: 10,
-                        pids: vec![10, 11],
-                        last_stage_pid: Some(11),
-                        last_stage_exit_code: None,
-                        cmd: "sleep 1 | cat".to_string(),
-                        status: fshell_engine::JobStatus::Running,
-                        disowned: false,
-                        started_at: None,
-                    },
-                );
-            }
+        for pid in [10, 11] {
+            env.job_control.add_process(fshell_engine::jobs::Launch {
+                pgid: 10,
+                pid,
+                command: "sleep",
+                last_stage: pid == 11,
+                id: None,
+                disposition: Disposition::Background,
+            });
         }
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        disown_builtin(None, vec![Val::String("%7".to_string())], &env, tx, None).unwrap();
+        disown_builtin(None, vec![Val::String("%1".to_string())], &env, tx, None).unwrap();
         let jobs = env.job_control.jobs.read();
-        assert_eq!(jobs.len(), 2);
-        assert!(
-            jobs.values().all(|job| job.disowned),
-            "every stage entry must be disowned"
-        );
+        assert_eq!(jobs.count(), 0, "a disowned job is no longer the user's");
+        assert!(jobs.get(1).is_some_and(|job| job.disowned));
     }
 }

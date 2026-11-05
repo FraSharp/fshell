@@ -747,29 +747,6 @@ impl PipelinePayload {
 pub type PipeStream = Receiver<PipelinePayload>;
 pub type PipeSender = Sender<PipelinePayload>;
 
-#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
-pub enum JobStatus {
-    Running,
-    Suspended,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Job {
-    pub id: usize,
-    pub pgid: i32,
-    pub pids: Vec<i32>,
-    #[serde(default)]
-    pub last_stage_pid: Option<i32>,
-    #[serde(default)]
-    pub last_stage_exit_code: Option<i32>,
-    pub cmd: String,
-    pub status: JobStatus,
-    #[serde(default)]
-    pub disowned: bool,
-    #[serde(skip)]
-    pub started_at: Option<std::time::Instant>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapPromptResponse {
     GrantOnce,
@@ -1146,13 +1123,11 @@ pub struct Env {
     /// host-initial state. When false, `run_external` can skip the env var
     /// iteration loop — the child inherits the correct environment via fork().
     pub is_env_modified: Arc<AtomicBool>,
-    pub background_count: Arc<AtomicU64>,
     /// Set once when the first bare `NAME=value` auto-declares a variable, so the
     /// "prefer `let`" hint is shown at most once per session.
     pub auto_declare_warned: Arc<std::sync::atomic::AtomicBool>,
     /// PID of the most recent background job (`$!`), or 0 when there is none.
     pub last_bg_pid: Arc<std::sync::atomic::AtomicI32>,
-    pub background_notify: Arc<Notify>,
     /// Set while the REPL is executing a command (to distinguish "command is
     /// running, no foreground job" i.e. a builtin from "REPL is idle").
     pub is_command_running: Arc<AtomicBool>,
@@ -2075,14 +2050,14 @@ impl Env {
         let env = Env {
             scope: scope::Scope::new(initial_cwd.clone()),
             job_control: job_control::JobControl {
-                jobs: Arc::new(RwLock::new(FxHashMap::default())),
+                jobs: Arc::new(RwLock::new(jobs::JobTable::default())),
+                job_events: Arc::new(Notify::new()),
                 fg_mutex: Arc::new(Mutex::new(None)),
                 fg_cvar: Arc::new(Condvar::new()),
                 sigint_pending: Arc::new(AtomicBool::new(false)),
                 cancellation: Arc::new(AtomicBool::new(false)),
                 cancellation_notify: Arc::new(Notify::new()),
                 exit_request: Arc::new(Mutex::new(None)),
-                finished: Arc::new(Mutex::new(FxHashMap::default())),
             },
             reactive: reactive::Reactivity {
                 cells: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2125,8 +2100,6 @@ impl Env {
             is_env_modified: Arc::new(AtomicBool::new(false)),
             auto_declare_warned: Arc::new(AtomicBool::new(false)),
             last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            background_count: Arc::new(AtomicU64::new(0)),
-            background_notify: Arc::new(Notify::new()),
             is_command_running: Arc::new(AtomicBool::new(false)),
             chat_mode: Arc::new(Mutex::new(None)),
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
@@ -2231,14 +2204,14 @@ impl Env {
         let env = Env {
             scope: scope::Scope::new(initial_cwd.clone()),
             job_control: job_control::JobControl {
-                jobs: Arc::new(RwLock::new(FxHashMap::default())),
+                jobs: Arc::new(RwLock::new(jobs::JobTable::default())),
+                job_events: Arc::new(Notify::new()),
                 fg_mutex: Arc::new(Mutex::new(None)),
                 fg_cvar: Arc::new(Condvar::new()),
                 sigint_pending: Arc::new(AtomicBool::new(false)),
                 cancellation: Arc::new(AtomicBool::new(false)),
                 cancellation_notify: Arc::new(Notify::new()),
                 exit_request: Arc::new(Mutex::new(None)),
-                finished: Arc::new(Mutex::new(FxHashMap::default())),
             },
             reactive: reactive::Reactivity {
                 cells: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2283,8 +2256,6 @@ impl Env {
             is_env_modified: Arc::new(AtomicBool::new(false)),
             auto_declare_warned: Arc::new(AtomicBool::new(false)),
             last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            background_count: Arc::new(AtomicU64::new(0)),
-            background_notify: Arc::new(Notify::new()),
             is_command_running: Arc::new(AtomicBool::new(false)),
             chat_mode: Arc::new(Mutex::new(None)),
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
@@ -2412,8 +2383,6 @@ impl Env {
             is_env_modified: self.is_env_modified.clone(),
             auto_declare_warned: self.auto_declare_warned.clone(),
             last_bg_pid: self.last_bg_pid.clone(),
-            background_count: self.background_count.clone(),
-            background_notify: self.background_notify.clone(),
             is_command_running: self.is_command_running.clone(),
             chat_mode: self.chat_mode.clone(),
             prompt_config: self.prompt_config.clone(),
@@ -2914,298 +2883,24 @@ fn sync_options_map(env: &Env) -> Result<(), String> {
     env.sync_options_map()
 }
 
-/// Core wait logic shared by sync and async waiters.
-/// Returns the exit code (0-255 or 128+signal). Handles job table, vars["?"],
-/// last_exit_code with pipefail/is_last_stage semantics, and terminal restore.
-fn wait_for_job_inner(
-    env: &Env,
-    pid: i32,
-    job_id: usize,
-    cmd_str: &str,
-    restore_terminal: bool,
-    defer_foreground_clear: bool,
-) -> i32 {
-    let w_if_stopped = |status: i32| (status & 0xff) == 0x7f;
-    let w_if_signaled = |status: i32| {
-        let termsig = status & 0x7f;
-        termsig != 0 && termsig != 0x7f
-    };
-    let w_if_exited = |status: i32| (status & 0x7f) == 0;
-    let debug_fg = std::env::var("FSH_DEBUG_FG").is_ok();
-
-    let restore_term = || {
-        if restore_terminal {
-            if debug_fg {
-                eprintln!(
-                    "[FSH_DEBUG_FG] waiter: restoring terminal to shell pgid={}",
-                    unsafe { libc::getpgrp() }
-                );
-            }
-            unsafe {
-                libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-                libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp());
-                libc::signal(libc::SIGTTOU, libc::SIG_DFL);
-            }
-        }
-    };
-
-    loop {
-        let mut status = 0;
-        if debug_fg {
-            eprintln!("[FSH_DEBUG_FG] waiter: calling waitpid for pid={}", pid);
-        }
-        let res = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) };
-        if debug_fg {
-            eprintln!(
-                "[FSH_DEBUG_FG] waiter: waitpid returned res={}, status={}",
-                res, status
-            );
-        }
-        if res < 0 {
-            let error = std::io::Error::last_os_error();
-            if debug_fg {
-                eprintln!(
-                    "[FSH_DEBUG_FG] waiter: waitpid error errno={:?}, cleaning up",
-                    error.raw_os_error()
-                );
-            }
-            match error.raw_os_error() {
-                // A signal (SIGWINCH, another child's SIGCHLD, SIGTSTP, ...)
-                // interrupted the wait. The child's state is unchanged, so the
-                // wait must be retried rather than reported as an exit.
-                Some(libc::EINTR) => continue,
-                // The child was already reaped by another waiter (a `kill`
-                // reaper, `fg`/`bg`, or the process-group waiter). Its status is
-                // not observable here, so do not fabricate one: drop this
-                // stage's bookkeeping and leave the recorded exit code alone.
-                Some(libc::ECHILD) => {
-                    restore_term();
-                    let mut jobs = lock_jobs!(env.job_control.jobs.write());
-                    jobs.retain(|k, _| *k != pid);
-                    drop(jobs);
-                    if !defer_foreground_clear {
-                        let _ = env.clear_foreground(job_id);
-                    }
-                    return env.recorded_stage_status().unwrap_or(0) as i32;
-                }
-                _ => {}
-            }
-            restore_term();
-            let mut jobs = lock_jobs!(env.job_control.jobs.write());
-            jobs.retain(|k, _| *k != pid);
-            drop(jobs);
-            let exit_code = 1;
-            // The stage records its own status; arbitration is the finalizer's.
-            env.record_stage_status(exit_code as i64);
-            return exit_code;
-        }
-        if w_if_stopped(status) {
-            let stopsig = (status >> 8) & 0xff;
-            if debug_fg {
-                eprintln!("[FSH_DEBUG_FG] waiter: child stopped by signal {}", stopsig);
-            }
-            restore_term();
-            let mut jobs = lock_jobs!(env.job_control.jobs.write());
-            let (pgid, disowned) = jobs
-                .get(&pid)
-                .map(|job| (job.pgid, job.disowned))
-                .unwrap_or((pid, false));
-            let already_reported = jobs
-                .values()
-                .any(|job| job.pgid == pgid && job.status == JobStatus::Suspended);
-            for job in jobs.values_mut().filter(|job| job.pgid == pgid) {
-                job.status = JobStatus::Suspended;
-            }
-            if !disowned && !already_reported {
-                println!("\n[{}] + Suspended {}", job_id, cmd_str);
-            }
-            if !disowned && !defer_foreground_clear {
-                let _ = env.clear_foreground(job_id);
-            }
-            return 0;
-        } else if w_if_exited(status) || w_if_signaled(status) {
-            let exit_code = {
-                if w_if_exited(status) {
-                    let code = (status >> 8) & 0xff;
-                    if debug_fg {
-                        eprintln!("[FSH_DEBUG_FG] waiter: child exited with code {}", code);
-                    }
-                    code
-                } else {
-                    let sig = status & 0x7f;
-                    if debug_fg {
-                        eprintln!("[FSH_DEBUG_FG] waiter: child terminated by signal {}", sig);
-                    }
-                    128 + sig
-                }
-            };
-            restore_term();
-            let (elapsed_secs, was_disowned) = {
-                let jobs = lock_jobs!(env.job_control.jobs.read());
-                jobs.get(&pid)
-                    .map(|j| {
-                        (
-                            j.started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0),
-                            j.disowned,
-                        )
-                    })
-                    .unwrap_or((0, false))
-            };
-            let mut jobs = lock_jobs!(env.job_control.jobs.write());
-            let is_last_stage = jobs
-                .get(&pid)
-                .is_some_and(|job| job.last_stage_pid == Some(pid));
-            if is_last_stage && let Some(pgid) = jobs.get(&pid).map(|job| job.pgid) {
-                for job in jobs.values_mut().filter(|job| job.pgid == pgid) {
-                    job.last_stage_exit_code = Some(exit_code);
-                }
-            }
-            jobs.retain(|k, _| *k != pid);
-            drop(jobs);
-            let is_foreground = *env.job_control.fg_mutex.lock() == Some(job_id);
-            if !defer_foreground_clear {
-                let _ = env.clear_foreground(job_id);
-            }
-            if !is_foreground && !was_disowned {
-                let (do_notify, threshold) = {
-                    let opts = env.options.read();
-                    (opts.notify, opts.notify_threshold)
-                };
-                if do_notify && elapsed_secs >= threshold {
-                    eprintln!("\n[{}] Done\t{} (exit {})", job_id, cmd_str, exit_code);
-                    // Terminal bell for desktop notification fallback
-                    eprint!("\x07");
-                    let _ = std::io::Write::flush(&mut std::io::stderr());
-                }
-            }
-            // The stage records its own status; `pipefail` arbitration belongs to
-            // the finalizer, which can see every stage instead of the last writer.
-            env.record_stage_status(exit_code as i64);
-            return exit_code;
-        }
-    }
+/// Wait for a foreground external command until it stops or exits; see
+/// [`jobs::wait_foreground_process`]. Called from a blocking context.
+pub fn wait_for_job_sync(env: &Env, pid: i32, job_id: usize, restore_terminal: bool) -> i32 {
+    jobs::wait_foreground_process(env, pid, job_id, restore_terminal, true)
 }
 
-/// Spawn a blocking task to wait for a child process with full job-control semantics.
-/// When `restore_terminal` is true, the task restores terminal ownership to the shell's
-/// own process group when the child stops or exits (required for interactive/TUI jobs).
-pub fn spawn_job_waiter(
-    env: Env,
-    cmd_str: String,
-    pid: i32,
-    job_id: usize,
-    restore_terminal: bool,
-) {
-    tokio::task::spawn_blocking(move || {
-        wait_for_job_inner(&env, pid, job_id, &cmd_str, restore_terminal, false);
-    });
-}
-
-/// Wait for a resumed multi-process pipeline as one job. A negative `waitpid`
-/// target selects every child in the process group, so the foreground job stays
-/// active until all stages exit or the whole job stops again.
-pub fn spawn_job_group_waiter(env: Env, pgid: i32, job_id: usize, foreground: bool) {
-    tokio::task::spawn_blocking(move || {
-        let last_stage_pid = env
-            .job_control
-            .jobs
-            .read()
-            .values()
-            .find(|job| job.id == job_id)
-            .and_then(|job| job.last_stage_pid);
-        let mut last_stage_code = env
-            .job_control
-            .jobs
-            .read()
-            .values()
-            .find(|job| job.id == job_id)
-            .and_then(|job| job.last_stage_exit_code);
-        loop {
-            let mut status = 0;
-            // SAFETY: waitpid is called for the shell's direct children in this
-            // process group and writes status to a valid stack slot.
-            let pid = unsafe { libc::waitpid(-pgid, &mut status, libc::WUNTRACED) };
-            if pid < 0 {
-                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                let _ = env.clear_foreground(job_id);
-                return;
-            }
-
-            let stopped = (status & 0xff) == 0x7f;
-            let exited = (status & 0x7f) == 0;
-            let mut jobs = env.job_control.jobs.write();
-            if stopped {
-                if let Some(job) = jobs.get_mut(&pid) {
-                    job.status = JobStatus::Suspended;
-                }
-                let group_stopped = jobs
-                    .values()
-                    .filter(|job| job.pgid == pgid)
-                    .all(|job| job.status == JobStatus::Suspended);
-                drop(jobs);
-                if group_stopped {
-                    let _ = env.clear_foreground(job_id);
-                    return;
-                }
-                continue;
-            }
-
-            if exited || (status & 0x7f) != 0 {
-                let code = if exited {
-                    (status >> 8) & 0xff
-                } else {
-                    128 + (status & 0x7f)
-                };
-                if Some(pid) == last_stage_pid {
-                    last_stage_code = Some(code);
-                }
-                jobs.remove(&pid);
-                let group_finished = !jobs.values().any(|job| job.pgid == pgid);
-                drop(jobs);
-                if group_finished {
-                    if foreground {
-                        env.record_stage_status(last_stage_code.unwrap_or(code) as i64);
-                    }
-                    let _ = env.clear_foreground(job_id);
-                    return;
-                }
-                continue;
-            }
-            drop(jobs);
-        }
-    });
-}
-
-/// Synchronous (blocking) wait for a child. Called from within a `spawn_blocking`
-/// context so it does not block the async executor. Returns exit code.
-pub fn wait_for_job_sync(
-    env: &Env,
-    pid: i32,
-    job_id: usize,
-    cmd_str: &str,
-    restore_terminal: bool,
-) -> i32 {
-    wait_for_job_inner(env, pid, job_id, cmd_str, restore_terminal, false)
-}
-
-/// Wait for one child in a foreground pipeline without clearing the pipeline's
-/// shared foreground-job marker. The pipeline executor clears it after all
-/// stages have joined.
-pub fn wait_for_pipeline_stage_sync(env: &Env, pid: i32, job_id: usize, cmd_str: &str) -> i32 {
-    wait_for_job_inner(env, pid, job_id, cmd_str, false, true)
+/// Wait for one stage of a foreground pipeline, leaving the shared foreground
+/// marker to the executor, which clears it once every stage has joined.
+pub fn wait_for_pipeline_stage_sync(env: &Env, pid: i32, job_id: usize) -> i32 {
+    jobs::wait_foreground_process(env, pid, job_id, false, false)
 }
 
 fn forward_signal(env: &Env, signal: libc::c_int) {
     let fg_job = { env.foreground_job() };
     if let Some(job_id) = fg_job {
-        let pgid = {
-            let jobs = lock_jobs!(env.job_control.jobs.read());
-            jobs.iter()
-                .find(|(_, j)| j.id == job_id)
-                .map(|(_, j)| j.pgid)
-        };
+        let pgid = lock_jobs!(env.job_control.jobs.read())
+            .get(job_id)
+            .and_then(|job| job.pgid);
         if let Some(pgid) = pgid {
             unsafe {
                 libc::kill(-pgid, signal);
@@ -3311,7 +3006,7 @@ pub fn setup_signal_handlers(env: Env) {
                     if fg_job.is_some() {
                         forward_signal(&env, libc::SIGTSTP);
                     } else if !env.is_command_running.load(Ordering::Relaxed)
-                        && env.background_count.load(Ordering::Relaxed) == 0
+                        && !env.job_control.jobs.read().has_background()
                     {
                         unsafe { libc::raise(libc::SIGSTOP); }
                     } else if env.is_command_running.load(Ordering::Relaxed) {
@@ -3938,6 +3633,7 @@ pub mod eval;
 pub mod format;
 pub mod glob;
 pub mod handoff;
+pub mod jobs;
 pub mod pipeline;
 pub mod suggestions;
 pub mod table;

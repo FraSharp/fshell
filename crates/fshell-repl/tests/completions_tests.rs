@@ -12,8 +12,9 @@ use fshell_bridge::init as bridge_init;
 use fshell_builtins::init as builtins_init;
 use fshell_core::lock::Mutex;
 use fshell_core::{Val, remove_var, set_var};
+use fshell_engine::jobs::{Disposition, Launch};
 use fshell_engine::{
-    Env, Job, JobStatus, get_path_executables, invalidate_path_cache, refresh_path_cache_blocking,
+    Env, get_path_executables, invalidate_path_cache, refresh_path_cache_blocking,
 };
 use fshell_repl::FshellCompleter;
 use fshell_repl::autocomplete::{Completer, CompletionCandidate, CompletionKind, TextSpan};
@@ -228,23 +229,14 @@ async fn test_help_argument_lists_operators() {
 #[tokio::test]
 async fn test_job_id_completion() {
     let env = Env::new();
-    {
-        let mut jobs = env.job_control.jobs.write();
-        jobs.insert(
-            100,
-            Job {
-                id: 42,
-                pgid: 100,
-                pids: vec![100],
-                last_stage_pid: Some(100),
-                last_stage_exit_code: None,
-                cmd: "sleep 60".to_string(),
-                status: JobStatus::Running,
-                disowned: false,
-                started_at: None,
-            },
-        );
-    }
+    env.job_control.add_process(Launch {
+        pgid: 100,
+        pid: 100,
+        command: "sleep 60",
+        last_stage: true,
+        id: Some(42),
+        disposition: Disposition::Background,
+    });
     let mut c = FshellCompleter { env, cancel: None };
     let results = c.complete("fg %", 4);
     assert!(!results.is_empty(), "should suggest job IDs");
@@ -261,23 +253,14 @@ async fn test_job_id_completion() {
 #[tokio::test]
 async fn test_job_id_completion_via_percent_prefix() {
     let env = Env::new();
-    {
-        let mut jobs = env.job_control.jobs.write();
-        jobs.insert(
-            200,
-            Job {
-                id: 1,
-                pgid: 200,
-                pids: vec![200],
-                last_stage_pid: Some(200),
-                last_stage_exit_code: None,
-                cmd: "tail -f log".to_string(),
-                status: JobStatus::Running,
-                disowned: false,
-                started_at: None,
-            },
-        );
-    }
+    env.job_control.add_process(Launch {
+        pgid: 200,
+        pid: 200,
+        command: "tail -f log",
+        last_stage: true,
+        id: Some(1),
+        disposition: Disposition::Background,
+    });
     let mut c = FshellCompleter { env, cancel: None };
     let results = c.complete("%", 1);
     assert!(!results.is_empty(), "should suggest jobs when typing %");

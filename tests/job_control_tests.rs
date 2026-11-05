@@ -1,7 +1,8 @@
 use crate::common;
 use common::*;
 use fshell_core::Val;
-use fshell_engine::{Job, JobStatus, run_script};
+use fshell_engine::jobs::{Disposition, Launch, ProcessState};
+use fshell_engine::run_script;
 
 // ---------------------------------------------------------------------------
 // 1. Job Control State & Builtins
@@ -11,38 +12,29 @@ use fshell_engine::{Job, JobStatus, run_script};
 async fn test_job_control_registration_and_jobs_builtin() {
     let env = setup_test_env();
 
-    // Register a simulated background job
-    {
-        let mut jobs = env.job_control.jobs.write();
-        jobs.insert(
-            1001,
-            Job {
-                id: 1,
-                pgid: 1001,
-                pids: vec![1001],
-                last_stage_pid: Some(1001),
-                last_stage_exit_code: None,
-                cmd: "sleep 100".to_string(),
-                status: JobStatus::Running,
-                disowned: false,
-                started_at: None,
-            },
-        );
-        jobs.insert(
-            1002,
-            Job {
-                id: 2,
-                pgid: 1002,
-                pids: vec![1002],
-                last_stage_pid: Some(1002),
-                last_stage_exit_code: None,
-                cmd: "compute_task".to_string(),
-                status: JobStatus::Suspended,
-                disowned: false,
-                started_at: None,
-            },
-        );
-    }
+    // Register a running background job and a stopped one
+    env.job_control.add_process(Launch {
+        pgid: 1001,
+        pid: 1001,
+        command: "sleep 100",
+        last_stage: true,
+        id: None,
+        disposition: Disposition::Background,
+    });
+    env.job_control.add_process(Launch {
+        pgid: 1002,
+        pid: 1002,
+        command: "compute_task",
+        last_stage: true,
+        id: None,
+        disposition: Disposition::Background,
+    });
+    env.job_control.record(
+        1002,
+        ProcessState::Stopped {
+            signal: libc::SIGTSTP,
+        },
+    );
 
     let script = r#"
 let jobs_output = (jobs)
@@ -70,26 +62,22 @@ let jobs_output = (jobs)
 #[tokio::test]
 async fn test_pipeline_processes_are_listed_as_one_job() {
     let env = setup_test_env();
-    let pids = vec![3001, 3002];
-    {
-        let mut jobs = env.job_control.jobs.write();
-        for pid in &pids {
-            jobs.insert(
-                *pid,
-                Job {
-                    id: 7,
-                    pgid: 3001,
-                    pids: pids.clone(),
-                    last_stage_pid: Some(3002),
-                    last_stage_exit_code: None,
-                    cmd: "producer | consumer".to_string(),
-                    status: JobStatus::Running,
-                    disowned: false,
-                    started_at: None,
-                },
-            );
-        }
-    }
+    env.job_control.add_process(Launch {
+        pgid: 3001,
+        pid: 3001,
+        command: "producer",
+        last_stage: false,
+        id: None,
+        disposition: Disposition::Background,
+    });
+    env.job_control.add_process(Launch {
+        pgid: 3001,
+        pid: 3002,
+        command: "consumer",
+        last_stage: true,
+        id: None,
+        disposition: Disposition::Background,
+    });
 
     run_script("let jobs_output = (jobs)", &env).await.unwrap();
 
@@ -105,23 +93,15 @@ async fn test_pipeline_processes_are_listed_as_one_job() {
 async fn test_disowned_jobs_excluded_from_listing() {
     let env = setup_test_env();
 
-    {
-        let mut jobs = env.job_control.jobs.write();
-        jobs.insert(
-            2001,
-            Job {
-                id: 1,
-                pgid: 2001,
-                pids: vec![2001],
-                last_stage_pid: Some(2001),
-                last_stage_exit_code: None,
-                cmd: "daemon_proc".to_string(),
-                status: JobStatus::Running,
-                disowned: true, // Disowned!
-                started_at: None,
-            },
-        );
-    }
+    let id = env.job_control.add_process(Launch {
+        pgid: 2001,
+        pid: 2001,
+        command: "daemon_proc",
+        last_stage: true,
+        id: None,
+        disposition: Disposition::Background,
+    });
+    env.job_control.disown(id);
 
     let script = r#"
 let jobs_output = (jobs)

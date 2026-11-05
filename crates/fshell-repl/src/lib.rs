@@ -587,7 +587,7 @@ pub fn refresh_prompt_snapshot(env: &Env, pwd: &str) -> PromptSnapshot {
     );
     let exit_code = *env.prompt.last_exit_code.read();
     let duration = *env.prompt.last_duration.read();
-    let job_count = env.job_control.jobs.read().len();
+    let job_count = env.job_control.jobs.read().count();
     let vars = env.vars.read();
 
     let prompt_template = vars.get("FSH_PROMPT").and_then(|v| match v {

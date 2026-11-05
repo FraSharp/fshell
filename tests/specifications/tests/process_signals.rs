@@ -97,3 +97,105 @@ fn wait_does_not_wait_for_a_disowned_job() -> io::Result<()> {
     }
     fixture.close()
 }
+
+/// A command that stops itself becomes a stopped job without needing a terminal.
+const STOPS_THEN_EXITS_3: &str = "/bin/sh -c 'kill -STOP $$; exit 3'";
+
+#[test]
+fn a_stopped_foreground_job_reports_the_stopping_signal() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(format!(
+            "{STOPS_THEN_EXITS_3}\nkill -l $?\njobs\nkill -9 %1"
+        ))
+        .run()
+        .expect("stopped job");
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    assert!(stdout.lines().any(|line| line == "STOP"), "{output:?}");
+    assert!(stdout.contains("Suspended"), "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn waiting_for_a_job_resumed_in_the_background_reports_its_status() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(format!(
+            "{STOPS_THEN_EXITS_3}\nbg %1\nwait %1\necho \"waited=$?\"\njobs\necho listed"
+        ))
+        .run()
+        .expect("wait for a resumed job");
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    assert!(stdout.ends_with("waited=3\nlisted\n"), "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn waiting_for_every_job_includes_one_resumed_in_the_background() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(format!("{STOPS_THEN_EXITS_3}\nbg\nwait\necho done"))
+        .run()
+        .expect("wait for every job");
+    assert!(
+        String::from_utf8_lossy(&output.capture.stdout).ends_with("done\n"),
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+#[test]
+fn a_stopped_background_job_is_listed_as_stopped_and_resumes() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(
+            "/bin/sh -c 'sleep 1; exit 4' &\nkill -STOP %1\n/bin/sleep 0.2\njobs\nbg %1\nwait %1\necho \"waited=$?\"",
+        )
+        .run()
+        .expect("stopped background job");
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    assert!(stdout.contains("Suspended"), "{output:?}");
+    assert!(stdout.ends_with("waited=4\n"), "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn killing_a_stopped_job_reports_the_signal_to_wait() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg("/bin/sleep 5 &\nkill -STOP %1\n/bin/sleep 0.2\nkill %1\nwait %1\nkill -l $?")
+        .run()
+        .expect("kill a stopped job");
+    assert_eq!(output.capture.stdout, b"TERM\n", "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn resuming_a_job_in_the_foreground_reports_how_it_ended() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(format!(
+            "{STOPS_THEN_EXITS_3}\nfg %1\necho \"fg=$?\"\njobs\necho listed"
+        ))
+        .run()
+        .expect("fg of a stopped job");
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    assert!(stdout.ends_with("fg=3\nlisted\n"), "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn a_stopped_pipeline_is_one_job_with_its_last_stages_status() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    // `kill -STOP 0` stops the pipeline's whole process group.
+    let output = command(&fixture)?
+        .arg(
+            "/bin/sh -c 'kill -STOP 0; exit 3' | /bin/sh -c 'cat >/dev/null; exit 5'\njobs\nbg\nwait %1\necho \"waited=$?\"",
+        )
+        .run()
+        .expect("stopped pipeline");
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    assert_eq!(stdout.matches("Suspended").count(), 2, "{output:?}");
+    assert!(stdout.ends_with("waited=5\n"), "{output:?}");
+    fixture.close()
+}

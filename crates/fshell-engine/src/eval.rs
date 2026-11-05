@@ -3083,43 +3083,16 @@ async fn eval_stmt_inner(
 
             let stmt = stmt.clone();
             let env = env.begin_invocation();
-            let job_id = env.background_count.fetch_add(1, Ordering::Relaxed) as usize + 1;
-
-            // Register a virtual job entry so `jobs` shows it
-            let vpid = -(job_id as i32);
-            {
-                let mut jobs = env.job_control.jobs.write();
-                jobs.insert(
-                    vpid,
-                    crate::Job {
-                        id: job_id,
-                        pgid: vpid,
-                        pids: vec![],
-                        last_stage_pid: None,
-                        last_stage_exit_code: None,
-                        cmd: cmd_str.clone(),
-                        status: crate::JobStatus::Running,
-                        disowned: false,
-                        started_at: Some(std::time::Instant::now()),
-                    },
-                );
-            }
-
+            let job_id = env.job_control.add_task(&cmd_str);
             let mut env_for_task = env.clone();
             env_for_task.is_captured = true;
             tokio::spawn(async move {
                 let result = Box::pin(eval_stmt(&stmt, &env_for_task, false)).await;
-                let prev = env_for_task
-                    .background_count
-                    .fetch_sub(1, Ordering::Relaxed);
-                if prev == 1 {
-                    env_for_task.background_notify.notify_waiters();
-                }
-                // Clean up virtual job entry
-                env_for_task.job_control.jobs.write().remove(&vpid);
-                if env_for_task.options.read().notify {
-                    let status = if result.is_ok() { "Done" } else { "Exit 1" };
-                    eprintln!("[{}]\t{}  {}", job_id, status, cmd_str);
+                let status = if result.is_ok() { 0 } else { 1 };
+                if let Some(crate::jobs::Change::Finished { job, status }) =
+                    env_for_task.job_control.finish_task(job_id, status)
+                {
+                    crate::jobs::announce_finish(&env_for_task, &job, status);
                 }
             });
             Ok(Flow::Normal)

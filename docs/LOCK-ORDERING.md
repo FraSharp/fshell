@@ -30,7 +30,7 @@ $$\text{caps (1)} \longrightarrow \text{vars (2)} \longrightarrow \text{fns (3)}
 | **1. `Caps`** | `env.caps.caps` | `RwLock<CapsRegistry>` | capability tokens and strict-mode authorization |
 | **2. `Vars`** | `env.vars`, `env.local_vars` | `RwLock<FxHashMap<String, Val>>` | global and local variable bindings |
 | **3. `Fns`** | `env.fns`, `env.posix_fns` | `RwLock<FxHashMap<String, ...>>` | user-defined and POSIX function definitions |
-| **4. `Jobs`** | `env.job_control.jobs` | `RwLock<FxHashMap<i32, Job>>` | background task table and process monitors |
+| **4. `Jobs`** | `env.job_control.jobs` | `RwLock<JobTable>` | jobs, their processes' states, and finished statuses awaiting `wait` |
 | **5. `Reactive`** | `env.reactive.cells` | `RwLock<FxHashMap<String, ...>>` | reactive watch channels and dependency DAG |
 | **6. `Caches`** | `PATH_CACHE`, `SUGGESTION_CACHE`, etc. | `Mutex<Option<...>>` | bounded execution and path lookup caches |
 | **7. `Tracked`** | `env.reactive.tracked_cells` | `RwLock<FxHashSet<String>>` | dynamic variable access tracking registers |

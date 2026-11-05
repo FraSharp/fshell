@@ -13,7 +13,8 @@
 //! in POSIX mode.
 
 use crate::handoff::{HandoffState, save_handoff_to};
-use crate::{EngineError, Env, Job, JobStatus};
+use crate::jobs::{Disposition, Launch};
+use crate::{EngineError, Env};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -211,117 +212,26 @@ pub fn spawn_background(
         cmd.spawn()
     };
     drop(cmd);
-    let mut child = spawned.map_err(|e| cleanup(format!("background: cannot start job: {e}")))?;
+    let child = spawned.map_err(|e| cleanup(format!("background: cannot start job: {e}")))?;
     let pid = child.id() as i32;
+    // The job's watcher reaps it; the handle is only the spawn result.
+    drop(child);
 
-    let job_id = {
-        let jobs = env.job_control.jobs.read();
-        jobs.values().map(|j| j.id).max().unwrap_or(0) + 1
-    };
-    {
-        let mut jobs = env.job_control.jobs.write();
-        jobs.insert(
-            pid,
-            Job {
-                id: job_id,
-                pgid: pid,
-                pids: vec![pid],
-                last_stage_pid: None,
-                last_stage_exit_code: None,
-                cmd: label.to_string(),
-                status: JobStatus::Running,
-                disowned: false,
-                started_at: Some(std::time::Instant::now()),
-            },
-        );
-    }
+    let job_id = env.job_control.add_process(Launch {
+        pgid: pid,
+        pid,
+        command: label,
+        last_stage: true,
+        id: None,
+        disposition: Disposition::Background,
+    });
     env.last_bg_pid.store(pid, Ordering::Relaxed);
-    env.background_count.fetch_add(1, Ordering::Relaxed);
-
-    // Reap on a plain thread: the child is a std process and we only need a
-    // blocking wait, so this works with or without a tokio runtime.
-    let reaper_env = env.clone();
-    let cmd_str = label.to_string();
     let temp_files = launch.temp_files;
-    std::thread::spawn(move || {
-        let code = child
-            .wait()
-            .map(|status| {
-                use std::os::unix::process::ExitStatusExt;
-                status
-                    .code()
-                    .or_else(|| status.signal().map(|signal| 128 + signal))
-                    .unwrap_or(1)
-            })
-            .unwrap_or(1);
-        // Record the status before the job leaves the table, so a waiter
-        // always finds one or the other.
-        reaper_env.job_control.finished.lock().insert(pid, code);
-        reaper_env.job_control.jobs.write().remove(&pid);
-        reaper_env.background_count.fetch_sub(1, Ordering::Relaxed);
-        // Every completion wakes waiters: one may be waiting for this job.
-        reaper_env.background_notify.notify_waiters();
+    crate::jobs::watch(env.clone(), job_id, pid, move || {
         for file in &temp_files {
             let _ = std::fs::remove_file(file);
-        }
-        if reaper_env.options.read().notify {
-            let label = if code == 0 { "Done" } else { "Exit" };
-            eprintln!("[{job_id}]\t{label} {code}\t{cmd_str}");
         }
     });
 
     Ok(pid)
-}
-
-/// Resolve a `wait` operand — a pid or a `%N` job id — to the job's pid.
-pub fn wait_operand_pid(env: &Env, operand: &str) -> Option<i32> {
-    match operand.strip_prefix('%') {
-        Some(id) => {
-            let id: usize = id.parse().ok()?;
-            let jobs = env.job_control.jobs.read();
-            jobs.iter()
-                .find(|(_, job)| job.id == id)
-                .map(|(pid, _)| *pid)
-        }
-        None => operand.parse().ok(),
-    }
-}
-
-/// Wait for the background job `pid` and return its exit status, or `None`
-/// when `pid` is not a job of this shell (POSIX: status 127).
-pub async fn wait_job(env: &Env, pid: i32) -> Option<i32> {
-    loop {
-        // Subscribe before looking, so a job finishing in between still wakes us.
-        let notified = env.background_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if let Some(code) = env.job_control.finished.lock().remove(&pid) {
-            return Some(code);
-        }
-        if !env.job_control.jobs.read().contains_key(&pid) {
-            return None;
-        }
-        notified.await;
-    }
-}
-
-/// Wait for every background job (POSIX `wait` without operands). A
-/// disowned job is no longer this shell's to wait for.
-pub async fn wait_all_jobs(env: &Env) {
-    loop {
-        let notified = env.background_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        let running = env
-            .job_control
-            .jobs
-            .read()
-            .values()
-            .any(|job| !job.disowned && matches!(job.status, JobStatus::Running));
-        if !running {
-            env.job_control.finished.lock().clear();
-            return;
-        }
-        notified.await;
-    }
 }

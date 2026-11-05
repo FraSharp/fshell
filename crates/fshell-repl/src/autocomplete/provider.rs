@@ -32,12 +32,12 @@ impl Invocation {
         self.0.request_pipeline_interrupt();
         self.0.request_shell_cancellation();
         let jobs = self.0.job_control.jobs.read();
-        for job in jobs.values() {
-            if job.pgid > 0 && job.pgid != unsafe { libc::getpgrp() } {
+        for pgid in jobs.jobs().filter_map(|job| job.pgid) {
+            if pgid > 0 && pgid != unsafe { libc::getpgrp() } {
                 // The ordinary engine waiters still own reaping. Kill the
                 // provider group, including descendants holding pipe writers.
                 unsafe {
-                    libc::kill(-job.pgid, libc::SIGKILL);
+                    libc::kill(-pgid, libc::SIGKILL);
                 }
             }
         }
