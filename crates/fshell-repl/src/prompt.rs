@@ -37,6 +37,9 @@ pub struct GitStatusService {
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     watched_git_dir: Mutex<Option<std::path::PathBuf>>,
     dirty: std::sync::Arc<AtomicBool>,
+    /// Advances on every change the watcher sees and on every repository
+    /// switch, so readers can tell whether data they derived is current.
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl GitStatusService {
@@ -47,6 +50,7 @@ impl GitStatusService {
             watcher: Mutex::new(None),
             watched_git_dir: Mutex::new(None),
             dirty: std::sync::Arc::new(AtomicBool::new(false)),
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -79,9 +83,11 @@ impl GitStatusService {
         *self.watcher.lock() = None;
         if let Some(dir) = git_dir {
             let dirty_clone = std::sync::Arc::clone(&self.dirty);
+            let generation = std::sync::Arc::clone(&self.generation);
             let watcher_result = notify::RecommendedWatcher::new(
                 move |res: Result<notify::Event, notify::Error>| {
                     if res.is_ok() {
+                        generation.fetch_add(1, Ordering::SeqCst);
                         dirty_clone.store(true, Ordering::SeqCst);
                     }
                 },
@@ -96,8 +102,19 @@ impl GitStatusService {
             }
         }
         // Repo changed: force a refresh.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.mark_dirty();
         true
+    }
+
+    /// The change generation of `pwd`'s repository, or `None` when no watcher
+    /// follows it and nothing derived from it can be known current.
+    fn generation(&self, pwd: &str) -> Option<u64> {
+        self.ensure_watching(pwd);
+        self.watcher
+            .lock()
+            .is_some()
+            .then(|| self.generation.load(Ordering::SeqCst))
     }
 }
 
@@ -111,6 +128,12 @@ pub fn clear_git_status_cache() {
 /// Ensure the shared watcher follows `pwd`'s repo; true when it changed.
 pub fn git_ensure_watching(pwd: &str) -> bool {
     GIT_STATUS.ensure_watching(pwd)
+}
+
+/// The change generation of `pwd`'s repository; see
+/// [`GitStatusService::generation`].
+pub fn git_generation(pwd: &str) -> Option<u64> {
+    GIT_STATUS.generation(pwd)
 }
 
 /// Consume the shared watcher dirty flag set by `.git` fs events.

@@ -8,7 +8,7 @@
 //! completion need distinct commands in memory, and a hint on every character
 //! typed must not touch the disk.
 
-use fshell_core::lock::{Mutex, RwLock};
+use fshell_core::lock::RwLock;
 use std::collections::HashSet;
 
 pub use fshell_history::{
@@ -24,8 +24,10 @@ pub static TEST_DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
 /// How many distinct commands back up-arrow recall keeps in memory.
 const HISTORY_MEM_CACHE_CAPACITY: usize = 5000;
 
+/// How many of them count as recent when ranking completions.
+const RECENT_COMMANDS: usize = 50;
+
 static HISTORY_MEM_CACHE: RwLock<Option<Vec<String>>> = RwLock::new(None);
-static RECENT_COMMANDS_CACHE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 /// The ledger this process records into.
 pub fn ledger() -> Result<std::sync::Arc<HistoryStore>, HistoryError> {
@@ -74,7 +76,6 @@ pub fn clear_history_mem_cache() {
 /// Drop every cache, so the next read reflects the ledger on disk.
 pub fn clear_caches() {
     clear_history_mem_cache();
-    *RECENT_COMMANDS_CACHE.lock() = None;
 }
 
 /// Put a newly recorded command at the front of the recall cache.
@@ -130,20 +131,16 @@ pub fn query_history_prefix(prefix: &str, limit: usize) -> Vec<String> {
     }
 }
 
-/// The commands run most recently, for "did you mean" and recent-command
-/// surfaces.
-pub fn get_recent_commands_cached() -> HashSet<String> {
-    if let Some(cached) = RECENT_COMMANDS_CACHE.lock().as_ref() {
-        return cached.clone();
-    }
-    let recent: HashSet<String> = shared_store()
-        .and_then(|store| store.query(&HistoryQuery::latest(50)).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|entry| entry.command)
-        .collect();
-    *RECENT_COMMANDS_CACHE.lock() = Some(recent.clone());
-    recent
+/// The distinct commands run most recently, for ranking completions.
+pub fn recent_commands() -> HashSet<String> {
+    ensure_history_mem_cache();
+    HISTORY_MEM_CACHE
+        .read()
+        .iter()
+        .flatten()
+        .take(RECENT_COMMANDS)
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

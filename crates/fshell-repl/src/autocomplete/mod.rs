@@ -22,15 +22,47 @@ use crate::fuzzy;
 use crate::history;
 use fshell_core::lock::Mutex;
 use fshell_engine::Env;
-use std::time::{Duration, Instant};
 
-struct FrecencyCache {
-    data: Vec<(String, f64)>,
-    loaded_at: Instant,
+/// The frecency database's directories by score, as of the file's version.
+struct FrecencySnapshot {
+    version: Option<(std::time::SystemTime, u64)>,
+    scored: std::sync::Arc<Vec<(String, f64)>>,
 }
 
-static Z_FRECENCY_CACHE: Mutex<Option<FrecencyCache>> = Mutex::new(None);
-const Z_FRECENCY_TTL: Duration = Duration::from_secs(300);
+static FRECENCY: Mutex<Option<FrecencySnapshot>> = Mutex::new(None);
+
+/// Directories `z` knows, best first. The file is read again only when its
+/// modification time or length changed since the last read.
+fn frecency_scored() -> std::sync::Arc<Vec<(String, f64)>> {
+    let Some(path) = fshell_builtins::get_frecency_db_path() else {
+        return Default::default();
+    };
+    let version = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+    let mut snapshot = FRECENCY.lock();
+    if let Some(current) = snapshot.as_ref()
+        && current.version == version
+    {
+        return std::sync::Arc::clone(&current.scored);
+    }
+    let db: fshell_builtins::FrecencyDb = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default();
+    let mut scored: Vec<(String, f64)> = db
+        .paths
+        .iter()
+        .map(|(path, entry)| (path.clone(), entry.frequency))
+        .collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let scored = std::sync::Arc::new(scored);
+    *snapshot = Some(FrecencySnapshot {
+        version,
+        scored: std::sync::Arc::clone(&scored),
+    });
+    scored
+}
 
 pub struct FshellCompleter {
     pub env: Env,
@@ -277,40 +309,12 @@ impl FshellCompleter {
 
         // z: frecency jump completions
         if is_z {
-            let scored = {
-                let mut cache = Z_FRECENCY_CACHE.lock();
-                let needs_rebuild = match &*cache {
-                    None => true,
-                    Some(c) => c.loaded_at.elapsed() >= Z_FRECENCY_TTL,
-                };
-                if needs_rebuild {
-                    *cache = None;
-                    if let Some(db_path) = fshell_builtins::get_frecency_db_path()
-                        && let Ok(content) = std::fs::read_to_string(&db_path)
-                    {
-                        let db: fshell_builtins::FrecencyDb =
-                            serde_json::from_str(&content).unwrap_or_default();
-                        let mut scored: Vec<(String, f64)> = db
-                            .paths
-                            .iter()
-                            .map(|(path, entry)| (path.clone(), entry.frequency))
-                            .collect();
-                        scored.sort_by(|a, b| {
-                            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
-                        });
-                        *cache = Some(FrecencyCache {
-                            data: scored,
-                            loaded_at: Instant::now(),
-                        });
-                    }
-                }
-                cache.as_ref().map(|c| c.data.clone()).unwrap_or_default()
-            };
+            let scored = frecency_scored();
 
             if !scored.is_empty() {
                 let last_word_lower = last_word.to_lowercase();
                 let mut results = Vec::new();
-                for (path, _) in scored {
+                for (path, _) in scored.iter() {
                     let path_lower = path.to_lowercase();
                     if last_word.is_empty() || path_lower.contains(&last_word_lower) {
                         results.push(
@@ -568,7 +572,7 @@ impl FshellCompleter {
                     .with_description(*desc),
                 );
             }
-            let recent_commands = history::get_recent_commands_cached();
+            let recent_commands = history::recent_commands();
             rank_suggestions(&mut suggestions, last_word, &recent_commands);
             return suggestions;
         }
@@ -596,7 +600,7 @@ impl FshellCompleter {
                 }
             }
             if !suggestions.is_empty() {
-                let recent_commands = history::get_recent_commands_cached();
+                let recent_commands = history::recent_commands();
                 rank_suggestions(&mut suggestions, last_word, &recent_commands);
                 return suggestions;
             }
@@ -832,7 +836,7 @@ impl FshellCompleter {
             }
         }
 
-        let recent_commands = history::get_recent_commands_cached();
+        let recent_commands = history::recent_commands();
         rank_suggestions(&mut suggestions, last_word, &recent_commands);
         suggestions
     }

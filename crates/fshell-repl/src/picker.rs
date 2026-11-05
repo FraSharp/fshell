@@ -18,18 +18,18 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph};
 use std::path::PathBuf;
-use std::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 struct GitPickerCachedData {
     pwd: String,
-    cached_at: Instant,
+    generation: u64,
     branches: Vec<(String, String, i64)>,
     commits: Vec<(String, String, i64)>,
 }
 
+/// Branches and commits of the last repository listed, valid while its
+/// watcher reports no change.
 static GIT_PICKER_CACHE: Mutex<Option<GitPickerCachedData>> = Mutex::new(None);
-const GIT_PICKER_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub struct PickerItem {
@@ -783,13 +783,14 @@ pub fn run_unified_picker(current_pwd: &str) -> Option<String> {
         }
     }
 
-    // 4 & 5. Git branches & commits (cached, 5 min TTL)
+    // 4 & 5. Git branches & commits
     {
+        let generation = crate::prompt::git_generation(current_pwd);
         let cached_hit = {
             let cache = GIT_PICKER_CACHE.lock();
             if let Some(ref data) = *cache
                 && data.pwd == current_pwd
-                && data.cached_at.elapsed() < GIT_PICKER_TTL
+                && Some(data.generation) == generation
             {
                 Some((data.branches.clone(), data.commits.clone()))
             } else {
@@ -856,13 +857,14 @@ pub fn run_unified_picker(current_pwd: &str) -> Option<String> {
                 }
             }
 
-            let mut cache = GIT_PICKER_CACHE.lock();
-            *cache = Some(GitPickerCachedData {
-                pwd: current_pwd.to_string(),
-                cached_at: Instant::now(),
-                branches: new_branches,
-                commits: new_commits,
-            });
+            if let Some(generation) = generation {
+                *GIT_PICKER_CACHE.lock() = Some(GitPickerCachedData {
+                    pwd: current_pwd.to_string(),
+                    generation,
+                    branches: new_branches,
+                    commits: new_commits,
+                });
+            }
         }
     }
 

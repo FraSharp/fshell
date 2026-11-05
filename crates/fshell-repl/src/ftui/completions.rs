@@ -1125,7 +1125,7 @@ impl CompletionsManager {
             .get(self.selected_idx)
             .map(|s| s.value.clone());
 
-        let recent = crate::history::get_recent_commands_cached();
+        let recent = crate::history::recent_commands();
         // Borrowed ranking: clones only surviving candidates (≤100 after
         // truncation) instead of the whole source set per keystroke.
         let ranked = crate::autocomplete::ranking::rank_candidates_borrowed(
