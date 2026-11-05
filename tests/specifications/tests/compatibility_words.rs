@@ -58,6 +58,11 @@ compatibility_cases! {
     arithmetic_expands_substitutions_first:
         Case::posix_only("X=2; argvdump $(( $(printf 3) + $X * `printf 4` ))");
     arithmetic_expansion: Case::posix_only("argvdump $((1 + 2))");
+    // `&&`, `||` and `? :` evaluate only the operands that decide the result.
+    arithmetic_logic_short_circuits: Case::posix_only(
+        "x=0 y=0; argvdump $((1 || (x+=1))) $((0 && (y+=1))) $((1 ? x : (y+=5))) $x $y",
+    );
+    arithmetic_short_circuit_skips_a_failing_operand: Case::posix_only("argvdump $((1 || 1 / 0))");
     tilde_expands_to_home: Case::posix_only("argvdump ~");
     tilde_user_resolves: Case::posix_only("argvdump ~root");
     // --- field splitting ------------------------------------------------
