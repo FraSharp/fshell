@@ -105,7 +105,7 @@ pub mod stdio;
 pub mod trace;
 
 pub use eval::external_text;
-pub use scope::{ConfigTuiHandler, FnDef, FnTable, LocalScope};
+pub use scope::{ConfigTuiHandler, FnDef, FnTable, Frame, LocalScope};
 pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;
 
@@ -2349,7 +2349,7 @@ impl Env {
     /// `local_vars` becomes the innermost frame, linked to this environment's
     /// existing local scope (if any), so lookups still see enclosing bindings
     /// (function parameters, outer loop variables) instead of losing them.
-    pub fn push_scope(&self, local_vars: Arc<RwLock<FxHashMap<String, Val>>>) -> Self {
+    pub fn push_scope(&self, local_vars: scope::Frame) -> Self {
         let local_vars = match &self.local_vars {
             Some(parent) => Arc::new(scope::LocalScope::child(local_vars, parent.clone())),
             None => Arc::new(scope::LocalScope::new(local_vars)),

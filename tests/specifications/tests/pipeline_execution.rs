@@ -763,7 +763,7 @@ async fn hard_failure_wakes_waiting_stages_without_cancelling_the_shell_or_next_
 
 #[tokio::test]
 async fn intrinsic_filter_and_map_shadow_record_fields_but_retain_enclosing_bindings() {
-    let env = environment().push_scope(Arc::new(fshell_core::RwLock::new(Default::default())));
+    let env = environment().push_scope(fshell_engine::Frame::new());
     let locals = env.local_vars.as_ref().expect("enclosing scope");
     locals.declare("field", Val::Int(99));
     locals.declare("offset", Val::Int(10));

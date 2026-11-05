@@ -82,8 +82,6 @@ mod tests {
 #[cfg(test)]
 mod subshell_bindings {
     use super::*;
-    use fshell_core::RwLock;
-    use std::sync::Arc;
 
     #[test]
     fn snapshot_uses_innermost_lexical_values_and_retains_outer_bindings() {
@@ -92,11 +90,11 @@ mod subshell_bindings {
             .vars
             .write()
             .insert("value".into(), Val::String("global".into()));
-        let outer = parent.push_scope(Arc::new(RwLock::new(Default::default())));
+        let outer = parent.push_scope(fshell_engine::Frame::new());
         let frame = outer.local_vars.as_ref().expect("outer frame");
         frame.declare("value", Val::String("outer".into()));
         frame.declare("outer_only", Val::Int(7));
-        let inner = outer.push_scope(Arc::new(RwLock::new(Default::default())));
+        let inner = outer.push_scope(fshell_engine::Frame::new());
         inner
             .local_vars
             .as_ref()
@@ -121,7 +119,7 @@ mod subshell_bindings {
             .vars
             .write()
             .insert("value".into(), Val::String("global".into()));
-        let scoped = parent.push_scope(Arc::new(RwLock::new(Default::default())));
+        let scoped = parent.push_scope(fshell_engine::Frame::new());
         scoped
             .local_vars
             .as_ref()

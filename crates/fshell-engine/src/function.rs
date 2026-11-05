@@ -13,7 +13,6 @@ use crate::pipeline::{check_type_constraint, run_pipeline_statement};
 use crate::{Env, Flow, FnDef};
 use fshell_core::diagnostic::{ErrorCode, FshDiag};
 use fshell_core::{Expr, Pipeline, PipelineStage, ShellError, Stmt, TypeConstraint, Val};
-use fshell_hash::FxHashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -126,12 +125,12 @@ async fn run(
             ),
         )));
     }
-    let mut frame = FxHashMap::default();
+    let mut frame = crate::Frame::with_capacity(def.params.len());
     for (param, arg) in def.params.iter().zip(args) {
         check_type_constraint(&arg, &param.constraint)?;
-        frame.insert(param.name.clone(), arg);
+        frame.bind(&param.name, arg);
     }
-    let mut fn_env = env.push_scope(Arc::new(fshell_core::RwLock::new(frame)));
+    let mut fn_env = env.push_scope(frame);
     fn_env.call_depth = depth;
 
     let mut value = None;

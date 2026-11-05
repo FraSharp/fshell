@@ -17,7 +17,7 @@ use fshell_core::{
     Expr, FshDiag, Parser, Pipeline, PipelineStage, SerializationFormat, Stmt, StringPart,
     TypeConstraint, Val,
 };
-use fshell_hash::{FxHashMap, FxHashSet};
+use fshell_hash::FxHashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -81,11 +81,7 @@ fn function_exists(env: &Env, name: &str) -> bool {
 /// Build the per-record local scope for `filter`/`map`, chained onto the
 /// enclosing local scope so function parameters and outer bindings stay visible
 /// while the record fields shadow them.
-fn record_scope(
-    fields: FxHashMap<String, Val>,
-    parent: Option<&Arc<LocalScope>>,
-) -> Arc<LocalScope> {
-    let frame = Arc::new(RwLock::new(fields));
+fn record_scope(frame: crate::Frame, parent: Option<&Arc<LocalScope>>) -> Arc<LocalScope> {
     match parent {
         Some(parent) => Arc::new(LocalScope::child(frame, parent.clone())),
         None => Arc::new(LocalScope::new(frame)),
@@ -2082,13 +2078,11 @@ async fn execute_pipeline_inner(
                                         // enclosing scope. A record missing such a column
                                         // cannot satisfy the predicate, so drop it instead
                                         // of failing the whole stage.
-                                        let mut locals = FxHashMap::default();
+                                        let mut locals = crate::Frame::with_capacity(needed.len());
                                         let mut missing_column = false;
                                         for k in &needed {
                                             match map.get(&ustr::ustr(k)) {
-                                                Some(v) => {
-                                                    locals.insert(k.clone(), v.clone());
-                                                }
+                                                Some(v) => locals.bind(k, v.clone()),
                                                 None => {
                                                     let resolvable_outside = base_locals
                                                         .as_ref()
@@ -2210,10 +2204,11 @@ async fn execute_pipeline_inner(
                                         if needed.is_empty() {
                                             sub_env.scope.local_vars = base_locals.clone();
                                         } else {
-                                            let mut locals = FxHashMap::default();
+                                            let mut locals =
+                                                crate::Frame::with_capacity(needed.len());
                                             for (k, v) in map {
                                                 if needed.contains(k.as_str()) {
-                                                    locals.insert(k.to_string(), v.clone());
+                                                    locals.bind(k, v.clone());
                                                 }
                                             }
                                             sub_env.scope.local_vars =

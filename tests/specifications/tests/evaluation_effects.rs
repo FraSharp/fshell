@@ -1,10 +1,9 @@
 //! Evaluator ordering, failure boundaries, lexical frames and control transfers.
 //! Constructed ASTs keep these contracts independent of parser classification.
 
-use fshell_core::{BinOp, Expr, RwLock, Stmt, Val};
+use fshell_core::{BinOp, Expr, Stmt, Val};
 use fshell_engine::eval::{ExprOutcome, eval_expr_flow};
 use fshell_engine::{EngineError, Env, Flow, eval_expr, eval_stmt};
-use std::sync::Arc;
 
 fn binary(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
     Expr::BinaryOp {
@@ -254,7 +253,7 @@ async fn negation_restores_errexit_on_errors_and_control_transfers() {
 
 #[tokio::test]
 async fn for_continue_skips_the_tail_and_loop_bindings_do_not_escape() {
-    let env = environment().push_scope(Arc::new(RwLock::new(Default::default())));
+    let env = environment().push_scope(fshell_engine::Frame::new());
     env.local_vars
         .as_ref()
         .expect("outer frame")

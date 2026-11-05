@@ -9,6 +9,7 @@ use crate::{
     AsyncBuiltinHandler, AsyncFallbackHandler, BuiltinHandler, FallbackHandler, Stmt, Val,
 };
 use fshell_core::Param;
+use ustr::Ustr;
 
 /// A native function definition. Calls share it, so none copies the body.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -23,37 +24,121 @@ pub type FnTable = FxHashMap<String, Arc<FnDef>>;
 
 pub type ConfigTuiHandler = Arc<dyn Fn(&crate::Env) -> Result<(), String> + Send + Sync>;
 
+/// The bindings of one lexical frame, in declaration order.
+///
+/// A frame holds a handful of names — a function's parameters, a loop
+/// variable, a pattern's captures — so it is a flat list scanned in place:
+/// building one is a single allocation and finding a name compares a few short
+/// strings, where a hash table would allocate buckets and hash every lookup.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    bindings: Vec<(Ustr, Val)>,
+}
+
+impl Frame {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An empty frame with room for `capacity` bindings.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            bindings: Vec::with_capacity(capacity),
+        }
+    }
+
+    /// A frame holding exactly `name`.
+    pub fn single(name: &str, val: Val) -> Self {
+        Self {
+            bindings: vec![(Ustr::from(name), val)],
+        }
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.bindings
+            .iter()
+            .position(|(bound, _)| bound.as_str() == name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Val> {
+        self.position(name).map(|index| &self.bindings[index].1)
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Val> {
+        self.position(name).map(|index| &mut self.bindings[index].1)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.position(name).is_some()
+    }
+
+    /// Bind `name`, replacing an existing binding of the same name.
+    pub fn bind(&mut self, name: &str, val: Val) {
+        match self.get_mut(name) {
+            Some(slot) => *slot = val,
+            None => self.bindings.push((Ustr::from(name), val)),
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) -> Option<Val> {
+        self.position(name)
+            .map(|index| self.bindings.swap_remove(index).1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Val)> {
+        self.bindings.iter().map(|(name, val)| (name.as_str(), val))
+    }
+}
+
+impl<N: AsRef<str>> FromIterator<(N, Val)> for Frame {
+    fn from_iter<I: IntoIterator<Item = (N, Val)>>(iter: I) -> Self {
+        let mut frame = Frame::new();
+        for (name, val) in iter {
+            frame.bind(name.as_ref(), val);
+        }
+        frame
+    }
+}
+
 /// A lexical frame of local variables, linked to its enclosing frame.
 ///
 /// Lookups walk outward through the chain, so a loop body or a pipeline stage
 /// still sees the function parameters of the scope it runs in. Writes update the
 /// innermost frame that already holds the name, which keeps a parameter mutated
 /// inside a block visible after the block.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LocalScope {
-    frame: Arc<RwLock<FxHashMap<String, Val>>>,
+    frame: RwLock<Frame>,
     parent: Option<Arc<LocalScope>>,
 }
 
 impl LocalScope {
     /// A root frame with no enclosing scope.
-    pub fn new(frame: Arc<RwLock<FxHashMap<String, Val>>>) -> Self {
+    pub fn new(frame: Frame) -> Self {
         Self {
-            frame,
+            frame: RwLock::new(frame),
             parent: None,
         }
     }
 
     /// A frame nested inside `parent`.
-    pub fn child(frame: Arc<RwLock<FxHashMap<String, Val>>>, parent: Arc<LocalScope>) -> Self {
+    pub fn child(frame: Frame, parent: Arc<LocalScope>) -> Self {
         Self {
-            frame,
+            frame: RwLock::new(frame),
             parent: Some(parent),
         }
     }
 
     /// The innermost frame, where declarations land.
-    pub fn frame(&self) -> &Arc<RwLock<FxHashMap<String, Val>>> {
+    pub fn frame(&self) -> &RwLock<Frame> {
         &self.frame
     }
 
@@ -67,7 +152,7 @@ impl LocalScope {
 
     /// Whether any frame holds `name`.
     pub fn contains(&self, name: &str) -> bool {
-        let here = self.frame.read().contains_key(name);
+        let here = self.frame.read().contains(name);
         here || self.parent.as_ref().is_some_and(|p| p.contains(name))
     }
 
@@ -103,20 +188,18 @@ impl LocalScope {
             p.collect_into(out);
         }
         for (k, v) in self.frame.read().iter() {
-            out.push((k.clone(), v.clone()));
+            out.push((k.to_string(), v.clone()));
         }
     }
 
     /// Declare `name` in the innermost frame (shadows any outer binding).
     pub fn declare(&self, name: &str, val: Val) {
-        self.frame.write().insert(name.to_string(), val);
+        self.frame.write().bind(name, val);
     }
 
     /// Remove `name` from the innermost frame that holds it.
     pub fn remove(&self, name: &str) -> bool {
-        let here = self.frame.read().contains_key(name);
-        if here {
-            self.frame.write().remove(name);
+        if self.frame.write().remove(name).is_some() {
             true
         } else if let Some(p) = &self.parent {
             p.remove(name)

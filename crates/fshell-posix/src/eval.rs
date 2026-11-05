@@ -1975,8 +1975,7 @@ async fn eval_simple_command_inner(
             }));
         }
         let positional_scope = crate::positional::Scope::new(env, args);
-        let frame = Arc::new(fshell_core::RwLock::new(Default::default()));
-        let mut fn_env = env.push_scope(frame);
+        let mut fn_env = env.push_scope(fshell_engine::Frame::new());
         fn_env.call_depth = depth;
         let fn_cfg = EvalConfig {
             positional: args.to_vec(),

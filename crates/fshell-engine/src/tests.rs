@@ -52,13 +52,8 @@ mod tests {
     #[tokio::test]
     async fn test_push_scope_chains_to_enclosing_frames() {
         let env = Env::new();
-        let mut params = fshell_hash::FxHashMap::default();
-        params.insert("p".to_string(), Val::Int(10));
-        let fn_env = env.push_scope(std::sync::Arc::new(fshell_core::RwLock::new(params)));
-
-        let mut loop_frame = fshell_hash::FxHashMap::default();
-        loop_frame.insert("i".to_string(), Val::Int(0));
-        let loop_env = fn_env.push_scope(std::sync::Arc::new(fshell_core::RwLock::new(loop_frame)));
+        let fn_env = env.push_scope(crate::Frame::single("p", Val::Int(10)));
+        let loop_env = fn_env.push_scope(crate::Frame::single("i", Val::Int(0)));
 
         let locals = loop_env.local_vars.as_ref().expect("scoped");
         // The loop frame sees the enclosing parameter...
@@ -2135,9 +2130,7 @@ mod tests {
 
         // Shadow status with local variable
         {
-            let mut locals = FxHashMap::default();
-            locals.insert("status".to_string(), Val::Int(123));
-            let env_with_locals = env.push_scope(Arc::new(fshell_core::RwLock::new(locals)));
+            let env_with_locals = env.push_scope(crate::Frame::single("status", Val::Int(123)));
 
             // Check both resolve status to 123 (shadowed)
             assert_eq!(

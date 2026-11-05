@@ -1,11 +1,11 @@
 //! POSIX single-word expansion contracts (IEEE 1003.1, sections 2.6.2–2.6.7).
 //! Expectations are explicit fields/bytes/state, not another shell at test time.
 
-use fshell_core::{RwLock, Val};
+use fshell_core::Val;
 use fshell_engine::{EngineError, Env};
 use fshell_posix::expand::{ExpansionConfig, expand_word, split_ifs};
 use fshell_test_support::fixture::ShellFixture;
-use std::{io, sync::Arc};
+use std::io;
 
 fn environment() -> Env {
     let env = Env::for_command();
@@ -457,7 +457,7 @@ fn command_substitution_publishes_status_without_leaking_variable_or_option_chan
 
 #[test]
 fn command_substitution_snapshots_enclosing_lexical_bindings_without_mutating_them() {
-    let env = environment().push_scope(Arc::new(RwLock::new(Default::default())));
+    let env = environment().push_scope(fshell_engine::Frame::new());
     env.local_vars
         .as_ref()
         .expect("lexical frame")

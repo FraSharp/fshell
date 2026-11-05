@@ -2640,9 +2640,7 @@ async fn eval_stmt_inner(
                 // The catch binding is scoped to the catch body instead of
                 // leaking into the surrounding environment, and control flow
                 // (`return`/`exit`/`break`) inside it propagates.
-                let mut frame = FxHashMap::default();
-                frame.insert(catch_var.clone(), err_val);
-                let catch_env = env.push_scope(Arc::new(fshell_core::RwLock::new(frame)));
+                let catch_env = env.push_scope(crate::Frame::single(catch_var, err_val));
                 match eval_publishing_block(catch_body, &catch_env, false).await? {
                     Flow::Normal => {}
                     flow => return Ok(flow),
@@ -2756,7 +2754,7 @@ async fn eval_stmt_inner(
                     let arm_env = if bindings.is_empty() {
                         env.clone()
                     } else {
-                        env.push_scope(Arc::new(fshell_core::RwLock::new(bindings)))
+                        env.push_scope(bindings.into_iter().collect())
                     };
                     match eval_publishing_block(&arm.body, &arm_env, false).await? {
                         Flow::Normal => {}
@@ -2848,9 +2846,7 @@ async fn eval_stmt_inner(
             };
             for item in items {
                 check_sigint(env)?;
-                let mut local_map = FxHashMap::default();
-                local_map.insert(var.clone(), item);
-                let loop_env = env.push_scope(Arc::new(fshell_core::RwLock::new(local_map)));
+                let loop_env = env.push_scope(crate::Frame::single(var, item));
                 match eval_loop_body(body, &loop_env).await? {
                     Flow::Normal | Flow::Continue => {
                         check_sigint(env)?;
