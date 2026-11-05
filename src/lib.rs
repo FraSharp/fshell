@@ -44,15 +44,10 @@ struct Cli {
     #[arg(long = "handoff", value_name = "PATH", hide = true)]
     handoff: Option<String>,
 
-    /// Evaluate a parsed POSIX program as a subshell or background job of the
-    /// shell that wrote it (internal)
-    #[arg(long = "posix-program", value_name = "PATH", hide = true)]
-    posix_program: Option<String>,
-
-    /// Evaluate parsed native statements as a background job of the shell
-    /// that wrote them (internal)
-    #[arg(long = "native-program", value_name = "PATH", hide = true)]
-    native_program: Option<String>,
+    /// Run as a subshell or background job of the shell that wrote the
+    /// handoff at PATH: its state and already-parsed program (internal)
+    #[arg(long = "child", value_name = "PATH", hide = true)]
+    child: Option<String>,
 
     /// Error output format: graphical, compact, or json
     #[arg(long = "error-format", value_name = "FORMAT")]
@@ -416,47 +411,14 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         }
     }
 
-    apply_strict_mode(&env, &cli);
-
     // A subshell process runs exactly the program its parent handed over, in
     // the parent's restored state: no login, profile or host re-population.
-    if let Some(program_path) = &cli.posix_program {
-        let code = match std::fs::read_to_string(program_path) {
-            Ok(program) => fshell_posix::child::run_child_program(&program, &env)
-                .await
-                .unwrap_or_else(|error| {
-                    eprintln!("fsh: {error}");
-                    1
-                }),
-            Err(error) => {
-                eprintln!("fsh: cannot read child program '{program_path}': {error}");
-                2
-            }
-        };
-        exit_with_trace(&trace, code, TraceMode::Posix, SpanOutcome::Exit);
+    if let Some(path) = &cli.child {
+        let (code, mode) = run_child(std::path::Path::new(path), &env).await;
+        exit_with_trace(&trace, code, mode, SpanOutcome::Exit);
     }
-    if let Some(program_path) = &cli.native_program {
-        let statements = std::fs::read_to_string(program_path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| {
-                serde_json::from_str::<Vec<fshell_core::Stmt>>(&text).map_err(|e| e.to_string())
-            });
-        let code = match statements {
-            Ok(statements) => match fshell_engine::run_statements(&statements, &env, None).await {
-                Ok(Flow::Exit(code)) => code,
-                Ok(_) => env.exit_code() as i32,
-                Err(error) => {
-                    eprintln!("fsh: {error}");
-                    1
-                }
-            },
-            Err(error) => {
-                eprintln!("fsh: cannot read child program '{program_path}': {error}");
-                2
-            }
-        };
-        exit_with_trace(&trace, code, TraceMode::Script, SpanOutcome::Exit);
-    }
+
+    apply_strict_mode(&env, &cli);
 
     // For the REPL path the login environment is loaded by ftui's
     // login-aware init (see fshell-repl/src/lib.rs).  For the script
@@ -699,6 +661,50 @@ fn is_handoff_process_metadata(name: &str) -> bool {
             | "FSH_BUILD_TIMESTAMP"
             | "FSH_GIT_COMMIT"
     )
+}
+
+/// Restore the parent's state from the child handoff at `path` and run the
+/// program it carries. Returns the exit status and the trace mode it ran in.
+async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, TraceMode) {
+    use fshell_engine::background::{ChildPayload, read_child_handoff};
+    let handoff = match read_child_handoff(path) {
+        Ok(handoff) => handoff,
+        Err(error) => {
+            eprintln!("fsh: {error}");
+            return (2, TraceMode::Posix);
+        }
+    };
+    restore_handoff_state(env, handoff.state);
+    match handoff.payload {
+        ChildPayload::PosixProgram(program) => {
+            let code = fshell_posix::child::run_child_program(&program, env)
+                .await
+                .unwrap_or_else(|error| {
+                    eprintln!("fsh: {error}");
+                    1
+                });
+            (code, TraceMode::Posix)
+        }
+        ChildPayload::NativeProgram(program) => {
+            let code = match serde_json::from_str::<Vec<fshell_core::Stmt>>(&program) {
+                Ok(statements) => {
+                    match fshell_engine::run_statements(&statements, env, None).await {
+                        Ok(Flow::Exit(code)) => code,
+                        Ok(_) => env.exit_code() as i32,
+                        Err(error) => {
+                            eprintln!("fsh: {error}");
+                            1
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!("fsh: malformed child program: {error}");
+                    2
+                }
+            };
+            (code, TraceMode::Script)
+        }
+    }
 }
 
 fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff::HandoffState) {

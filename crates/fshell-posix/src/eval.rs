@@ -3356,12 +3356,10 @@ pub(crate) fn spawn_process_substitution(
             }),
             SpawnError::Shell(error) => error,
         })?;
-    let temp_files = launch.temp_files;
+    let handoff = launch.handoff;
     tokio::spawn(async move {
         let _ = child.wait().await;
-        for file in &temp_files {
-            let _ = std::fs::remove_file(file);
-        }
+        let _ = std::fs::remove_file(&handoff);
     });
     Ok(shell_end)
 }
@@ -3402,9 +3400,7 @@ async fn run_child_shell(
     cmd.current_dir(env.cwd());
     configure_child_environment(&mut cmd, env, &[]);
     let result = spawn_supervised(cmd, env, "subshell", is_interactive).await;
-    for file in &launch.temp_files {
-        let _ = std::fs::remove_file(file);
-    }
+    let _ = std::fs::remove_file(&launch.handoff);
     match result {
         Ok(code) => Ok(code),
         Err(SpawnError::Launch(error)) => Err(PosixError::Engine(EngineError::IoError {

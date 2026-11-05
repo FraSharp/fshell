@@ -336,9 +336,11 @@ instead, the POSIX abstract syntax tree (from `brush-parser`) executes against t
   each consumes only what it reads.
 - pipeline stages run concurrently, each in a copied environment, joined by OS pipes, so external
   stages exchange bytes without passing through the shell.
-- subshells `( … )` and async lists `cmd &` run in child `fsh` processes. The parent hands over its
-  state (`--handoff`) and the already-parsed list with its positional parameters, `$0` and `$$`
-  (`--posix-program`, `fshell_posix::child`); nothing is re-parsed from source text.
+- subshells `( … )` and async lists `cmd &` run in child `fsh` processes. The parent writes one
+  private handoff file holding its state and the already-parsed list with its positional
+  parameters, `$0` and `$$` (`fshell_engine::background`, `fshell_posix::child`), and starts the
+  child with `--child <path>`; the child removes the file once read, and nothing is re-parsed from
+  source text. The file only crosses from parent to child, so it is never synced to disk.
 - external commands are resolved against the shell's `PATH` and launched with `posix_spawn`
   (`fshell_engine::job_control::configure_child_launch`); only a terminal handoff or a descriptor
   above 2 needs a `pre_exec` hook.

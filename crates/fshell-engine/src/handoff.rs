@@ -5,7 +5,6 @@ use fshell_core::{ResourceHandle, Val};
 use fshell_hash::FxHashMap;
 use std::collections::HashSet;
 use std::io::Write;
-#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -25,81 +24,76 @@ pub struct HandoffState {
     pub last_duration_secs: f64,
 }
 
-/// Atomically write handoff state to a temp file. Returns the final path.
-///
-/// Durability: fsync the temp file before rename and fsync the parent dir
-/// after rename so a crash/power loss cannot leave a torn handoff.json.
-/// Privacy: file is 0600, dir is 0700 — handoff contains env vars / secrets.
-pub fn save_handoff(state: &HandoffState) -> Result<PathBuf, String> {
-    let cache_dir = crate::cache_dir().ok_or_else(|| "HOME not set".to_string())?;
-    std::fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed to create cache dir: {e}"))?;
-    #[cfg(unix)]
-    {
-        let _ = std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700));
-    }
+impl HandoffState {
+    /// Snapshot everything a successor process needs to continue as `env`.
+    pub fn capture(env: &crate::Env) -> Self {
+        // Lock order must follow docs/LOCK-ORDERING.md: caps → vars → fns →
+        // jobs → reactive → tracked → options, then prompt/hooks.
+        let caps = env.caps.caps.read();
+        let vars = env.vars.read();
+        let fns = env.fns.read();
+        let reactive = env.reactive.pipelines.read();
+        let options = env.options.read();
+        let hooks = env.hooks.registry.read();
+        let duration = env.prompt.last_duration.read();
 
+        HandoffState {
+            vars: vars.clone(),
+            fns: fns.clone(),
+            caps_held: caps.held.clone(),
+            caps_strict_mode: caps.strict_mode,
+            reactive_pipelines: reactive.clone(),
+            session_id: match vars.get("FSH_SESSION_ID") {
+                Some(Val::String(s)) => s.clone(),
+                _ => "unknown".to_string(),
+            },
+            cwd: env.cwd().to_string_lossy().to_string(),
+            options: options.clone(),
+            hooks: hooks.clone(),
+            last_exit_code: env.exit_code(),
+            last_duration_secs: duration.as_secs_f64(),
+        }
+    }
+}
+
+/// Write handoff state for `reload --full` and return its path.
+///
+/// The file only carries state from this process to the one that replaces it
+/// moments later, so it is written atomically but never synced: surviving a
+/// crash is not its job. It is private (0600 in a 0700 directory) because it
+/// holds the shell's variables.
+pub fn save_handoff(state: &HandoffState) -> Result<PathBuf, String> {
+    let cache_dir = private_dir()?;
     let final_path = cache_dir.join("handoff.json");
-    save_handoff_to(&final_path, state)?;
+    let content =
+        serde_json::to_vec(state).map_err(|e| format!("Failed to serialize handoff state: {e}"))?;
+    let tmp_path = final_path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp_path);
+    write_private(&tmp_path, &content)?;
+    std::fs::rename(&tmp_path, &final_path)
+        .map_err(|e| format!("Failed to move handoff file into place: {e}"))?;
     Ok(final_path)
 }
 
-/// Atomically write handoff state to an explicit path.
-///
-/// The caller chooses the path so concurrent callers — e.g. several background
-/// jobs spawned at once — do not clobber a single shared file.
-///
-/// Durability: fsync the temp file before rename and fsync the parent dir
-/// after rename so a crash/power loss cannot leave a torn handoff.
-/// Privacy: file is 0600 — handoff contains env vars / secrets.
-pub fn save_handoff_to(final_path: &Path, state: &HandoffState) -> Result<(), String> {
-    let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp_path = final_path.with_extension("tmp");
+/// The per-user directory handoff files live in, created private.
+pub(crate) fn private_dir() -> Result<PathBuf, String> {
+    let dir = crate::cache_dir().ok_or_else(|| "HOME not set".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create cache dir: {e}"))?;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    Ok(dir)
+}
 
-    let content = serde_json::to_string_pretty(state)
-        .map_err(|e| format!("Failed to serialize handoff state: {e}"))?;
-
-    // Write with restricted permissions and fsync before rename.
-    {
-        #[cfg(unix)]
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .map_err(|e| format!("Failed to open handoff temp file: {e}"))?;
-        #[cfg(not(unix))]
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .map_err(|e| format!("Failed to open handoff temp file: {e}"))?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| format!("Failed to write handoff temp file: {e}"))?;
-        file.flush()
-            .map_err(|e| format!("Failed to flush handoff temp file: {e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed to fsync handoff temp file: {e}"))?;
-        #[cfg(unix)]
-        {
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-        }
-    }
-
-    std::fs::rename(&tmp_path, final_path)
-        .map_err(|e| format!("Failed to atomically move handoff file: {e}"))?;
-
-    // fsync parent dir so the rename is durable.
-    if let Ok(dir) = std::fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    #[cfg(unix)]
-    {
-        let _ = std::fs::set_permissions(final_path, std::fs::Permissions::from_mode(0o600));
-    }
-
-    Ok(())
+/// Create `path` readable only by its owner and write `content` to it. The
+/// path must not exist yet: an existing file is never reused.
+pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<(), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("Failed to create handoff file: {e}"))?;
+    file.write_all(content)
+        .map_err(|e| format!("Failed to write handoff file: {e}"))
 }
 
 /// Read and restore handoff state from file.

@@ -8,51 +8,17 @@
 //! signal and reap, and the body is isolated from the parent's variables
 //! exactly like a forked subshell.
 //!
-//! The child is another `fsh` process. It receives the parent environment via a
-//! handoff file (the same mechanism `reload --full` uses) and runs the fragment
-//! in POSIX mode.
+//! The child is another `fsh` process. It receives the parent environment and
+//! the already-parsed program in one private handoff file.
 
-use crate::handoff::{HandoffState, save_handoff_to};
+use crate::handoff::HandoffState;
 use crate::jobs::{Disposition, Launch};
 use crate::{EngineError, Env};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static BG_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Snapshot the environment into a serializable handoff state.
-fn capture_handoff(env: &Env) -> HandoffState {
-    // Lock order must follow docs/LOCK-ORDERING.md: caps → vars → fns → jobs →
-    // reactive → tracked → options (then the lower-traffic prompt/hooks locks).
-    let caps = env.caps.caps.read();
-    let vars = env.vars.read();
-    let fns = env.fns.read();
-    let reactive = env.reactive.pipelines.read();
-    let options = env.options.read();
-    let hooks = env.hooks.registry.read();
-    let duration = env.prompt.last_duration.read();
-
-    HandoffState {
-        vars: vars.clone(),
-        fns: fns.clone(),
-        caps_held: caps.held.clone(),
-        caps_strict_mode: caps.strict_mode,
-        reactive_pipelines: reactive.clone(),
-        session_id: vars
-            .get("FSH_SESSION_ID")
-            .and_then(|v| match v {
-                fshell_core::Val::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| "unknown".to_string()),
-        cwd: env.cwd().to_string_lossy().to_string(),
-        options: options.clone(),
-        hooks: hooks.clone(),
-        last_exit_code: env.exit_code(),
-        last_duration_secs: duration.as_secs_f64(),
-    }
-}
 
 fn generic(message: String) -> EngineError {
     EngineError::Generic {
@@ -84,17 +50,13 @@ fn sweep_stale(dir: &std::path::Path) {
     }
 }
 
-/// What a child shell runs.
+/// What a child shell runs: a program the parent already parsed, never source
+/// text. Re-rendering parsed shell code as text cannot be done faithfully
+/// (here-document bodies, for one, must follow the line that names them).
 pub enum ChildPayload {
-    /// Source text, parsed by the child in POSIX mode.
-    Source(String),
-    /// A POSIX program the parent already parsed, serialized by the POSIX
-    /// engine. The child evaluates exactly that structure: re-rendering
-    /// parsed shell code as text cannot be done faithfully (here-document
-    /// bodies, for one, must follow the line that names them).
+    /// A POSIX program serialized by the POSIX engine.
     PosixProgram(String),
-    /// Native statements the parent already parsed, serialized. Run by the
-    /// native engine in the child, for the same reason.
+    /// Native statements, run by the native engine in the child.
     NativeProgram(String),
 }
 
@@ -105,6 +67,57 @@ impl ChildPayload {
             .map(ChildPayload::NativeProgram)
             .map_err(|e| generic(format!("child shell: cannot serialize program: {e}")))
     }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            ChildPayload::PosixProgram(_) => POSIX_KIND,
+            ChildPayload::NativeProgram(_) => NATIVE_KIND,
+        }
+    }
+
+    fn program(&self) -> &str {
+        match self {
+            ChildPayload::PosixProgram(program) | ChildPayload::NativeProgram(program) => program,
+        }
+    }
+}
+
+const HANDOFF_MAGIC: &str = "fsh-child-1";
+const POSIX_KIND: &str = "posix";
+const NATIVE_KIND: &str = "native";
+
+/// A child handoff read back by the child: the parent's state and the program
+/// to run in it.
+pub struct ChildHandoff {
+    pub state: HandoffState,
+    pub payload: ChildPayload,
+}
+
+/// Read the handoff a parent wrote with [`prepare_child`] and remove it: it is
+/// meant for exactly one reader.
+///
+/// The file is three parts: a header line naming the program kind, the state
+/// as one line of JSON, and the program itself up to the end of the file.
+pub fn read_child_handoff(path: &Path) -> Result<ChildHandoff, String> {
+    let content = std::fs::read_to_string(path);
+    let _ = std::fs::remove_file(path);
+    let content = content.map_err(|e| format!("cannot read child handoff: {e}"))?;
+    let malformed = || "malformed child handoff".to_string();
+    let (header, rest) = content.split_once('\n').ok_or_else(malformed)?;
+    let (state, program) = rest.split_once('\n').ok_or_else(malformed)?;
+    let kind = header
+        .strip_prefix(HANDOFF_MAGIC)
+        .and_then(|kind| kind.strip_prefix(' '))
+        .ok_or_else(malformed)?;
+    let state: HandoffState =
+        serde_json::from_str(state).map_err(|e| format!("malformed child state: {e}"))?;
+    let program = program.to_string();
+    let payload = match kind {
+        POSIX_KIND => ChildPayload::PosixProgram(program),
+        NATIVE_KIND => ChildPayload::NativeProgram(program),
+        _ => return Err(malformed()),
+    };
+    Ok(ChildHandoff { state, payload })
 }
 
 /// The PID `$$` reports: the shell's own, which a subshell process inherits
@@ -121,62 +134,46 @@ pub fn inherit_shell_pid(pid: u32) {
 
 static SHELL_PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
-/// A child `fsh` invocation prepared to run a POSIX fragment.
+/// A child `fsh` invocation prepared to run a program.
 pub struct ChildLaunch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
-    /// Temp files to remove once the child has exited.
-    pub temp_files: Vec<PathBuf>,
+    /// The handoff file. The child removes it once read; the parent removes
+    /// it after the child exits, in case the child never got that far.
+    pub handoff: PathBuf,
 }
 
-/// Write `payload` and the current environment to temp files and describe the
-/// child `fsh` invocation that runs it in POSIX mode.
-///
-/// The caller owns `temp_files` and must remove them when the child exits.
+/// Write `payload` and the current environment to one private handoff file and
+/// describe the child `fsh` invocation that runs it.
 pub fn prepare_child(payload: &ChildPayload, env: &Env) -> Result<ChildLaunch, EngineError> {
-    let program = crate::exe::resolve_exe();
-    let dir = crate::cache_dir()
-        .ok_or_else(|| generic("cannot resolve cache dir for a child shell".to_string()))?;
-    let _ = std::fs::create_dir_all(&dir);
-    sweep_stale(&dir);
+    let dir = crate::handoff::private_dir().map_err(|e| generic(format!("child shell: {e}")))?;
+    static SWEEP: std::sync::Once = std::sync::Once::new();
+    SWEEP.call_once(|| sweep_stale(&dir));
 
-    let stamp = format!(
-        "{}-{}",
+    let state = serde_json::to_string(&HandoffState::capture(env))
+        .map_err(|e| generic(format!("child shell: cannot serialize state: {e}")))?;
+    let program = payload.program();
+    let mut content = String::with_capacity(HANDOFF_MAGIC.len() + state.len() + program.len() + 16);
+    content.push_str(HANDOFF_MAGIC);
+    content.push(' ');
+    content.push_str(payload.kind());
+    content.push('\n');
+    content.push_str(&state);
+    content.push('\n');
+    content.push_str(program);
+
+    let handoff = dir.join(format!(
+        "bg-{}-{}.handoff",
         std::process::id(),
         BG_SEQ.fetch_add(1, Ordering::Relaxed)
-    );
-    let state_path = dir.join(format!("bg-{stamp}.handoff.json"));
-    let script_path = dir.join(format!("bg-{stamp}.fsh"));
-
-    let (text, mode) = match payload {
-        ChildPayload::Source(source) => (source, "--posix"),
-        ChildPayload::PosixProgram(program) => (program, "--posix-program"),
-        ChildPayload::NativeProgram(program) => (program, "--native-program"),
-    };
-    std::fs::write(&script_path, text)
-        .map_err(|e| generic(format!("child shell: cannot write script: {e}")))?;
-    if let Err(e) = save_handoff_to(&state_path, &capture_handoff(env)) {
-        let _ = std::fs::remove_file(&script_path);
-        return Err(generic(format!("child shell: cannot write handoff: {e}")));
-    }
+    ));
+    crate::handoff::write_private(&handoff, content.as_bytes())
+        .map_err(|e| generic(format!("child shell: {e}")))?;
 
     Ok(ChildLaunch {
-        program,
-        args: match payload {
-            ChildPayload::Source(_) => vec![
-                mode.into(),
-                "--handoff".into(),
-                state_path.clone().into(),
-                script_path.clone().into(),
-            ],
-            ChildPayload::PosixProgram(_) | ChildPayload::NativeProgram(_) => vec![
-                "--handoff".into(),
-                state_path.clone().into(),
-                mode.into(),
-                script_path.clone().into(),
-            ],
-        },
-        temp_files: vec![state_path, script_path],
+        program: crate::exe::resolve_exe(),
+        args: vec!["--child".into(), handoff.clone().into()],
+        handoff,
     })
 }
 
@@ -191,9 +188,7 @@ pub fn spawn_background(
     let launch = prepare_child(payload, env)?;
 
     let cleanup = |message: String| {
-        for file in &launch.temp_files {
-            let _ = std::fs::remove_file(file);
-        }
+        let _ = std::fs::remove_file(&launch.handoff);
         generic(message)
     };
     let mut cmd = std::process::Command::new(&launch.program);
@@ -226,11 +221,9 @@ pub fn spawn_background(
         disposition: Disposition::Background,
     });
     env.last_bg_pid.store(pid, Ordering::Relaxed);
-    let temp_files = launch.temp_files;
+    let handoff = launch.handoff;
     crate::jobs::watch(env.clone(), job_id, pid, move || {
-        for file in &temp_files {
-            let _ = std::fs::remove_file(file);
-        }
+        let _ = std::fs::remove_file(&handoff);
     });
 
     Ok(pid)

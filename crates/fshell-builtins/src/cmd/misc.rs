@@ -186,45 +186,7 @@ pub fn reload_builtin(
         }
     }
 
-    let caps_guard = env.caps.caps.read();
-    let vars_guard = env.vars.read();
-    let fns_guard = env.fns.read();
-    let reactive_guard = env.reactive.pipelines.read();
-    let options_guard = env.options.read();
-    let hooks_guard = env.hooks.registry.read();
-    let duration_guard = env.prompt.last_duration.read();
-
-    let state = fshell_engine::handoff::HandoffState {
-        vars: vars_guard.clone(),
-        fns: fns_guard.clone(),
-        caps_held: caps_guard.held.clone(),
-        caps_strict_mode: caps_guard.strict_mode,
-        reactive_pipelines: reactive_guard.clone(),
-        session_id: vars_guard
-            .get("FSH_SESSION_ID")
-            .and_then(|v| {
-                if let Val::String(s) = v {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "unknown".to_string()),
-        cwd: env.cwd().to_string_lossy().to_string(),
-        options: options_guard.clone(),
-        hooks: hooks_guard.clone(),
-        last_exit_code: env.exit_code(),
-        last_duration_secs: duration_guard.as_secs_f64(),
-    };
-
-    drop(duration_guard);
-    drop(hooks_guard);
-    drop(options_guard);
-    drop(reactive_guard);
-    drop(fns_guard);
-    drop(vars_guard);
-    drop(caps_guard);
-
+    let state = fshell_engine::handoff::HandoffState::capture(env);
     let handoff_path = fshell_engine::handoff::save_handoff(&state)?;
     let exe_str = env.exe_path.to_string_lossy().to_string();
     let handoff_str = handoff_path.to_string_lossy().to_string();
