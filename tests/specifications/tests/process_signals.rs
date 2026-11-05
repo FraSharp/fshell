@@ -187,10 +187,11 @@ fn resuming_a_job_in_the_foreground_reports_how_it_ended() -> io::Result<()> {
 #[test]
 fn a_stopped_pipeline_is_one_job_with_its_last_stages_status() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
-    // `kill -STOP 0` stops the pipeline's whole process group.
+    // `kill -STOP 0` stops the pipeline's whole process group, once the second
+    // stage — in the group before it runs anything — has said it is running.
     let output = command(&fixture)?
         .arg(
-            "/bin/sh -c 'kill -STOP 0; exit 3' | /bin/sh -c 'cat >/dev/null; exit 5'\njobs\nbg\nwait %1\necho \"waited=$?\"",
+            "/bin/sh -c 'while [ ! -e started ]; do :; done; kill -STOP 0; exit 3' | /bin/sh -c ': > started; cat >/dev/null; exit 5'\njobs\nbg\nwait %1\necho \"waited=$?\"",
         )
         .run()
         .expect("stopped pipeline");
