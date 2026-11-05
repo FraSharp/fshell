@@ -84,11 +84,7 @@ impl FshellHighlighter {
                     None
                 }
             });
-            return fshell_engine::is_external_command_cached_at(
-                token,
-                env_path.as_deref(),
-                &env.cwd(),
-            );
+            return fshell_engine::is_external_command_at(token, env_path.as_deref(), &env.cwd());
         }
         false
     }

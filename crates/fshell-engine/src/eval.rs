@@ -3688,15 +3688,7 @@ pub(crate) const PATH_CACHE_TTL: std::time::Duration = std::time::Duration::from
 /// Invalidate the PATH cache (e.g. when a cached path turns out to be broken)
 pub fn invalidate_path_cache() {
     PATH_CACHE.write().clear();
-    let mut val_cache = COMMAND_VALIDATION_CACHE.lock();
-    val_cache.clear();
 }
-
-pub(crate) const COMMAND_CACHE_MAX_SIZE: usize = 256;
-
-pub(crate) static COMMAND_VALIDATION_CACHE: std::sync::LazyLock<
-    fshell_core::lock::Mutex<FxHashMap<(String, String), bool>>,
-> = std::sync::LazyLock::new(|| fshell_core::lock::Mutex::new(FxHashMap::default()));
 
 /// Resolve relative entries in a shell PATH against the shell's logical cwd.
 ///
@@ -3722,55 +3714,6 @@ pub fn normalize_path_for_cwd(path: &str, cwd: &std::path::Path) -> String {
         })
         .collect::<Vec<_>>()
         .join(":")
-}
-
-/// Like `is_external_command` but backed by a bounded in-memory cache to avoid
-/// scanning PATH on every call. Used by the highlighter and completer on the
-/// keystroke path.
-pub fn is_external_command_cached(name: &str, env_path: Option<&str>) -> bool {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
-    is_external_command_cached_at(name, env_path, &cwd)
-}
-
-/// Like [`is_external_command_cached`] with an explicit logical cwd.
-pub fn is_external_command_cached_at(
-    name: &str,
-    env_path: Option<&str>,
-    cwd: &std::path::Path,
-) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let current_path = normalize_path_for_cwd(
-        env_path
-            .map(|p| p.to_string())
-            .or_else(|| std::env::var("PATH").ok())
-            .unwrap_or_default()
-            .as_str(),
-        cwd,
-    );
-
-    let cache_key = (name.to_string(), current_path);
-    {
-        let cache = COMMAND_VALIDATION_CACHE.lock();
-        if let Some(cached) = cache.get(&cache_key) {
-            return *cached;
-        }
-    }
-    let result = is_external_command_at(name, Some(&cache_key.1), cwd);
-    let mut cache = COMMAND_VALIDATION_CACHE.lock();
-    if cache.len() >= COMMAND_CACHE_MAX_SIZE {
-        let keys: Vec<(String, String)> = cache
-            .keys()
-            .take(COMMAND_CACHE_MAX_SIZE / 2)
-            .cloned()
-            .collect();
-        for k in keys {
-            cache.remove(&k);
-        }
-    }
-    cache.insert(cache_key, result);
-    result
 }
 
 /// Executable check shared by the full scan and the direct probe so both

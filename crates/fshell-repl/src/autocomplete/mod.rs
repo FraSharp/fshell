@@ -248,11 +248,7 @@ impl FshellCompleter {
                 }
             });
             !(is_builtin || is_alias || is_fn)
-                && fshell_engine::is_external_command_cached_at(
-                    cmd,
-                    env_path.as_deref(),
-                    &self.env.cwd(),
-                )
+                && fshell_engine::is_external_command_at(cmd, env_path.as_deref(), &self.env.cwd())
         } else {
             false
         };
@@ -628,11 +624,7 @@ impl FshellCompleter {
                     let fns = self.env.fns.read();
                     fns.contains_key(cmd)
                 }
-                || fshell_engine::is_external_command_cached_at(
-                    cmd,
-                    env_path.as_deref(),
-                    &self.env.cwd(),
-                );
+                || fshell_engine::is_external_command_at(cmd, env_path.as_deref(), &self.env.cwd());
             if is_cmd {
                 let file_word = if starting_new_arg { "" } else { last_word };
                 return self.files_at(file_word, pos);
