@@ -7,7 +7,7 @@ use brush_parser::{
 };
 use fshell_core::Val;
 use fshell_core::shell_glob;
-use std::collections::HashMap;
+use fshell_hash::FxHashMap;
 use std::sync::{Arc, LazyLock};
 
 mod fields;
@@ -15,15 +15,76 @@ mod fields;
 pub use fields::split_ifs;
 use fields::{Field, Fields, Ifs};
 
-/// A word's parsed pieces, shared by every expansion of that word.
-type Pieces = Arc<[word::WordPieceWithSource]>;
+/// A word compiled for expansion, shared by every expansion of that word.
+type CompiledWord = Arc<[Piece]>;
 
-/// Distinct words the parse cache holds before it starts over. A script's
+/// One piece of a compiled word: brush's own piece, except that a
+/// double-quoted sequence holds compiled pieces and an arithmetic expansion
+/// holds its body ready to evaluate.
+enum Piece {
+    Brush(WordPiece),
+    DoubleQuoted(Vec<Piece>),
+    Arithmetic(ArithmeticBody),
+}
+
+/// The body of `$(( … ))`. A body with nothing to expand is parsed once, when
+/// the word is compiled; one with parameters, substitutions or quotes is text
+/// expanded on every evaluation and parsed after that.
+enum ArithmeticBody {
+    Parsed(fshell_engine::arithmetic::Arithmetic),
+    Text(String),
+}
+
+impl ArithmeticBody {
+    fn new(body: &str) -> Self {
+        if !needs_expansion(body)
+            && let Ok(parsed) = fshell_engine::arithmetic::Arithmetic::parse(body)
+        {
+            return ArithmeticBody::Parsed(parsed);
+        }
+        ArithmeticBody::Text(body.to_string())
+    }
+
+    fn eval(
+        &self,
+        env: &fshell_engine::Env,
+        positional: &[String],
+    ) -> Result<String, fshell_engine::EngineError> {
+        match self {
+            ArithmeticBody::Parsed(parsed) => parsed
+                .eval(env)
+                .map(|value| value.to_string())
+                .map_err(crate::arithmetic::to_engine_error),
+            ArithmeticBody::Text(body) => eval_arithmetic(body, env, positional),
+        }
+    }
+}
+
+fn compile_pieces(pieces: Vec<word::WordPieceWithSource>) -> Vec<Piece> {
+    pieces
+        .into_iter()
+        .map(|piece| match piece.piece {
+            WordPiece::DoubleQuotedSequence(sequence)
+            | WordPiece::GettextDoubleQuotedSequence(sequence) => {
+                Piece::DoubleQuoted(compile_pieces(sequence))
+            }
+            WordPiece::ArithmeticExpression(expr) => {
+                Piece::Arithmetic(ArithmeticBody::new(&expr.value))
+            }
+            other => Piece::Brush(other),
+        })
+        .collect()
+}
+
+/// Distinct words kept compiled before the table starts over. A script's
 /// words are few and repeat; generated ones (`eval` in a loop) must not grow
 /// it without bound.
-const WORD_CACHE_CAPACITY: usize = 4096;
+const COMPILED_WORDS_CAPACITY: usize = 4096;
 
-static WORD_CACHE: LazyLock<fshell_core::RwLock<HashMap<String, Pieces>>> =
+/// Compiled words by their text. Brush's syntax tree keeps every word as
+/// text, so this table is where a word's compiled form lives: a loop body
+/// expands the same words on every iteration and compiles each only once.
+static COMPILED_WORDS: LazyLock<fshell_core::RwLock<FxHashMap<Box<str>, CompiledWord>>> =
     LazyLock::new(Default::default);
 
 fn parser_options() -> ParserOptions {
@@ -37,19 +98,18 @@ fn parser_options() -> ParserOptions {
     }
 }
 
-/// Parse a word once: a loop body expands the same words on every iteration,
-/// and each expansion reads the shared pieces instead of reparsing the text.
-fn parse_word(word_str: &str) -> Option<Pieces> {
-    if let Some(pieces) = WORD_CACHE.read().get(word_str) {
-        return Some(Arc::clone(pieces));
+/// The compiled form of `text`, or `None` when it does not parse as a word.
+fn compiled_word(text: &str) -> Option<CompiledWord> {
+    if let Some(word) = COMPILED_WORDS.read().get(text) {
+        return Some(Arc::clone(word));
     }
-    let pieces: Pieces = word::parse(word_str, &parser_options()).ok()?.into();
-    let mut cache = WORD_CACHE.write();
-    if cache.len() >= WORD_CACHE_CAPACITY {
-        cache.clear();
+    let word: CompiledWord = compile_pieces(word::parse(text, &parser_options()).ok()?).into();
+    let mut table = COMPILED_WORDS.write();
+    if table.len() >= COMPILED_WORDS_CAPACITY {
+        table.clear();
     }
-    cache.insert(word_str.to_string(), Arc::clone(&pieces));
-    Some(pieces)
+    table.insert(text.into(), Arc::clone(&word));
+    Some(word)
 }
 
 /// Configuration for word expansion.
@@ -462,7 +522,7 @@ pub(crate) fn expand_here_document(
         positional,
     };
     let mut fields = Fields::unsplit();
-    expander.pieces(&pieces, Quoting::Double, &mut fields)?;
+    expander.pieces(&compile_pieces(pieces), Quoting::Double, &mut fields)?;
     Ok(fields
         .finish()
         .pop()
@@ -577,7 +637,7 @@ impl Expander<'_> {
         quoting: Quoting,
         out: &mut Fields,
     ) -> Result<(), fshell_engine::EngineError> {
-        match parse_word(word) {
+        match compiled_word(word) {
             Some(pieces) => self.pieces(&pieces, quoting, out),
             None if quoting == Quoting::Double => {
                 out.quoted(word);
@@ -592,17 +652,51 @@ impl Expander<'_> {
 
     fn pieces(
         &self,
-        pieces: &[word::WordPieceWithSource],
+        pieces: &[Piece],
         quoting: Quoting,
         out: &mut Fields,
     ) -> Result<(), fshell_engine::EngineError> {
         for piece in pieces {
-            self.piece(&piece.piece, quoting, out)?;
+            self.piece(piece, quoting, out)?;
         }
         Ok(())
     }
 
     fn piece(
+        &self,
+        piece: &Piece,
+        quoting: Quoting,
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        match piece {
+            Piece::Brush(piece) => self.brush_piece(piece, quoting, out),
+            Piece::DoubleQuoted(sequence) => self.double_quoted(sequence, out),
+            Piece::Arithmetic(body) => {
+                out.expanded(
+                    &body.eval(self.env, self.positional)?,
+                    quoting == Quoting::Double,
+                );
+                Ok(())
+            }
+        }
+    }
+
+    fn double_quoted(
+        &self,
+        sequence: &[Piece],
+        out: &mut Fields,
+    ) -> Result<(), fshell_engine::EngineError> {
+        // `""` is an empty field; `"$@"` with no parameters is none.
+        if !sequence
+            .iter()
+            .any(|piece| matches!(piece, Piece::Brush(piece) if expands_to_elements(piece)))
+        {
+            out.quoted("");
+        }
+        self.pieces(sequence, Quoting::Double, out)
+    }
+
+    fn brush_piece(
         &self,
         piece: &WordPiece,
         quoting: Quoting,
@@ -625,17 +719,16 @@ impl Expander<'_> {
                     }
                 })?)
             }
+            // Compiled words carry these as their own pieces; a sequence met
+            // here is compiled on the spot.
             WordPiece::DoubleQuotedSequence(sequence)
             | WordPiece::GettextDoubleQuotedSequence(sequence) => {
-                // `""` is an empty field; `"$@"` with no parameters is none.
-                if !sequence
-                    .iter()
-                    .any(|piece| expands_to_elements(&piece.piece))
-                {
-                    out.quoted("");
-                }
-                self.pieces(sequence, Quoting::Double, out)?;
+                self.double_quoted(&compile_pieces(sequence.clone()), out)?
             }
+            WordPiece::ArithmeticExpression(expr) => out.expanded(
+                &eval_arithmetic(&expr.value, self.env, self.positional)?,
+                quoted,
+            ),
             WordPiece::EscapeSequence(sequence) => out.quoted(unescape(sequence, quoted)),
             WordPiece::TildeExpansion(tilde) => out.quoted(&self.tilde(tilde, quoted)),
             WordPiece::ParameterExpansion(expr) => self.parameter(expr, quoted, out)?,
@@ -643,10 +736,6 @@ impl Expander<'_> {
             | WordPiece::BackquotedCommandSubstitution(command) => {
                 out.expanded(&run_command_subst(command, self.env)?, quoted)
             }
-            WordPiece::ArithmeticExpression(expr) => out.expanded(
-                &eval_arithmetic(&expr.value, self.env, self.positional)?,
-                quoted,
-            ),
         }
         Ok(())
     }
@@ -1213,6 +1302,12 @@ fn run_command_subst(
     Ok(output)
 }
 
+/// Whether an arithmetic body holds parameters, substitutions or quoting to
+/// expand before it can be parsed.
+fn needs_expansion(body: &str) -> bool {
+    body.contains(['$', '`', '\\', '"', '\''])
+}
+
 /// `$(( … ))`: the body is expanded as if double-quoted — parameters,
 /// command substitutions, quote removal — and the result evaluated.
 pub(crate) fn eval_arithmetic(
@@ -1221,7 +1316,7 @@ pub(crate) fn eval_arithmetic(
     positional: &[String],
 ) -> Result<String, fshell_engine::EngineError> {
     let expanded;
-    let expr = if expr.contains(['$', '`', '\\', '"', '\'']) {
+    let expr = if needs_expansion(expr) {
         let quoted = format!("\"{}\"", expr.replace('"', "\\\""));
         let config = ExpansionConfig {
             do_glob: false,

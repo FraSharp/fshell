@@ -1623,6 +1623,7 @@ dependencies = [
  "fshell-bridge",
  "fshell-core",
  "fshell-engine",
+ "fshell-hash",
  "libc",
  "regex",
  "serde",
