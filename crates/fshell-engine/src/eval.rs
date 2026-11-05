@@ -2308,26 +2308,26 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineErro
         };
     }
 
-    let hash = fshell_hash::fhash256(text.as_bytes());
     let cached = match &content {
-        SourceText::Local(path, _) => env.ast_cache.write().get_by_path(path, hash),
+        SourceText::Local(path, _) => env.ast_cache.write().get(path, text),
         SourceText::Remote(_) => None,
     };
-    let mut stmts = match cached {
+    let stmts: Arc<[Stmt]> = match cached {
         Some(stmts) => stmts,
         None => match fshell_core::Parser::new(text).parse_statements() {
-            Ok(stmts) => {
+            Ok(mut stmts) => {
+                merge_adjacent_setopt(&mut stmts);
+                let stmts: Arc<[Stmt]> = stmts.into();
                 if let SourceText::Local(path, _) = &content {
                     env.ast_cache
                         .write()
-                        .insert(path.clone(), hash, stmts.clone());
+                        .insert(path.clone(), text, Arc::clone(&stmts));
                 }
                 stmts
             }
             Err(error) => return source_failure(env, format!("{spelled}: {error}")),
         },
     };
-    merge_adjacent_setopt(&mut stmts);
     if env.options.read().noexec {
         return Ok(Flow::Normal);
     }

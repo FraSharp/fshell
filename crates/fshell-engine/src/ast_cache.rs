@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+//! Parsed `source` files, so a file sourced repeatedly is parsed once.
+//!
+//! An entry is valid only for the exact text it was parsed from: the file is
+//! read on every `source` anyway, and comparing that text with the stored one
+//! is exact and costs less than hashing it. Statements are shared, never
+//! copied, between the cache and every evaluation of them.
+
 use fshell_core::Stmt;
 use fshell_hash::FxHashMap;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 struct CacheEntry {
-    content_hash: [u8; 32],
-    stmts: Vec<Stmt>,
+    text: Box<str>,
+    stmts: Arc<[Stmt]>,
 }
 
 pub struct AstCache {
     entries: FxHashMap<PathBuf, CacheEntry>,
+    /// Paths from least to most recently used.
     lru_keys: VecDeque<PathBuf>,
     max_size: usize,
 }
@@ -26,43 +35,39 @@ impl AstCache {
         }
     }
 
-    pub fn get_by_path(&mut self, path: &PathBuf, content_hash: [u8; 32]) -> Option<Vec<Stmt>> {
-        if let Some(entry) = self.entries.get(path)
-            && entry.content_hash == content_hash
-        {
-            let stmts = entry.stmts.clone();
-            if let Some(pos) = self.lru_keys.iter().position(|key| key == path) {
-                self.lru_keys.remove(pos);
-            }
-            self.lru_keys.push_back(path.clone());
-            return Some(stmts);
-        }
-        None
+    /// The statements parsed from `path` when it held exactly `text`.
+    pub fn get(&mut self, path: &Path, text: &str) -> Option<Arc<[Stmt]>> {
+        let entry = self
+            .entries
+            .get(path)
+            .filter(|entry| *entry.text == *text)?;
+        let stmts = Arc::clone(&entry.stmts);
+        self.touch(path.to_path_buf());
+        Some(stmts)
     }
 
-    pub fn insert(&mut self, path: PathBuf, content_hash: [u8; 32], stmts: Vec<Stmt>) {
+    pub fn insert(&mut self, path: PathBuf, text: &str, stmts: Arc<[Stmt]>) {
         self.entries.insert(
             path.clone(),
             CacheEntry {
-                content_hash,
+                text: text.into(),
                 stmts,
             },
         );
+        self.touch(path);
+        while self.entries.len() > self.max_size {
+            let Some(oldest) = self.lru_keys.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
 
-        // Update LRU
-        if let Some(pos) = self.lru_keys.iter().position(|key| key == &path) {
-            self.lru_keys.remove(pos);
+    fn touch(&mut self, path: PathBuf) {
+        if let Some(position) = self.lru_keys.iter().position(|key| *key == path) {
+            self.lru_keys.remove(position);
         }
         self.lru_keys.push_back(path);
-
-        // Eviction
-        while self.entries.len() > self.max_size {
-            if let Some(oldest_path) = self.lru_keys.pop_front() {
-                self.entries.remove(&oldest_path);
-            } else {
-                break;
-            }
-        }
     }
 
     pub fn clear(&mut self) {
@@ -75,64 +80,62 @@ impl AstCache {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_ast_cache_basic() {
-        let mut cache = AstCache::new(2);
-        let path = PathBuf::from("test.fsh");
-        let hash = [1u8; 32];
-        let stmts = vec![];
-
-        cache.insert(path.clone(), hash, stmts.clone());
-
-        // Cache hit
-        assert!(cache.get_by_path(&path, hash).is_some());
-
-        // Miss due to changed content
-        assert!(cache.get_by_path(&path, [2u8; 32]).is_none());
-
-        // Cache eviction: max size 2
-        let p2 = PathBuf::from("test2.fsh");
-        let p3 = PathBuf::from("test3.fsh");
-        let h2 = [2u8; 32];
-        let h3 = [3u8; 32];
-
-        cache.insert(p2.clone(), h2, vec![]);
-        cache.insert(p3.clone(), h3, vec![]);
-
-        // "test.fsh" (oldest) should be evicted
-        assert!(cache.get_by_path(&path, hash).is_none());
-        assert!(cache.get_by_path(&p2, h2).is_some());
-        assert!(cache.get_by_path(&p3, h3).is_some());
+    fn parsed() -> Arc<[Stmt]> {
+        Arc::from(Vec::new())
     }
 
     #[test]
-    fn test_same_content_hash_on_distinct_paths_has_independent_entries() {
+    fn entries_hit_only_their_exact_text_and_evict_the_least_recent() {
+        let mut cache = AstCache::new(2);
+        let path = PathBuf::from("test.fsh");
+
+        cache.insert(path.clone(), "echo a", parsed());
+        assert!(cache.get(&path, "echo a").is_some());
+        assert!(cache.get(&path, "echo b").is_none());
+
+        let p2 = PathBuf::from("test2.fsh");
+        let p3 = PathBuf::from("test3.fsh");
+        cache.insert(p2.clone(), "two", parsed());
+        cache.insert(p3.clone(), "three", parsed());
+
+        assert!(cache.get(&path, "echo a").is_none());
+        assert!(cache.get(&p2, "two").is_some());
+        assert!(cache.get(&p3, "three").is_some());
+    }
+
+    #[test]
+    fn the_same_text_on_distinct_paths_has_independent_entries() {
         let mut cache = AstCache::new(2);
         let first = PathBuf::from("first.fsh");
         let second = PathBuf::from("second.fsh");
-        let hash = [7u8; 32];
 
-        cache.insert(first.clone(), hash, vec![]);
-        cache.insert(second.clone(), hash, vec![]);
+        cache.insert(first.clone(), "same", parsed());
+        cache.insert(second.clone(), "same", parsed());
 
-        assert!(cache.get_by_path(&first, hash).is_some());
-        assert!(cache.get_by_path(&second, hash).is_some());
+        assert!(cache.get(&first, "same").is_some());
+        assert!(cache.get(&second, "same").is_some());
     }
 
     #[test]
-    fn test_replacing_path_does_not_leave_stale_lru_entry() {
+    fn replacing_a_path_does_not_leave_a_stale_lru_entry() {
         let mut cache = AstCache::new(1);
         let path = PathBuf::from("changed.fsh");
 
-        cache.insert(path.clone(), [1u8; 32], vec![]);
-        cache.insert(path.clone(), [2u8; 32], vec![]);
-        cache.insert(PathBuf::from("other.fsh"), [3u8; 32], vec![]);
+        cache.insert(path.clone(), "one", parsed());
+        cache.insert(path.clone(), "two", parsed());
+        cache.insert(PathBuf::from("other.fsh"), "three", parsed());
 
-        assert!(cache.get_by_path(&path, [2u8; 32]).is_none());
-        assert!(
-            cache
-                .get_by_path(&PathBuf::from("other.fsh"), [3u8; 32])
-                .is_some()
-        );
+        assert!(cache.get(&path, "two").is_none());
+        assert!(cache.get(&PathBuf::from("other.fsh"), "three").is_some());
+    }
+
+    #[test]
+    fn a_hit_shares_the_parsed_statements() {
+        let mut cache = AstCache::new(1);
+        let path = PathBuf::from("shared.fsh");
+        let stmts = parsed();
+        cache.insert(path.clone(), "x", Arc::clone(&stmts));
+        let hit = cache.get(&path, "x").expect("hit");
+        assert!(Arc::ptr_eq(&hit, &stmts));
     }
 }
