@@ -518,6 +518,84 @@ fn wait_child(target: i32, flags: libc::c_int) -> std::io::Result<(i32, ProcessS
     }
 }
 
+/// Whether a waited-for process is reaped as soon as it ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retain {
+    No,
+    /// The process leads its pipeline's process group: it stays unreaped
+    /// until the pipeline finishes, so stages launched later can still join
+    /// the group.
+    GroupLeader,
+}
+
+/// `siginfo_t::si_code` values for a child's state change. libc defines them
+/// for Linux only; macOS uses the same numbers.
+const CLD_EXITED: libc::c_int = 1;
+const CLD_KILLED: libc::c_int = 2;
+const CLD_DUMPED: libc::c_int = 3;
+#[cfg(target_os = "linux")]
+const _: () = assert!(
+    CLD_EXITED == libc::CLD_EXITED
+        && CLD_KILLED == libc::CLD_KILLED
+        && CLD_DUMPED == libc::CLD_DUMPED
+);
+
+/// The next change of `pid`, leaving it unreaped when it has ended.
+///
+/// An ended process stays a zombie, which keeps the process group it leads
+/// in existence: processes can still join it, until [`reap_ended`]. A stop
+/// is consumed as usual, and only a stop: an exit that lands meanwhile is
+/// observed on the next round, never reaped by accident.
+fn wait_child_retaining(pid: i32) -> std::io::Result<ProcessState> {
+    let wait = |flags| -> std::io::Result<libc::siginfo_t> {
+        loop {
+            // SAFETY: an all-zero `siginfo_t` is a valid value to be written.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: waits only for this shell's own child `pid`, writing to
+            // a valid `siginfo_t`.
+            let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
+            if result == 0 {
+                return Ok(info);
+            }
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(error);
+            }
+        }
+    };
+    loop {
+        let info = wait(libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT)?;
+        // SAFETY: `waitid` filled `info` for a child state change.
+        let status = unsafe { info.si_status() };
+        match info.si_code {
+            CLD_EXITED => return Ok(ProcessState::Exited { status }),
+            CLD_KILLED | CLD_DUMPED => {
+                return Ok(ProcessState::Exited {
+                    status: 128 + status,
+                });
+            }
+            _ => {
+                // SAFETY: as above; `si_pid` is zero when no stop was pending.
+                let consumed = wait(libc::WSTOPPED | libc::WNOHANG)?;
+                if unsafe { consumed.si_pid() } != 0 {
+                    // SAFETY: `waitid` filled `consumed` for this stop.
+                    let signal = unsafe { consumed.si_status() };
+                    return Ok(ProcessState::Stopped { signal });
+                }
+            }
+        }
+    }
+}
+
+/// Reap `pid` if it has ended, without waiting for it.
+pub(crate) fn reap_ended(pid: i32) {
+    let mut status = 0;
+    // SAFETY: a non-blocking wait for this shell's own child `pid`.
+    unsafe {
+        libc::waitpid(pid, &mut status, libc::WNOHANG);
+    }
+}
+
 fn reclaim_terminal() {
     // SAFETY: SIGTTOU is ignored while the shell takes its own process group
     // back as the terminal's foreground group.
@@ -610,8 +688,12 @@ pub(crate) fn wait_foreground_process(
     job_id: usize,
     restore_terminal: bool,
     clear_foreground: bool,
+    retain: Retain,
 ) -> i32 {
-    let outcome = wait_child(pid, libc::WUNTRACED);
+    let outcome = match retain {
+        Retain::No => wait_child(pid, libc::WUNTRACED),
+        Retain::GroupLeader => wait_child_retaining(pid).map(|state| (pid, state)),
+    };
     if restore_terminal {
         reclaim_terminal();
     }

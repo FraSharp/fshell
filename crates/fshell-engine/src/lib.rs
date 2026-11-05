@@ -2887,13 +2887,19 @@ fn sync_options_map(env: &Env) -> Result<(), String> {
 /// Wait for a foreground external command until it stops or exits; see
 /// [`jobs::wait_foreground_process`]. Called from a blocking context.
 pub fn wait_for_job_sync(env: &Env, pid: i32, job_id: usize, restore_terminal: bool) -> i32 {
-    jobs::wait_foreground_process(env, pid, job_id, restore_terminal, true)
+    jobs::wait_foreground_process(env, pid, job_id, restore_terminal, true, jobs::Retain::No)
 }
 
 /// Wait for one stage of a foreground pipeline, leaving the shared foreground
-/// marker to the executor, which clears it once every stage has joined.
-pub fn wait_for_pipeline_stage_sync(env: &Env, pid: i32, job_id: usize) -> i32 {
-    jobs::wait_foreground_process(env, pid, job_id, false, false)
+/// marker to the executor, which clears it once every stage has joined. The
+/// group's leader is left unreaped; see [`job_control::PipelineJobContext`].
+pub fn wait_for_pipeline_stage_sync(env: &Env, pid: i32, job_id: usize, leads_group: bool) -> i32 {
+    let retain = if leads_group {
+        jobs::Retain::GroupLeader
+    } else {
+        jobs::Retain::No
+    };
+    jobs::wait_foreground_process(env, pid, job_id, false, false, retain)
 }
 
 fn forward_signal(env: &Env, signal: libc::c_int) {

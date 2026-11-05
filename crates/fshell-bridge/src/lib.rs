@@ -577,12 +577,6 @@ pub async fn run_external(
     has_next: bool,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    // Join the pipeline's launch barrier immediately. Every branch below
-    // (destructive guard, capability denial, sandbox hand-off, spawn failure,
-    // command-not-found) ends this stage and drops the ticket, so siblings in
-    // `wait_for_launch` are always released; the spawn path settles it as soon
-    // as `spawn` returns.
-    let launch_ticket = env.pipeline_job.as_ref().map(|job| job.launch_ticket());
     let cnf_debug = std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1");
     let ext_start = std::time::Instant::now();
     if cnf_debug {
@@ -923,8 +917,6 @@ pub async fn run_external(
     );
     let spawn_result =
         spawn_external_command(&mut cmd, pipeline_job.as_deref(), has_controlling_terminal);
-    // The launch has settled: this stage is in the job's group or never will be.
-    drop(launch_ticket);
     if let Some(trace_span) = spawn_span.take() {
         trace_span.finish(if spawn_result.is_ok() {
             fshell_engine::trace::SpanOutcome::Ok
@@ -1281,11 +1273,9 @@ pub async fn run_external(
     // boundary. The waitpid implementation owns job-control bookkeeping, so
     // keep it on the blocking pool while the async I/O tasks continue draining
     // stdout/stderr concurrently.
-    if let Some(job) = &pipeline_job {
-        job.wait_for_launch().await;
-    }
     let wait_env = env.clone();
     let pipeline_wait = pipeline_job.is_some();
+    let leads_group = pipeline_job.as_ref().is_some_and(|job| job.is_leader(pid));
     let mut wait_span = env.trace.span(
         env.trace_context,
         "external.wait",
@@ -1294,7 +1284,7 @@ pub async fn run_external(
     );
     let wait_task = tokio::task::spawn_blocking(move || {
         if pipeline_wait {
-            fshell_engine::wait_for_pipeline_stage_sync(&wait_env, pid, job_id)
+            fshell_engine::wait_for_pipeline_stage_sync(&wait_env, pid, job_id, leads_group)
         } else {
             fshell_engine::wait_for_job_sync(&wait_env, pid, job_id, has_controlling_terminal)
         }

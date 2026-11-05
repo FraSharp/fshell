@@ -782,33 +782,20 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
     Ok(planned)
 }
 
-fn count_direct_external_stages(stages: &[PlannedStage], env: &Env) -> usize {
-    // Mirror the stage dispatch order (variable -> alias -> user function ->
-    // async builtin -> builtin -> external fallback) so `expected_spawns` is
-    // the number of stages that will reach the external fallback and register a
-    // spawn attempt. Counting a stage that is actually handled earlier (for
-    // example an async builtin that also exists on PATH) makes the barrier
-    // unsatisfiable; the executor's `close` releases such a barrier, but the
-    // count should still be exact.
-    if env.get_async_fallback_handler().is_none() && env.get_fallback_handler().is_none() {
-        return 0;
-    }
-    stages
-        .iter()
-        .filter(|planned| {
-            let PlannedStage::Ast {
-                stage: PipelineStage::CommandCall { name, .. },
-                ..
-            } = planned
-            else {
-                return false;
-            };
-            env.get_builtin(name).is_none()
-                && env.get_async_builtin(name).is_none()
-                && !function_exists(env, name)
-                && env.get_alias(name).is_none()
+/// Whether a stage may launch an external process: any command stage can,
+/// directly or through a builtin, function or alias that reaches a utility,
+/// once an external fallback is registered.
+fn may_launch_processes(stages: &[PlannedStage], env: &Env) -> bool {
+    (env.get_async_fallback_handler().is_some() || env.get_fallback_handler().is_some())
+        && stages.iter().any(|planned| {
+            matches!(
+                planned,
+                PlannedStage::Ast {
+                    stage: PipelineStage::CommandCall { .. },
+                    ..
+                }
+            )
         })
-        .count()
 }
 
 async fn write_redirect_file(
@@ -1030,11 +1017,6 @@ async fn join_pipeline_stages(
     env: &Env,
     pipeline_job: Option<&Arc<crate::job_control::PipelineJobContext>>,
 ) -> Result<(), String> {
-    // Dispatch is over: release stages still waiting on the launch barrier
-    // before awaiting them, so the join can always make progress.
-    if let Some(job) = pipeline_job {
-        job.close();
-    }
     let result = join_stage_tasks(stage_tasks).await;
     if let Some(job) = pipeline_job {
         job.finish(env);
@@ -1136,13 +1118,12 @@ async fn execute_pipeline_inner(
         return Ok(());
     }
     let stages = build_pipeline_plan(pipeline, env).await?;
-    let expected_external_stages = count_direct_external_stages(&stages, env);
     // A multi-stage foreground pipeline is one terminal job. Every external
     // process launched by its stages shares this context, and its final owner
     // returns the terminal after all stage tasks have joined.
     let pipeline_job = if env.pipeline_job.is_none()
-        && expected_external_stages > 0
         && stages.len() > 1
+        && may_launch_processes(&stages, env)
         && !crate::is_test_mode()
     {
         let owns_terminal = !env.is_captured
@@ -1152,16 +1133,11 @@ async fn execute_pipeline_inner(
         Some(Arc::new(crate::job_control::PipelineJobContext::new(
             unsafe { libc::getpgrp() },
             owns_terminal,
-            expected_external_stages,
         )))
     } else {
         None
     };
     let stage_pipeline_job = pipeline_job.clone().or_else(|| env.pipeline_job.clone());
-    // Release any stage blocked in `wait_for_launch` when this pipeline stops
-    // dispatching, including on an early error return that never reaches the
-    // join below.
-    let _launch_barrier = crate::job_control::PipelineJobBarrierGuard::new(pipeline_job.clone());
 
     let (cancel_tx, cancel_rx) = cancellation.unwrap_or_else(|| tokio::sync::watch::channel(false));
     let mut current_rx = initial_input;
