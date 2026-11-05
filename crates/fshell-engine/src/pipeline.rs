@@ -74,6 +74,38 @@ fn sort_key<'a>(item: &'a Val, column: &ustr::Ustr) -> &'a Val {
     }
 }
 
+/// The names a record expression reads, each with its interned field key.
+fn record_names(expr: &Expr) -> Vec<(String, ustr::Ustr)> {
+    referenced_idents(expr)
+        .into_iter()
+        .map(|name| {
+            let key = ustr(&name);
+            (name, key)
+        })
+        .collect()
+}
+
+/// A scope frame binding the fields of `record` that an expression names.
+fn record_frame(record: &crate::row::Record, names: &[(String, ustr::Ustr)]) -> crate::Frame {
+    let mut frame = crate::Frame::with_capacity(names.len());
+    for (name, key) in names {
+        if let Some(val) = record.get(key) {
+            frame.bind(name, val.clone());
+        }
+    }
+    frame
+}
+
+/// The column a `map` projection produces: the name it reads, or its
+/// position for a computed value.
+fn projection_column(projection: &Expr, index: usize) -> String {
+    match projection {
+        Expr::Variable(name) | Expr::Ident(name) => name.clone(),
+        Expr::MemberAccess { member, .. } => member.clone(),
+        _ => format!("col_{index}"),
+    }
+}
+
 fn function_exists(env: &Env, name: &str) -> bool {
     env.fns.read().contains_key(name) || env.posix_fns.read().contains_key(name)
 }
@@ -298,7 +330,9 @@ fn collect_expr_idents(expr: &Expr, idents: &mut FxHashSet<String>) {
             collect_expr_idents(lhs, idents);
             collect_expr_idents(rhs, idents);
         }
-        Expr::Not(inner) | Expr::Neg(inner) => collect_expr_idents(inner, idents),
+        Expr::Spanned { expr: inner, .. } | Expr::Not(inner) | Expr::Neg(inner) => {
+            collect_expr_idents(inner, idents)
+        }
         Expr::MemberAccess { expr, .. } => collect_expr_idents(expr, idents),
         Expr::List(items) => {
             for item in items {
@@ -2058,7 +2092,8 @@ async fn execute_pipeline_inner(
             }
             PipelineStage::Filter { condition } => {
                 let _stage_cancel = cancel_rx.clone();
-                let needed = referenced_idents(&condition);
+                let needed = record_names(&condition);
+                let compiled = crate::row::RowExpr::compile(&condition);
                 spawn_stage!(async move {
                     if let Some(mut rx) = current_rx {
                         // Clone env once and reuse across items to avoid per-item Arc batching
@@ -2072,41 +2107,40 @@ async fn execute_pipeline_inner(
                             match payload {
                                 PipelinePayload::Data(_) if cancelled => continue,
                                 PipelinePayload::Data(val_arc) => {
-                                    if let Val::Map(map) = &*val_arc {
+                                    let outcome = if let Val::Map(map) = &*val_arc {
                                         // A referenced identifier is a "column" when it is
                                         // neither a map field nor resolvable from the
                                         // enclosing scope. A record missing such a column
                                         // cannot satisfy the predicate, so drop it instead
                                         // of failing the whole stage.
-                                        let mut locals = crate::Frame::with_capacity(needed.len());
-                                        let mut missing_column = false;
-                                        for k in &needed {
-                                            match map.get(&ustr::ustr(k)) {
-                                                Some(v) => locals.bind(k, v.clone()),
-                                                None => {
-                                                    let resolvable_outside = base_locals
-                                                        .as_ref()
-                                                        .is_some_and(|l| l.contains(k))
-                                                        || env_clone
-                                                            .vars
-                                                            .read()
-                                                            .contains_key(k.as_str());
-                                                    if !resolvable_outside {
-                                                        missing_column = true;
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        let missing_column = needed.iter().any(|(name, key)| {
+                                            !map.contains_key(key)
+                                                && !base_locals
+                                                    .as_ref()
+                                                    .is_some_and(|l| l.contains(name))
+                                                && !env_clone
+                                                    .vars
+                                                    .read()
+                                                    .contains_key(name.as_str())
+                                        });
                                         if missing_column {
                                             continue;
                                         }
-                                        sub_env.scope.local_vars =
-                                            Some(record_scope(locals, base_locals.as_ref()));
+                                        match &compiled {
+                                            Some(predicate) => predicate.eval(map, &env_clone),
+                                            None => {
+                                                sub_env.scope.local_vars = Some(record_scope(
+                                                    record_frame(map, &needed),
+                                                    base_locals.as_ref(),
+                                                ));
+                                                eval_expr(&condition, &sub_env).await
+                                            }
+                                        }
                                     } else {
                                         sub_env.scope.local_vars = base_locals.clone();
-                                    }
-                                    match eval_expr(&condition, &sub_env).await {
+                                        eval_expr(&condition, &sub_env).await
+                                    };
+                                    match outcome {
                                         Ok(Val::Bool(true)) => {
                                             let _ =
                                                 out_tx.send(PipelinePayload::Data(val_arc)).await;
@@ -2187,8 +2221,25 @@ async fn execute_pipeline_inner(
                 });
             }
             PipelineStage::Map { projections } => {
-                let needed: FxHashSet<String> =
-                    projections.iter().flat_map(referenced_idents).collect();
+                let needed = projections
+                    .iter()
+                    .flat_map(referenced_idents)
+                    .collect::<FxHashSet<_>>()
+                    .into_iter()
+                    .map(|name| {
+                        let key = ustr(&name);
+                        (name, key)
+                    })
+                    .collect::<Vec<_>>();
+                let columns: Vec<ustr::Ustr> = projections
+                    .iter()
+                    .enumerate()
+                    .map(|(index, projection)| ustr(&projection_column(projection, index)))
+                    .collect();
+                let compiled: Option<Vec<crate::row::RowExpr>> = projections
+                    .iter()
+                    .map(crate::row::RowExpr::compile)
+                    .collect();
                 spawn_stage!(async move {
                     if let Some(mut rx) = current_rx {
                         // Clone env once and reuse across items to avoid per-item Arc batching
@@ -2200,43 +2251,44 @@ async fn execute_pipeline_inner(
                             }
                             match payload {
                                 PipelinePayload::Data(val_arc) => {
-                                    if let Val::Map(map) = &*val_arc {
-                                        if needed.is_empty() {
-                                            sub_env.scope.local_vars = base_locals.clone();
-                                        } else {
-                                            let mut locals =
-                                                crate::Frame::with_capacity(needed.len());
-                                            for (k, v) in map {
-                                                if needed.contains(k.as_str()) {
-                                                    locals.bind(k, v.clone());
-                                                }
-                                            }
-                                            sub_env.scope.local_vars =
-                                                Some(record_scope(locals, base_locals.as_ref()));
-                                        }
-                                    } else {
-                                        sub_env.scope.local_vars = base_locals.clone();
-                                    }
-                                    let mut new_map = indexmap::IndexMap::with_hasher(
+                                    let mut row = indexmap::IndexMap::with_capacity_and_hasher(
+                                        columns.len(),
                                         fshell_hash::FxBuildHasher::default(),
                                     );
                                     let mut err = None;
-                                    for (col_idx, proj) in projections.iter().enumerate() {
-                                        match eval_expr(proj, &sub_env).await {
-                                            Ok(val) => {
-                                                let key_name = match proj {
-                                                    Expr::Variable(name) => name.clone(),
-                                                    Expr::Ident(ident) => ident.clone(),
-                                                    Expr::MemberAccess { member, .. } => {
-                                                        member.clone()
-                                                    }
-                                                    _ => format!("col_{}", col_idx),
-                                                };
-                                                new_map.insert(ustr::ustr(&key_name), val);
+                                    if let (Val::Map(map), Some(compiled)) = (&*val_arc, &compiled)
+                                    {
+                                        for (column, projection) in columns.iter().zip(compiled) {
+                                            match projection.eval(map, &env_clone) {
+                                                Ok(val) => {
+                                                    row.insert(*column, val);
+                                                }
+                                                Err(e) => {
+                                                    err = Some(e);
+                                                    break;
+                                                }
                                             }
-                                            Err(e) => {
-                                                err = Some(e);
-                                                break;
+                                        }
+                                    } else {
+                                        sub_env.scope.local_vars = match &*val_arc {
+                                            Val::Map(map) if !needed.is_empty() => {
+                                                Some(record_scope(
+                                                    record_frame(map, &needed),
+                                                    base_locals.as_ref(),
+                                                ))
+                                            }
+                                            _ => base_locals.clone(),
+                                        };
+                                        for (column, projection) in columns.iter().zip(&projections)
+                                        {
+                                            match eval_expr(projection, &sub_env).await {
+                                                Ok(val) => {
+                                                    row.insert(*column, val);
+                                                }
+                                                Err(e) => {
+                                                    err = Some(e);
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
@@ -2246,9 +2298,7 @@ async fn execute_pipeline_inner(
                                         break;
                                     } else {
                                         let _ = out_tx
-                                            .send(PipelinePayload::Data(Arc::new(Val::Map(
-                                                new_map,
-                                            ))))
+                                            .send(PipelinePayload::Data(Arc::new(Val::Map(row))))
                                             .await;
                                     }
                                 }
@@ -2306,12 +2356,21 @@ async fn execute_pipeline_inner(
                             return;
                         }
                     }
+                    // Read each item's key once into its own column and sort
+                    // positions by it: comparisons then touch only the keys, not
+                    // a field lookup per item per comparison. The sort is
+                    // stable, so equal keys keep their input order.
                     let column = ustr::ustr(&column);
-                    items.sort_by(|a, b| {
-                        let order = cmp_vals(sort_key(a, &column), sort_key(b, &column));
+                    let keys: Vec<&Val> =
+                        items.iter().map(|item| sort_key(item, &column)).collect();
+                    let mut order: Vec<usize> = (0..items.len()).collect();
+                    order.sort_by(|&a, &b| {
+                        let order = cmp_vals(keys[a], keys[b]);
                         if descending { order.reverse() } else { order }
                     });
-                    for item in items {
+                    drop(keys);
+                    for index in order {
+                        let item = Arc::clone(&items[index]);
                         if out_tx.send(PipelinePayload::Data(item)).await.is_err() {
                             break;
                         }

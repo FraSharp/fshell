@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! `filter` predicates and `map` projections, compiled once per stage.
+//!
+//! A record stage evaluates the same expression for every record. Run through
+//! the general evaluator, each record needs a scope frame binding its fields
+//! before the expression can name them. A [`RowExpr`] instead resolves each
+//! name it reads to an interned field key up front and reads the record in
+//! place, so evaluating a record allocates nothing beyond its result.
+//!
+//! Only value expressions compile: literals, names, operators, negation and
+//! member access. Anything that can run code or reach the environment in
+//! another way — calls, pipelines, interpolation, `$variables` — is left to the
+//! general evaluator, which a stage falls back to when [`RowExpr::compile`]
+//! returns `None`. Every operation reuses the evaluator's own implementation,
+//! so both paths agree on values and errors.
+
+use crate::eval::{eval_binop, member_access_dispatch, negate, resolve_ident_value, val_to_bool};
+use crate::{EngineError, Env};
+use fshell_core::{BinOp, Expr, FxIndexMap, StringPart, Val};
+use miette::SourceSpan;
+use ustr::Ustr;
+
+pub(crate) type Record = FxIndexMap<Ustr, Val>;
+
+#[derive(Debug)]
+pub(crate) enum RowExpr {
+    Value(Val),
+    /// A bare name: the record's field when it has one, otherwise whatever the
+    /// name means in the stage's enclosing scope.
+    Name {
+        key: Ustr,
+    },
+    Not(Box<RowExpr>),
+    Neg(Box<RowExpr>),
+    Binary {
+        op: BinOp,
+        lhs: Box<RowExpr>,
+        rhs: Box<RowExpr>,
+    },
+    Member {
+        expr: Box<RowExpr>,
+        member: String,
+    },
+    /// Errors from `expr` are located at `span` unless they already are.
+    Located {
+        expr: Box<RowExpr>,
+        span: SourceSpan,
+    },
+}
+
+impl RowExpr {
+    pub(crate) fn compile(expr: &Expr) -> Option<Self> {
+        Some(match expr {
+            Expr::Spanned { expr, span } => RowExpr::Located {
+                expr: Box::new(Self::compile(expr)?),
+                span: *span,
+            },
+            Expr::Null => RowExpr::Value(Val::Null),
+            Expr::Bool(b) => RowExpr::Value(Val::Bool(*b)),
+            Expr::Int(i) => RowExpr::Value(Val::Int(*i)),
+            Expr::Float(f) => RowExpr::Value(Val::Float(*f)),
+            Expr::String(parts) => RowExpr::Value(Val::String(StringPart::literal_text(parts)?)),
+            Expr::Ident(name) => RowExpr::Name {
+                key: Ustr::from(name),
+            },
+            Expr::Not(inner) => RowExpr::Not(Box::new(Self::compile(inner)?)),
+            Expr::Neg(inner) => RowExpr::Neg(Box::new(Self::compile(inner)?)),
+            Expr::BinaryOp { op, lhs, rhs } => RowExpr::Binary {
+                op: *op,
+                lhs: Box::new(Self::compile(lhs)?),
+                rhs: Box::new(Self::compile(rhs)?),
+            },
+            Expr::MemberAccess { expr, member } => RowExpr::Member {
+                expr: Box::new(Self::compile(expr)?),
+                member: member.clone(),
+            },
+            _ => return None,
+        })
+    }
+
+    /// Evaluate against `record`. `scope` is the stage's enclosing
+    /// environment, consulted for a name the record does not hold.
+    pub(crate) fn eval(&self, record: &Record, scope: &Env) -> Result<Val, EngineError> {
+        match self {
+            RowExpr::Value(val) => Ok(val.clone()),
+            RowExpr::Name { key } => Ok(match record.get(key) {
+                Some(val) => val.clone(),
+                None => resolve_ident_value(key.as_str(), scope),
+            }),
+            RowExpr::Not(inner) => Ok(Val::Bool(!val_to_bool(&inner.eval(record, scope)?)?)),
+            RowExpr::Neg(inner) => negate(inner.eval(record, scope)?),
+            RowExpr::Binary { op, lhs, rhs } => {
+                let l = lhs.eval(record, scope)?;
+                if matches!(op, BinOp::And | BinOp::Or) {
+                    let b = val_to_bool(&l)?;
+                    if *op == BinOp::And && !b {
+                        return Ok(Val::Bool(false));
+                    }
+                    if *op == BinOp::Or && b {
+                        return Ok(Val::Bool(true));
+                    }
+                }
+                eval_binop(*op, l, rhs.eval(record, scope)?)
+            }
+            RowExpr::Member { expr, member } => {
+                member_access_dispatch(expr.eval(record, scope)?, member)
+            }
+            RowExpr::Located { expr, span } => expr.eval(record, scope).map_err(|mut err| {
+                if err.span().is_none() {
+                    err.set_span(*span);
+                }
+                err
+            }),
+        }
+    }
+}

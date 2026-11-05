@@ -100,6 +100,7 @@ pub mod profiler;
 pub mod prompt;
 pub mod reactive;
 pub mod read_input;
+mod row;
 pub mod scope;
 pub mod stdio;
 pub mod trace;

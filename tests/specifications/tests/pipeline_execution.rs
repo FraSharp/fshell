@@ -877,6 +877,53 @@ async fn filter_skips_a_record_missing_its_column_but_processes_the_following_re
 }
 
 #[tokio::test]
+async fn filter_reads_record_fields_through_parentheses_and_negation() {
+    let seven = Val::Map(
+        [("field".into(), Val::String("7".into()))]
+            .into_iter()
+            .collect(),
+    );
+    let eight = Val::Map(
+        [("field".into(), Val::String("8".into()))]
+            .into_iter()
+            .collect(),
+    );
+    let missing = Val::Map([("other".into(), Val::Int(1))].into_iter().collect());
+    let parenthesized = |rhs: Expr| {
+        Expr::Not(Box::new(Expr::Spanned {
+            expr: Box::new(Expr::BinaryOp {
+                op: fshell_core::BinOp::Eq,
+                lhs: Box::new(Expr::Ident("field".into())),
+                rhs: Box::new(rhs),
+            }),
+            span: (0, 1).into(),
+        }))
+    };
+    // A literal operand and an interpolated one: the second cannot be
+    // evaluated per record without the general evaluator.
+    let interpolated = Expr::String(vec![StringPart::Expr {
+        expr: Box::new(Expr::Int(7)),
+        quote: fshell_core::QuoteKind::Double,
+    }]);
+    let literal = Expr::String(vec![StringPart::unquoted("7")]);
+    for condition in [parenthesized(literal), parenthesized(interpolated)] {
+        let env = environment();
+        register_source(
+            &env,
+            vec![
+                data(seven.clone()),
+                data(eight.clone()),
+                data(missing.clone()),
+            ],
+        );
+        let filter = PipelineStage::Filter { condition };
+        let output = execute(&Pipeline::new(vec![command("source-stage"), filter]), &env).await;
+        assert_eq!(output.len(), 1);
+        assert_data(&output[0], &eight);
+    }
+}
+
+#[tokio::test]
 async fn nonboolean_filter_predicates_are_typed_failures_not_silent_drops() {
     for input in [
         data(Val::Int(7)),

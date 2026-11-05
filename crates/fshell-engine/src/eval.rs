@@ -879,7 +879,7 @@ async fn apply_modifier_async(
 }
 
 /// `-x`: a number's negation, refusing the one integer with no negation.
-fn negate(value: Val) -> Result<Val, EngineError> {
+pub(crate) fn negate(value: Val) -> Result<Val, EngineError> {
     match value {
         Val::Int(number) => number
             .checked_neg()
@@ -894,7 +894,7 @@ fn negate(value: Val) -> Result<Val, EngineError> {
     }
 }
 
-fn resolve_ident_value(name: &str, env: &Env) -> Val {
+pub(crate) fn resolve_ident_value(name: &str, env: &Env) -> Val {
     if let Some(ref locals) = env.local_vars
         && let Some(val) = locals.get(name)
     {
@@ -1006,7 +1006,7 @@ fn warn_auto_declare(env: &Env, name: &str) {
     );
 }
 
-fn member_access_dispatch(val: Val, member: &str) -> Result<Val, EngineError> {
+pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, EngineError> {
     let mut base = val;
     // A captured single-record pipeline yields a one-element list holding a map;
     // unwrap only that case (not e.g. `[42].x`).
