@@ -2114,10 +2114,10 @@ impl Parser {
                 self.saw_native_construct = true;
                 let mut projections = Vec::new();
                 loop {
-                    self.skip_whitespace();
+                    self.skip_horizontal_whitespace();
                     if matches!(
                         self.peek(),
-                        Some('|') | Some('\n') | Some('\r') | Some(';') | None
+                        Some('|' | '\n' | '\r' | ';' | '}' | ')' | '>' | '<' | '&') | None
                     ) {
                         break;
                     }

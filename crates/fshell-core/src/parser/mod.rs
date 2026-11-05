@@ -3767,6 +3767,14 @@ mod tests {
     }
 
     #[test]
+    fn map_projections_end_with_the_line() {
+        let stmts = Parser::new("ps | map pid command\necho done")
+            .parse_statements()
+            .expect("parse");
+        assert_eq!(stmts.len(), 2, "{stmts:?}");
+    }
+
+    #[test]
     fn test_map_projections_include_paths_and_expressions() {
         // A bare field list stays a list of identifiers.
         let stage = last_stage_of("ps | map pid command");
