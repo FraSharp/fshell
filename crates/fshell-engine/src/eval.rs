@@ -3985,20 +3985,13 @@ pub(crate) fn start_path_watcher() {
                 Err(_) => return,
             };
 
-        // Union of every PATH ever registered: PATH changes mid-session
-        // (`export PATH=...`) are covered without ever removing watches
-        // (removed dirs drop their watches kernel-side via IN_IGNORE).
-        // Keyed by filesystem identity (shared with the scan's dedupe), so
-        // alias strings like `/bin` + `/usr/bin` cost one watch, not two.
-        let mut desired: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut seen_ids: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+        let mut watches = PathWatches::default();
 
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(30)) {
                 Ok(WatcherMessage::Watch(dirs)) => {
-                    for dir in dirs {
-                        watch_path_dir(&mut watcher, &mut desired, &mut seen_ids, dir);
-                    }
+                    watches.want(dirs);
+                    watches.sync(&mut watcher);
                 }
                 Ok(WatcherMessage::Changed) => {
                     // Filesystem change in a PATH directory — mark every slot
@@ -4019,9 +4012,9 @@ pub(crate) fn start_path_watcher() {
                     // No periodic rebuild: fs events plus TTL expiry already
                     // drive freshness, and a timer-driven scan would inject a
                     // latency/CPU spike into long-lived sessions for no gain.
-                    // Re-assert watches so directories created after startup
-                    // (e.g. a late `~/.local/bin`) get picked up.
-                    reassert_path_watches(&mut watcher, &desired);
+                    // Pick up directories created after they were named (a
+                    // late `~/.local/bin`) and release deleted ones.
+                    watches.sync(&mut watcher);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -4029,37 +4022,69 @@ pub(crate) fn start_path_watcher() {
     });
 }
 
-/// Register one PATH directory string with the watcher. Alias strings collapse
-/// to a single watch via the shared [`dir_identity`] dedupe; unknowable
-/// identities (missing dir, non-Unix) fall through to a plain watch — a
-/// duplicate watch is harmless (idempotent stale-marks).
-fn watch_path_dir(
-    watcher: &mut notify::RecommendedWatcher,
-    desired: &mut std::collections::HashSet<String>,
-    seen_ids: &mut std::collections::HashSet<(u64, u64)>,
-    dir: String,
-) {
-    use notify::Watcher;
-    if let Some(id) = dir_identity(&dir)
-        && !seen_ids.insert(id)
-    {
-        return;
-    }
-    if desired.insert(dir.clone()) {
-        let _ = watcher.watch(dir.as_ref(), notify::RecursiveMode::NonRecursive);
-    }
+/// The PATH directories the watcher thread follows.
+///
+/// `desired` is every directory any PATH has named — the union, so a
+/// mid-session `export PATH=...` keeps earlier directories covered — with one
+/// string per filesystem identity, so `/bin` and `/usr/bin` cost one watch.
+/// `watched` is what the watcher holds now. Only the difference is applied,
+/// as one batch: a backend such as FSEvents rebuilds its stream on every change
+/// and keeps a path added twice twice, so re-adding held directories on a
+/// timer grew its path list, and the cost of each rebuild, without bound.
+#[derive(Default)]
+struct PathWatches {
+    desired: std::collections::HashSet<String>,
+    watched: std::collections::HashSet<String>,
+    seen_ids: std::collections::HashSet<(u64, u64)>,
 }
 
-/// Re-assert every watch: directories created after startup (a late
-/// `~/.local/bin`) or dropped kernel-side (IN_IGNORE on deletion) get picked
-/// up again without tracking watch descriptors.
-fn reassert_path_watches(
-    watcher: &mut notify::RecommendedWatcher,
-    desired: &std::collections::HashSet<String>,
-) {
-    use notify::Watcher;
-    for dir in desired {
-        let _ = watcher.watch(dir.as_ref(), notify::RecursiveMode::NonRecursive);
+impl PathWatches {
+    fn want(&mut self, dirs: Vec<String>) {
+        for dir in dirs {
+            if let Some(id) = dir_identity(&dir)
+                && !self.seen_ids.insert(id)
+            {
+                continue;
+            }
+            self.desired.insert(dir);
+        }
+    }
+
+    /// Watch desired directories that exist and are not yet watched, and
+    /// release watched ones that no longer exist so they are watched afresh
+    /// if they come back.
+    fn sync(&mut self, watcher: &mut notify::RecommendedWatcher) {
+        use notify::Watcher;
+        let is_dir = |dir: &String| std::path::Path::new(dir).is_dir();
+        let vanished: Vec<String> = self
+            .watched
+            .iter()
+            .filter(|d| !is_dir(d))
+            .cloned()
+            .collect();
+        let missing: Vec<String> = self
+            .desired
+            .iter()
+            .filter(|d| !self.watched.contains(*d) && is_dir(d))
+            .cloned()
+            .collect();
+        if vanished.is_empty() && missing.is_empty() {
+            return;
+        }
+        let mut paths = watcher.paths_mut();
+        for dir in vanished {
+            let _ = paths.remove(dir.as_ref());
+            self.watched.remove(&dir);
+        }
+        for dir in missing {
+            if paths
+                .add(dir.as_ref(), notify::RecursiveMode::NonRecursive)
+                .is_ok()
+            {
+                self.watched.insert(dir);
+            }
+        }
+        let _ = paths.commit();
     }
 }
 
@@ -4358,6 +4383,39 @@ pub(crate) fn expand_alias_with_args(expansion: &str, args: &[Val]) -> String {
 mod tests {
     use super::*;
     use fshell_core::ParamModifier;
+
+    #[test]
+    fn path_watches_apply_only_what_changed() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let present = root.path().join("present");
+        let late = root.path().join("late");
+        std::fs::create_dir(&present).expect("mkdir");
+        let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let mut watcher = notify::recommended_watcher(|_| {}).expect("watcher");
+        let mut watches = PathWatches::default();
+
+        // A directory named twice is wanted once; one that does not exist yet
+        // is wanted but not watched.
+        watches.want(vec![text(&present), text(&present), text(&late)]);
+        watches.sync(&mut watcher);
+        assert_eq!(watches.watched, [text(&present)].into_iter().collect());
+        assert_eq!(watches.desired.len(), 2);
+
+        // Nothing changed: nothing is re-added.
+        watches.sync(&mut watcher);
+        assert_eq!(watches.watched.len(), 1);
+
+        // It appears: watched. The first one vanishes: released.
+        std::fs::create_dir(&late).expect("mkdir late");
+        std::fs::remove_dir(&present).expect("rmdir");
+        watches.sync(&mut watcher);
+        assert_eq!(watches.watched, [text(&late)].into_iter().collect());
+
+        // It comes back: watched again.
+        std::fs::create_dir(&present).expect("mkdir again");
+        watches.sync(&mut watcher);
+        assert_eq!(watches.watched.len(), 2);
+    }
 
     /// Tier-1 probe must classify exactly like the full scan: executables,
     /// non-executables, subdirectories, valid/broken symlinks, missing names
