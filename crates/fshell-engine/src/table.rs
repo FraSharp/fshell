@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
+
+//! Layout of records as a terminal table, shared by the REPL's display and
+//! the `@table` operator so both lay out the same data the same way.
+//!
+//! A table row is one terminal line: every cell is reduced to a single line,
+//! measured in display columns, and the columns are fitted to the width the
+//! table may occupy.
+
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// What a cell shows when its text is cut short, and what stands in for the
+/// columns that do not fit at all.
+pub const ELLIPSIS: char = '…';
+
+/// The narrowest a column is shrunk before columns start being dropped,
+/// unless its widest cell is narrower still.
+const FLOOR: usize = 10;
+
+/// `text` as one line: every run of whitespace or control characters becomes
+/// one space, so a multi-line value cannot break its row and an escape
+/// sequence cannot move the cursor.
+pub fn cell_text(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The display width of `text`.
+pub fn width(text: &str) -> usize {
+    text.width()
+}
+
+/// `text` cut to at most `width` display columns, ending in [`ELLIPSIS`] when
+/// anything was cut.
+pub fn truncate(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    if width > 0 {
+        out.push(ELLIPSIS);
+    }
+    out
+}
+
+/// The widths of the columns to show, given each column's natural width
+/// (its widest cell or header), the columns available and the gap between
+/// columns.
+///
+/// The widest columns give way first, down to a floor; if the floors alone
+/// do not fit, columns are dropped from the right and the caller shows one
+/// [`ELLIPSIS`] column in their place, which the budget already accounts for.
+/// The result holds one width per column kept.
+pub fn fit_columns(
+    natural: &[usize],
+    headers: &[usize],
+    available: usize,
+    gap: usize,
+) -> Vec<usize> {
+    let floor: Vec<usize> = natural
+        .iter()
+        .zip(headers)
+        .map(|(&natural, &header)| natural.min(header.max(FLOOR)))
+        .collect();
+    let used =
+        |widths: &[usize]| widths.iter().sum::<usize>() + gap * widths.len().saturating_sub(1);
+    let marker = |kept: usize| if kept < natural.len() { gap + 1 } else { 0 };
+
+    let mut kept = natural.len();
+    while kept > 1 && used(&floor[..kept]) + marker(kept) > available {
+        kept -= 1;
+    }
+    let budget = available.saturating_sub(marker(kept));
+    let mut widths = natural[..kept].to_vec();
+    // A lone column still fits the budget, header floor or not.
+    let floor_of = |column: usize| if kept == 1 { 1 } else { floor[column] };
+
+    let mut excess = used(&widths).saturating_sub(budget);
+    while excess > 0 {
+        let Some(widest) = (0..kept)
+            .filter(|&column| widths[column] > floor_of(column))
+            .max_by_key(|&column| widths[column])
+        else {
+            break;
+        };
+        let runner_up = (0..kept)
+            .filter(|&column| column != widest)
+            .map(|column| widths[column])
+            .max()
+            .unwrap_or(0);
+        // Shrink to the runner-up in one step, so equally wide columns then
+        // shrink together and the loop runs per column, not per character.
+        let step = (widths[widest] - floor_of(widest))
+            .min(excess)
+            .min(widths[widest].saturating_sub(runner_up).max(1));
+        widths[widest] -= step;
+        excess -= step;
+    }
+    widths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_is_one_line_without_control_characters() {
+        assert_eq!(
+            cell_text("subject\n\nbody line\twith tab"),
+            "subject body line with tab"
+        );
+        assert_eq!(cell_text("\x1b[31mred\x1b[0m"), "[31mred [0m");
+        assert_eq!(cell_text("  padded  "), "padded");
+    }
+
+    #[test]
+    fn truncation_counts_display_columns() {
+        assert_eq!(truncate("hello", 5), "hello");
+        assert_eq!(truncate("hello world", 5), "hell…");
+        assert_eq!(truncate("日本語です", 5), "日本…");
+        assert_eq!(width(&truncate("日本語です", 5)), 5);
+        assert_eq!(truncate("hello", 1), "…");
+    }
+
+    #[test]
+    fn columns_that_fit_keep_their_natural_width() {
+        assert_eq!(fit_columns(&[4, 7, 3], &[4, 4, 3], 80, 2), vec![4, 7, 3]);
+    }
+
+    #[test]
+    fn the_widest_column_gives_way_first() {
+        // 7 + 2 + 400 must become 60: only the long column shrinks.
+        assert_eq!(fit_columns(&[7, 400], &[5, 7], 60, 2), vec![7, 51]);
+        // Two long columns end equally wide.
+        assert_eq!(fit_columns(&[100, 300], &[3, 3], 62, 2), vec![30, 30]);
+    }
+
+    #[test]
+    fn columns_beyond_the_floors_are_dropped_with_room_for_a_marker() {
+        let widths = fit_columns(&[40, 40, 40, 40], &[3, 3, 3, 3], 30, 2);
+        // 13 + gap + 12 + gap + "…" fill the 30 columns exactly.
+        assert_eq!(widths, vec![13, 12]);
+    }
+
+    #[test]
+    fn a_lone_column_shrinks_below_its_floor() {
+        assert_eq!(fit_columns(&[40], &[20], 8, 2), vec![8]);
+    }
+}

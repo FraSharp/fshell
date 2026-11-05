@@ -3520,22 +3520,24 @@ pub(crate) fn parse_csv_field(field: &str) -> Val {
     Val::String(trimmed.to_string())
 }
 
-/// Render a list of Val::Map items as an ASCII table.
+/// Render a list of Val::Map items as an ASCII table fitted to the terminal.
 pub(crate) fn render_table(items: &[Val]) -> String {
+    use crate::table;
+
     if items.is_empty() {
         return "(no results)".to_string();
     }
 
-    let mut seen: FxIndexMap<ustr::Ustr, bool> =
+    let mut seen: FxIndexMap<ustr::Ustr, ()> =
         FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
     for item in items {
         if let Val::Map(map) = item {
             for key in map.keys() {
-                seen.entry(*key).or_insert(true);
+                seen.insert(*key, ());
             }
         }
     }
-    let columns: Vec<String> = seen.into_keys().map(|k| k.to_string()).collect();
+    let columns: Vec<String> = seen.into_keys().map(|k| table::cell_text(&k)).collect();
 
     if columns.is_empty() {
         return items
@@ -3545,9 +3547,8 @@ pub(crate) fn render_table(items: &[Val]) -> String {
             .join("\n");
     }
 
-    // Prefer the terminal's own size (works in raw + kitty) with sensible
-    // fallbacks. 80 is too narrow for `ps`'s `command` (often 30-50 chars) and
-    // makes every table useless. Use 120 as the non-tty default.
+    // Prefer the terminal's own size (works in raw + kitty); 120 when there is
+    // no terminal to measure.
     let term_width = fshell_tty::size().map(|(w, _)| w as usize).unwrap_or(0);
     let term_width = if term_width < 20 {
         terminal_size::terminal_size()
@@ -3558,87 +3559,67 @@ pub(crate) fn render_table(items: &[Val]) -> String {
     };
     let term_width = if term_width < 20 { 120 } else { term_width };
 
-    let mut widths: Vec<usize> = columns.iter().map(|c| c.len()).collect();
+    let headers: Vec<usize> = columns.iter().map(|c| table::width(c)).collect();
+    let mut natural = headers.clone();
     let mut rows: Vec<Vec<String>> = Vec::new();
     for item in items {
         if let Val::Map(map) = item {
-            let mut row = Vec::new();
-            for (i, col) in columns.iter().enumerate() {
-                let val = map
-                    .get(&ustr(col))
-                    .map(|v| v.to_text())
-                    .unwrap_or_else(|| "—".to_string());
-                widths[i] = widths[i].max(val.len());
-                row.push(val);
+            let row: Vec<String> = columns
+                .iter()
+                .map(|col| {
+                    map.get(&ustr(col))
+                        .map(|v| table::cell_text(&v.to_text()))
+                        .unwrap_or_else(|| "—".to_string())
+                })
+                .collect();
+            for (width, cell) in natural.iter_mut().zip(&row) {
+                *width = (*width).max(table::width(cell));
             }
             rows.push(row);
         }
     }
 
-    let padding = 3;
-    let separator = 1;
-    let total_data_width: usize = widths.iter().sum();
-    let total_padding = padding * columns.len().saturating_sub(1) + 2 * separator;
-    let available = term_width.saturating_sub(total_padding);
-    if total_data_width > available && !columns.is_empty() {
-        // Keep at least header width or 8 chars so no column collapses to 0.
-        // Truncate the largest column first (fair) instead of rightmost-first
-        // which was cutting `cpu` to 0 and then heavily truncating `command`.
-        let min_widths: Vec<usize> = columns.iter().map(|c| c.len().max(8)).collect();
-        let mut remaining = total_data_width.saturating_sub(available);
-        while remaining > 0 {
-            let mut max_idx: Option<usize> = None;
-            let mut max_w = 0;
-            for (i, w) in widths.iter().enumerate() {
-                if *w > min_widths[i] && *w > max_w {
-                    max_w = *w;
-                    max_idx = Some(i);
-                }
-            }
-            let Some(idx) = max_idx else { break };
-            widths[idx] -= 1;
-            remaining -= 1;
+    // Cells are joined by " | " and the line framed by "| " and " |".
+    let widths = table::fit_columns(&natural, &headers, term_width.saturating_sub(4), 3);
+    let dropped = widths.len() < columns.len();
+    let line = |cells: &mut dyn Iterator<Item = &str>, marker: &str| {
+        let mut out = String::from("|");
+        for (cell, width) in cells.zip(&widths) {
+            out.push(' ');
+            out.push_str(&pad_truncate(cell, *width));
+            out.push_str(" |");
         }
-    }
+        if dropped {
+            out.push(' ');
+            out.push_str(marker);
+            out.push_str(" |");
+        }
+        out.push('\n');
+        out
+    };
 
-    let mut out = String::new();
-
-    out.push('|');
-    for (i, col) in columns.iter().enumerate() {
-        out.push(' ');
-        out.push_str(&pad_truncate(col, widths[i]));
-        out.push_str(" |");
-    }
-    out.push('\n');
-
+    let ellipsis = table::ELLIPSIS.to_string();
+    let mut out = line(&mut columns.iter().map(String::as_str), &ellipsis);
     out.push('|');
     for w in &widths {
         out.push_str(&"-".repeat(w + 2));
         out.push('|');
     }
-    out.push('\n');
-
-    for row in &rows {
-        out.push('|');
-        for (i, val) in row.iter().enumerate() {
-            out.push(' ');
-            out.push_str(&pad_truncate(val, widths[i]));
-            out.push_str(" |");
-        }
-        out.push('\n');
+    if dropped {
+        out.push_str("---|");
     }
-
+    out.push('\n');
+    for row in &rows {
+        out.push_str(&line(&mut row.iter().map(String::as_str), &ellipsis));
+    }
     out
 }
 
+/// `s` cut or padded to exactly `width` display columns.
 pub(crate) fn pad_truncate(s: &str, width: usize) -> String {
-    let char_count = s.chars().count();
-    if char_count <= width {
-        format!("{:<width$}", s, width = width)
-    } else {
-        let truncated: String = s.chars().take(width.saturating_sub(1)).collect();
-        format!("{}…", truncated)
-    }
+    let cell = crate::table::truncate(s, width);
+    let pad = width.saturating_sub(crate::table::width(&cell));
+    format!("{cell}{}", " ".repeat(pad))
 }
 
 /// Render a list of Val::Map items as a horizontal bar chart.

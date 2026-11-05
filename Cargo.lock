@@ -1536,6 +1536,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml_edit",
+ "unicode-width 0.2.3",
  "ureq",
  "ustr",
  "yaml_serde",

@@ -32,6 +32,7 @@ fshell-hash = { workspace = true }
 csv = { workspace = true }
 tempfile = { workspace = true }
 terminal_size = { workspace = true }
+unicode-width = { workspace = true }
 ureq = { workspace = true, optional = true }
 rand = { workspace = true }
 hostname = { workspace = true }

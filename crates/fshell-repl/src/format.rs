@@ -464,98 +464,80 @@ pub async fn print_value_beautifully_async(
         .map_err(|error| format!("value formatter task failed: {error}"))
 }
 
+/// Records as one table fitted to the terminal width: one line per record,
+/// numbers right-aligned, and columns that cannot fit replaced by `…`.
 fn render_table(list: &[Val], out: &mut String, theme: &fshell_core::theme::Theme) {
-    let mut keys = Vec::new();
+    use crate::theme_ext::ThemeColorNu;
+    use fshell_engine::table;
+    const GAP: &str = "  ";
+
+    let mut keys: Vec<ustr::Ustr> = Vec::new();
     let mut keys_seen = std::collections::HashSet::new();
     for item in list {
         if let Val::Map(map) = item {
-            for (k, _) in map {
-                if keys_seen.insert(k.as_str()) {
-                    keys.push(k.as_str());
+            for k in map.keys() {
+                if keys_seen.insert(*k) {
+                    keys.push(*k);
                 }
             }
         }
     }
 
-    let mut widths = std::collections::HashMap::new();
-    let mut right_align = std::collections::HashSet::new();
-    for k in &keys {
-        widths.insert(
-            *k,
-            UnicodeWidthStr::width(crate::ftui::ansi::strip_ansi_codes(k).as_str()),
-        );
-    }
-    let mut formatted_rows: Vec<Vec<(String, bool)>> = Vec::with_capacity(list.len());
+    let headers: Vec<String> = keys.iter().map(|k| table::cell_text(k)).collect();
+    let header_widths: Vec<usize> = headers.iter().map(|h| table::width(h)).collect();
+    let mut natural = header_widths.clone();
+    // A column is right-aligned when it holds numbers and nothing else but nulls.
+    let mut numeric = vec![true; keys.len()];
+    let mut has_number = vec![false; keys.len()];
+    let mut rows: Vec<Vec<(String, nu_ansi_term::Style)>> = Vec::with_capacity(list.len());
     for item in list {
-        if let Val::Map(map) = item {
-            let mut row_cells = Vec::with_capacity(keys.len());
-            for k in &keys {
-                let cell = format_table_cell(
-                    k,
-                    match map.get(&ustr::ustr(k)) {
-                        Some(v) => v,
-                        None => &Val::Null,
-                    },
-                    theme,
-                );
-                let cell_w =
-                    UnicodeWidthStr::width(crate::ftui::ansi::strip_ansi_codes(&cell).as_str());
-                let entry = widths.entry(*k).or_insert(0);
-                if cell_w > *entry {
-                    *entry = cell_w;
-                }
-                let stripped = crate::ftui::ansi::strip_ansi_codes(&cell);
-                let is_numeric = !stripped.is_empty()
-                    && stripped
-                        .chars()
-                        .all(|c| c.is_ascii_digit() || c == '.' || c == '-');
-                if is_numeric {
-                    right_align.insert(*k);
-                } else {
-                    right_align.remove(k);
-                }
-                row_cells.push((cell, is_numeric));
+        let Val::Map(map) = item else { continue };
+        let mut row = Vec::with_capacity(keys.len());
+        for (column, key) in keys.iter().enumerate() {
+            let val = map.get(key).unwrap_or(&Val::Null);
+            match val {
+                Val::Int(_) | Val::Float(_) => has_number[column] = true,
+                Val::Null => {}
+                _ => numeric[column] = false,
             }
-            formatted_rows.push(row_cells);
+            let cell = table_cell(key, val, theme);
+            natural[column] = natural[column].max(table::width(&cell.0));
+            row.push(cell);
         }
+        rows.push(row);
     }
 
-    use crate::theme_ext::ThemeColorNu;
-    let header_style = theme.widgets.title.to_style_bold().underline();
-    for k in &keys {
-        let width = widths.get(k).unwrap_or(&10);
-        let mut cell = k.to_string();
-        let pad = width.saturating_sub(cell.len());
-        for _ in 0..pad {
-            cell.push(' ');
-        }
-        out.push_str(&header_style.paint(&cell).to_string());
-        out.push_str("   ");
-    }
-    out.push('\n');
-
-    for row_cells in &formatted_rows {
-        for (i, (cell, _)) in row_cells.iter().enumerate() {
-            let k = keys[i];
-            let width = widths.get(k).unwrap_or(&10);
-            let is_right = right_align.contains(k);
-            let cell_w = UnicodeWidthStr::width(crate::ftui::ansi::strip_ansi_codes(cell).as_str());
-            if is_right {
-                let pad = width.saturating_sub(cell_w);
-                for _ in 0..pad {
-                    out.push(' ');
-                }
-                out.push_str(cell);
+    let term_width = fshell_terminal::size().map_or(80, |(w, _)| w as usize);
+    let widths = table::fit_columns(&natural, &header_widths, term_width, GAP.len());
+    let dropped = widths.len() < keys.len();
+    let muted = theme.status.muted.to_style();
+    let mut line = |cells: &mut dyn Iterator<Item = (&str, nu_ansi_term::Style)>| {
+        for (column, ((text, style), &width)) in cells.zip(&widths).enumerate() {
+            if column > 0 {
+                out.push_str(GAP);
+            }
+            let text = table::truncate(text, width);
+            let pad = " ".repeat(width.saturating_sub(table::width(&text)));
+            if numeric[column] && has_number[column] {
+                out.push_str(&pad);
+                out.push_str(&style.paint(&text).to_string());
+            } else if column + 1 == widths.len() && !dropped {
+                out.push_str(&style.paint(&text).to_string());
             } else {
-                out.push_str(cell);
-                let pad = width.saturating_sub(cell_w);
-                for _ in 0..pad {
-                    out.push(' ');
-                }
+                out.push_str(&style.paint(format!("{text}{pad}")).to_string());
             }
-            out.push_str("   ");
+        }
+        if dropped {
+            out.push_str(GAP);
+            out.push_str(&muted.paint(table::ELLIPSIS.to_string()).to_string());
         }
         out.push('\n');
+    };
+
+    let header_style = theme.widgets.title.to_style_bold().underline();
+    line(&mut headers.iter().map(|h| (h.as_str(), header_style)));
+    for row in &rows {
+        line(&mut row.iter().map(|(text, style)| (text.as_str(), *style)));
     }
 }
 
@@ -621,18 +603,26 @@ fn render_val_to_string(val: &Val, theme: &fshell_core::theme::Theme) -> String 
     out
 }
 
-fn format_table_cell(key: &str, val: &Val, theme: &fshell_core::theme::Theme) -> String {
+/// A record field as table text and the style it is painted in.
+fn table_cell(
+    key: &str,
+    val: &Val,
+    theme: &fshell_core::theme::Theme,
+) -> (String, nu_ansi_term::Style) {
     use crate::theme_ext::ThemeColorNu;
     match (key, val) {
-        ("size", Val::Int(n)) => {
-            let style = theme.syntax.number.to_style();
-            style.paint(format_size_human(*n as u64)).to_string()
-        }
+        ("size", Val::Int(n)) => (format_size_human(*n as u64), theme.syntax.number.to_style()),
         ("last_modified", Val::DateTime(dt)) => {
-            let style = theme.status.muted.to_style();
-            style.paint(format_datetime_ls_style(dt)).to_string()
+            (format_datetime_ls_style(dt), theme.status.muted.to_style())
         }
-        _ => format_val_compact(val, theme),
+        (_, Val::DateTime(dt)) => (
+            format_datetime_ls_style(dt),
+            theme.syntax.type_name.to_style_bold(),
+        ),
+        _ => {
+            let (text, style) = compact_parts(val, theme);
+            (fshell_engine::table::cell_text(&text), style)
+        }
     }
 }
 
@@ -663,45 +653,33 @@ fn format_datetime_ls_style(dt: &chrono::DateTime<Utc>) -> String {
 }
 
 pub fn format_val_compact(val: &Val, theme: &fshell_core::theme::Theme) -> String {
+    let (text, style) = compact_parts(val, theme);
+    style.paint(text).to_string()
+}
+
+/// A value's compact text and the style it is painted in.
+fn compact_parts(val: &Val, theme: &fshell_core::theme::Theme) -> (String, nu_ansi_term::Style) {
     use crate::theme_ext::ThemeColorNu;
     match val {
-        Val::Null => {
-            let style = theme.status.muted.to_style();
-            style.paint("null").to_string()
-        }
-        Val::Bool(b) => {
-            let style = theme.syntax.keyword.to_style_bold();
-            style.paint(b.to_string()).to_string()
-        }
-        Val::Int(i) => {
-            let style = theme.syntax.number.to_style();
-            style.paint(i.to_string()).to_string()
-        }
-        Val::Float(f) => {
-            let style = theme.syntax.number.to_style();
-            style.paint(f.to_string()).to_string()
-        }
-        Val::String(s) => {
-            let style = theme.syntax.string.to_style();
-            style.paint(s).to_string()
-        }
-        Val::DateTime(dt) => {
-            let style = theme.syntax.type_name.to_style_bold();
-            style.paint(dt.to_rfc3339()).to_string()
-        }
-        Val::List(l) => {
-            let style = theme.status.muted.to_style();
-            style.paint(format!("[{} items]", l.len())).to_string()
-        }
-        Val::Map(m) => {
-            let style = theme.status.muted.to_style();
-            style.paint(format!("{{{} fields}}", m.len())).to_string()
-        }
-        Val::Blob(b) => {
-            let style = theme.syntax.string.to_style();
-            style.paint(String::from_utf8_lossy(b).as_ref()).to_string()
-        }
-        other => format!("{:?}", other),
+        Val::Null => ("null".to_string(), theme.status.muted.to_style()),
+        Val::Bool(b) => (b.to_string(), theme.syntax.keyword.to_style_bold()),
+        Val::Int(i) => (i.to_string(), theme.syntax.number.to_style()),
+        Val::Float(f) => (f.to_string(), theme.syntax.number.to_style()),
+        Val::String(s) => (s.clone(), theme.syntax.string.to_style()),
+        Val::DateTime(dt) => (dt.to_rfc3339(), theme.syntax.type_name.to_style_bold()),
+        Val::List(l) => (
+            format!("[{} items]", l.len()),
+            theme.status.muted.to_style(),
+        ),
+        Val::Map(m) => (
+            format!("{{{} fields}}", m.len()),
+            theme.status.muted.to_style(),
+        ),
+        Val::Blob(b) => (
+            String::from_utf8_lossy(b).into_owned(),
+            theme.syntax.string.to_style(),
+        ),
+        other => (format!("{:?}", other), nu_ansi_term::Style::default()),
     }
 }
 
@@ -818,4 +796,53 @@ fn highlight_match(line: &str, query: &str) -> String {
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fshell_core::FxIndexMap;
+
+    fn commit(subject: &str, message: &str) -> Val {
+        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        map.insert(
+            ustr("oid"),
+            Val::String("91d72a97ff9af063be5af385e288b80041b7aff3".into()),
+        );
+        map.insert(ustr("author"), Val::String("FraSharp".into()));
+        map.insert(ustr("subject"), Val::String(subject.into()));
+        map.insert(ustr("message"), Val::String(message.into()));
+        map.insert(ustr("parents"), Val::Int(1));
+        Val::Map(map)
+    }
+
+    #[test]
+    fn a_table_keeps_one_line_per_record_within_the_terminal_width() {
+        let records = [
+            commit(
+                "tests: rewrite the control flow suite",
+                "the old file mixed\ncontrol flow with bindings,\n\n- add a case;\n- delete a file.",
+            ),
+            commit(
+                "engine: resolve capability modules the same way everywhere",
+                &"long body ".repeat(80),
+            ),
+        ];
+        let mut out = String::new();
+        render_table(
+            &records,
+            &mut out,
+            &fshell_core::theme::Theme::default_theme(),
+        );
+        let plain = crate::ftui::ansi::strip_ansi_codes(&out);
+        let (width, _) = fshell_terminal::size().map_or((80, 0), |(w, h)| (w as usize, h));
+        assert_eq!(plain.lines().count(), 1 + records.len());
+        for line in plain.lines() {
+            assert!(
+                UnicodeWidthStr::width(line) <= width,
+                "{line:?} exceeds {width} columns"
+            );
+        }
+        assert!(plain.contains("the old file mixed"));
+    }
 }

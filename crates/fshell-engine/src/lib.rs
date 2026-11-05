@@ -3921,6 +3921,7 @@ pub mod glob;
 pub mod handoff;
 pub mod pipeline;
 pub mod suggestions;
+pub mod table;
 #[cfg(test)]
 pub mod tests;
 pub mod word;
