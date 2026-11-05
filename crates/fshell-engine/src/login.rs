@@ -344,35 +344,72 @@ fn next_non_newline(markers: &[PosixMarker], mut index: usize) -> Option<usize> 
     (index < markers.len()).then_some(index)
 }
 
-fn has_reserved_command_word(markers: &[PosixMarker], start: usize, expected: &str) -> bool {
-    let mut command_start = false;
-    for marker in markers.iter().skip(start) {
-        if let PosixMarker::Word { .. } = marker {
-            if command_start && is_word(marker, expected) {
-                return true;
-            }
-            command_start = false;
-            if matches!(
-                marker,
-                PosixMarker::Word {
-                    text,
-                    reserved: true,
-                } if matches!(text.as_str(), "then" | "do" | "else" | "elif")
-            ) {
-                command_start = true;
-            }
-        } else if is_command_boundary(marker) {
-            command_start = true;
-        }
-    }
-    false
+/// Whether a reserved word starts a command (after a boundary, or after
+/// `then`/`do`/`else`/`elif`) when markers are scanned from some position.
+///
+/// Scanning from `start`, command position at a word is set by the nearest
+/// word or boundary before it, provided that marker is at or after `start`:
+/// before any such marker the scan is not at a command start. So a keyword at
+/// command position is visible from `start` exactly when the marker that put
+/// it there is at or after `start`, and keeping the latest such marker per
+/// keyword answers every question in one pass instead of one scan per `if`.
+struct LaterKeywords {
+    then: Option<usize>,
+    do_: Option<usize>,
+    in_: Option<usize>,
 }
 
-fn has_reserved_word(markers: &[PosixMarker], start: usize, expected: &str) -> bool {
-    markers
-        .iter()
-        .skip(start)
-        .any(|marker| is_word(marker, expected))
+impl LaterKeywords {
+    fn scan(markers: &[PosixMarker]) -> Self {
+        let mut later = LaterKeywords {
+            then: None,
+            do_: None,
+            in_: None,
+        };
+        let mut command_start = false;
+        let mut decided_by = None;
+        for (index, marker) in markers.iter().enumerate() {
+            if let PosixMarker::Word { .. } = marker {
+                if command_start {
+                    if is_word(marker, "then") {
+                        later.then = later.then.max(decided_by);
+                    } else if is_word(marker, "do") {
+                        later.do_ = later.do_.max(decided_by);
+                    }
+                }
+                if is_word(marker, "in") {
+                    later.in_ = Some(index);
+                }
+                command_start = matches!(
+                    marker,
+                    PosixMarker::Word {
+                        text,
+                        reserved: true,
+                    } if matches!(text.as_str(), "then" | "do" | "else" | "elif")
+                );
+                decided_by = Some(index);
+            } else if is_command_boundary(marker) {
+                command_start = true;
+                decided_by = Some(index);
+            }
+        }
+        later
+    }
+
+    /// A `then` at command position somewhere from `start` on.
+    fn then_from(&self, start: usize) -> bool {
+        self.then.is_some_and(|decider| decider >= start)
+    }
+
+    /// A `do` at command position somewhere from `start` on.
+    fn do_from(&self, start: usize) -> bool {
+        self.do_.is_some_and(|decider| decider >= start)
+    }
+
+    /// A reserved `in` anywhere from `start` on.
+    fn in_from(&self, start: usize) -> bool {
+        self.in_.is_some_and(|index| index >= start)
+    }
 }
 
 fn has_function_keyword(markers: &[PosixMarker], index: usize) -> bool {
@@ -482,6 +519,7 @@ pub fn looks_like_posix(content: &str) -> bool {
     }
 
     let markers = lex_posix_markers(content);
+    let later = LaterKeywords::scan(&markers);
     let mut command_start = true;
     for (index, marker) in markers.iter().enumerate() {
         match marker {
@@ -491,7 +529,7 @@ pub fn looks_like_posix(content: &str) -> bool {
                         return true;
                     }
                 } else if command_start && is_word(marker, "if") {
-                    if has_reserved_command_word(&markers, index + 1, "then") {
+                    if later.then_from(index + 1) {
                         return true;
                     }
                 } else if command_start
@@ -499,11 +537,11 @@ pub fn looks_like_posix(content: &str) -> bool {
                         || is_word(marker, "while")
                         || is_word(marker, "until"))
                 {
-                    if has_reserved_command_word(&markers, index + 1, "do") {
+                    if later.do_from(index + 1) {
                         return true;
                     }
                 } else if command_start && is_word(marker, "case") {
-                    if has_reserved_word(&markers, index + 1, "in") {
+                    if later.in_from(index + 1) {
                         return true;
                     }
                 } else if command_start && has_named_function_definition(&markers, index) {
@@ -635,6 +673,61 @@ mod tests {
         assert!(!looks_like_posix("echo \"do\"; echo \"done\"\n"));
         assert!(!looks_like_posix("echo ';;'\n"));
         assert!(!looks_like_posix("# function greet() {\necho ready\n"));
+    }
+
+    /// The per-keyword scan `LaterKeywords` replaces, kept as the definition
+    /// its answers must match.
+    fn command_word_from(markers: &[PosixMarker], start: usize, expected: &str) -> bool {
+        let mut command_start = false;
+        for marker in markers.iter().skip(start) {
+            if let PosixMarker::Word { .. } = marker {
+                if command_start && is_word(marker, expected) {
+                    return true;
+                }
+                command_start = matches!(
+                    marker,
+                    PosixMarker::Word {
+                        text,
+                        reserved: true,
+                    } if matches!(text.as_str(), "then" | "do" | "else" | "elif")
+                );
+            } else if is_command_boundary(marker) {
+                command_start = true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn later_keywords_answer_like_a_scan_from_every_position() {
+        for script in [
+            "if true; then\n  echo yes\nfi\n",
+            "for x in a b; do echo $x; done\nwhile false\ndo :; done",
+            "if c > 10 { echo then } else { echo do }\nlet x = 1 | grep then",
+            "case $1 in\n one) echo in ;;\nesac\nuntil x; do y; done; echo then",
+            "echo do; then x; elif do; else then",
+            "",
+        ] {
+            let markers = lex_posix_markers(script);
+            let later = LaterKeywords::scan(&markers);
+            for start in 0..=markers.len() + 1 {
+                assert_eq!(
+                    later.then_from(start),
+                    command_word_from(&markers, start, "then"),
+                    "then from {start} in {script:?}"
+                );
+                assert_eq!(
+                    later.do_from(start),
+                    command_word_from(&markers, start, "do"),
+                    "do from {start} in {script:?}"
+                );
+                assert_eq!(
+                    later.in_from(start),
+                    markers.iter().skip(start).any(|m| is_word(m, "in")),
+                    "in from {start} in {script:?}"
+                );
+            }
+        }
     }
 
     #[test]
