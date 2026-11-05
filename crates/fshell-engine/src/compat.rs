@@ -265,6 +265,7 @@ fn visit_expr(expr: &Expr, found: &mut Option<PosixRequirement>) {
         Expr::Null
         | Expr::Bool(_)
         | Expr::Int(_)
+        | Expr::Range(_)
         | Expr::Float(_)
         | Expr::AnsiCQuote(_)
         | Expr::RawMultiLineString(_)

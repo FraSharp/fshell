@@ -286,6 +286,7 @@ fn assign_expr_heredocs(expr: &mut Expr, bodies: &mut impl Iterator<Item = Expr>
         Expr::Null
         | Expr::Bool(_)
         | Expr::Int(_)
+        | Expr::Range(_)
         | Expr::Float(_)
         | Expr::Ident(_)
         | Expr::Variable(_)
@@ -2319,6 +2320,17 @@ fn brace_iterable(iter: Expr) -> Expr {
     };
     if *quote != crate::ast::QuoteKind::Unquoted || !text.contains('{') {
         return iter;
+    }
+    if let Some(content) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}'))
+        && !content.contains(['{', '}'])
+        && let Some((range, false)) = crate::range::IntRange::parse_brace(content)
+    {
+        // A one-word expansion stays the literal word, as below.
+        return if range.len() < 2 {
+            iter
+        } else {
+            Expr::Range(range)
+        };
     }
     let words = expand_braces(text);
     if words.len() < 2 {

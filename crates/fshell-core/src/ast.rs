@@ -13,6 +13,9 @@ pub enum Expr {
     String(Vec<StringPart>), // Supports interpolation: e.g. "Hello, {name}!"
     Ident(String), // Bare identifier — resolves to variable if defined, else string (bare word as string)
     List(Vec<Expr>),
+    /// An integer brace range in iteration position (`for i in {1..9}`):
+    /// the numbers it stands for, produced one at a time.
+    Range(crate::range::IntRange),
     Map(Vec<(String, Expr)>),
     Variable(String),
     BinaryOp {

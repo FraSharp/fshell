@@ -200,6 +200,7 @@ fn expr_uses_native_command(expr: &Expr, env: &Env) -> bool {
         Expr::Null
         | Expr::Bool(_)
         | Expr::Int(_)
+        | Expr::Range(_)
         | Expr::Float(_)
         | Expr::Ident(_)
         | Expr::Variable(_)

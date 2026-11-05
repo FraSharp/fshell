@@ -21,6 +21,7 @@ pub mod parser;
 pub mod presets;
 pub mod printf;
 pub mod prompt_config;
+pub mod range;
 pub mod sandbox;
 pub mod shell_error;
 pub mod shell_glob;
@@ -40,6 +41,7 @@ pub use glob_utils::{determine_base_dir, expand_braces, expand_glob, expand_glob
 pub use lock::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 pub use parser::{HeredocDelimiter, ParseError, Parser, scan_heredoc_delimiter};
 pub use prompt_config::{ColorSpec, PromptConfig, SegmentConfig, SegmentType, SeparatorStyle};
+pub use range::IntRange;
 pub use shell_error::ShellError;
 pub use val::{EdgeData, FxIndexMap, GraphStorage, NodeData, NodeId, ResourceHandle, Val};
 pub use validator::{

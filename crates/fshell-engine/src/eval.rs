@@ -208,6 +208,7 @@ fn expr_label(expr: &Expr) -> String {
             }
         }
         Expr::Int(n) => format!("{n}"),
+        Expr::Range(range) => range.to_string(),
         Expr::Float(n) => format!("{n}"),
         Expr::Bool(b) => format!("{b}"),
         Expr::Null => "null".into(),
@@ -522,6 +523,24 @@ macro_rules! build_map {
         }
         map
     }};
+}
+
+/// What a `for` loop walks: the values of a list, or the numbers of a range
+/// produced one at a time.
+enum LoopItems {
+    Values(std::vec::IntoIter<Val>),
+    Range(fshell_core::range::IntRangeIter),
+}
+
+impl Iterator for LoopItems {
+    type Item = Val;
+
+    fn next(&mut self) -> Option<Val> {
+        match self {
+            LoopItems::Values(values) => values.next(),
+            LoopItems::Range(numbers) => numbers.next().map(Val::Int),
+        }
+    }
 }
 
 /// Strip the `Spanned` wrappers around `expr`. The innermost span is the one
@@ -1170,6 +1189,9 @@ pub fn eval_expr_flow<'a>(
             Expr::Null => Ok(ExprOutcome::Value(Val::Null)),
             Expr::Bool(b) => Ok(ExprOutcome::Value(Val::Bool(*b))),
             Expr::Int(i) => Ok(ExprOutcome::Value(Val::Int(*i))),
+            Expr::Range(range) => Ok(ExprOutcome::Value(Val::List(
+                range.iter().map(Val::Int).collect(),
+            ))),
             Expr::Float(f) => Ok(ExprOutcome::Value(Val::Float(*f))),
             Expr::Ident(name) => Ok(ExprOutcome::Value(resolve_ident_value(name, env))),
             Expr::String(parts) => {
@@ -2804,16 +2826,24 @@ async fn eval_stmt_inner(
         Stmt::For { var, iter, body } => {
             // A loop that runs no iteration completed successfully.
             env.set_exit_code(0);
-            let iterable = eval_rhs!(iter, env);
-            let items = match iterable {
-                Val::List(items) => items,
-                Val::String(s) => s.chars().map(|c| Val::String(c.to_string())).collect(),
-                other => {
-                    return Err(EngineError::TypeMismatch {
-                        expected: "List or String (iterable)".to_string(),
-                        found: format!("{:?}", other),
-                        span: None,
-                    });
+            let items = if let (Expr::Range(range), _) = strip_expr_spans(iter) {
+                LoopItems::Range(range.iter())
+            } else {
+                match eval_rhs!(iter, env) {
+                    Val::List(items) => LoopItems::Values(items.into_iter()),
+                    Val::String(s) => LoopItems::Values(
+                        s.chars()
+                            .map(|c| Val::String(c.to_string()))
+                            .collect::<Vec<_>>()
+                            .into_iter(),
+                    ),
+                    other => {
+                        return Err(EngineError::TypeMismatch {
+                            expected: "List or String (iterable)".to_string(),
+                            found: format!("{:?}", other),
+                            span: None,
+                        });
+                    }
                 }
             };
             for item in items {

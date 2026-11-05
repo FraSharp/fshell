@@ -1430,6 +1430,7 @@ pub fn format_expr(expr: &fshell_core::Expr) -> String {
         fshell_core::Expr::Null => "null".to_string(),
         fshell_core::Expr::Bool(b) => b.to_string(),
         fshell_core::Expr::Int(i) => i.to_string(),
+        fshell_core::Expr::Range(range) => range.to_string(),
         fshell_core::Expr::Float(f) => f.to_string(),
         fshell_core::Expr::String(parts) => {
             let mut s = String::new();

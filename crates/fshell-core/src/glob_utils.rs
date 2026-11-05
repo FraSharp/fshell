@@ -1133,28 +1133,18 @@ pub fn brace_range(content: &str) -> Vec<String> {
         return Vec::new();
     }
 
-    if let (Ok(start), Ok(end)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
-        let padded = parts[0].len() > 1 && parts[0].starts_with('0')
-            || parts[1].len() > 1 && parts[1].starts_with('0');
+    if let Some((range, padded)) = crate::range::IntRange::parse_brace(content) {
         let width = parts[0].len().max(parts[1].len());
-        let step = i64::try_from(step.unsigned_abs()).unwrap_or(i64::MAX);
-        let ascending = start <= end;
-        let mut values = Vec::new();
-        let mut value = Some(start);
-        // Stepping past either end of `i64` ends the range instead of wrapping.
-        while let Some(current) = value.filter(|v| if ascending { *v <= end } else { *v >= end }) {
-            values.push(if padded {
-                format!("{current:0width$}")
-            } else {
-                current.to_string()
-            });
-            value = if ascending {
-                current.checked_add(step)
-            } else {
-                current.checked_sub(step)
-            };
-        }
-        return values;
+        return range
+            .iter()
+            .map(|value| {
+                if padded {
+                    format!("{value:0width$}")
+                } else {
+                    value.to_string()
+                }
+            })
+            .collect();
     }
 
     let mut start_chars = parts[0].chars();

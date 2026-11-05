@@ -174,6 +174,7 @@ pub fn format_expr(expr: &Expr) -> String {
         Expr::Null => "null".to_string(),
         Expr::Bool(b) => b.to_string(),
         Expr::Int(i) => i.to_string(),
+        Expr::Range(range) => range.to_string(),
         Expr::Float(f) => f.to_string(),
         Expr::String(parts) => {
             let mut s = String::new();
