@@ -16,7 +16,9 @@
 //! returns `None`. Every operation reuses the evaluator's own implementation,
 //! so both paths agree on values and errors.
 
-use crate::eval::{eval_binop, member_access_dispatch, negate, resolve_ident_value, val_to_bool};
+use crate::eval::{
+    eval_binop, member_access_dispatch, negate, regex_matches, resolve_ident_value, val_to_bool,
+};
 use crate::{EngineError, Env};
 use fshell_core::{BinOp, Expr, FxIndexMap, StringPart, Val};
 use miette::SourceSpan;
@@ -43,6 +45,11 @@ pub(crate) enum RowExpr {
         expr: Box<RowExpr>,
         member: String,
     },
+    /// `subject ~ "literal"`: the pattern compiled with the expression.
+    Matches {
+        subject: Box<RowExpr>,
+        pattern: regex::Regex,
+    },
     /// Errors from `expr` are located at `span` unless they already are.
     Located {
         expr: Box<RowExpr>,
@@ -67,17 +74,40 @@ impl RowExpr {
             },
             Expr::Not(inner) => RowExpr::Not(Box::new(Self::compile(inner)?)),
             Expr::Neg(inner) => RowExpr::Neg(Box::new(Self::compile(inner)?)),
-            Expr::BinaryOp { op, lhs, rhs } => RowExpr::Binary {
-                op: *op,
-                lhs: Box::new(Self::compile(lhs)?),
-                rhs: Box::new(Self::compile(rhs)?),
-            },
+            Expr::BinaryOp { op, lhs, rhs } => {
+                let lhs = Box::new(Self::compile(lhs)?);
+                let rhs = Self::compile(rhs)?;
+                // An invalid literal pattern stays an operator, so it fails
+                // per record with the evaluator's error.
+                if *op == BinOp::ReMatch
+                    && let RowExpr::Value(pattern) = rhs.unlocated()
+                    && let Ok(pattern) = regex::Regex::new(&pattern.to_text())
+                {
+                    return Some(RowExpr::Matches {
+                        subject: lhs,
+                        pattern,
+                    });
+                }
+                RowExpr::Binary {
+                    op: *op,
+                    lhs,
+                    rhs: Box::new(rhs),
+                }
+            }
             Expr::MemberAccess { expr, member } => RowExpr::Member {
                 expr: Box::new(Self::compile(expr)?),
                 member: member.clone(),
             },
             _ => return None,
         })
+    }
+
+    /// The expression under any location wrappers.
+    fn unlocated(&self) -> &RowExpr {
+        match self {
+            RowExpr::Located { expr, .. } => expr.unlocated(),
+            other => other,
+        }
     }
 
     /// Evaluate against `record`. `scope` is the stage's enclosing
@@ -106,6 +136,9 @@ impl RowExpr {
             }
             RowExpr::Member { expr, member } => {
                 member_access_dispatch(expr.eval(record, scope)?, member)
+            }
+            RowExpr::Matches { subject, pattern } => {
+                Ok(regex_matches(&subject.eval(record, scope)?, pattern))
             }
             RowExpr::Located { expr, span } => expr.eval(record, scope).map_err(|mut err| {
                 if err.span().is_none() {

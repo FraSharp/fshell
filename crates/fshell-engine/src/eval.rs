@@ -1829,14 +1829,9 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
         BinOp::Lte => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_le()))),
         BinOp::Gt => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_gt()))),
         BinOp::Gte => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_ge()))),
-        BinOp::ReMatch => {
-            let lhs_str = l.to_text();
-            let pattern_str = r.to_text();
-            match crate::patterns::regex(&pattern_str) {
-                Ok(re) => Ok(Val::Bool(re.is_match(&lhs_str))),
-                Err(e) => Err(EngineError::from(format!("Invalid regex pattern: {}", e))),
-            }
-        }
+        BinOp::ReMatch => crate::patterns::regex(&r.to_text())
+            .map(|re| regex_matches(&l, &re))
+            .map_err(invalid_regex),
         BinOp::And => {
             let a = val_to_bool(&l)?;
             let b = val_to_bool(&r)?;
@@ -1848,6 +1843,15 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
             Ok(Val::Bool(a || b))
         }
     }
+}
+
+/// `subject ~ pattern`: whether the pattern matches the subject's text.
+pub(crate) fn regex_matches(subject: &Val, pattern: &regex::Regex) -> Val {
+    Val::Bool(pattern.is_match(&subject.to_text()))
+}
+
+pub(crate) fn invalid_regex(error: regex::Error) -> EngineError {
+    EngineError::from(format!("Invalid regex pattern: {}", error))
 }
 
 /// Check for SIGINT at loop boundaries.
