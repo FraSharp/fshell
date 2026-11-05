@@ -108,10 +108,10 @@ async fn run(
     env: &Env,
     depth: usize,
 ) -> Result<Call, FshDiag> {
-    let _profile = crate::profiler::ProfilerState::guard(
+    let _profile = crate::profiler::ProfilerState::guard_with(
         &env.profiler,
-        &format!("fn_call {name}"),
         crate::profiler::ProfilerCategory::FnCall,
+        || format!("fn_call {name}"),
     );
 
     // Arity is exact: a missing argument is an error, never a silent null.

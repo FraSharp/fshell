@@ -524,24 +524,41 @@ macro_rules! build_map {
     }};
 }
 
-pub(crate) fn try_eval_sync(expr: &Expr, env: &Env) -> Option<Result<Val, EngineError>> {
-    let mut spans = Vec::new();
-    let mut cur = expr;
-    while let Expr::Spanned { expr: inner, span } = cur {
-        spans.push(*span);
-        cur = inner;
+/// Strip the `Spanned` wrappers around `expr`. The innermost span is the one
+/// an error from the expression reports.
+fn strip_expr_spans(mut expr: &Expr) -> (&Expr, Option<SourceSpan>) {
+    let mut innermost = None;
+    while let Expr::Spanned { expr: inner, span } = expr {
+        innermost = Some(*span);
+        expr = inner;
     }
+    (expr, innermost)
+}
+
+/// [`strip_expr_spans`] for statements.
+fn strip_stmt_spans(mut stmt: &Stmt) -> (&Stmt, Option<SourceSpan>) {
+    let mut innermost = None;
+    while let Stmt::Spanned { stmt: inner, span } = stmt {
+        innermost = Some(*span);
+        stmt = inner;
+    }
+    (stmt, innermost)
+}
+
+/// Locate `err` at `span` unless something closer to the fault already did.
+fn with_span(mut err: EngineError, span: Option<SourceSpan>) -> EngineError {
+    if let Some(span) = span
+        && err.span().is_none()
+    {
+        err.set_span(span);
+    }
+    err
+}
+
+pub(crate) fn try_eval_sync(expr: &Expr, env: &Env) -> Option<Result<Val, EngineError>> {
+    let (cur, span) = strip_expr_spans(expr);
     let res = stacker::maybe_grow(32 * 1024, 1024 * 1024, || try_eval_sync_inner(cur, env));
-    res.map(|r| {
-        r.map_err(|mut err| {
-            for span in spans.into_iter().rev() {
-                if err.span().is_none() {
-                    err.set_span(span);
-                }
-            }
-            err
-        })
-    })
+    res.map(|r| r.map_err(|err| with_span(err, span)))
 }
 
 fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, EngineError>> {
@@ -1140,23 +1157,11 @@ pub fn eval_expr_flow<'a>(
         return Box::pin(async move { res.map(ExprOutcome::Value) });
     }
     // Iterative handling for deeply nested Spanned wrappers (e.g. (((42))) ) to avoid stack overflow.
-    let mut spans = Vec::new();
-    let mut cur = expr;
-    while let Expr::Spanned { expr: inner, span } = cur {
-        spans.push(*span);
-        cur = inner;
-    }
-    if !spans.is_empty() {
+    let (cur, span) = strip_expr_spans(expr);
+    if span.is_some() {
         return Box::pin(async move {
             let res = eval_expr_flow(cur, env).await;
-            res.map_err(|mut err| {
-                for span in spans.into_iter().rev() {
-                    if err.span().is_none() {
-                        err.set_span(span);
-                    }
-                }
-                err
-            })
+            res.map_err(|err| with_span(err, span))
         });
     }
     Box::pin(async move {
@@ -1887,23 +1892,11 @@ pub(crate) fn try_eval_stmt_sync(
     env: &Env,
     _unsafe_context: bool,
 ) -> Option<Result<Flow, EngineError>> {
-    let mut spans = Vec::new();
-    let mut cur = stmt;
-    while let Stmt::Spanned { stmt: inner, span } = cur {
-        spans.push(*span);
-        cur = inner;
-    }
+    let (cur, span) = strip_stmt_spans(stmt);
     let res = stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
         try_eval_stmt_sync_inner(cur, env, _unsafe_context)
     })?;
-    Some(res.map_err(|mut err| {
-        for span in spans.into_iter().rev() {
-            if err.span().is_none() {
-                err.set_span(span);
-            }
-        }
-        err
-    }))
+    Some(res.map_err(|err| with_span(err, span)))
 }
 
 fn try_eval_stmt_sync_inner(
@@ -2163,23 +2156,11 @@ pub fn eval_stmt<'a>(
     if let Some(res) = try_eval_stmt_sync(stmt, env, unsafe_context) {
         return Box::pin(async move { res });
     }
-    let mut spans = Vec::new();
-    let mut cur = stmt;
-    while let Stmt::Spanned { stmt: inner, span } = cur {
-        spans.push(*span);
-        cur = inner;
-    }
-    if !spans.is_empty() {
+    let (cur, span) = strip_stmt_spans(stmt);
+    if span.is_some() {
         return Box::pin(async move {
             let res = eval_stmt(cur, env, unsafe_context).await;
-            res.map_err(|mut err| {
-                for span in spans.into_iter().rev() {
-                    if err.span().is_none() {
-                        err.set_span(span);
-                    }
-                }
-                err
-            })
+            res.map_err(|err| with_span(err, span))
         });
     }
     Box::pin(async move { eval_stmt_inner(cur, env, unsafe_context).await })
@@ -2333,18 +2314,18 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineErro
         SourceText::Local(path, text) => crate::suggestions::is_script_trusted(path, text),
         SourceText::Remote(_) => false,
     };
-    let _source_guard = ProfilerState::guard(
-        &env.profiler,
-        &format!("source {spelled}"),
-        ProfilerCategory::Source,
-    );
+    let _source_guard = ProfilerState::guard_with(&env.profiler, ProfilerCategory::Source, || {
+        format!("source {spelled}")
+    });
     // An empty sourced file completes successfully; a file with commands
     // leaves the last command's status behind.
     env.set_exit_code(0);
     let run = async {
         for stmt in stmts.iter() {
             let _stmt_guard =
-                ProfilerState::guard(&env.profiler, &stmt_label(stmt), ProfilerCategory::Source);
+                ProfilerState::guard_with(&env.profiler, ProfilerCategory::Source, || {
+                    stmt_label(stmt)
+                });
             let flow = Box::pin(eval_stmt(stmt, env, false)).await?;
             if !flow.is_normal() {
                 return Ok(flow);
@@ -2427,12 +2408,7 @@ async fn eval_stmt_inner(
     env: &Env,
     unsafe_context: bool,
 ) -> Result<Flow, EngineError> {
-    let mut spans = Vec::new();
-    let mut cur = stmt;
-    while let Stmt::Spanned { stmt: inner, span } = cur {
-        spans.push(*span);
-        cur = inner;
-    }
+    let (cur, span) = strip_stmt_spans(stmt);
     let res: Result<Flow, EngineError> = match cur {
         Stmt::Spanned { .. } => unreachable!("Spanned should have been stripped"),
         Stmt::Local { name, ty, expr } => {
@@ -3098,14 +3074,7 @@ async fn eval_stmt_inner(
             Ok(Flow::Normal)
         }
     };
-    res.map_err(|mut err| {
-        for span in spans.into_iter().rev() {
-            if err.span().is_none() {
-                err.set_span(span);
-            }
-        }
-        err
-    })
+    res.map_err(|err| with_span(err, span))
 }
 
 pub(crate) fn is_query_stage(

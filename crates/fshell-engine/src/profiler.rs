@@ -167,11 +167,26 @@ impl ProfilerState {
         label: &str,
         category: ProfilerCategory,
     ) -> Option<ProfilerGuard> {
+        Self::guard_with(profiler, category, || label.to_string())
+    }
+
+    /// [`guard`](Self::guard) for a label that costs something to build: it is
+    /// built only while profiling, so a disabled profiler costs one shared
+    /// lock check.
+    pub fn guard_with(
+        profiler: &Arc<RwLock<ProfilerState>>,
+        category: ProfilerCategory,
+        label: impl FnOnce() -> String,
+    ) -> Option<ProfilerGuard> {
+        if !profiler.read().enabled {
+            return None;
+        }
+        let label = label();
         let mut state = profiler.write();
         if !state.enabled {
             return None;
         }
-        let entry_idx = state.entry_index(label, category);
+        let entry_idx = state.entry_index(&label, category);
         let parent = state.call_stack.last().map(|f| f.entry_idx);
         if let Some(parent) = parent {
             state.record_edge(parent, entry_idx);

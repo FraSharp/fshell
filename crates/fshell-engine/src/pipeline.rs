@@ -3733,12 +3733,11 @@ pub async fn run_statements(
         }
         // Per-statement profiling, mirroring the `source` path in eval.rs:
         // without this, `profile` on `-c`/script runs only ever shows Init
-        // rows and command breakdown is impossible. Disabled profilers pay a
-        // single uncontended lock check and get None back.
-        let _stmt_guard = crate::profiler::ProfilerState::guard(
+        // rows and command breakdown is impossible.
+        let _stmt_guard = crate::profiler::ProfilerState::guard_with(
             &env.profiler,
-            &stmt_label(stmt),
             crate::profiler::ProfilerCategory::Source,
+            || stmt_label(stmt),
         );
         match run_script_stmt(stmt, env).await {
             Err(e) => {
