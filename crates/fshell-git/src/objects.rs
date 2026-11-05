@@ -28,29 +28,48 @@ pub struct ParsedObject {
 pub struct CommitInfo {
     pub tree: [u8; 20],
     pub parents: Vec<[u8; 20]>,
-    /// `Name <email> <seconds> <timezone>`, exactly as the object stores it.
-    pub author: String,
-    /// The committer identity, in the same shape as [`CommitInfo::author`].
-    pub committer: String,
-    /// When the commit was made, in seconds since the Unix epoch.
-    pub time: i64,
+    /// Who wrote the change, and when: what `git log` shows as `Author` and
+    /// `Date`.
+    pub author: Signature,
+    /// Who made the commit object, and when.
+    pub committer: Signature,
     pub message: String,
+}
+
+/// An identity and a moment, as a commit object records them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signature {
+    pub name: String,
+    pub email: String,
+    /// Seconds since the Unix epoch.
+    pub seconds: i64,
+    /// The signer's offset from UTC, in seconds east, which is how the time
+    /// reads where it was recorded.
+    pub offset: i32,
+}
+
+impl Signature {
+    fn decode(
+        signature: Result<gix::actor::SignatureRef<'_>, impl std::fmt::Display>,
+    ) -> Result<Self, Error> {
+        let signature =
+            signature.map_err(|error| Error::InvalidObject(format!("signature: {error}")))?;
+        let time = signature
+            .time()
+            .map_err(|error| Error::InvalidObject(format!("signature time: {error}")))?;
+        Ok(Self {
+            name: String::from_utf8_lossy(signature.name.as_ref()).into_owned(),
+            email: String::from_utf8_lossy(signature.email.as_ref()).into_owned(),
+            seconds: time.seconds,
+            offset: time.offset,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreeEntry {
     pub oid: [u8; 20],
     pub mode: u32,
-}
-
-/// The commit time from a `Name <email> <seconds> <timezone>` identity line.
-fn commit_time(identity: &str) -> i64 {
-    let mut parts = identity.rsplit(' ');
-    let _timezone = parts.next();
-    parts
-        .next()
-        .and_then(|seconds| seconds.parse().ok())
-        .unwrap_or(0)
 }
 
 impl Repository {
@@ -88,13 +107,11 @@ impl Repository {
             .map(|parent| parse_hex_oid(parent.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let committer = String::from_utf8_lossy(decoded.committer.as_ref()).into_owned();
         Ok(CommitInfo {
             tree,
             parents,
-            author: String::from_utf8_lossy(decoded.author.as_ref()).into_owned(),
-            time: commit_time(&committer),
-            committer,
+            author: Signature::decode(decoded.author())?,
+            committer: Signature::decode(decoded.committer())?,
             message: String::from_utf8_lossy(decoded.message.as_ref())
                 .trim_end()
                 .to_owned(),

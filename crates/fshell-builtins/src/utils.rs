@@ -9,12 +9,6 @@ use std::ffi::CString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Whether a builtin writes its result to the terminal instead of emitting
-/// records: it is the last stage and its output is not captured.
-pub fn writes_directly(env: &Env) -> bool {
-    !env.is_captured && env.is_last_stage
-}
-
 /// Write rendered text to stdout. A consumer that stopped reading (`df | head`)
 /// closes the pipe, which is the end of the output, not a failure.
 pub fn write_stdout(text: &str) -> Result<(), ShellError> {
@@ -32,7 +26,7 @@ pub fn write_stdout(text: &str) -> Result<(), ShellError> {
 /// Emit rendered text: printed when the builtin writes directly, otherwise sent
 /// into the pipeline as one string record.
 pub async fn emit_text(env: &Env, tx: &PipeSender, text: String) -> Result<(), ShellError> {
-    if writes_directly(env) {
+    if env.writes_directly() {
         return write_stdout(&text);
     }
     // A closed downstream stage has nothing left to report.

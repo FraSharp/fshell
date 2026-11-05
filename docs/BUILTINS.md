@@ -137,7 +137,7 @@ skip opening or reading those directories. Patterns match each directory's
 basename at every depth; `--exclude=<glob>` is also accepted.
 
 ### `git`
-answers `status`, `branch`, `head` and `log` from the repository directly, without starting git. every other subcommand and every flag it does not implement belongs to the `git` on PATH, so `git commit`, `git push` and `git status --porcelain` keep the utility's own output.
+answers `status`, `branch`, `head` and `log` from the repository directly, without starting git, as records for the shell to consume: a pipeline, a capture such as `$(git log)`, or an assignment. read as they are, with nothing consuming them, `git status`, `git branch` and `git log` are git's own, full messages, colours and pager included; `git head`, which git has no counterpart for, prints its record, and `git log 5`, a count git does not accept, prints what `git log -n 5` would. every other subcommand and every flag it does not implement belongs to the `git` on PATH, so `git commit`, `git push` and `git status --porcelain` keep the utility's own output.
 
 ```
 git status   path String, status String, staged String, worktree String
@@ -147,7 +147,7 @@ git log      oid String, short String, author String, email String,
              time DateTime, subject String, message String, parents Int
 ```
 
-`status` separates the change staged between HEAD and the index from the change between the index and the worktree — the two columns `git status --short` prints. Ignored paths are not changes and are not reported.
+`log`'s `time` is the author date, the one `git log` shows as `Date`. `status` separates the change staged between HEAD and the index from the change between the index and the worktree — the two columns `git status --short` prints. Ignored paths are not changes and are not reported.
 
 ```fsh
 git status | filter worktree == "modified"

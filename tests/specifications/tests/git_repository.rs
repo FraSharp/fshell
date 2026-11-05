@@ -216,13 +216,67 @@ fn log_walks_the_requested_number_of_commits() -> io::Result<()> {
 #[test]
 fn outside_a_repository_the_command_fails_like_git() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
-    let output = run(&fixture, "git status")?;
+    // Captured, so the builtin answers rather than the utility.
+    let output = run(&fixture, "let records = $(git status)")?;
     assert_eq!(output.status.code(), Some(128), "{output:?}");
     assert!(
         stderr(&output).contains("not inside a repository"),
         "{}",
         stderr(&output)
     );
+    fixture.close()
+}
+
+#[test]
+fn output_nothing_consumes_is_presented_by_the_utility() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    repository(&fixture)?;
+    std::fs::write(fixture.workspace().join("tracked.txt"), b"changed\n")?;
+
+    // The records exist for the shell to consume; read as they are, `git log`
+    // is git's own, whole messages included.
+    for subcommand in ["log", "status", "branch"] {
+        let expected = git(&fixture, &fixture.workspace(), &[subcommand])?;
+        assert!(expected.status.success(), "{expected:?}");
+        let output = run(&fixture, &format!("git {subcommand}"))?;
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            stdout(&output),
+            String::from_utf8_lossy(&expected.stdout),
+            "git {subcommand}"
+        );
+    }
+
+    // `git log 1` is the builtin's own form, which git rejects, so the builtin
+    // prints what `git log -n 1` would, a paragraphed message included.
+    fixture.create_file("second.txt", b"second\n")?;
+    for args in [
+        vec!["add", "second.txt"],
+        vec![
+            "-c",
+            "user.name=Specification",
+            "-c",
+            "user.email=spec@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "second: a subject",
+            "-m",
+            "a body\nacross lines",
+            "-m",
+            "- and a list;\n- of edits.",
+        ],
+    ] {
+        let output = git(&fixture, &fixture.workspace(), &args)?;
+        assert!(output.status.success(), "{output:?}");
+    }
+    let expected = git(&fixture, &fixture.workspace(), &["log", "-n", "1"])?;
+    let output = run(&fixture, "git log 1")?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stdout(&output), String::from_utf8_lossy(&expected.stdout));
+
+    // `git head` is the builtin's alone, so it answers wherever it runs.
+    assert_eq!(records(&run(&fixture, "git head")?)[0]["branch"], "main");
     fixture.close()
 }
 

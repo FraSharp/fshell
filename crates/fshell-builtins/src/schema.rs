@@ -172,7 +172,7 @@ mod tests {
         // contract it leaves behind rather than on a stale copy.
         let env = registered();
         let contract = env.builtin_contract("du");
-        assert!(contract.accepts.is_some(), "du owns its arguments");
+        assert!(contract.shadows.is_some(), "du owns its arguments");
         assert_eq!((contract.schema.expect("du schema"))(&[]), DU);
     }
 }

@@ -313,7 +313,7 @@ pub async fn du_builtin(
         }
     }
 
-    if crate::utils::writes_directly(&env) {
+    if env.writes_directly() {
         crate::utils::write_stdout(&render_text(&roots, &measured, parsed.units, parsed.total))?;
     } else {
         for (root, usage) in roots.iter().zip(&measured) {

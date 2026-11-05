@@ -231,10 +231,8 @@ pub fn init(env: &Env) {
         fshell_engine::BuiltinContract {
             input: fshell_engine::InputPreference::Bytes,
             query: true,
-            accepts: None,
-            reads_stdin: None,
             word_arguments: true,
-            schema: None,
+            ..Default::default()
         },
     );
     for (name, handler) in [

@@ -318,7 +318,7 @@ pub async fn df_builtin(
         spaces.into_iter().filter(|space| space.total > 0).collect()
     };
 
-    if crate::utils::writes_directly(&env) {
+    if env.writes_directly() {
         crate::utils::write_stdout(&table(&spaces, &parsed).render())?;
     } else {
         for space in &spaces {

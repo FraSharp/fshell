@@ -2550,10 +2550,6 @@ impl Env {
         self.command_contracts.write().insert(name.into(), contract);
     }
 
-    /// Whether the builtin `name` declines this invocation in favour of the
-    /// standard utility it shadows, which must exist on the shell's PATH: the
-    /// builtin does not implement the arguments, or they read standard input
-    /// and no pipeline (`piped`) feeds the command.
     /// `args` as the builtin `name` takes them: as text, when it takes words.
     pub fn builtin_arguments(&self, name: &str, args: Vec<Val>) -> Vec<Val> {
         if !self.builtin_contract(name).word_arguments {
@@ -2567,11 +2563,29 @@ impl Env {
             .collect()
     }
 
+    /// Whether this environment's output reaches no consumer in the shell: it
+    /// runs the last stage and is not captured, so what it writes goes to the
+    /// shell's standard output as it is.
+    pub fn writes_directly(&self) -> bool {
+        !self.is_captured && self.is_last_stage
+    }
+
+    /// Whether the builtin `name` declines this invocation in favour of the
+    /// standard utility it shadows, which must exist on the shell's PATH: the
+    /// builtin does not implement the arguments, they read standard input and
+    /// no pipeline (`piped`) feeds the command, or the output is direct and
+    /// the utility presents it. See [`Shadowing`].
     pub fn builtin_declines(&self, name: &str, args: &[Val], piped: bool) -> bool {
-        let contract = self.builtin_contract(name);
-        let unimplemented = contract.accepts.is_some_and(|accepts| !accepts(args));
-        let needs_stdin = !piped && contract.reads_stdin.is_some_and(|reads| reads(args));
-        if !unimplemented && !needs_stdin {
+        let Some(shadowing) = self.builtin_contract(name).shadows else {
+            return false;
+        };
+        let unimplemented = !(shadowing.accepts)(args);
+        let needs_stdin = !piped && shadowing.reads_stdin.is_some_and(|reads| reads(args));
+        let presented_by_utility = self.writes_directly()
+            && shadowing
+                .utility_presents
+                .is_some_and(|utility| utility(args));
+        if !unimplemented && !needs_stdin && !presented_by_utility {
             return false;
         }
         let path = self.vars.read().get("PATH").map(Val::to_text);
@@ -3914,7 +3928,7 @@ pub type AsyncFallbackHandler = Arc<
 // Extracted modules
 pub mod compat;
 pub mod contracts;
-pub use contracts::{BuiltinContract, InputPreference};
+pub use contracts::{BuiltinContract, InputPreference, Shadowing};
 pub mod eval;
 pub mod format;
 pub mod glob;

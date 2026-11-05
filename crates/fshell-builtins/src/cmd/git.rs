@@ -3,17 +3,19 @@
 
 //! `git`: the repository facts a pipeline can use.
 //!
-//! Only `status`, `branch`, `head` and `log` are owned here. Every other
-//! invocation belongs to the `git` on PATH, which is what the shadowing
-//! contract in this module declares — a subcommand this builtin does not
-//! implement must keep working, and `git status --porcelain` must still print
-//! what the utility prints.
+//! Only `status`, `branch`, `head` and `log` are owned here, and only when
+//! the shell consumes their records. Every other invocation belongs to the
+//! `git` on PATH, which is what the shadowing contract in this module declares
+//! — a subcommand this builtin does not implement must keep working, `git
+//! status --porcelain` must still print what the utility prints, and a `git
+//! log` read at the terminal is git's own.
 
 use crate::error::BuiltinError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::{FxIndexMap, ShellError};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
+use fshell_git::objects::CommitInfo;
 use fshell_git::repo::Repository;
 use fshell_git::status::Status;
 use miette::SourceSpan;
@@ -38,6 +40,17 @@ pub fn accepts_git(args: &[Val]) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+/// Whether git itself presents this invocation's direct output: it runs the
+/// invocation and means the same by it. `git head` and the bare count of
+/// `git log 5` are the builtin's own, so the builtin presents those.
+pub fn utility_presents(args: &[Val]) -> bool {
+    match args.first().map(Val::to_text).as_deref() {
+        Some("head") => false,
+        Some("log") => args.len() != 2,
+        _ => true,
     }
 }
 
@@ -73,17 +86,6 @@ fn parse_depth(word: &str) -> Result<usize, ShellError> {
     })
 }
 
-/// Split `Name <email> <seconds> <timezone>` into its identity and address.
-fn identity(who: &str) -> (String, String) {
-    match (who.find('<'), who.rfind('>')) {
-        (Some(start), Some(end)) if end > start => (
-            who[..start].trim().to_string(),
-            who[start + 1..end].to_string(),
-        ),
-        _ => (who.to_string(), String::new()),
-    }
-}
-
 fn short(oid: &[u8; 20]) -> String {
     hex::encode(oid)[..7].to_string()
 }
@@ -113,7 +115,14 @@ fn not_repository(path: &Path) -> ShellError {
     .with_exit_status(128)
 }
 
-/// `git status | git branch | git head | git log [-n N]`
+/// What one invocation answers with: records for the shell to consume, or
+/// the text git itself would print.
+enum Output {
+    Records(Vec<Val>),
+    Text(String),
+}
+
+/// `git status | git branch | git head | git log [-n N | N]`
 pub async fn git_builtin(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
@@ -135,23 +144,34 @@ pub async fn git_builtin(
         0
     };
     let cwd = env.cwd();
-    let records = tokio::task::spawn_blocking(move || {
+    // Reaching the builtin with direct output means git cannot present this
+    // invocation (`git log 5`), so the builtin prints what git would.
+    let direct = env.writes_directly();
+    let output = tokio::task::spawn_blocking(move || {
         let repository = Repository::discover(&cwd).map_err(|error| match error {
             fshell_git::repo::Error::NotFound => not_repository(&cwd),
             other => ShellError::new(ErrorCode::CommandFailed, format!("git: {other}"))
                 .with_exit_status(128),
         })?;
-        let values = match subcommand.as_str() {
-            "status" => status_records(&repository),
-            "branch" => branch_records(&repository),
-            "head" => head_records(&repository),
-            "log" => log_records(&repository, depth),
-            other => Err(ShellError::new(
-                ErrorCode::InvalidArgument,
-                format!("git: '{other}' is not implemented by this builtin"),
-            )),
-        }?;
-        Ok::<_, ShellError>(values)
+        let output = match subcommand.as_str() {
+            "status" => Output::Records(status_records(&repository)?),
+            "branch" => Output::Records(branch_records(&repository)?),
+            "head" => Output::Records(head_records(&repository)?),
+            "log" if direct => Output::Text(log_text(&log_commits(&repository, depth)?)),
+            "log" => Output::Records(
+                log_commits(&repository, depth)?
+                    .iter()
+                    .map(|(oid, commit)| log_record(oid, commit))
+                    .collect(),
+            ),
+            other => {
+                return Err(ShellError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("git: '{other}' is not implemented by this builtin"),
+                ));
+            }
+        };
+        Ok::<_, ShellError>(output)
     })
     .await
     .map_err(|error| {
@@ -161,6 +181,10 @@ pub async fn git_builtin(
         )
     })??;
 
+    let records = match output {
+        Output::Records(records) => records,
+        Output::Text(text) => return crate::utils::write_stdout(&text),
+    };
     for value in records {
         if tx
             .send(PipelinePayload::Data(Arc::new(value)))
@@ -239,42 +263,79 @@ fn head_records(repository: &Repository) -> Result<Vec<Val>, ShellError> {
     ])])
 }
 
-fn log_records(repository: &Repository, depth: usize) -> Result<Vec<Val>, ShellError> {
-    let head = repository
-        .head()
-        .map_err(|error| ShellError::new(ErrorCode::CommandFailed, format!("git: {error}")))?;
-    let mut oid = head.oid;
-    let mut records = Vec::new();
-    while let (Some(current), true) = (oid, records.len() < depth) {
-        let commit = repository
-            .read_commit(&current)
-            .map_err(|error| ShellError::new(ErrorCode::CommandFailed, format!("git: {error}")))?;
-        let (author, email) = identity(&commit.author);
-        let (subject, body) = match commit.message.split_once('\n') {
-            Some((subject, body)) => (subject.to_string(), body.trim().to_string()),
-            None => (commit.message.clone(), String::new()),
-        };
-        records.push(record(&[
-            ("oid", text(hex::encode(current))),
-            ("short", text(short(&current))),
-            ("author", text(author)),
-            ("email", text(email)),
-            (
-                "time",
-                chrono::DateTime::from_timestamp(commit.time, 0)
-                    .map(Val::DateTime)
-                    .unwrap_or(Val::Null),
-            ),
-            ("subject", text(subject)),
-            ("message", text(body)),
-            (
-                "parents",
-                Val::Int(i64::try_from(commit.parents.len()).unwrap_or(i64::MAX)),
-            ),
-        ]));
+/// The first `depth` commits of HEAD's first-parent history, newest first.
+fn log_commits(
+    repository: &Repository,
+    depth: usize,
+) -> Result<Vec<([u8; 20], CommitInfo)>, ShellError> {
+    let failed = |error: fshell_git::repo::Error| {
+        ShellError::new(ErrorCode::CommandFailed, format!("git: {error}"))
+    };
+    let mut oid = repository.head().map_err(failed)?.oid;
+    let mut commits = Vec::new();
+    while let (Some(current), true) = (oid, commits.len() < depth) {
+        let commit = repository.read_commit(&current).map_err(failed)?;
         oid = commit.parents.first().copied();
+        commits.push((current, commit));
     }
-    Ok(records)
+    Ok(commits)
+}
+
+fn log_record(oid: &[u8; 20], commit: &CommitInfo) -> Val {
+    let (subject, body) = match commit.message.split_once('\n') {
+        Some((subject, body)) => (subject.to_string(), body.trim().to_string()),
+        None => (commit.message.clone(), String::new()),
+    };
+    record(&[
+        ("oid", text(hex::encode(oid))),
+        ("short", text(short(oid))),
+        ("author", text(commit.author.name.clone())),
+        ("email", text(commit.author.email.clone())),
+        (
+            "time",
+            chrono::DateTime::from_timestamp(commit.author.seconds, 0)
+                .map(Val::DateTime)
+                .unwrap_or(Val::Null),
+        ),
+        ("subject", text(subject)),
+        ("message", text(body)),
+        ("parents", number(commit.parents.len() as u64)),
+    ])
+}
+
+/// The commits as `git log` prints them by default (`--pretty=medium`): the
+/// author date in the author's own offset, and every message line indented.
+fn log_text(commits: &[([u8; 20], CommitInfo)]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (index, (oid, commit)) in commits.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let _ = writeln!(out, "commit {}", hex::encode(oid));
+        if commit.parents.len() > 1 {
+            let parents: Vec<String> = commit.parents.iter().map(short).collect();
+            let _ = writeln!(out, "Merge: {}", parents.join(" "));
+        }
+        let author = &commit.author;
+        let _ = writeln!(out, "Author: {} <{}>", author.name, author.email);
+        let _ = writeln!(out, "Date:   {}\n", git_date(author.seconds, author.offset));
+        for line in commit.message.lines() {
+            let _ = writeln!(out, "    {line}");
+        }
+    }
+    out
+}
+
+/// git's default date: `Tue Nov 3 21:06:53 2026 +0100`, in `offset`.
+fn git_date(seconds: i64, offset: i32) -> String {
+    let moment = chrono::DateTime::from_timestamp(seconds, 0).unwrap_or_default();
+    match chrono::FixedOffset::east_opt(offset) {
+        Some(zone) => moment.with_timezone(&zone),
+        None => moment.fixed_offset(),
+    }
+    .format("%a %b %-d %H:%M:%S %Y %z")
+    .to_string()
 }
 
 #[cfg(test)]
@@ -317,15 +378,27 @@ mod tests {
     }
 
     #[test]
-    fn an_identity_line_splits_into_a_name_and_an_address() {
+    fn a_date_reads_as_git_prints_it_in_the_signers_offset() {
         assert_eq!(
-            identity("A U Thor <a@example.com> 1700000000 +0000"),
-            ("A U Thor".to_string(), "a@example.com".to_string())
+            git_date(1_700_000_000, 90 * 60),
+            "Tue Nov 14 23:43:20 2023 +0130"
         );
         assert_eq!(
-            identity("no address"),
-            ("no address".to_string(), String::new())
+            git_date(1_700_000_000, -5 * 3600),
+            "Tue Nov 14 17:13:20 2023 -0500"
         );
+    }
+
+    #[test]
+    fn invocations_git_cannot_run_are_not_presented_by_git() {
+        assert!(utility_presents(&words(&["log"])));
+        assert!(utility_presents(&words(&["log", "-n", "3"])));
+        assert!(utility_presents(&words(&["status"])));
+        assert!(
+            !utility_presents(&words(&["log", "3"])),
+            "git rejects a bare count"
+        );
+        assert!(!utility_presents(&words(&["head"])), "git has no `head`");
     }
 
     #[test]

@@ -135,27 +135,50 @@ fn git(args: &[Val]) -> bool {
     crate::cmd::git::accepts_git(args)
 }
 
-/// A builtin's argument grammar: whether it implements an invocation.
-type Accepts = fn(&[Val]) -> bool;
-/// Whether an invocation reads standard input.
-type ReadsStdin = fn(&[Val]) -> bool;
+/// `git status`, `branch` and `log` are read as git prints them; the records
+/// are for pipelines. `git head` has no utility counterpart to defer to.
+fn git_presented_by_utility(args: &[Val]) -> bool {
+    crate::cmd::git::utility_presents(args)
+}
 
-const SHADOWING: &[(&str, Accepts, Option<ReadsStdin>)] = &[
-    ("cat", cat, Some(cat_reads_stdin)),
-    ("df", df, None),
-    ("diff", diff, Some(diff_reads_stdin)),
-    ("du", du, None),
-    ("env", env, None),
-    ("git", git, None),
-    ("head", head, Some(head_tail_read_stdin)),
-    ("mkdir", mkdir, None),
-    ("ps", ps, None),
-    ("sleep", sleep, None),
-    ("sort", sort, Some(sort_reads_stdin)),
-    ("tail", tail, Some(head_tail_read_stdin)),
-    ("touch", operands_only, None),
-    ("uniq", uniq, Some(uniq_reads_stdin)),
-    ("which", operands_only, None),
+use fshell_engine::Shadowing;
+
+/// What a builtin does where it shares its name with a utility. Every
+/// shadowing builtin presents its own direct output the way the utility
+/// would, except where `utility_presents` hands that to the utility.
+const fn shadows(
+    accepts: fn(&[Val]) -> bool,
+    reads_stdin: Option<fn(&[Val]) -> bool>,
+) -> Shadowing {
+    Shadowing {
+        accepts,
+        reads_stdin,
+        utility_presents: None,
+    }
+}
+
+const SHADOWING: &[(&str, Shadowing)] = &[
+    ("cat", shadows(cat, Some(cat_reads_stdin))),
+    ("df", shadows(df, None)),
+    ("diff", shadows(diff, Some(diff_reads_stdin))),
+    ("du", shadows(du, None)),
+    ("env", shadows(env, None)),
+    (
+        "git",
+        Shadowing {
+            utility_presents: Some(git_presented_by_utility),
+            ..shadows(git, None)
+        },
+    ),
+    ("head", shadows(head, Some(head_tail_read_stdin))),
+    ("mkdir", shadows(mkdir, None)),
+    ("ps", shadows(ps, None)),
+    ("sleep", shadows(sleep, None)),
+    ("sort", shadows(sort, Some(sort_reads_stdin))),
+    ("tail", shadows(tail, Some(head_tail_read_stdin))),
+    ("touch", shadows(operands_only, None)),
+    ("uniq", shadows(uniq, Some(uniq_reads_stdin))),
+    ("which", shadows(operands_only, None)),
 ];
 
 /// Builtins whose arguments are shell words — paths, flags and names — and
@@ -177,13 +200,12 @@ fn registered(env: &Env, name: &str) -> bool {
 /// replaces contracts rather than handlers, so a handler is never re-registered
 /// under the wrong registry.
 pub(crate) fn register(env: &Env) {
-    for (name, accepts, reads_stdin) in SHADOWING {
+    for (name, shadowing) in SHADOWING {
         if !registered(env, name) {
             continue;
         }
         let mut contract = env.builtin_contract(name);
-        contract.accepts = Some(*accepts);
-        contract.reads_stdin = *reads_stdin;
+        contract.shadows = Some(*shadowing);
         env.set_builtin_contract(name, contract);
     }
     for name in WORD_ARGUMENTS {

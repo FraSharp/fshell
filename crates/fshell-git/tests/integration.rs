@@ -340,6 +340,44 @@ fn linked_worktree_uses_private_head_and_shared_objects_and_refs() {
 }
 
 #[test]
+fn a_commit_records_its_author_and_committer_apart_with_their_offsets() {
+    let directory = tempfile::tempdir().expect("test fixture operation should succeed");
+    init_repo(directory.path());
+    fs::write(directory.path().join("tracked.txt"), "content")
+        .expect("test fixture operation should succeed");
+    git(directory.path(), &["add", "--all"]);
+    git(
+        directory.path(),
+        &[
+            "commit",
+            "--quiet",
+            "--author=Author Name <author@example.invalid>",
+            "--date=1700000000 +0130",
+            "--message",
+            "signed",
+        ],
+    );
+
+    let repo =
+        Repository::discover(directory.path()).expect("test fixture operation should succeed");
+    let head = repo.head().expect("test fixture operation should succeed");
+    let commit = repo
+        .read_commit(&head.oid.expect("HEAD has a commit"))
+        .expect("test fixture operation should succeed");
+    assert_eq!(commit.author.name, "Author Name");
+    assert_eq!(commit.author.email, "author@example.invalid");
+    assert_eq!(commit.author.seconds, 1_700_000_000);
+    assert_eq!(commit.author.offset, 90 * 60);
+    assert_eq!(commit.committer.name, "fshell-git tests");
+    assert_eq!(
+        commit.committer.seconds,
+        git_text(directory.path(), &["log", "-1", "--format=%ct"])
+            .parse::<i64>()
+            .expect("git prints the committer time")
+    );
+}
+
+#[test]
 fn packed_objects_and_packed_refs_are_read_by_gitoxide() {
     let directory = tempfile::tempdir().expect("test fixture operation should succeed");
     init_repo(directory.path());

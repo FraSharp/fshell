@@ -571,7 +571,7 @@ pub async fn doctor_builtin(
     }
 
     let findings = diagnose(&env);
-    if crate::utils::writes_directly(&env) {
+    if env.writes_directly() {
         crate::utils::write_stdout(&render(&findings, parsed.quiet))?;
     } else {
         for finding in &findings {
