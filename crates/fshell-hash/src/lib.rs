@@ -115,11 +115,17 @@ pub use fast_hash::{MapBuildHasher, MapHasher};
 
 /// Randomly seeded hasher for maps that may contain attacker-controlled keys.
 ///
-/// This aliases the standard library's `RandomState`; its implementation and
-/// algorithm may change with the Rust version. It is intended to reduce
-/// hash-flooding risk, not to provide general-purpose cryptographic hashing.
+/// Every process draws a random global seed and every map its own per-map
+/// seed, so no input collides in every instance: a file crafted in advance
+/// cannot flood the maps it is parsed into, and tables do not share probe
+/// patterns. That is the threat a shell faces. It does not claim resistance to
+/// an attacker who observes hash outputs interactively — hash values are never
+/// exposed, and maps iterate in insertion order rather than hash order.
+///
+/// Keys that hash a precomputed value, such as interned `Ustr` strings, cost a
+/// single folded multiply.
 #[cfg(feature = "std")]
-pub type RandomBuildHasher = std::collections::hash_map::RandomState;
+pub type RandomBuildHasher = foldhash::fast::RandomState;
 
 /// Hash map whose hasher is randomly seeded for each map instance.
 #[cfg(feature = "std")]

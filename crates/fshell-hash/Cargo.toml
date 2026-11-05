@@ -10,11 +10,12 @@ repository.workspace = true
 
 [features]
 default = ["std", "fast", "digest"]
-std = []
+std = ["dep:foldhash"]
 fast = []
 digest = ["dep:digest"]
 
 [dependencies]
+foldhash = { workspace = true, optional = true }
 digest = { version = "0.11.3", optional = true }
 
 [lints]
