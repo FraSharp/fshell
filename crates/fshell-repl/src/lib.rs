@@ -2124,8 +2124,7 @@ async fn handle_line_generic_inner(
         }
     }
 
-    if env.is_customizer_active.load(Ordering::SeqCst) {
-        env.is_customizer_active.store(false, Ordering::SeqCst);
+    if env.take_prompt_customizer_request() {
         let config = crate::prompt_config::load_config();
         {
             let mut w = env.prompt_config.write();

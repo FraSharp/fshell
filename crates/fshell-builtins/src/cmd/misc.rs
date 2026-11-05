@@ -962,8 +962,7 @@ pub fn prompt_builtin(
 
     match cmd {
         None | Some("tui") => {
-            env.is_customizer_active
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            env.request_prompt_customizer();
             let msg = "Opening prompt customizer...".to_string();
             tokio::spawn(async move {
                 let _ = tx

@@ -1158,7 +1158,9 @@ pub struct Env {
     pub is_command_running: Arc<AtomicBool>,
     pub chat_mode: Arc<Mutex<Option<ChatConfig>>>,
     pub prompt_config: Arc<RwLock<PromptConfig>>,
-    pub is_customizer_active: Arc<AtomicBool>,
+    /// Set by `prompt tui` for the REPL to open the prompt customizer once
+    /// the command finishes; see [`Env::take_prompt_customizer_request`].
+    prompt_customizer_requested: Arc<AtomicBool>,
     pub is_last_stage: bool,
     /// Descriptor destinations for an external command stage with output
     /// redirections. `None` means the stage has no redirections and the
@@ -1293,7 +1295,10 @@ impl std::fmt::Debug for Env {
             .field("options", &self.options)
             .field("backpressure_count", &self.backpressure_count)
             .field("chat_mode", &self.chat_mode)
-            .field("is_customizer_active", &self.is_customizer_active)
+            .field(
+                "prompt_customizer_requested",
+                &self.prompt_customizer_requested,
+            )
             .field("completions", &self.completions)
             .finish()
     }
@@ -2125,7 +2130,7 @@ impl Env {
             is_command_running: Arc::new(AtomicBool::new(false)),
             chat_mode: Arc::new(Mutex::new(None)),
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
-            is_customizer_active: Arc::new(AtomicBool::new(false)),
+            prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
             stdio_plan: None,
             confinement: None,
@@ -2283,7 +2288,7 @@ impl Env {
             is_command_running: Arc::new(AtomicBool::new(false)),
             chat_mode: Arc::new(Mutex::new(None)),
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
-            is_customizer_active: Arc::new(AtomicBool::new(false)),
+            prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
             stdio_plan: None,
             confinement: None,
@@ -2412,7 +2417,7 @@ impl Env {
             is_command_running: self.is_command_running.clone(),
             chat_mode: self.chat_mode.clone(),
             prompt_config: self.prompt_config.clone(),
-            is_customizer_active: self.is_customizer_active.clone(),
+            prompt_customizer_requested: self.prompt_customizer_requested.clone(),
             is_last_stage: self.is_last_stage,
             stdio_plan: self.stdio_plan.clone(),
             confinement: self.confinement.clone(),
@@ -3989,6 +3994,17 @@ impl Env {
             .sigint_pending
             .store(true, Ordering::Release);
         self.job_control.cancellation_notify.notify_waiters();
+    }
+
+    pub fn request_prompt_customizer(&self) {
+        self.prompt_customizer_requested
+            .store(true, Ordering::Release);
+    }
+
+    /// Take a pending customizer request, so each request opens it once.
+    pub fn take_prompt_customizer_request(&self) -> bool {
+        self.prompt_customizer_requested
+            .swap(false, Ordering::AcqRel)
     }
 
     pub fn request_shell_cancellation(&self) {
