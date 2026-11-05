@@ -3767,6 +3767,27 @@ mod tests {
     }
 
     #[test]
+    fn for_iterates_what_its_braces_expand_to() {
+        let iterable = |source: &str| match Parser::new(source).parse_statements() {
+            Ok(stmts) => match stmts[0].unpack() {
+                Stmt::For { iter, .. } => iter.unpack().clone(),
+                other => panic!("expected a for loop, got {other:?}"),
+            },
+            Err(error) => panic!("{source}: {error}"),
+        };
+        assert!(matches!(iterable("for i in {1..3} { }"), Expr::Range(_)));
+        assert!(matches!(iterable("for i in {5..5} { }"), Expr::Range(r) if r.len() == 1));
+        match iterable("for i in {07..07} { }") {
+            Expr::List(items) => assert_eq!(items.len(), 1),
+            other => panic!("expected one padded word, got {other:?}"),
+        }
+        match iterable("for i in {a,b} { }") {
+            Expr::List(items) => assert_eq!(items.len(), 2),
+            other => panic!("expected two words, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn map_projections_end_with_the_line() {
         let stmts = Parser::new("ps | map pid command\necho done")
             .parse_statements()

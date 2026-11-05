@@ -2325,15 +2325,11 @@ fn brace_iterable(iter: Expr) -> Expr {
         && !content.contains(['{', '}'])
         && let Some((range, false)) = crate::range::IntRange::parse_brace(content)
     {
-        // A one-word expansion stays the literal word, as below.
-        return if range.len() < 2 {
-            iter
-        } else {
-            Expr::Range(range)
-        };
+        return Expr::Range(range);
     }
     let words = expand_braces(text);
-    if words.len() < 2 {
+    // Braces that expand to nothing but themselves (`{x}`) are a literal word.
+    if words.len() == 1 && words[0] == *text {
         return iter;
     }
     Expr::List(
