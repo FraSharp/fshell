@@ -98,6 +98,23 @@ fn record_frame(record: &crate::row::Record, names: &[(String, ustr::Ustr)]) -> 
 
 /// The column a `map` projection produces: the name it reads, or its
 /// position for a computed value.
+/// The stages that only transform what flows into them. With no producer
+/// before them they read the shell's standard input, as a command would.
+fn consumes_records(stage: &PipelineStage) -> bool {
+    matches!(
+        stage,
+        PipelineStage::Filter { .. }
+            | PipelineStage::Map { .. }
+            | PipelineStage::Sort { .. }
+            | PipelineStage::Mark { .. }
+            | PipelineStage::Count
+            | PipelineStage::Limit { .. }
+            | PipelineStage::BoundaryOperator { .. }
+            | PipelineStage::Traverse { .. }
+            | PipelineStage::Hash { .. }
+    )
+}
+
 fn projection_column(projection: &Expr, index: usize) -> String {
     match projection {
         Expr::Variable(name) | Expr::Ident(name) => name.clone(),
@@ -1306,6 +1323,9 @@ async fn execute_pipeline_inner(
             }
         };
         let stage_clone = stage_clone.expect("AST planned stage");
+        if current_rx.is_none() && consumes_records(&stage_clone) {
+            current_rx = crate::standard_input::stream(&env_clone, pipeline_channel_size(env));
+        }
         env_clone.is_last_stage = is_last;
         let out_tx = if is_last { tx.clone() } else { stage_tx };
 

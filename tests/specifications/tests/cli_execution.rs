@@ -517,6 +517,10 @@ fn a_filter_command_first_in_a_pipeline_reads_the_shells_standard_input() -> io:
         ("tail -n 1", "2\n"),
         ("sort -r", "3\n2\n1\n"),
         ("cat | count", "3\n"),
+        ("count", "3\n"),
+        ("limit 1", "3\n"),
+        ("mark 1", "3\n> 1\n2\n"),
+        ("@json | count", "3\n"),
     ] {
         let output = command(&fixture)?
             .args(["--native", "-c", script])

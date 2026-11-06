@@ -565,6 +565,18 @@ impl Parser {
                 }
             }
 
+            // A boundary operator can open a pipeline that reads its input:
+            // `@json < data.json`, or standard input itself.
+            if self.peek() == Some('@')
+                && self
+                    .input
+                    .get(self.pos + 1)
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+            {
+                let pipeline = self.parse_pipeline()?;
+                return Ok(Expr::Pipeline(pipeline));
+            }
+
             // Check for path-like command names (/bin/ls, ./foo, ~/bin/tool)
             if matches!(self.peek(), Some('/') | Some('~')) {
                 let pipeline = self.parse_pipeline()?;

@@ -114,6 +114,8 @@ the engine provides three execution modes for pipelines:
 
 pipeline stages are first-class keywords evaluated by the engine.
 
+a stage or boundary operator with nothing before it reads the shell's standard input one line at a time, the way a command would, unless that input is a terminal: `printf 'a\nb\n' | fsh -c count` prints `2`, and `@json < data.json` parses a file.
+
 ### `filter`
 
 filters records using a boolean condition expression.
