@@ -84,7 +84,8 @@ fn classify_parse_error(input: &str, error: ParseError) -> ValidationResult {
     }
 }
 
-fn char_hint(expected: char) -> &'static str {
+/// The prompt hint for input left waiting on `expected`.
+pub(crate) fn char_hint(expected: char) -> &'static str {
     match expected {
         '{' | '}' => "brace",
         '(' | ')' => "paren",

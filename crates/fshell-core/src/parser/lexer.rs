@@ -152,6 +152,19 @@ impl Parser {
         SourceSpan::new(start.into(), end.saturating_sub(start).max(1))
     }
 
+    /// The last visible character, where an error about the input ending
+    /// early can point at something the reader sees.
+    pub(crate) fn end_span(&self) -> SourceSpan {
+        let last = self
+            .input
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .unwrap_or(0);
+        let start = self.byte_offset(last);
+        let end = self.byte_offset((last + 1).min(self.input.len()));
+        SourceSpan::new(start.into(), end.saturating_sub(start))
+    }
+
     pub(crate) fn span_from(&self, start: usize) -> SourceSpan {
         let from = self.byte_offset(start);
         let to = self.byte_offset(self.pos);
@@ -216,10 +229,10 @@ impl Parser {
                 found: c,
                 span: self.span_from(start),
             }),
-            None => Err(ParseError::ExpectedChar {
-                expected,
-                found: '\0',
-                span: self.current_span(),
+            None => Err(ParseError::Incomplete {
+                construct: crate::validator::char_hint(expected),
+                message: format!("Missing `{expected}` before the end of the input"),
+                span: self.end_span(),
             }),
         }
     }
