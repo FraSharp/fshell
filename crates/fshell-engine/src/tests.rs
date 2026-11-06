@@ -1520,9 +1520,11 @@ mod tests {
                 },
             }],
         };
+        // The bare environment has no `rm` to run; what matters is that the
+        // declaration is not refused as a mutation.
         let res = eval_stmt(&stmt, &env, false).await;
         assert!(
-            res.is_ok(),
+            !matches!(res, Err(EngineError::MutationNotAllowed { .. })),
             "Expected unsafe to allow mutation, got: {:?}",
             res.err()
         );

@@ -894,6 +894,24 @@ pub(crate) fn negate(value: Val) -> Result<Val, EngineError> {
     }
 }
 
+/// One tick of an `every` cell: the values its body's expressions produce.
+async fn every_tick(body: &[Stmt], env: &Env) -> Result<Vec<Val>, EngineError> {
+    let mut results = Vec::new();
+    for stmt in body {
+        match stmt.unpack() {
+            Stmt::Expr(expr) => match eval_expr(expr, env).await? {
+                Val::List(list) => results.extend(list),
+                Val::Null => {}
+                other => results.push(other),
+            },
+            other => {
+                Box::pin(eval_stmt(other, env, false)).await?;
+            }
+        }
+    }
+    Ok(results)
+}
+
 pub(crate) fn resolve_ident_value(name: &str, env: &Env) -> Val {
     if let Some(ref locals) = env.local_vars
         && let Some(val) = locals.get(name)
@@ -2734,16 +2752,25 @@ async fn eval_stmt_inner(
                 pipes.insert(name.clone(), fshell_core::source::pipeline(pipeline));
             }
 
-            // Send registration event to global scheduler
-            let _ = env
+            // The declaration completes with the cell's first value, so the
+            // next statement reads a result rather than an empty placeholder.
+            env.start_reactive_scheduler();
+            let (ready, first) = tokio::sync::oneshot::channel();
+            let registered = env
                 .reactive
                 .tx
                 .send(ReactiveEvent::RegisterCell {
                     name: name.clone(),
                     pipeline: pipeline.clone(),
                     tx,
+                    ready,
                 })
                 .await;
+            if registered.is_ok()
+                && let Ok(result) = first.await
+            {
+                result?;
+            }
 
             Ok(Flow::Normal)
         }
@@ -2965,7 +2992,11 @@ async fn eval_stmt_inner(
             unit,
             body,
         } => {
-            let (tx, rx) = tokio::sync::watch::channel(Arc::new(Vec::new()));
+            // The first tick runs as part of the declaration, so the cell holds
+            // a value as soon as it exists and a failing body fails it.
+            env.start_reactive_scheduler();
+            let first = every_tick(body, env).await?;
+            let (tx, rx) = tokio::sync::watch::channel(Arc::new(first));
             {
                 let mut cells = lock_reactive!(env.reactive.cells.write());
                 cells.insert(name.clone(), rx);
@@ -3002,6 +3033,8 @@ async fn eval_stmt_inner(
                 .max(1);
 
                 let mut interval = tokio::time::interval(std::time::Duration::from_millis(millis));
+                // The immediate first tick already ran in the declaration.
+                interval.tick().await;
                 loop {
                     if tx.receiver_count() == 0 {
                         break;
@@ -3012,46 +3045,19 @@ async fn eval_stmt_inner(
 
                     interval.tick().await;
 
-                    let mut results = Vec::new();
-                    let mut tick_error = None;
-                    for stmt in &body_clone {
-                        match stmt.unpack() {
-                            Stmt::Expr(expr) => match eval_expr(expr, &env_clone).await {
-                                Ok(val) => match val {
-                                    Val::List(list) => results.extend(list),
-                                    Val::Null => {}
-                                    other => results.push(other),
-                                },
-                                Err(error) => {
-                                    tick_error = Some(error);
-                                    break;
-                                }
-                            },
-                            other_stmt => {
-                                match Box::pin(eval_stmt(other_stmt, &env_clone, false)).await {
-                                    Ok(_) => {}
-                                    Err(error) => {
-                                        tick_error = Some(error);
-                                        break;
-                                    }
-                                }
-                            }
+                    match every_tick(&body_clone, &env_clone).await {
+                        Ok(results) => {
+                            let _ = tx.send(Arc::new(results));
+                            let _ = env_clone
+                                .reactive
+                                .tx
+                                .send(ReactiveEvent::TriggerCell(name_clone.clone()))
+                                .await;
                         }
-                    }
-
-                    if let Some(error) = tick_error {
                         // A failed tick must not replace a valid snapshot with
                         // partial data. Keep polling so transient failures can
                         // recover, while making the diagnostic observable.
-                        env_clone.set_last_error(FshDiag::new(error));
-                    } else {
-                        let _ = tx.send(Arc::new(results));
-
-                        let _ = env_clone
-                            .reactive
-                            .tx
-                            .send(ReactiveEvent::TriggerCell(name_clone.clone()))
-                            .await;
+                        Err(error) => env_clone.set_last_error(FshDiag::new(error)),
                     }
                 }
             });

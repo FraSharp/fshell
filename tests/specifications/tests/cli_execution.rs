@@ -533,6 +533,23 @@ fn a_filter_command_first_in_a_pipeline_reads_the_shells_standard_input() -> io:
 }
 
 #[test]
+fn a_reactive_cell_holds_its_first_value_once_declared() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("one.txt", b"1")?;
+    fixture.create_file("two.txt", b"2")?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "$= files = ls | count\n$= polled = every 1h { ls | count }\necho $files $polled",
+        ])
+        .run()
+        .expect("reactive cell declaration");
+    assert_output(&output, 0, b"[2] [2]\n", b"");
+    fixture.close()
+}
+
+#[test]
 fn deep_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?

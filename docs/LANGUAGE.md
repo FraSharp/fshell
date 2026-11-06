@@ -962,7 +962,7 @@ $= hot_processes = ps | filter cpu > 50.0
 $= disk_free = every 10s { df | filter mount == "/" | map free }
 ```
 
-reading `$hot_processes` anywhere in fshell evaluates to the latest live snapshot.
+a declaration evaluates its cell once before it completes, so the next statement already reads a value, and a body that fails fails the declaration. reading `$hot_processes` anywhere in fshell evaluates to the latest live snapshot.
 
 ### `every` loops
 

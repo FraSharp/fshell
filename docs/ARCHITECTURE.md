@@ -150,8 +150,10 @@ every session initializes components in strict bottom-up dependency order:
 
 ### light boot vs full boot
 
-- **`-c` path (`Env::for_command()`)**: lightweight boot omitting session handoff, reactive stream schedulers, history database open, and FTUI terminal raw mode.
-- **interactive path (`Env::new()`)**: full boot with reactive schedulers, SQLite history (`history.db`), frecency tracking (`frecency.db`), prompt segment renderers, and signal traps.
+on either path, the reactive cell scheduler starts with the first `$=` declaration, so a shell that declares no cell never runs it.
+
+- **`-c` path (`Env::for_command()`)**: lightweight boot omitting session handoff, history database open, and FTUI terminal raw mode.
+- **interactive path (`Env::new()`)**: full boot with SQLite history (`history.db`), frecency tracking (`frecency.db`), prompt segment renderers, and signal traps.
 
 ### session handoff persistence
 

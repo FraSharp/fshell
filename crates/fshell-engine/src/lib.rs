@@ -762,13 +762,17 @@ pub struct CapPromptRequest {
     pub response_tx: std::sync::mpsc::Sender<CapPromptResponse>,
 }
 
-#[derive(Debug, Clone)]
+/// Answers a cell's declaration once its first evaluation is done.
+pub type CellReady = tokio::sync::oneshot::Sender<Result<(), EngineError>>;
+
+#[derive(Debug)]
 pub enum ReactiveEvent {
     TriggerCell(String),
     RegisterCell {
         name: String,
         pipeline: fshell_core::Pipeline,
         tx: watch::Sender<Arc<Vec<Val>>>,
+        ready: CellReady,
     },
 }
 
@@ -2039,6 +2043,15 @@ impl Env {
         }
     }
 
+    /// Start the cell scheduler the first time a cell needs it, so a shell
+    /// that never declares one never runs it.
+    pub(crate) fn start_reactive_scheduler(&self) {
+        let pending = self.reactive.pending_scheduler.lock().take();
+        if let Some(rx) = pending {
+            tokio::spawn(run_reactive_scheduler(self.clone(), rx));
+        }
+    }
+
     pub fn track_cell(&self, name: String) {
         if !self.reactive.tracking_active.load(Ordering::Acquire) {
             return;
@@ -2054,7 +2067,6 @@ impl Env {
 
     /// Construct an interactive/full environment with a caller-owned trace sink.
     pub fn new_with_trace(trace: Arc<crate::trace::TraceSink>) -> Self {
-        let (reactive_tx, reactive_rx) = tokio::sync::mpsc::channel(1000);
         let (cap_prompt_tx, cap_prompt_rx) = tokio::sync::mpsc::channel(PIPELINE_CHANNEL_SIZE);
         let exe_path = Arc::new(crate::exe::resolve_exe());
         let initial_cwd = std::env::current_dir()
@@ -2085,16 +2097,7 @@ impl Env {
                 std::env::var("FSH_PROFILE").is_ok(),
             ))),
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
-            reactive: reactive::Reactivity {
-                cells: Arc::new(RwLock::new(FxHashMap::default())),
-                tx: Arc::new(reactive_tx),
-                pipelines: Arc::new(RwLock::new(FxHashMap::default())),
-                deps: Arc::new(RwLock::new(FxHashMap::default())),
-                tracked_reads: Arc::new(RwLock::new(None)),
-                tracked_cells: Arc::new(RwLock::new(None)),
-                tracking_active: Arc::new(AtomicBool::new(false)),
-                has_cells: Arc::new(AtomicBool::new(false)),
-            },
+            reactive: reactive::Reactivity::new(),
             special_vars: Arc::new(special_vars::SpecialVars::new()),
             temp_files: Arc::new(Mutex::new(Vec::new())),
             trace,
@@ -2197,13 +2200,6 @@ impl Env {
             }
         }
 
-        // Spawn central reactive scheduler only if tokio runtime is active
-        let env_clone = env.clone();
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::spawn(async move {
-                run_reactive_scheduler(env_clone, reactive_rx).await;
-            });
-        }
         // Load universal variables from universal.json
         env.load_universal_vars();
         // Load persisted env exports (export -U) from env_exports.json
@@ -2247,16 +2243,7 @@ impl Env {
             preview_theme: Arc::new(RwLock::new(None)),
             profiler: Arc::new(RwLock::new(crate::profiler::ProfilerState::new(true))),
             prompt_config: Arc::new(RwLock::new(PromptConfig::default())),
-            reactive: reactive::Reactivity {
-                cells: Arc::new(RwLock::new(FxHashMap::default())),
-                tx: Arc::new(tokio::sync::mpsc::channel(1).0),
-                pipelines: Arc::new(RwLock::new(FxHashMap::default())),
-                deps: Arc::new(RwLock::new(FxHashMap::default())),
-                tracked_reads: Arc::new(RwLock::new(None)),
-                tracked_cells: Arc::new(RwLock::new(None)),
-                tracking_active: Arc::new(AtomicBool::new(false)),
-                has_cells: Arc::new(AtomicBool::new(false)),
-            },
+            reactive: reactive::Reactivity::new(),
             special_vars: Arc::new(special_vars::SpecialVars::new()),
             temp_files: Arc::new(Mutex::new(Vec::new())),
             trace,
@@ -3876,19 +3863,17 @@ fn topological_sort(
 }
 
 #[allow(clippy::type_complexity)]
+/// Evaluate one cell, publish its value and record what it read, so a change
+/// to one of those cells or files re-evaluates it.
 async fn trigger_eval(
     name: &str,
     cells: &FxHashMap<String, (fshell_core::Pipeline, watch::Sender<Arc<Vec<Val>>>)>,
     deps: &mut FxHashMap<String, std::collections::HashSet<String>>,
-    watched_paths: &mut FxHashMap<String, std::collections::HashSet<PathBuf>>,
-    watchers: &mut FxHashMap<String, notify::RecommendedWatcher>,
+    file_watcher: &std::sync::mpsc::Sender<reactive::WatchRequest>,
     env: &Env,
-) {
-    use notify::Watcher;
-
-    let (pipeline, tx) = match cells.get(name) {
-        Some(c) => c,
-        None => return,
+) -> Result<(), EngineError> {
+    let Some((pipeline, tx)) = cells.get(name) else {
+        return Ok(());
     };
 
     let env_clone = env.clone();
@@ -3899,17 +3884,9 @@ async fn trigger_eval(
         .tracking_active
         .store(true, Ordering::Release);
 
-    match collect_pipeline(pipeline, &env_clone).await {
-        Ok(vals) => {
-            let _ = tx.send(Arc::new(vals));
-        }
-        Err(error) => {
-            // Keep the last successful snapshot visible. A transient failure
-            // must be observable as a structured diagnostic, not as an empty
-            // value that looks like a legitimate query result.
-            env.set_last_error(FshDiag::new(error));
-        }
-    }
+    let result = collect_pipeline(pipeline, &env_clone).await.map(|vals| {
+        let _ = tx.send(Arc::new(vals));
+    });
 
     env_clone
         .reactive
@@ -3929,36 +3906,8 @@ async fn trigger_eval(
         .unwrap_or_default();
 
     deps.insert(name.to_string(), tracked_cells);
-
-    if !watchers.contains_key(name) {
-        let trigger_tx = env.reactive.tx.clone();
-        let cell_name = name.to_string();
-        if let Ok(w) = notify::RecommendedWatcher::new(
-            move |res: Result<notify::Event, notify::Error>| {
-                if res.is_ok() {
-                    let _ = trigger_tx.blocking_send(ReactiveEvent::TriggerCell(cell_name.clone()));
-                }
-            },
-            notify::Config::default(),
-        ) {
-            watchers.insert(name.to_string(), w);
-        }
-    }
-
-    if let Some(w) = watchers.get_mut(name) {
-        let old_paths = watched_paths.entry(name.to_string()).or_default();
-        for path in old_paths.iter() {
-            if !tracked_paths.contains(path) {
-                let _ = w.unwatch(path);
-            }
-        }
-        for path in tracked_paths.iter() {
-            if !old_paths.contains(path) {
-                let _ = w.watch(path, notify::RecursiveMode::NonRecursive);
-            }
-        }
-        *old_paths = tracked_paths;
-    }
+    let _ = file_watcher.send((name.to_string(), tracked_paths));
+    result
 }
 
 pub async fn run_reactive_scheduler(env: Env, mut rx: tokio::sync::mpsc::Receiver<ReactiveEvent>) {
@@ -3966,37 +3915,33 @@ pub async fn run_reactive_scheduler(env: Env, mut rx: tokio::sync::mpsc::Receive
     let mut cells: FxHashMap<String, (fshell_core::Pipeline, watch::Sender<Arc<Vec<Val>>>)> =
         FxHashMap::default();
     let mut deps: FxHashMap<String, std::collections::HashSet<String>> = FxHashMap::default();
-    let mut watchers: FxHashMap<String, notify::RecommendedWatcher> = FxHashMap::default();
-    let mut watched_paths: FxHashMap<String, std::collections::HashSet<PathBuf>> =
-        FxHashMap::default();
+    let mut declarations: FxHashMap<String, CellReady> = FxHashMap::default();
+    let file_watcher = reactive::spawn_file_watcher(env.reactive.tx.clone());
 
     while let Some(event) = rx.recv().await {
         if env.job_control.cancellation.load(Ordering::Acquire) {
             break;
         }
         let mut dirty = std::collections::HashSet::new();
-
-        match event {
-            ReactiveEvent::RegisterCell { name, pipeline, tx } => {
+        let mut accept = |event| match event {
+            ReactiveEvent::RegisterCell {
+                name,
+                pipeline,
+                tx,
+                ready,
+            } => {
                 cells.insert(name.clone(), (pipeline, tx));
-                dirty.insert(name.clone());
+                declarations.insert(name.clone(), ready);
+                dirty.insert(name);
             }
             ReactiveEvent::TriggerCell(name) => {
-                dirty.insert(name.clone());
+                dirty.insert(name);
             }
-        }
-
+        };
+        accept(event);
         // Drain all pending events to avoid losing events under load
         while let Ok(next_event) = rx.try_recv() {
-            match next_event {
-                ReactiveEvent::RegisterCell { name, pipeline, tx } => {
-                    cells.insert(name.clone(), (pipeline, tx));
-                    dirty.insert(name.clone());
-                }
-                ReactiveEvent::TriggerCell(name) => {
-                    dirty.insert(name.clone());
-                }
-            }
+            accept(next_event);
         }
 
         let all_names: std::collections::HashSet<String> = cells.keys().cloned().collect();
@@ -4008,10 +3953,7 @@ pub async fn run_reactive_scheduler(env: Env, mut rx: tokio::sync::mpsc::Receive
             }
         };
 
-        let mut affected = std::collections::HashSet::new();
-        for d in &dirty {
-            affected.insert(d.clone());
-        }
+        let mut affected = dirty;
 
         // Trace downstream dependencies
         for node in &order {
@@ -4025,15 +3967,18 @@ pub async fn run_reactive_scheduler(env: Env, mut rx: tokio::sync::mpsc::Receive
         // Re-evaluate affected cells in exact topological order
         for node in &order {
             if affected.contains(node) {
-                trigger_eval(
-                    node,
-                    &cells,
-                    &mut deps,
-                    &mut watched_paths,
-                    &mut watchers,
-                    &env,
-                )
-                .await;
+                let result = trigger_eval(node, &cells, &mut deps, &file_watcher, &env).await;
+                match (declarations.remove(node), result) {
+                    // The declaration reports its own first evaluation.
+                    (Some(ready), result) => {
+                        let _ = ready.send(result);
+                    }
+                    // Keep the last successful snapshot visible. A transient
+                    // failure must be observable as a structured diagnostic,
+                    // not as an empty value that looks like a query result.
+                    (None, Err(error)) => env.set_last_error(FshDiag::new(error)),
+                    (None, Ok(())) => {}
+                }
             }
         }
     }
