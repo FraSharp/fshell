@@ -1074,9 +1074,11 @@ impl Parser {
                         quote: QuoteKind::Unquoted,
                     });
                 }
-                // Raw string argument: `grep r"\.tmp$"`. Adjacent `r"` would
-                // otherwise be ordinary shell adjacency (`r` + a quoted word).
-                'r' if self.pos + 1 < self.input.len()
+                // Raw string argument: `grep r"\.tmp$"`. Only at the start of a
+                // word: in `bar"y"` the `r` is text before a quoted word.
+                'r' if parts.is_empty()
+                    && literal.is_empty()
+                    && self.pos + 1 < self.input.len()
                     && self.input[self.pos + 1] == '"'
                     && !(self.pos + 2 < self.input.len() && self.input[self.pos + 2] == '"') =>
                 {

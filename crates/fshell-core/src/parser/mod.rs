@@ -3788,6 +3788,35 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_string_opens_only_at_the_start_of_a_word() {
+        let args = |source: &str| match last_stage_of(source) {
+            PipelineStage::CommandCall { args, .. } => args,
+            other => panic!("expected a command, got {other:?}"),
+        };
+        let words = args(r#"echo bar"y" r"a\b""#);
+        assert_eq!(
+            words[0],
+            Expr::String(vec![
+                StringPart::Lit {
+                    text: "bar".into(),
+                    quote: QuoteKind::Unquoted
+                },
+                StringPart::Lit {
+                    text: "y".into(),
+                    quote: QuoteKind::Double
+                },
+            ])
+        );
+        assert_eq!(
+            words[1],
+            Expr::String(vec![StringPart::Lit {
+                text: r"a\b".into(),
+                quote: QuoteKind::Single
+            }])
+        );
+    }
+
+    #[test]
     fn map_projections_end_with_the_line() {
         let stmts = Parser::new("ps | map pid command\necho done")
             .parse_statements()
