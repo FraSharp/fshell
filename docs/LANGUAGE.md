@@ -517,6 +517,8 @@ a type annotation accepts a primitive name (`Int`, `Float`, `String`, `Bool`, `L
 where `..` allows extra fields). a value that does not satisfy its constraint fails
 the declaration with a type-constraint error; `null` satisfies every constraint.
 
+`env` is the shell's environment as a map (`$env.HOME`). it cannot be bound with `let` or assigned; `export NAME=value` changes one of its variables.
+
 ### the last result (`_`)
 
 `_` holds the value of the last statement that produced one: a `let` or assignment binds it, and an expression statement binds it. In the interactive shell the records the previous command displayed are held the same way, so a listing can be re-sliced without running the command again.

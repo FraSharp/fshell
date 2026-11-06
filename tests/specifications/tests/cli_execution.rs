@@ -550,6 +550,24 @@ fn a_reactive_cell_holds_its_first_value_once_declared() -> io::Result<()> {
 }
 
 #[test]
+fn binding_the_environment_map_is_refused_not_silently_lost() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for script in ["let env = \"prod\"", "let env = 1\nenv = 2", "env += 1"] {
+        let output = command(&fixture)?
+            .args(["--native", "--error-format", "compact", "-c", script])
+            .run()
+            .expect("binding env");
+        assert_eq!(output.status.code(), Some(1), "{script}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.capture.stderr)
+                .contains("`env` is the shell's environment"),
+            "{script}: {output:?}"
+        );
+    }
+    fixture.close()
+}
+
+#[test]
 fn deep_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?

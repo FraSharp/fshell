@@ -912,6 +912,17 @@ async fn every_tick(body: &[Stmt], env: &Env) -> Result<Vec<Val>, EngineError> {
     Ok(results)
 }
 
+/// `env` is the shell's environment map: a value bound to it would be
+/// replaced by the environment the next time it is read.
+fn check_assignable(name: &str) -> Result<(), EngineError> {
+    if name == "env" {
+        return Err(EngineError::from(
+            "`env` is the shell's environment and cannot be assigned; use `export NAME=value` to change one of its variables",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_ident_value(name: &str, env: &Env) -> Val {
     if let Some(ref locals) = env.local_vars
         && let Some(val) = locals.get(name)
@@ -1972,6 +1983,9 @@ fn try_eval_stmt_sync_inner(
             Some(Ok(Flow::Normal))
         }
         Stmt::Let { name, ty, expr } => {
+            if let Err(error) = check_assignable(name) {
+                return Some(Err(error));
+            }
             let val_res = try_eval_sync(expr, env)?;
             let val = match val_res {
                 Ok(v) => v,
@@ -1993,6 +2007,9 @@ fn try_eval_stmt_sync_inner(
             Some(Ok(Flow::Normal))
         }
         Stmt::Assign { name, expr } => {
+            if let Err(error) = check_assignable(name) {
+                return Some(Err(error));
+            }
             let val_res = try_eval_sync(expr, env)?;
             let val = match val_res {
                 Ok(v) => v,
@@ -2019,6 +2036,9 @@ fn try_eval_stmt_sync_inner(
             Some(Ok(Flow::Normal))
         }
         Stmt::Update { name, op, expr } => {
+            if let Err(error) = check_assignable(name) {
+                return Some(Err(error));
+            }
             let val = match try_eval_sync(expr, env)? {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
@@ -2475,6 +2495,7 @@ async fn eval_stmt_inner(
             Ok(Flow::Normal)
         }
         Stmt::Let { name, ty, expr } => {
+            check_assignable(name)?;
             env.execution.take_substitution_status();
             let val = eval_rhs!(expr, env);
             // An assignment's status is its last substitution's, or success.
@@ -2494,6 +2515,7 @@ async fn eval_stmt_inner(
             Ok(Flow::Normal)
         }
         Stmt::Assign { name, expr } => {
+            check_assignable(name)?;
             env.execution.take_substitution_status();
             let val = eval_rhs!(expr, env);
             // An assignment's status is its last substitution's, or success.
@@ -2517,6 +2539,7 @@ async fn eval_stmt_inner(
             Ok(Flow::Normal)
         }
         Stmt::Update { name, op, expr } => {
+            check_assignable(name)?;
             let val = eval_rhs!(expr, env);
             update_variable(env, name, *op, val)?;
             Ok(Flow::Normal)
