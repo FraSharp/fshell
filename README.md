@@ -1,24 +1,235 @@
 # fshell (fsh)
 
-a structured-data unix shell.
+a unix shell that passes structured data through pipes instead of text.
 
-fshell keeps the syntax you already type — pipes, redirections, `&&`, globs, job control — and moves typed values between pipeline stages instead of raw bytes. `ls`, `ps` and friends emit records whose fields you can filter and project directly; `@json`, `@csv`, `@yaml` and `@table` convert at the boundaries.
+fshell keeps the syntax you already know (pipes, redirections, `&&`, globs, job control), but the values passed between commands have types: a number stays a number, a date stays a date, and a file listing is a list of records with named fields. you filter and sort by field name instead of splitting columns with `awk`, and `@json`, `@csv` and `@table` convert records to text and back.
 
-a POSIX compatibility engine is bundled for the bash/zsh scripts you already have, so migrating is optional rather than a rewrite.
+existing bash and zsh scripts run through a bundled POSIX engine, so you don't need to rewrite them to switch.
 
-**status:** work in progress. it is daily-drivable, but bash and zsh are still more battle-tested; the honest gaps are listed in [what's rough today](#whats-rough-today).
+**status:** work in progress. i use it every day, but bash and zsh have been tested for decades longer; the known gaps are listed in [what's rough today](#whats-rough-today).
 
 ---
 
-## what you get
+## examples
 
-- **typed pipelines** — stages carry `Map`, `List`, `Int`, `String`, `Blob` and friends, not text. `filter size > 1K`, `sort cpu desc`, `map pid command` work on fields; no `awk`/`cut` column splitting.
-- **your existing scripts still run** — `fsh --posix script.sh` executes through the bundled POSIX engine, and `sh { ... }` runs POSIX code in-process against the same environment.
-- **one binary** — line editor, completions, SQLite history, git-aware prompt and themes are compiled in; nothing is sourced at startup.
-- **stages don't fork** — `filter`, `map`, `sort`, `grep`, `count`, `limit`, `traverse` and `hash` are language keywords evaluated in-process.
-- **unix tools that understand structure** — `ls`, `ps`, `files`, `z`, `vault`, `extract`, `serve`, `string`, `diff`, plus `json` and `csv` helpers.
-- **safety rails** — catastrophic commands are blocked (or confirmed interactively), and external processes can run under a Landlock (Linux) or Seatbelt (macOS) sandbox with capability gating.
-- **one language for prompt and scripts** — anything you type works in a `.fsh` file and the other way round.
+list the docs over 20KB, sorted by the biggest first:
+
+```console
+$ ls docs | filter size > 20KB | sort size desc | map name size | @table
+| name                 | size  |
+|----------------------|-------|
+| LANGUAGE.md          | 37898 |
+| PERFORMANCE-AUDIT.md | 31129 |
+| ARCHITECTURE.md      | 25986 |
+| BUILTINS.md          | 21540 |
+```
+
+show the last three commits with their short hash, author and subject:
+
+```console
+$ git log 3 | map short author subject | @table
+| short   | author   | subject                                                 |
+|---------|----------|---------------------------------------------------------|
+| 05aa978 | FraSharp | tests: give the bare count test an empty standard input |
+| a9ad276 | FraSharp | parser: report a missing closer at the end of input wh… |
+| 9cd67e6 | FraSharp | engine, core: name types, not internal values, in type… |
+```
+
+a few more:
+
+```fsh
+cat requests.ndjson | @json | filter status >= 500 | map path ms   # list the failed requests in a JSON log
+git status | filter worktree == "modified" | map path                # list the files modified in the worktree
+du -d 1 | sort size desc | limit 5                                   # show the five biggest directories here
+df | filter use_percent > 90                                         # list the filesystems over 90% full
+ps | filter cpu > 20.0 | sort cpu desc | @table                      # list the processes using more than 20% CPU
+```
+
+---
+
+## features
+
+### built-in commands that emit records
+
+the common commands are built in. when their output goes into a pipeline they send records instead of formatted text; at the terminal they print the usual output.
+
+| command | what it emits |
+|---|---|
+| `ls` | `name`, `type`, `size`, `last_modified`, `git_status`, … |
+| `ps` | `pid`, `ppid`, `user`, `cpu`, `rss`, `state`, `command`, … |
+| `git status` / `log` / `branch` / `head` | changes, commits and branches, read from the repository without starting `git` |
+| `du` / `df` | disk usage per directory; size, free space and inodes per filesystem |
+| `files` | every file under a directory, like `find` |
+| `history` | every command you ran, with its exit code, duration and directory |
+| `doctor` | one record per check of your setup |
+
+any other `git` subcommand or flag (`git commit`, `git push`, `git status --porcelain`) runs the real `git`.
+
+### field completion
+
+commands declare the fields they emit, so <kbd>Tab</kbd> completes field names: `ls | filter <Tab>` offers `name`, `size`, `type` and the rest, and `git status | filter <Tab>` offers the status fields.
+
+### the last result
+
+at the prompt, `_` holds the records the last command printed, so you can filter them again without running the command again:
+
+```fsh
+du -s * | sort size desc
+$_ | limit 5 | map path size
+```
+
+### json and csv
+
+`@json` and `@csv` parse text into records and write records back out as text. a JSON array, or a stream of one JSON object per line, becomes one record per item:
+
+```fsh
+cat users.json | @json | filter active == true | map name email | @csv > active.csv
+ps | filter cpu > 20.0 | @json        # one JSON object per line
+echo $payload | json '.items[].id'    # select values with a jq-like path
+```
+
+`@table`, `@bar`, `@yaml` and `@msgpack` format records for output.
+
+### posix scripts
+
+```bash
+fsh --posix setup.sh                  # run a sh/bash script unchanged
+```
+
+```fsh
+sh {                                  # run POSIX code inside a .fsh script
+    for f in *.log; do gzip "$f"; done
+}
+source --bash .venv/bin/activate      # source a bash script, e.g. a python virtualenv
+```
+
+`set -e`, `set -u`, `trap`, `local`, `readonly` and the other common builtins work in the POSIX engine. the [compatibility notes](docs/POSIX-COMPATIBILITY.md) list what still differs.
+
+### the .fsh language
+
+anything you type at the prompt works in a `.fsh` script, and the other way round. the syntax is close to rust: types are inferred, and you can declare them where you want them checked.
+
+```fsh
+fn deploy(service: String, port: Int) {
+    echo "deploying {service} on port {port}"
+}
+
+let stage = "prod"
+
+match $stage {
+    "prod" => { deploy "api" 443 }
+    _      => { deploy "api" 8080 }
+}
+```
+
+errors are values you can catch and inspect, `on exit` runs a block when the script ends, and `every` repeats a block at an interval:
+
+```fsh
+try {
+    cat config.json | @json
+} catch |err| {
+    echo "bad config: {err.message}"
+}
+
+on exit { rm -f /tmp/deploy.lock }
+
+every 5s { ps | sort cpu desc | limit 10 | @table }
+```
+
+### interactive shell
+
+- **completion menu:** <kbd>Tab</kbd> opens a fuzzy, multi-column menu for files, commands, flags, variables, jobs and fields.
+- **suggestions:** grey text from your history and the filesystem while you type; <kbd>Right</kbd> accepts it.
+- **history:** <kbd>Ctrl+R</kbd> searches inline and <kbd>Alt+H</kbd> opens a full-screen explorer. `history` is also a command, so `history --exit 1 --limit 10` lists your last ten failed commands as records.
+- **alias expansion:** an alias expands when you type the space after it, so you see the real command before running it. one <kbd>Backspace</kbd> turns it back into the alias.
+- **git prompt:** branch, changes and ahead/behind, read from the repository without running `git status`.
+- **themes:** 24-bit colour, several built-in palettes, and a full-screen editor for options, themes and aliases (`config edit`).
+- **reload:** `reload --full` restarts the shell binary and keeps your variables, functions, hooks, options and current directory.
+- **configuration:** all of the above is built into the binary, so there are no plugins to install. your own setup goes in `~/.config/fsh/init.fsh`.
+
+commands like `rm -rf /` ask for confirmation at the prompt and are refused in scripts.
+
+the keybindings and widgets are documented in [docs/WIDGETS.md](docs/WIDGETS.md).
+
+---
+
+## goodies
+
+### did you mean
+
+in the interactive shell, a mistyped command gets a suggestion you can run or edit straight away:
+
+```console
+$ gti status
+Command not found: gti. Did you mean 'git status'? Enter 'd' to run it, or 'e' to edit it.
+```
+
+### errors you can read
+
+errors point at the exact spot in your code and suggest a fix:
+
+```console
+$ fsh build.fsh
+FSH-PARSE-005
+
+  × Expected expression, found ','
+   ╭─[build.fsh:1:15]
+ 1 │ let x = [1, 2,, 3]
+   ·               ┬
+   ·               ╰── here
+   ╰────
+  help: Check the syntax around this position. Did you miss an operator or a value?
+```
+
+every error has a code: `explain FSH-PARSE-005` describes it in more detail, and `explain --list` lists them all. `fsh --error-format json` prints errors as JSON, for editors and CI.
+
+### `mark` and `grep`
+
+`grep` keeps only the lines that match. `mark` keeps every line and highlights the ones that match, so you can see a warning together with what happened before and after it:
+
+```console
+$ cat build.log | mark warning
+compiling fshell-core
+compiling fshell-engine
+> warning: unused variable `x`
+compiling fshell-repl
+finished in 41s
+
+$ cat build.log | grep warning
+warning: unused variable `x`
+```
+
+use `grep` to narrow the output down, and `mark` to read it in context.
+
+### bar charts
+
+`@bar` draws a bar chart from any numeric field:
+
+```console
+$ du -d 1 crates | filter path != "crates" | sort size desc | limit 4 | map path size | @bar
+crates/fshell-repl      █████████████████████████████████████████████     1.5 MB
+crates/fshell-builtins  ████████████████████████████████████     1.2 MB
+crates/fshell-engine    ███████████████████████████████████     1.1 MB
+crates/fshell-core      ████████████████████████████   942.1 KB
+```
+
+### `z` and `zi`
+
+`z fshell` jumps to the directory you visit most often whose path contains "fshell". `zi` opens a picker with all of them. both are built in, so you don't need zoxide.
+
+### history
+
+every command is saved with its exit code, duration and directory, including the ones run by scripts and `fsh -c`. besides searching it, you can query it:
+
+```fsh
+history --stats                       # totals, success rate, most used commands
+history --cwd                         # commands run in this directory
+history --exit 1 --limit 10           # the last ten failed commands
+```
+
+### `du`
+
+`du` reads sibling directories in parallel and counts hard-linked files only once. it reports sizes in 1K blocks on macOS too, the same as GNU `du`, and in a pipeline it emits one record per directory with its size, file count and directory count.
 
 ---
 
@@ -26,313 +237,100 @@ a POSIX compatibility engine is bundled for the bash/zsh scripts you already hav
 
 ### requirements
 
-- linux or macOS
-- a stable Rust toolchain ([rustup.rs](https://rustup.rs)); the minimum supported version is 1.99
-- a C compiler (the bundled SQLite and stacker builds need one; on macOS it ships with the Xcode command line tools)
-
-the default build is minimal — parser, engine, POSIX frontend and the core builtins — and needs no libraries beyond the system toolchain. the `full` feature set adds the archive extraction (`extract`), secrets (`vault`), assistant (`ai`), `http` (including `source <url>`), `sql`, `chart`, `notify`, fuzzy filter (`ff`), `replace` and sandbox builtins, and links libarchive statically:
-
-- ubuntu / debian: `sudo apt install clang libclang-dev pkg-config libarchive-dev liblzma-dev libzstd-dev liblz4-dev libb2-dev`
-- macOS: `brew install pkg-config libarchive libb2 xz zstd lz4`
+- Linux or macOS
+- Rust 1.99 or newer ([rustup.rs](https://rustup.rs))
+- a C compiler (on macOS, the Xcode command line tools)
 
 ### build from source
 
 ```bash
 git clone https://github.com/FraSharp/fshell
 cd fshell
-cargo build --release                   # minimal; binary at target/release/fsh
-cargo install --path .                  # ...or install it into ~/.cargo/bin
-cargo install --path . --features full  # everything above, with the native packages installed
+cargo install --path .                  # installs fsh into ~/.cargo/bin
 ```
 
-there are no prebuilt binaries yet; release archives for linux and macOS are produced by the release workflow on `v*` tags and carry the full feature set.
+there are no prebuilt binaries yet.
 
-### use it as your login shell
+### make it your login shell
 
 ```bash
-fsh_path="$(command -v fsh)"   # confirm the absolute path is executable
-grep -Fx "$fsh_path" /etc/shells   # login tools normally require this entry
-chsh -s "$fsh_path"
+command -v fsh                 # the full path to fsh
+cat /etc/shells                # it has to be listed here; add it (as root) if it isn't
+chsh -s "$(command -v fsh)"
 ```
 
-if the path is missing from `/etc/shells`, add it using your system's administrator procedure first (the file is administrator-owned on macOS and most Linux distributions). sign out and back in to exercise the login path; to revert, `chsh -s /bin/zsh` (or another shell you know is installed).
+log out and back in to try it. to go back, `chsh -s /bin/zsh` (or any shell you know is installed).
 
 ---
 
 ## quick start
 
 ```bash
-fsh                            # interactive shell
-fsh -c 'ps | filter cpu > 20.0 | @table'   # run a pipeline and exit
-fsh deploy.fsh                 # run a .fsh script
-fsh --posix setup.sh           # run an existing posix script
-fsh -s                         # start with capability checks enabled
+fsh                                       # interactive shell
+fsh -c 'ps | filter cpu > 20.0 | @table'  # run one pipeline and exit
+fsh deploy.fsh                            # run a .fsh script
+fsh --posix setup.sh                      # run an existing sh/bash script
 ```
 
----
-
-## side by side with bash / zsh
-
-### 1. process inspection
-
-filtering processes by CPU and projecting fields:
-
-```bash
-# bash / zsh: spawns external processes and parses columns by position
-ps aux | awk '{if ($3 > 1.0) print $2, $11, $3}' | head -n 5
-```
-
-```fsh
-# fsh: typed fields, in-process stages
-ps | filter cpu > 1.0 | sort cpu desc | map pid command cpu | limit 5 | @table
-```
-
-```text
-| pid   | command                                        | cpu  |
-|-------|------------------------------------------------|------|
-| 39063 | command-code                                   | 14.8 |
-| 4116  | /Applications/cmux.app/Contents/MacOS/cmux     | 6.5  |
-| 90016 | /bin/sh -c ...                                 | 2.1  |
-```
-
-### 2. file inspection & terminal tables
-
-finding regular files larger than 1KB, sorted by size, rendered as a table:
-
-```bash
-# bash / zsh: find, xargs, awk and column
-find . -maxdepth 1 -type f -size +1K | xargs ls -lh | awk '{print $9, $5}' | column -t
-```
-
-```fsh
-# fsh: structured records, projected fields, table formatter
-ls | filter type == "file" and size > 1K | sort size desc | limit 3 | map name type size git_status | @table
-```
-
-```text
-| name            | type | size    | git_status |
-|-----------------|------|---------|------------|
-| test_validator  | file | 1417888 | clean      |
-| Cargo.lock      | file | 121665  | clean      |
-| AUDIT_REPORT.md | file | 50735   | clean      |
-```
-
-### 3. json without jq
-
-`@json` reads JSON — a whole document or a line-delimited stream — into typed records, and serializes records back out. A top-level array becomes one record per element, so the stages downstream iterate it:
-
-```bash
-# bash / zsh: needs jq or python
-cat requests.ndjson | jq -r 'select(.status >= 500) | .path'
-```
-
-```fsh
-# fsh: parsed records are ordinary pipeline data
-cat requests.ndjson | @json | filter status >= 500 | map path ms | @table
-```
-
-```text
-| path | ms   |
-|------|------|
-| /api | 940  |
-| /db  | 1520 |
-```
-
-the other direction works the same way — `ps | filter cpu > 20.0 | @json` emits one JSON object per line for downstream tools — and `json` selects fields with a jq-like path (`json '.users[0].name'`, `json '.items[].id'`).
-
-### 4. archive extraction
-
-```bash
-# bash / zsh: different spelling for every format
-tar -zxvf archive.tar.gz
-unzip bundle.zip
-```
-
-```fsh
-# fsh: one command detects the format
-extract archive.tar.gz
-extract bundle.zip
-```
-
-### 5. destructive commands
-
-catastrophic commands are intercepted before they run. interactively, fshell asks for confirmation:
-
-```text
-[!] DANGEROUS OPERATION DETECTED: rm -rf /tmp / usr/local/bin
-    Warning: recursive delete of '/'
-    Type 'yes' to proceed, or press Enter to cancel:
-```
-
-non-interactively (scripts, `-c`) the command is refused outright:
-
-```text
-Dangerous operation 'rm -rf /tmp / usr/local/bin' (recursive delete of '/') blocked by
-default safety guard. Run with 'unsafe <cmd>' or unsetopt confirm_destructive to bypass.
-```
-
-everyday commands run with no friction.
-
----
-
-## scripting in `.fsh`
-
-`.fsh` is a small rust-ish language; types are inferred by default and can be pinned wherever a value is bound:
-
-```fsh
-let port: Int = 8080
-
-fn deploy(service: String, port: Int) -> Bool {
-    echo "deploying {service} on port {port}"
-    return true
-}
-
-let stage = "prod"
-match stage {
-    "prod" => {
-        echo "production deployment"
-    }
-    _ => {
-        echo "development environment"
-    }
-}
-
-try {
-    echo "not-json" | @json
-} catch |err| {
-    echo "caught {err.code}: {err.message}"
-}
-
-cat <<EOF > out.toml
-[server]
-port = $port
-EOF
-
-deploy "api" 3000
-```
-
-a few conventions worth knowing:
-
-- declarations can pin types: `let port: Int = 8080`, or a structural constraint like `let cfg: { host: String, port: Int, .. } = ...`. a value that does not match fails the declaration; untyped bindings infer as before.
-- `match` arms are blocks separated by newlines, not commas.
-- `catch |err| { ... }` gives you the structured diagnostic.
-- heredocs (`<<EOF`) expand `$var`, `$(...)` and `$((...))`; a bare `{...}` stays literal so JSON, SQL and config content is not mangled. use a double-quoted string when you want `{expr}` interpolation. the body is otherwise verbatim — indentation and the trailing newline are preserved — and `<<-` strips leading tabs from every line, quoted delimiter or not.
-- `10KB` is 10000 bytes, `10KiB` is 10240.
-
----
-
-## interactive shell
-
-- **completion menu** — <kbd>Tab</kbd> opens a fuzzy (nucleo) multi-column menu with category badges: `dir`, `file`, `cmd`, `builtin`, `alias`, `fn`, `var`, `job`, `flag`, `pipe`, `keyword`, `history`, `ref`.
-- **predictive suggestions** — ghost text from history, filesystem paths and command syntax; <kbd>Right</kbd> accepts it, <kbd>Alt+Right</kbd> word by word.
-- **sqlite history** — every command is stored with its exit code, duration and directory (`~/.config/fsh/history.db`). <kbd>Ctrl+R</kbd> searches inline, <kbd>Alt+H</kbd> opens a full-screen explorer, <kbd>Alt+R</kbd> restores the last cancelled command.
-- **aliases expand as you type** — a command-position alias expands when you hit the space after it, so you see the real command before running it. one <kbd>Backspace</kbd> puts the alias name back.
-- **git prompt** — branch, dirty state and ahead/behind are read from git's indices without spawning `git status`; the previous prompt collapses to one line after <kbd>Enter</kbd>.
-- **themes** — 24-bit color with palettes built on the CSS/X11, Catppuccin, Gruvbox and Nord color dictionaries, plus custom `prompt.toml`. `config edit` opens a full-screen editor for options, themes and aliases.
-
-the full reference is in [docs/WIDGETS.md](docs/WIDGETS.md).
-
----
-
-## built-in utilities
-
-- **`ls`** — git-aware listing emitting typed records (size, permissions, git status).
-- **`ps`** — process table with typed `pid`, `cpu`, `mem`, `user`, `command` fields.
-- **`files`** — recursive directory scanner emitting structured records (replaces `find`).
-- **`z` / `zi`** — SQLite-backed frecency directory jumping, with an interactive picker.
-- **`serve`** — instant local HTTP static file server.
-- **`vault`** — local encrypted secrets store.
-- **`extract`** — auto-detects and extracts `.tar.gz`, `.zip`, `.tar.xz`, `.7z`, and more.
-- **`string`** — `upper`, `lower`, `trim`, `split`, `length`, `replace`.
-- **`diff`** — structured diff records, usable in a pipeline.
-- **`json` / `csv`** — parse and format structured data.
-- **`explain`** — explains diagnostics: `explain FSH-TYPE-001`, or `explain --list` for every code.
-- **`ai`** (optional, with a configured provider) — generate commands from a description, or explain one with `ai --explain "..."`.
+`help` lists every command and topic, and `help filter` explains one.
 
 ---
 
 ## pipeline reference
 
-core stages, evaluated in-process:
+these stages are part of the language and run inside the shell, without starting a process:
 
-| stage | description | example |
+| stage | what it does | example |
 |---|---|---|
-| `filter <expr>` | keep items matching a condition | `ls \| filter size > 1048576` |
-| `map <cols...>` | project fields (`a.b` reaches nested fields) or compute parenthesized expressions | `ps \| map pid (cpu / 100.0)` |
-| `sort [col] [asc\|desc]` | sort records by field | `ls \| sort size desc` |
-| `grep <pattern>` | keep items matching a string or regex | `cat app.log \| grep "ERROR 500"` |
-| `mark <pattern>` | highlight matching rows without dropping items | `cat build.log \| mark "WARN"` |
-| `count` | count items into an integer | `ls \| filter size == 0 \| count` |
-| `limit <N>` | first N items | `ps \| sort cpu desc \| limit 5` |
-| `traverse <edge>` | walk edges of an `ObjectGraph` | `deps \| traverse "depends_on"` |
-| `hash [-a 256\|512]` | whole-stream or per-record hashes | `cat archive.tar \| hash` |
+| `filter <expr>` | keep items where the condition holds | `ls \| filter size > 1MB` |
+| `map <fields...>` | keep only these fields (`a.b` reaches inside), or compute new ones in parentheses | `ps \| map pid (cpu / 100.0)` |
+| `sort [field] [asc\|desc]` | sort by a field | `ls \| sort size desc` |
+| `limit <n>` | keep the first n items | `ps \| sort cpu desc \| limit 5` |
+| `count` | count the items | `ls \| filter size == 0 \| count` |
+| `mark <pattern>` | highlight matching lines, keep the rest | `cat build.log \| mark "WARN"` |
+| `hash` | hash the whole stream, or each record | `cat archive.tar \| hash` |
+| `traverse <edge>` | walk the edges of a graph value | `$deps \| traverse "depends_on"` |
 
-Native `grep "search"` with no file paths and terminal stdin recursively searches the current directory. Piped or redirected input is filtered instead; use `grep --stdin "search"` to explicitly read terminal input. POSIX mode keeps standard external grep behavior.
-
-boundary operators convert between typed streams and text:
-
-| operator | description |
-|---|---|
-| `@table` | auto-sized terminal table |
-| `@bar` | horizontal bar chart |
-| `@json` | parse or emit json |
-| `@yaml` | emit yaml |
-| `@csv` | parse or emit csv |
-| `@msgpack` | emit binary messagepack |
-| `@text` | plain text extraction |
+`grep` also works on records. size literals use SI and binary units: `10KB` is 10,000 bytes, `10KiB` is 10,240.
 
 the full reference is in [docs/PIPELINES.md](docs/PIPELINES.md).
 
 ---
 
-## security
-
-- **destructive-command guard** — `rm -rf /`, recursive permission changes on system roots, and raw block-device writes are blocked or confirmed; `unsafe <cmd>` bypasses it in scripts, `unsetopt confirm_destructive` disables it entirely.
-- **sandboxing** — external subprocesses can run under Linux Landlock rulesets or macOS Seatbelt (SBPL) profiles, installed in `pre_exec`.
-- **capabilities** — granular capability tokens gate filesystem, network, environment and process access; `with caps(...) { ... }` grants them for a scope, and `fsh -s` starts strict.
-
-details in [docs/SECURITY.md](docs/SECURITY.md).
-
----
-
 ## documentation
 
-- [language reference](docs/LANGUAGE.md) — syntax, types, reactive cells (`$=`), control flow
-- [pipelines](docs/PIPELINES.md) — stages, boundary operators, backpressure, `pipefail`
-- [architecture](docs/ARCHITECTURE.md) — crate layout and the pipeline execution model
-- [posix compatibility](docs/POSIX-COMPATIBILITY.md) — the posix engine and its coverage
-- [built-ins](docs/BUILTINS.md) — every builtin
-- [configuration](docs/CONFIGURATION.md) — `config.toml`, `prompt.toml`, hooks
-- [security](docs/SECURITY.md) — capabilities, sandboxing, safety prompts
-- [line editor & widgets](docs/WIDGETS.md) — editor, keymaps, history explorer, status bar
-- [migration guide](docs/MIGRATION.md) — bash / zsh / fish side by side
+- [language reference](docs/LANGUAGE.md): syntax, types, control flow, errors
+- [pipelines](docs/PIPELINES.md): stages, `@` operators, exit codes and `pipefail`
+- [built-ins](docs/BUILTINS.md): every command, and the fields it emits
+- [posix compatibility](docs/POSIX-COMPATIBILITY.md): what the POSIX engine covers
+- [configuration](docs/CONFIGURATION.md): `config.toml`, `prompt.toml`, hooks
+- [line editor & widgets](docs/WIDGETS.md): keys, history explorer, status bar
+- [migration guide](docs/MIGRATION.md): bash, zsh and fish side by side
+- [architecture](docs/ARCHITECTURE.md): how it's built
+- [security](docs/SECURITY.md): the guard against destructive commands
 
 ---
 
 ## what's rough today
 
-fshell is a work in progress, and i'd rather list what isn't done than pretend otherwise:
+fshell is a work in progress. these are the known gaps:
 
-- **posix is a compatibility layer, not a drop-in bash.** sourcing existing scripts mostly works, but `set -e`, `set -u`/`-x` and `trap` aren't implemented yet, and `command`, `readonly` and `local` aren't real builtins.
-- **the sandbox and the capability system are early.** where Landlock isn't available, the configured sandbox policy runs commands unconfined (with a one-time notice), and capabilities stay off unless you start with `-s`.
-- **`vault` isn't security-audited.** the crypto is hand-rolled; i wouldn't keep anything you'd be sad to lose in it yet.
-- **`json` paths are a documented subset of jq.** members, indexes (negative counts from the end) and `[]` iteration work; filters, pipes and slicing inside a query do not.
-- **`select` and `exec` do less than the docs imply.** `select` is an interactive picker, not a column projector, and `exec` runs the command as a normal job instead of replacing the shell process.
-- **`$?` in native scripts is unreliable right now** — it can get reset before a command's arguments are expanded. the posix layer's `$?` is separate.
+- **the POSIX engine isn't bash.** most scripts run, but some corners still behave differently. for example, `exec` runs the command as a normal job instead of replacing the shell.
+- **`json` paths are a small part of jq.** fields, indexes (negative ones count from the end) and `[]` work; filters, pipes and slices don't.
 
-if something on this list matters to you, open an issue — contributions are more than accepted.
+if one of these matters to you, open an issue. contributions are welcome.
 
 ---
 
 ## contributing
 
-see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, testing, CI and pull-request guidance.
+see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, CI and pull requests.
 
 ```bash
-cargo build --release                          # build
-cargo test                                     # unit + integration tests
-cargo clippy --all-targets -- -D warnings      # lint
-cargo fmt --check                              # formatting
+cargo build --release
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
 
 ---
