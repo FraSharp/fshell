@@ -31,4 +31,5 @@ mod git_repository;
 mod last_result;
 mod process_listing;
 mod process_signals;
+mod readme_examples;
 mod sandbox_confinement;

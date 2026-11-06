@@ -2992,10 +2992,12 @@ async fn eval_stmt_inner(
                 let ts = chrono::Local::now().format("%H:%M:%S").to_string();
                 // Use stderr for the header so that `every 5s { ps | @json }`
                 // remains machine-readable on stdout.
-                eprintln!(
-                    "\x1b[2m— every {}{} @ {} —\x1b[0m",
-                    duration, unit_label, ts
-                );
+                let header = format!("— every {}{} @ {} —", duration, unit_label, ts);
+                if fshell_render::stderr_color_enabled(env.options.read().error_color) {
+                    eprintln!("\x1b[2m{header}\x1b[0m");
+                } else {
+                    eprintln!("{header}");
+                }
 
                 // The body is a loop body: its commands write their own
                 // output and publish their status, `continue` waits for the

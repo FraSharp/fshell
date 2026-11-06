@@ -716,11 +716,14 @@ fshell captures failures as `ShellError { code: ErrorCode, message, span, help, 
 
 ```fsh
 try {
-    rm /nonexistent/file
+    let port: Int = "8080"
 } catch |err| {
     echo "failed [{err.code}]: {err.message}"
 }
 ```
+
+only an *engine* error is caught: a command that fails, such as `cat` on a
+missing file, is a command failure and leaves `$?` set instead (see below).
 
 the catch variable contains `code`, `name`, `category`, `message`, `help`, `fix`, `suggestions` and `docs_url`, and is scoped to the catch block (it does not leak into the surrounding scope). control flow (`Flow { Break, Continue, Return, Exit, ConditionFalse }`) is not an error and passes through `try` / `catch` transparently; logical false (`ConditionFalse`, exit 1) never renders as an error line and drives `&&`/`||` and `$?`.
 
@@ -892,6 +895,10 @@ traverses directed graph edges on `Val::ObjectGraph` records:
 ```fsh
 service_graph | traverse "depends_on"
 ```
+
+> [!NOTE]
+> the language has no constructor for an `ObjectGraph` yet, so this stage is
+> reserved for values produced by the engine's own graph queries.
 
 #### `hash`
 computes fhash digests using the custom `fshell-hash` sponge family. Byte

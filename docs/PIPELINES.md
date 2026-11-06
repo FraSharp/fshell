@@ -246,6 +246,10 @@ traverses directed graph edges on `Val::ObjectGraph` structures.
 dependency_graph | traverse "depends_on"
 ```
 
+> [!NOTE]
+> the language has no constructor for an `ObjectGraph` yet, so this stage is
+> reserved for values produced by the engine's own graph queries.
+
 **execution:**
 - inspects `Val::ObjectGraph` root nodes.
 - looks up outgoing edges matching the label.
@@ -407,7 +411,8 @@ extracts plain text representations from incoming records.
 
 ### `@table`
 
-renders records as an ASCII/Unicode terminal table with auto-sized columns:
+renders records as an ASCII/Unicode terminal table with auto-sized columns.
+an empty stream renders `(no results)`:
 
 ```fsh
 ps | sort cpu desc | limit 10 | @table

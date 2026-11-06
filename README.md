@@ -30,9 +30,9 @@ show the last three commits with their short hash, author and subject:
 $ git log 3 | map short author subject | @table
 | short   | author   | subject                                                 |
 |---------|----------|---------------------------------------------------------|
+| 40a3cf9 | FraSharp | docs: rewrite the readme around what fshell does today  |
 | 05aa978 | FraSharp | tests: give the bare count test an empty standard input |
 | a9ad276 | FraSharp | parser: report a missing closer at the end of input wh… |
-| 9cd67e6 | FraSharp | engine, core: name types, not internal values, in type… |
 ```
 
 a few more:
@@ -126,7 +126,7 @@ errors are values you can catch and inspect, `on exit` runs a block when the scr
 
 ```fsh
 try {
-    cat config.json | @json
+    let port: Int = "8080"
 } catch |err| {
     echo "bad config: {err.message}"
 }
@@ -289,7 +289,6 @@ these stages are part of the language and run inside the shell, without starting
 | `count` | count the items | `ls \| filter size == 0 \| count` |
 | `mark <pattern>` | highlight matching lines, keep the rest | `cat build.log \| mark "WARN"` |
 | `hash` | hash the whole stream, or each record | `cat archive.tar \| hash` |
-| `traverse <edge>` | walk the edges of a graph value | `$deps \| traverse "depends_on"` |
 
 `grep` also works on records. size literals use SI and binary units: `10KB` is 10,000 bytes, `10KiB` is 10,240.
 

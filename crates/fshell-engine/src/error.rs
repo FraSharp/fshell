@@ -125,7 +125,7 @@ pub enum EngineError {
 
     #[error("{0}")]
     #[diagnostic(transparent)]
-    Parse(#[from] fshell_core::ParseError),
+    Parse(fshell_core::ParseError),
 
     /// A cycle was detected in the reactive cell dependency graph.
     #[error("Cycle detected in reactive cell dependencies")]
@@ -154,6 +154,15 @@ pub enum EngineError {
         #[label("interrupted here")]
         span: Option<SourceSpan>,
     },
+}
+
+/// The parse error is forwarded transparently, so it carries no source of its
+/// own: a report would otherwise render the same message twice, once as the
+/// diagnostic and once as its cause.
+impl From<fshell_core::ParseError> for EngineError {
+    fn from(error: fshell_core::ParseError) -> Self {
+        EngineError::Parse(error)
+    }
 }
 
 impl From<String> for EngineError {
