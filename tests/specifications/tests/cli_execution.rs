@@ -568,6 +568,35 @@ fn binding_the_environment_map_is_refused_not_silently_lost() -> io::Result<()> 
 }
 
 #[test]
+fn a_value_that_breaks_a_declared_type_is_a_type_constraint_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (script, message) in [
+        ("let port: Int = \"8080\"", "expected Int, got String"),
+        (
+            "let cfg: { host: String, .. } = {port: 1}",
+            "missing field `host`",
+        ),
+        (
+            "fn add(a: Int, b: Int) -> Int { return a + b }\nadd 1 \"two\"",
+            "argument `b` of `add`: expected Int, got String",
+        ),
+    ] {
+        let output = command(&fixture)?
+            .args(["--native", "--error-format", "json", "-c", script])
+            .run()
+            .expect("type constraint violation");
+        let stderr = String::from_utf8_lossy(&output.capture.stderr);
+        assert_eq!(output.status.code(), Some(1), "{script}: {output:?}");
+        assert!(
+            stderr.contains("\"code\": \"FSH-TYPE-003\""),
+            "{script}: {stderr}"
+        );
+        assert!(stderr.contains(message), "{script}: {stderr}");
+    }
+    fixture.close()
+}
+
+#[test]
 fn deep_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?

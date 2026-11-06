@@ -123,6 +123,7 @@ impl From<EngineError> for ShellError {
             EngineError::Parse(_) => ErrorCode::ParseError,
             EngineError::PipelineError { .. } => ErrorCode::PipelineError,
             EngineError::TypeMismatch { .. } => ErrorCode::TypeError,
+            EngineError::TypeConstraint { .. } => ErrorCode::TypeConstraintError,
             EngineError::VariableNotFound { .. } => ErrorCode::RuntimeError,
             EngineError::CycleDetected { .. } => ErrorCode::RuntimeError,
             EngineError::Generic { .. } => ErrorCode::General,

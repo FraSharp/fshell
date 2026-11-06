@@ -289,8 +289,15 @@ pub fn spawn_pipeline_stream(pipeline: &Pipeline, env: &Env) -> PipeStream {
 
 /// Check that a Val satisfies the given type constraint.
 /// Returns Ok(()) if it does, Err with a message if not.
-pub(crate) fn check_type_constraint(val: &Val, constraint: &TypeConstraint) -> Result<(), String> {
+pub(crate) fn check_type_constraint(
+    val: &Val,
+    constraint: &TypeConstraint,
+) -> Result<(), EngineError> {
     use ustr::ustr;
+    let mismatch = |message: String| EngineError::TypeConstraint {
+        message,
+        span: None,
+    };
     match (val, constraint) {
         (_, TypeConstraint::Any) => Ok(()),
         (Val::Null, _) => Ok(()), // null satisfies any constraint
@@ -298,11 +305,10 @@ pub(crate) fn check_type_constraint(val: &Val, constraint: &TypeConstraint) -> R
             if name.to_lowercase() == val.type_name().to_lowercase() {
                 Ok(())
             } else {
-                Err(format!(
-                    "type constraint error: expected primitive '{}', got '{}'",
-                    name,
+                Err(mismatch(format!(
+                    "expected {name}, got {}",
                     val.type_name()
-                ))
+                )))
             }
         }
         (Val::Map(m), TypeConstraint::Structural { fields, rest, .. }) => {
@@ -310,7 +316,7 @@ pub(crate) fn check_type_constraint(val: &Val, constraint: &TypeConstraint) -> R
                 match m.get(&ustr(key)) {
                     Some(v) => check_type_constraint(v, expected_type)?,
                     None => {
-                        return Err(format!("type constraint error: missing field '{}'", key));
+                        return Err(mismatch(format!("missing field `{key}`")));
                     }
                 }
             }
@@ -318,16 +324,16 @@ pub(crate) fn check_type_constraint(val: &Val, constraint: &TypeConstraint) -> R
             if !*rest {
                 for key in m.keys() {
                     if !fields.iter().any(|(k, _)| k == key.as_str()) {
-                        return Err(format!("type constraint error: unexpected field '{}'", key));
+                        return Err(mismatch(format!("unexpected field `{key}`")));
                     }
                 }
             }
             Ok(())
         }
-        _ => Err(format!(
-            "type constraint error: expected structural constraint, got '{}'",
+        _ => Err(mismatch(format!(
+            "expected a Map with the declared fields, got {}",
             val.type_name()
-        )),
+        ))),
     }
 }
 

@@ -30,6 +30,17 @@ pub enum EngineError {
         span: Option<SourceSpan>,
     },
 
+    #[error("{message}")]
+    #[diagnostic(
+        code = "FSH-TYPE-003",
+        help("Convert the value to the declared type, or change the annotation.")
+    )]
+    TypeConstraint {
+        message: String,
+        #[label("value does not match the declared type")]
+        span: Option<SourceSpan>,
+    },
+
     #[error("Capability denied: {cmd_name} requested {action}")]
     #[diagnostic(
         code = "FSH-EXEC-003",
@@ -172,6 +183,7 @@ impl EngineError {
         match self {
             EngineError::VariableNotFound { span, .. } => *span,
             EngineError::TypeMismatch { span, .. } => *span,
+            EngineError::TypeConstraint { span, .. } => *span,
             EngineError::CapabilityDenied { span, .. } => *span,
             EngineError::DivisionByZero { span, .. } => *span,
             EngineError::PipelineError { span, .. } => *span,
@@ -190,6 +202,7 @@ impl EngineError {
         match self {
             EngineError::VariableNotFound { span, .. } => *span = Some(new_span),
             EngineError::TypeMismatch { span, .. } => *span = Some(new_span),
+            EngineError::TypeConstraint { span, .. } => *span = Some(new_span),
             EngineError::CapabilityDenied { span, .. } => *span = Some(new_span),
             EngineError::DivisionByZero { span, .. } => *span = Some(new_span),
             EngineError::PipelineError { span, .. } => *span = Some(new_span),
@@ -213,7 +226,7 @@ impl DiagnosticExt for EngineError {
     fn category(&self) -> &'static str {
         match self {
             EngineError::VariableNotFound { .. } => "scope",
-            EngineError::TypeMismatch { .. } => "types",
+            EngineError::TypeMismatch { .. } | EngineError::TypeConstraint { .. } => "types",
             EngineError::CapabilityDenied { .. } => "security",
             EngineError::DivisionByZero { .. } => "arithmetic",
             EngineError::PipelineError { .. } => "pipeline",
@@ -232,6 +245,7 @@ impl DiagnosticExt for EngineError {
         match self {
             EngineError::VariableNotFound { .. } => Some(ErrorCode::VariableNotFound),
             EngineError::TypeMismatch { .. } => Some(ErrorCode::TypeError),
+            EngineError::TypeConstraint { .. } => Some(ErrorCode::TypeConstraintError),
             EngineError::CapabilityDenied { .. } => Some(ErrorCode::CapabilityDenied),
             EngineError::DivisionByZero { .. } => Some(ErrorCode::DivisionByZero),
             EngineError::PipelineError { .. } => Some(ErrorCode::PipelineError),

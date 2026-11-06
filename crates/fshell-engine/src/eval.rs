@@ -1971,9 +1971,9 @@ fn try_eval_stmt_sync_inner(
                 Val::Null
             };
             if let Some(constraint) = ty
-                && let Err(message) = crate::pipeline::check_type_constraint(&val, constraint)
+                && let Err(error) = crate::pipeline::check_type_constraint(&val, constraint)
             {
-                return Some(Err(EngineError::from(message)));
+                return Some(Err(error));
             }
             if let Some(ref locals) = env.local_vars {
                 locals.declare(name, val);
@@ -1993,9 +1993,9 @@ fn try_eval_stmt_sync_inner(
             };
             env.set_exit_code(0);
             if let Some(constraint) = ty
-                && let Err(message) = crate::pipeline::check_type_constraint(&val, constraint)
+                && let Err(error) = crate::pipeline::check_type_constraint(&val, constraint)
             {
-                return Some(Err(EngineError::from(message)));
+                return Some(Err(error));
             }
             remember_result(env, &val);
             if let Some(ref locals) = env.local_vars
@@ -2482,9 +2482,9 @@ async fn eval_stmt_inner(
                 Val::Null
             };
             if let Some(constraint) = ty
-                && let Err(message) = check_type_constraint(&val, constraint)
+                && let Err(error) = check_type_constraint(&val, constraint)
             {
-                return Err(EngineError::from(message));
+                return Err(error);
             }
             if let Some(ref locals) = env.local_vars {
                 locals.declare(name, val);
@@ -2501,9 +2501,9 @@ async fn eval_stmt_inner(
             // An assignment's status is its last substitution's, or success.
             env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
             if let Some(constraint) = ty
-                && let Err(message) = check_type_constraint(&val, constraint)
+                && let Err(error) = check_type_constraint(&val, constraint)
             {
-                return Err(EngineError::from(message));
+                return Err(error);
             }
             remember_result(env, &val);
             if let Some(ref locals) = env.local_vars

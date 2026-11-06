@@ -10,7 +10,7 @@
 
 use crate::eval::{ExprOutcome, complete_statement, eval_expr_flow, eval_if_stmt, eval_stmt};
 use crate::pipeline::{check_type_constraint, run_pipeline_statement};
-use crate::{Env, Flow, FnDef};
+use crate::{EngineError, Env, Flow, FnDef};
 use fshell_core::diagnostic::{ErrorCode, FshDiag};
 use fshell_core::{Expr, Pipeline, PipelineStage, ShellError, Stmt, TypeConstraint, Val};
 use std::future::Future;
@@ -127,7 +127,9 @@ async fn run(
     }
     let mut frame = crate::Frame::with_capacity(def.params.len());
     for (param, arg) in def.params.iter().zip(args) {
-        check_type_constraint(&arg, &param.constraint)?;
+        check_type_constraint(&arg, &param.constraint).map_err(|error| {
+            in_context(error, &format!("argument `{}` of `{name}`", param.name))
+        })?;
         frame.bind(&param.name, arg);
     }
     let mut fn_env = env.push_scope(frame);
@@ -154,7 +156,8 @@ async fn run(
     if let Some(expected) = &def.ret_type
         && let Some(v) = &value
     {
-        check_type_constraint(v, &TypeConstraint::Primitive(expected.clone()))?;
+        check_type_constraint(v, &TypeConstraint::Primitive(expected.clone()))
+            .map_err(|error| in_context(error, &format!("return value of `{name}`")))?;
     }
     Ok(Call {
         end: CallEnd::Value(value),
@@ -223,5 +226,16 @@ async fn run_body_statement(stmt: &Stmt, env: &Env) -> Result<Step, FshDiag> {
                     .unwrap_or_else(|| "control flow".to_string())
             ),
         ))),
+    }
+}
+
+/// Name what a type constraint error was about: `argument `b` of `add`: ...`.
+fn in_context(error: EngineError, subject: &str) -> EngineError {
+    match error {
+        EngineError::TypeConstraint { message, span } => EngineError::TypeConstraint {
+            message: format!("{subject}: {message}"),
+            span,
+        },
+        other => other,
     }
 }
