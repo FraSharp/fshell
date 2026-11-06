@@ -578,7 +578,7 @@ printf '%s' "$-""#,
     assert_eq!(code, 0);
     let output = String::from_utf8(output.expect("captured output")).expect("utf-8");
     assert!(
-        output.starts_with("3file\n/bin/sh\ndeclare -x FOO=\"bar\"\n"),
+        output.starts_with("3file\n/bin/sh\nexport FOO='bar'\n"),
         "{output}"
     );
     assert!(
@@ -735,4 +735,73 @@ async fn set_a_exports_every_assignment() {
     for name in ["exported", "line"] {
         assert!(exported.iter().any(|exported| exported == name), "{name}");
     }
+}
+
+/// `readonly -p`, `export -p` and `local` report the variables they name, with
+/// the values and attributes that recreate them. Printing every variable, or a
+/// value the shell lost, makes the output unusable for a script that reads it.
+#[tokio::test]
+async fn declaration_printing_reports_only_the_requested_variables() {
+    let env = environment();
+    let mut environment_map = fshell_core::FxIndexMap::default();
+    environment_map.insert("exported_one".into(), Val::String("from env".into()));
+    {
+        let mut vars = env.vars.write();
+        vars.insert("env".into(), Val::Map(environment_map));
+        vars.insert("exported_one".into(), Val::String("from env".into()));
+        vars.insert("readonly_one".into(), Val::String("a b".into()));
+        vars.insert("plain".into(), Val::String("2".into()));
+    }
+    env.posix_readonly
+        .write()
+        .insert("readonly_one".to_string());
+
+    assert_capture(
+        capture("readonly -p", &env, &EvalConfig::default())
+            .await
+            .expect("readonly -p"),
+        0,
+        b"readonly readonly_one='a b'\n",
+    );
+    assert_capture(
+        capture("export -p", &env, &EvalConfig::default())
+            .await
+            .expect("export -p"),
+        0,
+        b"export exported_one='from env'\n",
+    );
+    assert_capture(
+        capture(
+            "declare -p exported_one readonly_one",
+            &env,
+            &EvalConfig::default(),
+        )
+        .await
+        .expect("declare -p"),
+        0,
+        b"declare -x exported_one='from env'\ndeclare -r readonly_one='a b'\n",
+    );
+    assert_capture(
+        capture(
+            "f() { local inner=1; local; }; f",
+            &env,
+            &EvalConfig::default(),
+        )
+        .await
+        .expect("local"),
+        0,
+        b"declare -- inner='1'\n",
+    );
+}
+
+#[tokio::test]
+async fn declare_printing_a_missing_variable_is_a_failure() {
+    let env = environment();
+    assert_capture(
+        capture("declare -p never_declared", &env, &EvalConfig::default())
+            .await
+            .expect("declare -p missing"),
+        1,
+        b"",
+    );
 }

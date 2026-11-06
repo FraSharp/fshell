@@ -1364,27 +1364,100 @@ fn parse_declared_value(
     Ok(Val::String(raw.to_string()))
 }
 
-fn declaration_text(name: &str, value: &Val) -> String {
+/// The attributes a printed declaration reports, and that determine the flags
+/// the shell would need to recreate the variable.
+#[derive(Clone, Copy, Default)]
+struct Declaration {
+    readonly: bool,
+    exported: bool,
+}
+
+/// Single-quote `text` for re-input, the way POSIX specifies for `export -p`
+/// and `readonly -p`.
+fn shell_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Render one variable as the statement that declares it again: values are
+/// quoted for re-input and the flags carry the variable's current attributes.
+fn declaration_text(command: &str, name: &str, value: &Val, attributes: Declaration) -> String {
+    fn flags(command: &str, attributes: Declaration, array: Option<char>) -> String {
+        let mut flags = match command {
+            "readonly" => String::from("readonly"),
+            "export" => String::from("export"),
+            _ => String::from("declare"),
+        };
+        if command != "readonly" && command != "export" {
+            if attributes.readonly {
+                flags.push_str(" -r");
+            }
+            if attributes.exported {
+                flags.push_str(" -x");
+            }
+            if !attributes.readonly && !attributes.exported {
+                flags.push_str(" --");
+            }
+        }
+        if let Some(kind) = array {
+            flags.push_str(&format!(" -{kind}"));
+        }
+        flags
+    }
+
     match value {
         Val::List(items) => {
             let body = items
                 .iter()
                 .enumerate()
-                .map(|(index, item)| format!("[{index}]={:?}", item.to_text()))
+                .map(|(index, item)| format!("[{index}]={}", shell_quoted(&item.to_text())))
                 .collect::<Vec<_>>()
                 .join(" ");
-            format!("declare -a {name}=({body})")
+            format!("{} {name}=({body})", flags(command, attributes, Some('a')))
         }
         Val::Map(map) => {
             let body = map
                 .iter()
-                .map(|(key, value)| format!("[{key}]={:?}", value.to_text()))
+                .map(|(key, value)| format!("[{key}]={}", shell_quoted(&value.to_text())))
                 .collect::<Vec<_>>()
                 .join(" ");
-            format!("declare -A {name}=({body})")
+            format!("{} {name}=({body})", flags(command, attributes, Some('A')))
         }
-        other => format!("declare -- {name}={:?}", other.to_text()),
+        other => format!(
+            "{} {name}={}",
+            flags(command, attributes, None),
+            shell_quoted(&other.to_text())
+        ),
     }
+}
+
+/// The exported environment as `export` statements, the way POSIX specifies:
+/// names and values suitable for re-input.
+fn rendered_exports(env: &Env) -> String {
+    let vars = env.vars.read();
+    let environment = match vars.get("env") {
+        Some(Val::Map(map)) => Some(map),
+        _ => None,
+    };
+    let mut names: Vec<String> = environment
+        .map(|map| map.keys().map(|key| key.to_string()).collect())
+        .unwrap_or_default();
+    names.sort();
+    let mut rendered = String::new();
+    for name in names {
+        // A shell variable wins over the environment entry: `export X=1` keeps
+        // both, and a name imported from the process environment has no shell
+        // variable at all.
+        let value = vars
+            .get(&name)
+            .cloned()
+            .or_else(|| environment.and_then(|map| map.get(&ustr::ustr(&name)).cloned()))
+            .unwrap_or(Val::String(String::new()));
+        rendered.push_str(&format!(
+            "export {name}={}\n",
+            shell_quoted(&value.to_text())
+        ));
+    }
+    rendered
 }
 
 async fn declaration_builtin(
@@ -1453,10 +1526,44 @@ async fn declaration_builtin(
     }
 
     if print || operands.is_empty() {
-        let names = if operands.is_empty() {
-            env.vars.read().keys().cloned().collect::<Vec<_>>()
-        } else {
-            operands.clone()
+        // Each command reports a different set: `readonly` the variables that
+        // are readonly, `local` the current function's own frame, and
+        // `declare`/`typeset` every shell variable.
+        let mut names: Vec<String> = match command {
+            "readonly" => env.posix_readonly.read().iter().cloned().collect(),
+            "local" => match &env.local_vars {
+                Some(locals) => locals
+                    .frame()
+                    .read()
+                    .iter()
+                    .map(|(name, _)| name.to_string())
+                    .collect(),
+                None => {
+                    report(env, "local: can only be used in a function").await;
+                    return Ok(1);
+                }
+            },
+            _ => env.vars.read().keys().cloned().collect(),
+        };
+        names.sort();
+
+        let mut missing = 0;
+        if !operands.is_empty() {
+            if matches!(command, "declare" | "typeset") {
+                for operand in &operands {
+                    if !names.contains(operand) {
+                        report(env, &format!("{command}: {operand}: not found")).await;
+                        missing += 1;
+                    }
+                }
+            }
+            names.retain(|name| operands.contains(name));
+        }
+
+        let readonly_names = env.posix_readonly.read().clone();
+        let exported_names = match env.vars.read().get("env") {
+            Some(Val::Map(map)) => map.keys().map(|key| key.to_string()).collect(),
+            _ => Vec::new(),
         };
         let mut rendered = String::new();
         for name in names {
@@ -1465,13 +1572,22 @@ async fn declaration_builtin(
                 .as_ref()
                 .and_then(|locals| locals.get(&name))
                 .or_else(|| env.vars.read().get(&name).cloned());
-            if let Some(value) = value {
-                rendered.push_str(&declaration_text(&name, &value));
-                rendered.push('\n');
-            }
+            let Some(value) = value else { continue };
+            let attributes = Declaration {
+                readonly: readonly_names.contains(&name),
+                exported: exported_names.contains(&name),
+            };
+            rendered.push_str(&declaration_text(command, &name, &value, attributes));
+            rendered.push('\n');
         }
         let written = emit(env, command, &rendered).await?;
-        return Ok(if written != 0 { written } else { 0 });
+        return Ok(if missing > 0 {
+            1
+        } else if written != 0 {
+            written
+        } else {
+            0
+        });
     }
 
     for operand in operands {
@@ -2181,24 +2297,7 @@ async fn eval_simple_command_inner(
                 }
             }
             if print {
-                let rendered = {
-                    let mut rendered = String::new();
-                    let vars = env.vars.read();
-                    if let Some(Val::Map(environment)) = vars.get("env") {
-                        for name in environment.keys() {
-                            let value = vars
-                                .get(name.as_str())
-                                .cloned()
-                                .unwrap_or(Val::String(String::new()));
-                            rendered.push_str(&format!(
-                                "declare -x {}=\"{}\"\n",
-                                name,
-                                value.to_text().replace('"', "\\\"")
-                            ));
-                        }
-                    }
-                    rendered
-                };
+                let rendered = rendered_exports(env);
                 let written = emit(env, cmd_name, &rendered).await?;
                 return Ok(if written != 0 { written } else { 0 });
             }
@@ -2217,13 +2316,7 @@ async fn eval_simple_command_inner(
             }
             exports.extend(operands);
             if exports.is_empty() {
-                let mut rendered = String::new();
-                {
-                    let vars = env.vars.read();
-                    for (k, v) in vars.iter() {
-                        rendered.push_str(&format!("export {}={:?}\n", k, v.to_text()));
-                    }
-                }
+                let rendered = rendered_exports(env);
                 let written = emit(env, cmd_name, &rendered).await?;
                 return Ok(if written != 0 { written } else { 0 });
             }

@@ -694,6 +694,10 @@ fn pipeline_reference_rows() -> io::Result<()> {
 #[test]
 fn history_queries() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
+    // The invocation recording its own row is written on a worker thread, so a
+    // fresh ledger only has an entry once an earlier command has finished.
+    let failed = native(&fixture, "false")?;
+    assert_eq!(failed.status.code(), Some(1), "false fails");
     let output = native(&fixture, "history --stats")?;
     assert_success(&output);
     let stats = records(&output)
@@ -719,8 +723,6 @@ fn history_queries() -> io::Result<()> {
         assert_eq!(entry["cwd"], workspace, "{entry}");
     }
 
-    let failed = native(&fixture, "false")?;
-    assert_eq!(failed.status.code(), Some(1), "false fails");
     let output = native(&fixture, "history --exit 1 --limit 10")?;
     assert_success(&output);
     let failures = records(&output);

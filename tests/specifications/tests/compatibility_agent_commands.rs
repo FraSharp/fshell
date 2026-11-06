@@ -413,7 +413,32 @@ emit --stdout "rc=$?""#,
     type_short_file: Case::agent("type -t sh").expect_engine(Engine::Posix);
     type_path: Case::agent("type -p sh").expect_engine(Engine::Posix);
     export_print:
-        Case::agent(r#"export FOO=bar; export -p | grep "FOO=""#).expect_engine(Engine::Posix);
+        Case::agent(r#"export FOO='a b'; eval "$(export -p | grep 'FOO=')"; echo "$FOO""#)
+            .expect_engine(Engine::Posix);
+    readonly_print_lists_readonly_variables:
+        Case::agent(r#"readonly r_one=1; plain=2; readonly -p | grep -c " r_one=""#)
+            .expect_engine(Engine::Posix);
+    readonly_print_skips_plain_variables:
+        Case::agent(r#"readonly r_two=1; plain=2; readonly -p | grep -c " plain=""#)
+            .expect_engine(Engine::Posix);
+    readonly_print_keeps_the_value:
+        Case::agent(r#"readonly r_three='a b'; readonly -p | grep ' r_three=' | grep -c 'a b'"#)
+            .expect_engine(Engine::Posix);
+    local_print_lists_the_current_frame:
+        Case::agent(r#"f() { local only_here=1; local; }; f | grep -c "^declare -- only_here=""#)
+            .expect_engine(Engine::Posix);
+    local_print_leaves_globals_out:
+        Case::agent(r#"global_one=1; f() { local only_here=2; local; }; f | grep -c "^declare -- global_one=""#)
+            .expect_engine(Engine::Posix);
+    declare_print_keeps_readonly:
+        Case::agent(r#"xr=1; readonly xr; declare -p xr | grep -c "^declare -r xr=""#)
+            .expect_engine(Engine::Posix);
+    declare_print_keeps_exported:
+        Case::agent(r#"xe=1; export xe; declare -p xe | grep -c "^declare -x xe=""#)
+            .expect_engine(Engine::Posix);
+    declare_print_missing_is_a_failure:
+        Case::agent(r#"declare -p never_declared 2>/dev/null; echo rc=$?"#)
+            .expect_engine(Engine::Posix);
     command_v: Case::agent("command -v sh > /dev/null && echo found").expect_engine(Engine::Posix);
     eval: Case::agent(r#"eval "value=3"; echo $value"#).expect_engine(Engine::Posix);
     source_dot: Case::agent(". ./lib.sh; echo \"$LIBVAR\"")
