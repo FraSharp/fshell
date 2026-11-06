@@ -18,7 +18,7 @@ this document is the definitive reference for all built-in commands in fshell (`
   - [sandbox & capabilities (`feature = "sandbox"`)](#sandbox--capabilities-feature--sandbox)
   - [secrets vault (`feature = "vault"`)](#secrets-vault-feature--vault)
   - [ai assistant (`feature = "ai"`)](#ai-assistant-feature--ai)
-  - [fuzzy filter & replace (`features = "ff", "replace"`)](#fuzzy-filter--replace-features--ff-replace)
+  - [fuzzy filter & replace](#fuzzy-filter--replace)
 - [posix standard builtins](#posix-standard-builtins)
 
 ---
