@@ -7,36 +7,45 @@ use fshell_core::Val;
 /// The largest edit distance a suggestion may be from what was typed.
 const MAX_SUGGESTION_DISTANCE: usize = 2;
 
-/// The Levenshtein distance from `target` to `candidate` when it is at most
-/// `limit`. Rows are reused across calls, and a candidate whose length alone
-/// rules it out, or whose row minimum exceeds the limit, stops early.
+/// The edit distance from `target` to `candidate` when it is at most `limit`,
+/// counting an insertion, deletion, substitution or swap of two adjacent
+/// characters as one edit (optimal string alignment), so the common typo
+/// `gti` is one edit from `git`. Rows are reused across calls, and a
+/// candidate whose length alone rules it out, or whose last two rows already
+/// exceed the limit, stops early.
 pub(crate) fn distance_within(
     target: &[char],
     candidate: &str,
     limit: usize,
-    rows: &mut (Vec<usize>, Vec<usize>),
+    rows: &mut [Vec<usize>; 3],
 ) -> Option<usize> {
-    let length = candidate.chars().count();
-    if length.abs_diff(target.len()) > limit {
+    let candidate: Vec<char> = candidate.chars().collect();
+    if candidate.len().abs_diff(target.len()) > limit {
         return None;
     }
-    let (previous, current) = rows;
+    let [before, previous, current] = rows;
+    before.clear();
     previous.clear();
     previous.extend(0..=target.len());
-    for (row, c) in candidate.chars().enumerate() {
+    for (row, &c) in candidate.iter().enumerate() {
         current.clear();
         current.push(row + 1);
-        for (column, t) in target.iter().enumerate() {
-            let substitute = previous[column] + usize::from(*t != c);
-            current.push(
-                substitute
-                    .min(previous[column + 1] + 1)
-                    .min(current[column] + 1),
-            );
+        for (column, &t) in target.iter().enumerate() {
+            let mut distance = (previous[column] + usize::from(t != c))
+                .min(previous[column + 1] + 1)
+                .min(current[column] + 1);
+            if row > 0 && column > 0 && c == target[column - 1] && candidate[row - 1] == t {
+                distance = distance.min(before[column - 1] + 1);
+            }
+            current.push(distance);
         }
-        if current.iter().min().is_some_and(|best| *best > limit) {
+        // A later row is at least its predecessor's minimum, or the one
+        // before that plus a swap.
+        let exceeds = |values: &[usize], bound: usize| values.iter().all(|v| *v > bound);
+        if exceeds(current, limit) && exceeds(previous, limit.saturating_sub(1)) {
             return None;
         }
+        std::mem::swap(before, previous);
         std::mem::swap(previous, current);
     }
     previous
@@ -60,7 +69,7 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
     // Priority tiers: 0=builtins, 1=fns, 2=aliases, 3=PATH
     let mut best_priority: u8 = 4;
     let target: Vec<char> = name.chars().collect();
-    let mut rows = (Vec::new(), Vec::new());
+    let mut rows = Default::default();
 
     /// Update best candidate if `dist` is strictly better, or equal but from
     /// a higher-priority (lower number) category, or equal same-category but shorter name.
@@ -85,12 +94,13 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
         }
     }
 
-    // 1. Check builtins (priority 0)
+    // 1. Check builtins of either kind (priority 0)
     let builtin_count;
     {
-        let reg_guard = env.builtins.read();
-        builtin_count = reg_guard.len();
-        for builtin in reg_guard.keys() {
+        let sync_guard = env.builtins.read();
+        let async_guard = env.async_builtins.read();
+        builtin_count = sync_guard.len() + async_guard.len();
+        for builtin in sync_guard.keys().chain(async_guard.keys()) {
             let Some(dist) = distance_within(&target, builtin, MAX_SUGGESTION_DISTANCE, &mut rows)
             else {
                 continue;

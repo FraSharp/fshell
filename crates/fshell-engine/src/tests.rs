@@ -324,11 +324,22 @@ mod tests {
         assert_eq!(within("ab", "abcdef", 2), None);
         assert_eq!(within("", "ab", 2), Some(2));
         assert_eq!(within("kitten", "sitting", 3), Some(3));
+        assert_eq!(within("gti", "git", 2), Some(1));
+        assert_eq!(within("sl", "ls", 1), Some(1));
+        assert_eq!(within("ca", "abc", 3), Some(3));
 
         let env = Env::new();
         env.register_builtin("cd", Arc::new(|_, _, _, _, _| Ok(())));
         let suggestion = get_suggested_command("cdd", &env, None);
         assert_eq!(suggestion, Some("cd".to_string()));
+
+        // A swapped pair beats a two-edit builtin, and async builtins count.
+        env.register_builtin("zi", Arc::new(|_, _, _, _, _| Ok(())));
+        env.register_async_builtin("git", |_, _, _, _, _| async { Ok(()) });
+        assert_eq!(
+            get_suggested_command("gti", &env, None),
+            Some("git".to_string())
+        );
 
         // Test user function suggestion
         {
