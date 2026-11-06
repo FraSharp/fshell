@@ -2753,6 +2753,8 @@ impl Parser {
             });
         }
         self.consume_line_ending();
+        // Commands earlier on the line opened here-documents whose bodies come first.
+        self.read_pending_heredoc_bodies()?;
         let expr = self.collect_heredoc_body(&delimiter, strip_tabs, quoted)?;
         Ok((expr, strip_tabs, quoted))
     }

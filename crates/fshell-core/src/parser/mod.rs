@@ -3817,6 +3817,17 @@ mod tests {
     }
 
     #[test]
+    fn a_value_here_document_reads_its_body_after_earlier_command_bodies() {
+        let stmts = Parser::new("cat <<A; let x = <<B\nfirst\nA\nsecond\nB\n")
+            .parse_statements()
+            .expect("parse");
+        let text = format!("{stmts:?}");
+        let command = text.find("\"first\\n\"").expect("command body");
+        let value = text.find("\"second\\n\"").expect("value body");
+        assert!(command < value, "{text}");
+    }
+
+    #[test]
     fn map_projections_end_with_the_line() {
         let stmts = Parser::new("ps | map pid command\necho done")
             .parse_statements()

@@ -100,6 +100,12 @@ impl Parser {
             return Ok(());
         }
         self.consume_line_ending();
+        self.read_pending_heredoc_bodies()
+    }
+
+    /// Read the bodies of the queued headers, in header order, from the start
+    /// of the line after them.
+    pub(crate) fn read_pending_heredoc_bodies(&mut self) -> Result<(), ParseError> {
         for header in std::mem::take(&mut self.pending_heredocs) {
             let body =
                 self.collect_heredoc_body(&header.delimiter, header.strip_tabs, header.quoted)?;
