@@ -314,7 +314,7 @@ the full reference is in [docs/PIPELINES.md](docs/PIPELINES.md).
 
 fshell is a work in progress. these are the known gaps:
 
-- **the POSIX engine isn't bash.** most scripts run, but some corners still behave differently. for example, `exec` runs the command as a normal job instead of replacing the shell.
+- **the POSIX engine isn't bash.** most scripts run, but some corners still behave differently. for example, `trap … ERR` is accepted but its handler never runs.
 - **`json` paths are a small part of jq.** fields, indexes (negative ones count from the end) and `[]` work; filters, pipes and slices don't.
 
 if one of these matters to you, open an issue. contributions are welcome.

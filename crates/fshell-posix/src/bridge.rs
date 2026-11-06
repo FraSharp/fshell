@@ -39,6 +39,9 @@ pub fn fork_env_for_subshell(parent: &Env) -> Env {
     child.options = std::sync::Arc::new(fshell_core::RwLock::new(parent.options.read().clone()));
     child.descriptors =
         std::sync::Arc::new(fshell_core::RwLock::new(parent.descriptors.read().clone()));
+    // The clone stands in for a forked child, so `exec` here can only replace
+    // the stage, not the shell.
+    child.is_subshell = true;
     child
 }
 

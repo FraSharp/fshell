@@ -1202,6 +1202,21 @@ pub async fn exec_builtin(
         in_rx.is_none() && env.is_last_stage && !env.is_captured && env.pipeline_job.is_none();
     let cmd_name = args[0].to_text();
     let cmd_args: Vec<Val> = args[1..].to_vec();
+    if standalone && let Some(handler) = env.get_exec_handler() {
+        // The handler replaces this process; it returns only when the command
+        // cannot run. A non-interactive shell then leaves with the status POSIX
+        // assigns, and an interactive one reports the failure and continues.
+        let Err(error) = handler(&cmd_name, cmd_args, &env, span) else {
+            return Ok(());
+        };
+        if !env.options.read().interactive {
+            *env.job_control.exit_request.lock() =
+                Some(fshell_engine::job_control::ExitRequest::Code(
+                    fshell_engine::exec_failure_status(&error),
+                ));
+        }
+        return Err(error);
+    }
     if let Some(handler) = env.get_async_fallback_handler() {
         handler(&cmd_name, cmd_args, in_rx, env.clone(), tx, false, span).await?;
     } else if let Some(handler) = env.get_fallback_handler() {

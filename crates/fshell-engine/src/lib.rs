@@ -1143,6 +1143,8 @@ pub struct Shared {
     pub aliases: Arc<RwLock<indexmap::IndexMap<String, String>>>,
     pub fallback: Arc<RwLock<Option<FallbackHandler>>>,
     pub async_fallback: Arc<RwLock<Option<AsyncFallbackHandler>>>,
+    /// Replaces the shell process with an external command (`exec`).
+    pub exec_handler: Arc<RwLock<Option<ExecHandler>>>,
     pub config_tui_handler: Arc<RwLock<Option<ConfigTuiHandler>>>,
     pub builtins_cache: Arc<Mutex<Option<Vec<String>>>>,
 }
@@ -1187,6 +1189,10 @@ pub struct Env {
     /// engine chosen for the block, not an outcome of routing, so builtins that
     /// describe commands report only what this frontend can run.
     pub posix_explicit: bool,
+    /// True for an environment that stands in for a subshell: a pipeline
+    /// stage, a `( … )` group, a capture. `exec` there must not replace the
+    /// shell process, because the construct is conceptually a child of it.
+    pub is_subshell: bool,
     /// When set, a statement's pipeline output is sent here instead of being
     /// written to process stdout. Used to capture the output of a
     /// `$(...)` statement list. Unbounded so a producer never blocks on a
@@ -2097,6 +2103,7 @@ impl Env {
             aliases: Arc::new(RwLock::new(indexmap::IndexMap::new())),
             async_builtins: Arc::new(RwLock::new(FxHashMap::default())),
             async_fallback: Arc::new(RwLock::new(None)),
+            exec_handler: Arc::new(RwLock::new(None)),
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
             command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2146,6 +2153,7 @@ impl Env {
             call_depth: 0,
             is_captured: false,
             posix_explicit: false,
+            is_subshell: false,
             output: None,
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2244,6 +2252,7 @@ impl Env {
             aliases: Arc::new(RwLock::new(indexmap::IndexMap::new())),
             async_builtins: Arc::new(RwLock::new(FxHashMap::default())),
             async_fallback: Arc::new(RwLock::new(None)),
+            exec_handler: Arc::new(RwLock::new(None)),
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
             command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2295,6 +2304,7 @@ impl Env {
             call_depth: 0,
             is_captured: false,
             posix_explicit: false,
+            is_subshell: false,
             output: None,
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2393,6 +2403,7 @@ impl Env {
             call_depth: self.call_depth,
             is_captured: self.is_captured,
             posix_explicit: self.posix_explicit,
+            is_subshell: self.is_subshell,
             output: self.output.clone(),
             posix_traps: self.posix_traps.clone(),
             posix_fns: self.posix_fns.clone(),
@@ -2693,6 +2704,18 @@ impl Env {
     /// Get the asynchronous external-command fallback, if registered.
     pub fn get_async_fallback_handler(&self) -> Option<AsyncFallbackHandler> {
         let reg = self.scope.async_fallback.read();
+        reg.clone()
+    }
+
+    /// Install the handler `exec` uses to replace the process.
+    pub fn set_exec_handler(&self, handler: ExecHandler) {
+        let mut reg = self.scope.exec_handler.write();
+        *reg = Some(handler);
+    }
+
+    /// Get the process-replacing handler, if registered.
+    pub fn get_exec_handler(&self) -> Option<ExecHandler> {
+        let reg = self.scope.exec_handler.read();
         reg.clone()
     }
 
@@ -3602,6 +3625,22 @@ pub type FallbackHandler = Arc<
         + Send
         + Sync,
 >;
+
+/// The status a shell leaves with when `exec` cannot run its command, as POSIX
+/// assigns it: 127 when the command was not found, 126 when it was found but
+/// could not be executed.
+pub fn exec_failure_status(error: &ShellError) -> i32 {
+    match error.code {
+        fshell_core::diagnostic::ErrorCode::CommandNotFound => 127,
+        _ => 126,
+    }
+}
+
+/// Replace the shell process with `name`, or say why the command cannot run.
+///
+/// A handler returns only on failure: on success the process image is gone.
+pub type ExecHandler =
+    Arc<dyn Fn(&str, Vec<Val>, &Env, Option<SourceSpan>) -> Result<(), ShellError> + Send + Sync>;
 
 #[allow(clippy::type_complexity)]
 pub type AsyncFallbackHandler = Arc<

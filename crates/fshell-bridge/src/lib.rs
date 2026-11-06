@@ -568,6 +568,113 @@ pub fn preflight_external(
     Ok(())
 }
 
+/// The program a command word names: a configured override, the PATH lookup
+/// for a bare name, or the word itself when it contains a slash.
+fn resolved_program(name: &str, env: &Env) -> String {
+    if let Some(custom_bin) = env.options.read().command_binaries.get(name).cloned() {
+        return custom_bin;
+    }
+    if name.contains('/') {
+        return name.to_string();
+    }
+    let env_path = Some(env.vars.read()).and_then(|vars| {
+        // PATH is stored as a top-level variable by populate_env_from_host
+        vars.get("PATH").and_then(|pv| {
+            if let Val::String(s) = pv {
+                if s.is_empty() { None } else { Some(s.clone()) }
+            } else {
+                None
+            }
+        })
+    });
+    let resolved = resolve_cached_command_path_at(name, env_path.as_deref(), &env.cwd())
+        .unwrap_or_else(|| name.to_string());
+    // A cached path can outlive the file it named; look again before trusting it.
+    if resolved.contains('/') && !std::path::Path::new(&resolved).exists() {
+        fshell_engine::invalidate_path_cache();
+        resolve_cached_command_path_at(name, env_path.as_deref(), &env.cwd())
+            .unwrap_or_else(|| name.to_string())
+    } else {
+        resolved
+    }
+}
+
+/// Replace this shell process with an external command.
+///
+/// Builds the same command `run_external` would spawn — capabilities, working
+/// directory, exported environment, argument text, the descriptor table and any
+/// confinement — and then execs it, so the new image keeps the shell's pid and
+/// terminal. Returns only when the command cannot run.
+pub fn exec_external(
+    name: &str,
+    args: Vec<Val>,
+    env: &Env,
+    span: Option<SourceSpan>,
+) -> Result<(), ShellError> {
+    preflight_external(name, &args, env, span)?;
+    let resolved = resolved_program(name, env);
+    let mut cmd = std::process::Command::new(&resolved);
+    let cwd = env.cwd();
+    if cwd.is_dir() {
+        cmd.current_dir(&cwd);
+    }
+    env.ensure_env_populated();
+    {
+        let vars = env.vars.read();
+        if let Some(Val::Map(map)) = vars.get("env") {
+            cmd.env_clear();
+            for (key, inherited) in map {
+                // The map's key set is the export attribute; a shell assignment
+                // to an exported name updates the variable, not the map entry.
+                let value = vars.get(key.as_str()).unwrap_or(inherited);
+                if matches!(value, Val::Null) {
+                    continue;
+                }
+                cmd.env(key.as_str(), val_to_cmd_string(value));
+            }
+        }
+    }
+    let arg_strs: Vec<String> = args.iter().map(val_to_cmd_string).collect();
+    cmd.args(&arg_strs);
+    // The new image inherits the shell's descriptor table: redirections that
+    // apply to the `exec` command are already bound there.
+    let failure = |error: std::io::Error| {
+        ShellError::new(ErrorCode::CommandFailed, format!("exec: {name}: {error}"))
+            .maybe_with_span(span)
+    };
+    fshell_engine::descriptors::ChildDescriptors::prepare(&env.descriptors.read())
+        .map_err(failure)?
+        .attach(&mut cmd)
+        .map_err(failure)?;
+    if let Some(confinement) = confinement_for(name, &resolved, env)? {
+        confinement.install(&mut cmd);
+    }
+    use std::os::unix::process::CommandExt;
+    let error = cmd.exec();
+    Err(match error.raw_os_error() {
+        Some(libc::ENOENT) => {
+            let mut not_found = ShellError::new(
+                ErrorCode::CommandNotFound,
+                format!("Command not found: {name}"),
+            )
+            .with_help(
+                "Check the command name, PATH variable, or type `help` for available builtins.",
+            )
+            .maybe_with_span(span);
+            if let Some(suggestion) = lookup_cached(name) {
+                not_found = not_found.with_suggestion(suggestion);
+            }
+            not_found
+        }
+        Some(libc::EACCES) => ShellError::new(
+            ErrorCode::PermissionDenied,
+            format!("{name}: permission denied"),
+        )
+        .maybe_with_span(span),
+        _ => failure(error),
+    })
+}
+
 pub async fn run_external(
     name: &str,
     mut args: Vec<Val>,
@@ -616,55 +723,7 @@ pub async fn run_external(
         env.trace_mode,
         serde_json::Map::new(),
     );
-    let resolved_name = if let Some(custom_bin) = {
-        let opts = Some(env.options.read());
-        opts.and_then(|o| o.command_binaries.get(name).cloned())
-    } {
-        custom_bin
-    } else if !name.contains('/') {
-        let env_path = Some(env.vars.read()).and_then(|vars| {
-            // PATH is stored as a top-level variable by populate_env_from_host
-            vars.get("PATH").and_then(|pv| {
-                if let Val::String(s) = pv {
-                    if s.is_empty() { None } else { Some(s.clone()) }
-                } else {
-                    None
-                }
-            })
-        });
-        let path_resolve_start = std::time::Instant::now();
-        let resolved = resolve_cached_command_path_at(name, env_path.as_deref(), &env.cwd())
-            .unwrap_or_else(|| name.to_string());
-        if cnf_debug {
-            eprintln!(
-                "[cnf_debug] {}:{}: resolve_cached_command_path took={:?}, resolved={:?}",
-                file!(),
-                line!(),
-                path_resolve_start.elapsed(),
-                resolved
-            );
-        }
-        // If resolved to a full path but the file doesn't exist, invalidate cache and retry
-        if resolved.contains('/') && !std::path::Path::new(&resolved).exists() {
-            if cnf_debug {
-                eprintln!(
-                    "[cnf_debug] {}:{}: cached path {:?} stale, invalidating cache",
-                    file!(),
-                    line!(),
-                    resolved
-                );
-            }
-            // Invalidate stale cache
-            fshell_engine::invalidate_path_cache();
-            // Retry with fresh cache
-            resolve_cached_command_path_at(name, env_path.as_deref(), &env.cwd())
-                .unwrap_or_else(|| name.to_string())
-        } else {
-            resolved
-        }
-    } else {
-        name.to_string()
-    };
+    let resolved_name = resolved_program(name, env);
     if let Some(trace_span) = resolve_span.take() {
         trace_span.finish(fshell_engine::trace::SpanOutcome::Ok);
     }
@@ -1392,6 +1451,7 @@ pub fn init(env: &Env) {
         let name = name.to_string();
         Box::pin(async move { run_external(&name, args, in_rx, &env, tx, has_next, span).await })
     }));
+    env.set_exec_handler(Arc::new(exec_external));
 }
 
 fn is_size_unit(name: &str) -> bool {

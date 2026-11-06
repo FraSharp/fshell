@@ -118,7 +118,10 @@ pub async fn eval_source_stream(
     })?;
     let mut table = env.descriptors.read().clone();
     table.set(1, Descriptor::File(std::sync::Arc::new(write_end)));
-    let capture_env = env.with_descriptors(table);
+    let mut capture_env = env.with_descriptors(table);
+    // The capture stands in for a subshell: `exec` inside it must not replace
+    // the process whose stdout it is draining.
+    capture_env.is_captured = true;
     let run = async move {
         // Dropping the environment closes the shell's write end; the drain
         // ends once every child holding a copy has closed it too.
@@ -2701,10 +2704,27 @@ async fn eval_simple_command_inner(
             if args.is_empty() {
                 return Ok(0);
             }
-            // The utility runs with this shell's descriptors, environment and
-            // PATH, and the shell then leaves with its status. Evaluation may
-            // be an in-process subshell, so replacing the whole process image
-            // is not an option.
+            // A standalone `exec` replaces the shell process. In a subshell, a
+            // capture or a pipeline stage the environment stands in for a
+            // child, so the command runs and that stage leaves with its status.
+            if !env.is_subshell
+                && !env.is_captured
+                && let Some(handler) = env.get_exec_handler()
+            {
+                let argv: Vec<Val> = args.iter().map(|arg| Val::String(arg.clone())).collect();
+                let interactive = env.options.read().interactive;
+                let code = match handler(&args[0], argv[1..].to_vec(), env, None) {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        report(env, &error.to_string()).await;
+                        fshell_engine::exec_failure_status(&error)
+                    }
+                };
+                if interactive {
+                    return Ok(code);
+                }
+                return Err(PosixError::Exit(code));
+            }
             let code = run_external_command(
                 &args[0],
                 &args[1..],

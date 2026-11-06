@@ -49,6 +49,28 @@ compatibility_cases! {
         .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
     exit_without_a_status_keeps_the_last_status: Case::posix("false; exit; echo no")
         .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
+    // `exec` replaces the shell process, so the command it starts keeps the
+    // shell's pid. A shell that only waits for the command reports a different
+    // one and prints nothing.
+    exec_replaces_the_shell_process: Case::native(
+        r#"a=$$; exec sh -c 'test "$$" = "$0" && echo replaced' "$a""#,
+        "replaced\n",
+        0,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
+    exec_failure_leaves_the_shell: Case::native(
+        "exec definitely_not_a_command_z9; echo after",
+        "",
+        127,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .expect_diagnostic();
+    // A pipeline stage is conceptually a child of the shell, so its `exec`
+    // cannot take the shell's process with it.
+    exec_in_a_pipeline_leaves_the_shell_running:
+        Case::posix_only("exec true | cat; echo alive");
+    exec_in_a_substitution_leaves_the_shell_running:
+        Case::posix_only("x=$(exec echo captured); echo \"$x\"; echo alive");
     pipeline_passes_data: Case::posix_only("printf 'b\\na\\n' | /usr/bin/sort");
     pipeline_status_is_last_stage:
         Case::posix_only("emit --exit 3 | emit --exit 7; emit --stdout \"rc=$?\"");
