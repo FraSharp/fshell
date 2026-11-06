@@ -21,7 +21,9 @@ pub enum EngineError {
     #[error("Type mismatch: expected {expected}, found {found}")]
     #[diagnostic(
         code = "FSH-TYPE-001",
-        help("Use a type conversion function like `to_text()` or check the operand types.")
+        help(
+            "Check the types of the values involved; an operator only combines the types it names."
+        )
     )]
     TypeMismatch {
         expected: String,
@@ -265,9 +267,6 @@ impl DiagnosticExt for EngineError {
             EngineError::VariableNotFound { name, .. } => Some(format!("let {name} = <value>")),
             EngineError::DivisionByZero { .. } => Some("ensure divisor != 0".into()),
             EngineError::MatchNonExhaustive { .. } => Some("_ => <default_value>".into()),
-            EngineError::TypeMismatch { expected, .. } => {
-                Some(format!("try conversion to {expected}"))
-            }
             _ => None,
         }
     }
@@ -278,9 +277,6 @@ impl DiagnosticExt for EngineError {
                 vec![format!(
                     "Declare with `let {name} = <value>` or check the spelling."
                 )]
-            }
-            EngineError::TypeMismatch { .. } => {
-                vec!["Try a type conversion like `to_text()` or `to_int()`.".into()]
             }
             EngineError::CapabilityDenied { action, .. } => {
                 vec![format!(

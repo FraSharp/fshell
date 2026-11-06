@@ -399,13 +399,18 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::sync::watch;
 use ustr::ustr;
 
+/// The operand types of a binary operation, for a type mismatch message.
+fn operand_types((lhs, rhs): &(Val, Val)) -> String {
+    format!("{} and {}", lhs.type_name(), rhs.type_name())
+}
+
 pub(crate) fn val_to_bool(val: &Val) -> Result<bool, EngineError> {
     match val {
         Val::Bool(b) => Ok(*b),
         Val::List(list) if list.len() == 1 => val_to_bool(&list[0]),
         other => Err(EngineError::TypeMismatch {
             expected: "Bool".to_string(),
-            found: format!("{:?}", other),
+            found: other.type_name().to_string(),
             span: None,
         }),
     }
@@ -1783,7 +1788,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
             }
             other => Err(EngineError::TypeMismatch {
                 expected: "Int, Float, String, or List".to_string(),
-                found: format!("{:?}", other),
+                found: operand_types(&other),
                 span: None,
             }),
         },
@@ -1797,7 +1802,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
             (Val::Float(a), Val::Int(b)) => Ok(Val::Float(a - b as f64)),
             other => Err(EngineError::TypeMismatch {
                 expected: "Int or Float".to_string(),
-                found: format!("{:?}", other),
+                found: operand_types(&other),
                 span: None,
             }),
         },
@@ -1811,7 +1816,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
             (Val::Float(a), Val::Int(b)) => Ok(Val::Float(a * b as f64)),
             other => Err(EngineError::TypeMismatch {
                 expected: "Int or Float".to_string(),
-                found: format!("{:?}", other),
+                found: operand_types(&other),
                 span: None,
             }),
         },
@@ -1848,7 +1853,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
             }
             other => Err(EngineError::TypeMismatch {
                 expected: "Int or Float".to_string(),
-                found: format!("{:?}", other),
+                found: operand_types(&other),
                 span: None,
             }),
         },
@@ -2068,7 +2073,7 @@ fn try_eval_stmt_sync_inner(
                     other => {
                         return Some(Err(EngineError::TypeMismatch {
                             expected: "Int or Float".to_string(),
-                            found: format!("{:?}", other),
+                            found: other.type_name().to_string(),
                             span: None,
                         }));
                     }
@@ -2892,7 +2897,7 @@ async fn eval_stmt_inner(
                     other => {
                         return Err(EngineError::TypeMismatch {
                             expected: "List or String (iterable)".to_string(),
-                            found: format!("{:?}", other),
+                            found: other.type_name().to_string(),
                             span: None,
                         });
                     }
@@ -2929,7 +2934,7 @@ async fn eval_stmt_inner(
                     _ => {
                         return Err(EngineError::TypeMismatch {
                             expected: "Int or Float".to_string(),
-                            found: format!("{:?}", val),
+                            found: val.type_name().to_string(),
                             span: None,
                         });
                     }

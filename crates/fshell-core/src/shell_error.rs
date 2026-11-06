@@ -189,9 +189,9 @@ impl ShellError {
             ErrorCode::TypeError,
             format!("Type mismatch: expected {expected}, found {found}"),
         )
-        .with_help("Use a type conversion function like `to_text()` or check the operand types.")
-        .with_fix(format!("try conversion to {expected}"))
-        .with_suggestion("Try a type conversion like `to_text()` or `to_int()`.".to_string())
+        .with_help(
+            "Check the types of the values involved; an operator only combines the types it names.",
+        )
         .maybe_with_span(span)
     }
 

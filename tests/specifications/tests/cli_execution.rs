@@ -597,6 +597,29 @@ fn a_value_that_breaks_a_declared_type_is_a_type_constraint_error() -> io::Resul
 }
 
 #[test]
+fn a_type_mismatch_names_the_types_not_the_values() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "--error-format",
+            "json",
+            "-c",
+            "let total = 10 + \"apples\"",
+        ])
+        .run()
+        .expect("type mismatch");
+    let stderr = String::from_utf8_lossy(&output.capture.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        stderr.contains("expected Int, Float, String, or List, found Int and String"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Int(10)"), "{stderr}");
+    fixture.close()
+}
+
+#[test]
 fn deep_recursion_completes_and_runaway_recursion_is_an_error() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?
