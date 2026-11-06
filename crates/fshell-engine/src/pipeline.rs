@@ -98,6 +98,14 @@ fn record_frame(record: &crate::row::Record, names: &[(String, ustr::Ustr)]) -> 
 
 /// The column a `map` projection produces: the name it reads, or its
 /// position for a computed value.
+/// CSV rows as one text value. Output adds the line break after a value, so
+/// the writer's own final one is dropped.
+fn csv_lines(data: &[u8]) -> PipelinePayload {
+    let text = String::from_utf8_lossy(data);
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    PipelinePayload::Data(Arc::new(Val::String(text.to_string())))
+}
+
 /// The stages that only transform what flows into them. With no producer
 /// before them they read the shell's standard input, as a command would.
 fn consumes_records(stage: &PipelineStage) -> bool {
@@ -2891,9 +2899,7 @@ async fn execute_pipeline_inner(
                                 let data = wtr
                                     .into_inner()
                                     .map_err(|e| format!("CSV flush error: {e}"))?;
-                                Ok(PipelinePayload::Data(Arc::new(Val::String(
-                                    String::from_utf8_lossy(&data).to_string(),
-                                ))))
+                                Ok(csv_lines(&data))
                             }
                             Val::List(items) => {
                                 let mut wtr = csv::Writer::from_writer(Vec::new());
@@ -2938,9 +2944,7 @@ async fn execute_pipeline_inner(
                                 }
                                 let data =
                                     wtr.into_inner().map_err(|e| format!("CSV flush: {e}"))?;
-                                Ok(PipelinePayload::Data(Arc::new(Val::String(
-                                    String::from_utf8_lossy(&data).to_string(),
-                                ))))
+                                Ok(csv_lines(&data))
                             }
                             other => Err(format!(
                                 "@csv: expected Map or List, got {}",

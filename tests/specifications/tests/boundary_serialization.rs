@@ -89,3 +89,16 @@ async fn yaml_encodes_plain_data_without_the_internal_type_envelope() {
         "encoding then decoding is the identity"
     );
 }
+
+#[tokio::test]
+async fn csv_emits_its_rows_without_a_trailing_line_break_of_their_own() {
+    let rows = Val::List(vec![
+        record(&[("name", text("a")), ("size", Val::Int(1))]),
+        record(&[("name", text("b")), ("size", Val::Int(2))]),
+    ]);
+    let env = environment(&[("rows", rows)]);
+    assert_eq!(
+        collect("$rows | @csv", &env).await,
+        vec![text("name,size\na,1"), text("b,2")]
+    );
+}
