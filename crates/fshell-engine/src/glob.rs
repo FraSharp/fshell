@@ -4,7 +4,6 @@
 use crate::Env;
 use crate::word::ExpandedWord;
 use fshell_core::Val;
-use std::time::Instant;
 
 /// Expand command arguments, honouring each word's source quoting where known.
 ///
@@ -95,63 +94,4 @@ pub fn expand_args_with_words(
     }
 
     Ok(expanded_args)
-}
-
-pub(crate) const SUGGESTION_CACHE_MAX: usize = 256;
-/// Entries older than this (in seconds) will be re-computed on next lookup.
-pub(crate) const SUGGESTION_CACHE_TTL_SECS: u64 = 5;
-
-struct CacheEntry {
-    value: Option<String>,
-    timestamp: Instant,
-}
-
-pub(crate) struct SuggestionCache {
-    entries: std::collections::HashMap<String, CacheEntry>,
-    access_order: Vec<String>,
-}
-
-impl SuggestionCache {
-    pub(crate) fn new() -> Self {
-        Self {
-            entries: std::collections::HashMap::new(),
-            access_order: Vec::new(),
-        }
-    }
-
-    pub(crate) fn get(&mut self, key: &str) -> Option<Option<String>> {
-        self.entries.get(key).map(|e| e.value.clone())
-    }
-
-    /// Returns true if the entry exists and is older than TTL.
-    pub(crate) fn is_stale(&mut self, key: &str) -> bool {
-        self.entries
-            .get(key)
-            .is_some_and(|e| e.timestamp.elapsed().as_secs() >= SUGGESTION_CACHE_TTL_SECS)
-    }
-
-    pub(crate) fn insert(&mut self, key: String, value: Option<String>) {
-        let now = Instant::now();
-        // If the entry exists and has a different value (e.g. command was just installed),
-        // update in-place without changing eviction order.
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.value = value;
-            entry.timestamp = now;
-            return;
-        }
-        if self.entries.len() >= SUGGESTION_CACHE_MAX {
-            if let Some(oldest) = self.access_order.first().cloned() {
-                self.entries.remove(&oldest);
-            }
-            self.access_order.remove(0);
-        }
-        self.entries.insert(
-            key.clone(),
-            CacheEntry {
-                value,
-                timestamp: now,
-            },
-        );
-        self.access_order.push(key);
-    }
 }

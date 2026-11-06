@@ -1122,7 +1122,6 @@ pub struct Shared {
     pub prompt_config: Arc<RwLock<PromptConfig>>,
     pub completions: Arc<RwLock<fshell_hash::FxHashMap<String, fshell_core::CommandCompletion>>>,
     pub ast_cache: Arc<RwLock<crate::ast_cache::AstCache>>,
-    pub(crate) suggestion_cache: Arc<Mutex<Option<crate::glob::SuggestionCache>>>,
     pub special_vars: Arc<special_vars::SpecialVars>,
     /// The POSIX `trap … EXIT` handler, if one is set.
     ///
@@ -2063,7 +2062,6 @@ impl Env {
             .unwrap_or_else(|| PathBuf::from("/"));
         let trace_context = trace.root_context();
         let shared = Arc::new(Shared {
-            suggestion_cache: Arc::new(Mutex::new(None)),
             ast_cache: Arc::new(RwLock::new(crate::ast_cache::AstCache::new(64))),
             auto_declare_warned: Arc::new(AtomicBool::new(false)),
             backpressure_count: Arc::new(AtomicU64::new(0)),
@@ -2228,7 +2226,6 @@ impl Env {
         let initial_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let trace_context = trace.root_context();
         let shared = Arc::new(Shared {
-            suggestion_cache: Arc::new(Mutex::new(None)),
             ast_cache: Arc::new(RwLock::new(crate::ast_cache::AstCache::new(64))),
             auto_declare_warned: Arc::new(AtomicBool::new(false)),
             backpressure_count: Arc::new(AtomicU64::new(0)),

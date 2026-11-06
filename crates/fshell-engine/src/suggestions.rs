@@ -1,32 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::glob::SuggestionCache;
 use crate::{Env, PATH_CACHE, resolve_config_dir};
 use fshell_core::Val;
 
-pub(crate) fn levenshtein_distance(s1: &str, s2: &str) -> usize {
-    let s1_chars: Vec<char> = s1.chars().collect();
-    let s2_chars: Vec<char> = s2.chars().collect();
-    let m = s1_chars.len();
-    let n = s2_chars.len();
-    let mut dp = vec![vec![0; n + 1]; m + 1];
-    for (i, row) in dp.iter_mut().enumerate() {
-        row[0] = i;
+/// The largest edit distance a suggestion may be from what was typed.
+const MAX_SUGGESTION_DISTANCE: usize = 2;
+
+/// The Levenshtein distance from `target` to `candidate` when it is at most
+/// `limit`. Rows are reused across calls, and a candidate whose length alone
+/// rules it out, or whose row minimum exceeds the limit, stops early.
+pub(crate) fn distance_within(
+    target: &[char],
+    candidate: &str,
+    limit: usize,
+    rows: &mut (Vec<usize>, Vec<usize>),
+) -> Option<usize> {
+    let length = candidate.chars().count();
+    if length.abs_diff(target.len()) > limit {
+        return None;
     }
-    for (j, cell) in dp[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=m {
-        for j in 1..=n {
-            if s1_chars[i - 1] == s2_chars[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1];
-            } else {
-                dp[i][j] = 1 + dp[i - 1][j - 1].min(dp[i - 1][j]).min(dp[i][j - 1]);
-            }
+    let (previous, current) = rows;
+    previous.clear();
+    previous.extend(0..=target.len());
+    for (row, c) in candidate.chars().enumerate() {
+        current.clear();
+        current.push(row + 1);
+        for (column, t) in target.iter().enumerate() {
+            let substitute = previous[column] + usize::from(*t != c);
+            current.push(
+                substitute
+                    .min(previous[column + 1] + 1)
+                    .min(current[column] + 1),
+            );
         }
+        if current.iter().min().is_some_and(|best| *best > limit) {
+            return None;
+        }
+        std::mem::swap(previous, current);
     }
-    dp[m][n]
+    previous
+        .last()
+        .copied()
+        .filter(|distance| *distance <= limit)
 }
 
 pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> Option<String> {
@@ -38,34 +54,13 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
             name
         );
     }
-    // Check suggestion cache first
-    {
-        let mut cache_guard = env.suggestion_cache.lock();
-        if let Some(ref mut cache) = *cache_guard
-            && let Some(cached) = cache.get(name)
-        {
-            // Refresh stale cache entry — triggers re-check if the entry is older than 5s
-            if cache.is_stale(name) {
-                // Entry is stale, fall through to recompute
-            } else {
-                if std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1") {
-                    eprintln!(
-                        "[cnf_debug] {}:{}: suggestion cache hit {:?}",
-                        file!(),
-                        line!(),
-                        cached
-                    );
-                }
-                return cached;
-            }
-        }
-    }
-
     let start = std::time::Instant::now();
     let mut best_cmd = None;
     let mut best_dist = usize::MAX;
     // Priority tiers: 0=builtins, 1=fns, 2=aliases, 3=PATH
     let mut best_priority: u8 = 4;
+    let target: Vec<char> = name.chars().collect();
+    let mut rows = (Vec::new(), Vec::new());
 
     /// Update best candidate if `dist` is strictly better, or equal but from
     /// a higher-priority (lower number) category, or equal same-category but shorter name.
@@ -77,9 +72,6 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
         best_dist: &mut usize,
         best_priority: &mut u8,
     ) {
-        if dist > 2 {
-            return;
-        }
         if dist < *best_dist || (dist == *best_dist && priority < *best_priority) {
             *best_dist = dist;
             *best_priority = priority;
@@ -99,7 +91,10 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
         let reg_guard = env.builtins.read();
         builtin_count = reg_guard.len();
         for builtin in reg_guard.keys() {
-            let dist = levenshtein_distance(name, builtin);
+            let Some(dist) = distance_within(&target, builtin, MAX_SUGGESTION_DISTANCE, &mut rows)
+            else {
+                continue;
+            };
             update_best(
                 builtin,
                 dist,
@@ -117,7 +112,10 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
         let fns_guard = env.fns.read();
         fn_count = fns_guard.len();
         for func in fns_guard.keys() {
-            let dist = levenshtein_distance(name, func);
+            let Some(dist) = distance_within(&target, func, MAX_SUGGESTION_DISTANCE, &mut rows)
+            else {
+                continue;
+            };
             update_best(
                 func,
                 dist,
@@ -131,7 +129,10 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
     {
         let posix_fns_guard = env.posix_fns.read();
         for func in posix_fns_guard.keys() {
-            let dist = levenshtein_distance(name, func);
+            let Some(dist) = distance_within(&target, func, MAX_SUGGESTION_DISTANCE, &mut rows)
+            else {
+                continue;
+            };
             update_best(
                 func,
                 dist,
@@ -149,7 +150,11 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
         let reg_guard = env.aliases.read();
         alias_count = reg_guard.len();
         for alias_name in reg_guard.keys() {
-            let dist = levenshtein_distance(name, alias_name);
+            let Some(dist) =
+                distance_within(&target, alias_name, MAX_SUGGESTION_DISTANCE, &mut rows)
+            else {
+                continue;
+            };
             update_best(
                 alias_name,
                 dist,
@@ -186,7 +191,11 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
                     continue;
                 }
                 path_checked += 1;
-                let dist = levenshtein_distance(name, exe_name);
+                let Some(dist) =
+                    distance_within(&target, exe_name, MAX_SUGGESTION_DISTANCE, &mut rows)
+                else {
+                    continue;
+                };
                 update_best(
                     exe_name,
                     dist,
@@ -197,14 +206,6 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
                 );
             }
         }
-    }
-
-    // Store result in suggestion cache with timestamp
-    {
-        let mut cache_guard = env.suggestion_cache.lock();
-        cache_guard
-            .get_or_insert_with(SuggestionCache::new)
-            .insert(name.to_string(), best_cmd.clone());
     }
 
     if std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1") {

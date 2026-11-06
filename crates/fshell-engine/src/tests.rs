@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::eval::{eval_binop, is_query_stage, matches_pattern, pad_truncate, parse_csv_field};
-use crate::suggestions::levenshtein_distance;
+use crate::suggestions::distance_within;
 use crate::*;
 use fshell_core::ast::{BinOp, Expr, QuoteKind, Stmt};
 use fshell_core::env_utils::{remove_var, set_var};
@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn suggestion_cache_is_scoped_to_each_environment() {
+    fn suggestions_come_from_each_environment_s_own_commands() {
         let first = Env::new();
         first.register_builtin("cache_only_builtin", Arc::new(|_, _, _, _, _| Ok(())));
         assert_eq!(
@@ -312,10 +312,18 @@ mod tests {
 
     #[test]
     fn test_levenshtein_and_command_suggestions() {
-        assert_eq!(levenshtein_distance("git", "gitt"), 1);
-        assert_eq!(levenshtein_distance("ls", "la"), 1);
-        assert_eq!(levenshtein_distance("bash", "zsh"), 2);
-        assert_eq!(levenshtein_distance("hello", "world"), 4);
+        let mut rows = Default::default();
+        let mut within = |a: &str, b: &str, limit| {
+            distance_within(&a.chars().collect::<Vec<_>>(), b, limit, &mut rows)
+        };
+        assert_eq!(within("git", "gitt", 2), Some(1));
+        assert_eq!(within("ls", "la", 2), Some(1));
+        assert_eq!(within("bash", "zsh", 2), Some(2));
+        assert_eq!(within("hello", "world", 4), Some(4));
+        assert_eq!(within("hello", "world", 3), None);
+        assert_eq!(within("ab", "abcdef", 2), None);
+        assert_eq!(within("", "ab", 2), Some(2));
+        assert_eq!(within("kitten", "sitting", 3), Some(3));
 
         let env = Env::new();
         env.register_builtin("cd", Arc::new(|_, _, _, _, _| Ok(())));
