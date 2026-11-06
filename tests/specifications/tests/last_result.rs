@@ -73,3 +73,18 @@ fn a_command_that_emits_no_result_leaves_the_binding_alone() -> io::Result<()> {
     assert_eq!(stdout(&output).trim(), "2");
     fixture.close()
 }
+
+/// An assignment publishes its value the same way a declaration does. The
+/// synchronous statement path and the asynchronous one (taken when the right
+/// side has a command substitution) must agree on that.
+#[test]
+fn an_assignment_binds_the_value_it_produced() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = run(&fixture, "x = 1\necho value=$_")?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stdout(&output), "value=1\n");
+    let output = run(&fixture, "x = $(printf 5)\necho value=$_")?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stdout(&output), "value=5\n");
+    fixture.close()
+}

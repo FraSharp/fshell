@@ -1947,6 +1947,88 @@ pub(crate) fn remember_result(env: &Env, value: &Val) {
     env.vars.write().insert("_".to_string(), value.clone());
 }
 
+/// Give a `local` declaration its value in the current frame, or as a global
+/// when no function is running.
+fn bind_local(env: &Env, name: &str, value: Val) {
+    if let Some(locals) = &env.local_vars {
+        locals.declare(name, value);
+    } else {
+        env.vars.write().insert(name.to_string(), value);
+    }
+}
+
+/// Bind a `let`: check the declared type, publish the value as `_`, and update
+/// the innermost binding or declare a global.
+fn bind_let(
+    env: &Env,
+    name: &str,
+    ty: Option<&fshell_core::ast::TypeConstraint>,
+    value: Val,
+) -> Result<Flow, EngineError> {
+    if let Some(constraint) = ty {
+        crate::pipeline::check_type_constraint(&value, constraint)?;
+    }
+    remember_result(env, &value);
+    if let Some(locals) = &env.local_vars
+        && locals.update(name, value.clone())
+    {
+        return Ok(Flow::Normal);
+    }
+    env.vars.write().insert(name.to_string(), value);
+    Ok(Flow::Normal)
+}
+
+/// Bind `name = value`: the innermost binding that holds the name, or a new
+/// global variable. A global assignment publishes its value as `_`, like `let`.
+fn bind_assignment(env: &Env, name: &str, value: Val) -> Flow {
+    if let Some(locals) = &env.local_vars
+        && locals.update(name, value.clone())
+    {
+        return Flow::Normal;
+    }
+    remember_result(env, &value);
+    {
+        let mut vars = env.vars.write();
+        if let Some(entry) = vars.get_mut(name) {
+            *entry = value;
+            return Flow::Normal;
+        }
+        // POSIX/bash semantics: a bare `NAME=value` declares the variable.
+        // fsh historically required `let`; match bash so real scripts run, but
+        // nudge once toward the native form.
+        vars.insert(name.to_string(), value);
+    }
+    warn_auto_declare(env, name);
+    Flow::Normal
+}
+
+/// Publish the outcome of a value statement: `_`, its exit status, and `errexit`.
+fn publish_value_status(env: &Env, value: &Val) -> Result<Flow, EngineError> {
+    remember_result(env, value);
+    let code = match value {
+        Val::Bool(false) => 1,
+        _ => 0,
+    };
+    env.set_exit_code(code);
+    if env.options.read().errexit && code != 0 {
+        return Ok(Flow::Exit(code as i32));
+    }
+    Ok(Flow::Normal)
+}
+
+/// The status a value names for `exit`.
+fn requested_exit_status(value: &Val) -> Result<i32, EngineError> {
+    match value {
+        Val::Int(code) => Ok(*code as i32),
+        Val::Float(code) => Ok(*code as i32),
+        other => Err(EngineError::TypeMismatch {
+            expected: "Int or Float".to_string(),
+            found: other.type_name().to_string(),
+            span: None,
+        }),
+    }
+}
+
 pub(crate) fn try_eval_stmt_sync(
     stmt: &Stmt,
     env: &Env,
@@ -1980,11 +2062,7 @@ fn try_eval_stmt_sync_inner(
             {
                 return Some(Err(error));
             }
-            if let Some(ref locals) = env.local_vars {
-                locals.declare(name, val);
-            } else {
-                env.vars.write().insert(name.clone(), val);
-            }
+            bind_local(env, name, val);
             Some(Ok(Flow::Normal))
         }
         Stmt::Let { name, ty, expr } => {
@@ -1997,19 +2075,7 @@ fn try_eval_stmt_sync_inner(
                 Err(e) => return Some(Err(e)),
             };
             env.set_exit_code(0);
-            if let Some(constraint) = ty
-                && let Err(error) = crate::pipeline::check_type_constraint(&val, constraint)
-            {
-                return Some(Err(error));
-            }
-            remember_result(env, &val);
-            if let Some(ref locals) = env.local_vars
-                && locals.update(name, val.clone())
-            {
-                return Some(Ok(Flow::Normal));
-            }
-            env.vars.write().insert(name.clone(), val);
-            Some(Ok(Flow::Normal))
+            Some(bind_let(env, name, ty.as_ref(), val))
         }
         Stmt::Assign { name, expr } => {
             if let Err(error) = check_assignable(name) {
@@ -2021,24 +2087,7 @@ fn try_eval_stmt_sync_inner(
                 Err(e) => return Some(Err(e)),
             };
             env.set_exit_code(0);
-            if let Some(ref locals) = env.local_vars
-                && locals.update(name, val.clone())
-            {
-                return Some(Ok(Flow::Normal));
-            }
-            {
-                let mut vars = env.vars.write();
-                if let Some(entry) = vars.get_mut(name) {
-                    *entry = val;
-                    return Some(Ok(Flow::Normal));
-                }
-                // POSIX/bash semantics: a bare `NAME=value` declares the
-                // variable. fsh historically required `let`; match bash so
-                // real scripts run, but nudge once toward the native form.
-                vars.insert(name.clone(), val);
-            }
-            warn_auto_declare(env, name);
-            Some(Ok(Flow::Normal))
+            Some(Ok(bind_assignment(env, name, val)))
         }
         Stmt::Update { name, op, expr } => {
             if let Err(error) = check_assignable(name) {
@@ -2067,16 +2116,9 @@ fn try_eval_stmt_sync_inner(
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
                 };
-                match val {
-                    Val::Int(i) => i as i32,
-                    Val::Float(f) => f as i32,
-                    other => {
-                        return Some(Err(EngineError::TypeMismatch {
-                            expected: "Int or Float".to_string(),
-                            found: other.type_name().to_string(),
-                            span: None,
-                        }));
-                    }
+                match requested_exit_status(&val) {
+                    Ok(code) => code,
+                    Err(error) => return Some(Err(error)),
                 }
             } else {
                 // A bare `exit` leaves with the last command's status.
@@ -2098,17 +2140,7 @@ fn try_eval_stmt_sync_inner(
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
                 };
-                remember_result(env, &val);
-                let exit_code = match &val {
-                    Val::Bool(false) => 1,
-                    _ => 0,
-                };
-                env.set_exit_code(exit_code);
-                let errexit_enabled = env.options.read().errexit;
-                if errexit_enabled && exit_code != 0 {
-                    return Some(Ok(Flow::Exit(exit_code as i32)));
-                }
-                Some(Ok(Flow::Normal))
+                Some(publish_value_status(env, &val))
             }
         }
         Stmt::Comment(_) => Some(Ok(Flow::Normal)),
@@ -2491,12 +2523,7 @@ async fn eval_stmt_inner(
             {
                 return Err(error);
             }
-            if let Some(ref locals) = env.local_vars {
-                locals.declare(name, val);
-            } else {
-                let mut vars = env.vars.write();
-                vars.insert(name.clone(), val);
-            }
+            bind_local(env, name, val);
             Ok(Flow::Normal)
         }
         Stmt::Let { name, ty, expr } => {
@@ -2505,19 +2532,7 @@ async fn eval_stmt_inner(
             let val = eval_rhs!(expr, env);
             // An assignment's status is its last substitution's, or success.
             env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
-            if let Some(constraint) = ty
-                && let Err(error) = check_type_constraint(&val, constraint)
-            {
-                return Err(error);
-            }
-            remember_result(env, &val);
-            if let Some(ref locals) = env.local_vars
-                && locals.update(name, val.clone())
-            {
-                return Ok(Flow::Normal);
-            }
-            env.vars.write().insert(name.clone(), val);
-            Ok(Flow::Normal)
+            bind_let(env, name, ty.as_ref(), val)
         }
         Stmt::Assign { name, expr } => {
             check_assignable(name)?;
@@ -2525,23 +2540,7 @@ async fn eval_stmt_inner(
             let val = eval_rhs!(expr, env);
             // An assignment's status is its last substitution's, or success.
             env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
-            if let Some(ref locals) = env.local_vars
-                && locals.update(name, val.clone())
-            {
-                return Ok(Flow::Normal);
-            }
-            remember_result(env, &val);
-            {
-                let mut vars = env.vars.write();
-                if let Some(entry) = vars.get_mut(name) {
-                    *entry = val;
-                    return Ok(Flow::Normal);
-                }
-                // POSIX/bash semantics: a bare `NAME=value` declares the variable.
-                vars.insert(name.clone(), val);
-            }
-            warn_auto_declare(env, name);
-            Ok(Flow::Normal)
+            Ok(bind_assignment(env, name, val))
         }
         Stmt::Update { name, op, expr } => {
             check_assignable(name)?;
@@ -2616,13 +2615,12 @@ async fn eval_stmt_inner(
             }
         }
         Stmt::Comment(_) => Ok(Flow::Normal),
-        Stmt::Expr(expr) => {
-            if let Expr::If {
+        Stmt::Expr(expr) => match expr.unpack() {
+            Expr::If {
                 condition,
                 then_body,
                 else_body,
-            } = expr.unpack()
-            {
+            } => {
                 let cond_val = eval_rhs!(condition, env);
                 let is_truthy = val_to_bool(&cond_val)?;
                 let body = if is_truthy {
@@ -2633,31 +2631,20 @@ async fn eval_stmt_inner(
                     // No branch ran, so the `if` completed successfully.
                     return eval_publishing_block(&[], env, false).await;
                 };
-                return eval_publishing_block(body, env, false).await;
-            } else if let Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline) = expr.unpack()
-            {
+                eval_publishing_block(body, env, false).await
+            }
+            Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline) => {
                 if let Some(result) = try_run_startup_builtin(pipeline, env).await {
-                    return result;
-                }
-                return crate::pipeline::run_pipeline_statement(pipeline, env).await;
-            } else {
-                let val = eval_rhs!(expr, env);
-                remember_result(env, &val);
-                let exit_code = match &val {
-                    Val::Bool(false) => 1,
-                    _ => 0,
-                };
-                env.set_exit_code(exit_code);
-                let errexit_enabled = env.options.read().errexit;
-                if errexit_enabled {
-                    let last_ec = env.exit_code();
-                    if last_ec != 0 {
-                        return Ok(Flow::Exit(last_ec as i32));
-                    }
+                    result
+                } else {
+                    crate::pipeline::run_pipeline_statement(pipeline, env).await
                 }
             }
-            Ok(Flow::Normal)
-        }
+            _ => {
+                let val = eval_rhs!(expr, env);
+                publish_value_status(env, &val)
+            }
+        },
         Stmt::TryCatch {
             try_body,
             catch_var,
@@ -2928,17 +2915,7 @@ async fn eval_stmt_inner(
         Stmt::Exit(expr) => {
             let code = if let Some(expr) = expr {
                 let val = eval_rhs!(expr, env);
-                match val {
-                    Val::Int(i) => i as i32,
-                    Val::Float(f) => f as i32,
-                    _ => {
-                        return Err(EngineError::TypeMismatch {
-                            expected: "Int or Float".to_string(),
-                            found: val.type_name().to_string(),
-                            span: None,
-                        });
-                    }
-                }
+                requested_exit_status(&val)?
             } else {
                 // A bare `exit` leaves with the last command's status.
                 env.exit_code() as i32
