@@ -407,7 +407,14 @@ and records that span lines are handled by the CSV reader.
 
 ### `@text`
 
-extracts plain text representations from incoming records.
+writes the plain text of each incoming value: a record becomes one JSON
+object per line, a list one item per line, and every other value its string
+form. This is the same rendering a value prints with, never the internal
+tagged serde envelope.
+
+```fsh
+ps | map pid command | @text
+```
 
 ### `@table`
 

@@ -102,3 +102,39 @@ async fn csv_emits_its_rows_without_a_trailing_line_break_of_their_own() {
         vec![text("name,size\na,1"), text("b,2")]
     );
 }
+
+/// `@text` is the plain-text boundary: a record leaves as one JSON object in
+/// field order, a list as one item per line, and a scalar as itself. The
+/// internal tagged serde envelope must never appear.
+#[tokio::test]
+async fn text_renders_records_and_scalars_without_the_internal_envelope() {
+    let data = record(&[("b", Val::Int(2)), ("a", text("x"))]);
+    let env = environment(&[("data", data)]);
+    assert_eq!(
+        collect("$data | @text", &env).await,
+        vec![text(r#"{"b":2,"a":"x"}"#)]
+    );
+
+    let nested = record(&[
+        ("map", record(&[("inner", Val::Bool(true))])),
+        ("list", Val::List(vec![Val::Int(1), Val::Int(2)])),
+    ]);
+    let env = environment(&[("nested", nested)]);
+    assert_eq!(
+        collect("$nested | @text", &env).await,
+        vec![text(r#"{"map":{"inner":true},"list":[1,2]}"#)]
+    );
+
+    let rows = Val::List(vec![
+        record(&[("n", Val::Int(1))]),
+        record(&[("n", Val::Int(2))]),
+    ]);
+    let env = environment(&[("rows", rows)]);
+    assert_eq!(
+        collect("$rows | @text", &env).await,
+        vec![text(r#"{"n":1}"#), text(r#"{"n":2}"#)]
+    );
+
+    let env = environment(&[("scalar", text("plain"))]);
+    assert_eq!(collect("$scalar | @text", &env).await, vec![text("plain")]);
+}

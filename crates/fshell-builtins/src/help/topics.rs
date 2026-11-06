@@ -2448,7 +2448,7 @@ When piped, the text argument is replaced by each line from stdin. The delimiter
         name: "@text",
         category: HelpCategory::Pipeline,
         summary: "Plain text serialization boundary",
-        description: "A unidirectional serialization format boundary operator. @text converts pipeline values to plain text strings. Lists become newline-separated, maps become key=value pairs, and other values use their string representation.",
+        description: "A unidirectional serialization format boundary operator. @text converts pipeline values to plain text strings: a record becomes one JSON object per line, a list one item per line, and every other value its string representation.",
         syntax: "| @text",
         examples: &[
             HelpExample {

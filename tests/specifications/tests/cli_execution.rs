@@ -1196,3 +1196,21 @@ fn type_reports_the_command_the_router_would_run() -> io::Result<()> {
     assert_eq!(output.capture.stdout, b"", "{output:?}");
     fixture.close()
 }
+
+/// A record prints as an ordinary JSON object, not the tagged serde form that
+/// only fsh itself can read.
+#[test]
+fn a_record_prints_as_plain_json() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args(["--native", "-c", "let m = {a: 1, b: [2]}; echo $m"])
+        .run()
+        .expect("record display");
+    assert_output(&output, 0, b"{\"a\":1,\"b\":[2]}\n", b"");
+    let output = command(&fixture)?
+        .args(["--native", "-c", "let m = {a: 1}; echo \"m={m}\""])
+        .run()
+        .expect("record interpolation");
+    assert_output(&output, 0, b"m={\"a\":1}\n", b"");
+    fixture.close()
+}

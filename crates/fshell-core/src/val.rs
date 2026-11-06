@@ -298,34 +298,58 @@ impl Val {
                 let items: Vec<String> = list.iter().map(Val::to_text).collect();
                 items.join("\n")
             }
-            Val::Map(_) => match serde_json::to_string(self) {
-                Ok(s) => s,
-                Err(_) => {
-                    let items: Vec<String> = self
-                        .as_map()
-                        .iter()
-                        .map(|(k, v)| format!("{}: {}", k, v.to_text()))
-                        .collect();
-                    items.join("\n")
-                }
-            },
+            // A map is plain JSON in field order, never the tagged serde
+            // envelope that only fsh itself understands: this text crosses the
+            // shell boundary.
+            Val::Map(_) => self.json_text(),
             Val::ObjectGraph { root, .. } => format!("ObjectGraph({})", root),
             Val::Capability(c) => format!("Capability({:?})", c),
             Val::ReactiveStream(_) => "ReactiveStream".to_string(),
         }
     }
 
-    /// Helper to extract map entries (for non-panicking access).
-    fn as_map(&self) -> &FxIndexMap<Ustr, Val> {
+    /// The plain JSON text of a value: maps are objects in field order, lists
+    /// arrays, and values with no JSON analogue carry their text rendering.
+    /// Nothing here emits the internal tagged envelope.
+    fn json_text(&self) -> String {
         match self {
-            Val::Map(m) => m,
-            _ => {
-                static EMPTY: std::sync::LazyLock<FxIndexMap<Ustr, Val>> =
-                    std::sync::LazyLock::new(|| FxIndexMap::with_hasher(FxBuildHasher::default()));
-                &EMPTY
-            }
+            Val::Null => "null".to_string(),
+            Val::Bool(value) => value.to_string(),
+            Val::Int(value) => value.to_string(),
+            Val::Float(value) => serde_json::Number::from_f64(*value)
+                .map(|number| number.to_string())
+                .unwrap_or_else(|| "null".to_string()),
+            Val::String(value) => serde_json::Value::String(value.clone()).to_string(),
+            Val::List(items) => format!(
+                "[{}]",
+                items
+                    .iter()
+                    .map(Val::json_text)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Val::Map(map) => json_text_object(map),
+            // Values with no JSON analogue (dates, blobs, capability handles)
+            // are carried as their text rendering rather than failing the
+            // whole write.
+            other => serde_json::Value::String(other.to_text()).to_string(),
         }
     }
+}
+
+/// The plain JSON object for a record, in field order.
+fn json_text_object(map: &FxIndexMap<Ustr, Val>) -> String {
+    let entries: Vec<String> = map
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}:{}",
+                serde_json::Value::String(key.as_str().to_string()),
+                value.json_text()
+            )
+        })
+        .collect();
+    format!("{{{}}}", entries.join(","))
 }
 
 impl From<serde_json::Value> for Val {

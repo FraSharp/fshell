@@ -2190,62 +2190,13 @@ fn substitution_text(v: &Val) -> String {
 
 /// Render a value as it should leave the shell.
 ///
-/// This is the external byte boundary, and it is deliberately an explicit
-/// conversion rather than a consequence of the internal representation. A map
-/// becomes an ordinary JSON object; a list stays one item per line, because a
-/// list of strings has to remain directly pipeable into ordinary Unix tools.
-/// `Val::to_text()` is the *display* rendering and emits fsh's tagged serde form
-/// for maps, which no other program can consume — so a value crossing this
-/// boundary must not use it.
+/// This is the external byte boundary, and it is the same rendering a map
+/// expression prints: a map is an ordinary JSON object, a list stays one item
+/// per line (so a list of strings pipes straight into Unix tools), and every
+/// other value uses its text form. The tagged `{type, value}` serde envelope is
+/// internal and never crosses this boundary.
 pub fn external_text(v: &Val) -> String {
-    match v {
-        Val::Map(map) => json_object(map),
-        Val::List(items) => items
-            .iter()
-            .map(external_text)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        other => other.to_text(),
-    }
-}
-
-/// Serialise a value as plain JSON, for maps and anything nested inside them.
-fn json_value_text(v: &Val) -> String {
-    match v {
-        Val::Null => "null".to_string(),
-        Val::Bool(value) => value.to_string(),
-        Val::Int(value) => value.to_string(),
-        Val::Float(value) => serde_json::Number::from_f64(*value)
-            .map(|number| number.to_string())
-            .unwrap_or_else(|| "null".to_string()),
-        Val::String(value) => serde_json::Value::String(value.clone()).to_string(),
-        Val::List(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(json_value_text)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        Val::Map(map) => json_object(map),
-        // Values with no JSON analogue (dates, blobs, capability handles) are
-        // carried as their text rendering rather than failing the whole write.
-        other => serde_json::Value::String(other.to_text()).to_string(),
-    }
-}
-
-fn json_object(map: &fshell_core::FxIndexMap<ustr::Ustr, Val>) -> String {
-    let entries: Vec<String> = map
-        .iter()
-        .map(|(key, value)| {
-            format!(
-                "{}:{}",
-                serde_json::Value::String(key.as_str().to_string()),
-                json_value_text(value)
-            )
-        })
-        .collect();
-    format!("{{{}}}", entries.join(","))
+    v.to_text()
 }
 
 /// Core statement evaluator.
