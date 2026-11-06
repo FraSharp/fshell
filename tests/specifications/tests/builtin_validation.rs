@@ -38,3 +38,26 @@ fn sleep_rejects_durations_it_cannot_wait() -> io::Result<()> {
 fn serve_rejects_a_port_outside_the_tcp_range() -> io::Result<()> {
     assert_rejected("serve 70000", "serve: invalid port 70000")
 }
+
+#[test]
+fn type_resolves_a_name_the_way_dispatch_does() -> io::Result<()> {
+    let (fixture, output) = native(
+        "alias g=\"git status\"\nfn mine() { echo }\n\
+         type mine serve z g filter nonexistent_command_xyzzy | map type | @json",
+    )?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stdout),
+        [
+            "user-function",
+            "builtin",
+            "builtin",
+            "alias",
+            "keyword",
+            "not-found"
+        ]
+        .map(|kind| format!("{{\"type\":\"{kind}\"}}\n"))
+        .concat()
+    );
+    fixture.close()
+}

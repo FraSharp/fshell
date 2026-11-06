@@ -2092,22 +2092,27 @@ pub fn type_builtin(
 }
 
 fn type_one(name: &str, env: &Env) -> Val {
-    if env.get_builtin(name).is_some() {
-        return Val::Map({
-            let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-            m.insert(ustr::ustr("name"), Val::String(name.to_string()));
-            m.insert(ustr::ustr("type"), Val::String("builtin".to_string()));
-            m
-        });
-    }
+    let record = |kind: &str| {
+        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        m.insert(ustr::ustr("name"), Val::String(name.to_string()));
+        m.insert(ustr::ustr("type"), Val::String(kind.to_string()));
+        m
+    };
 
-    if env.fns.read().contains_key(name) {
-        return Val::Map({
-            let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-            m.insert(ustr::ustr("name"), Val::String(name.to_string()));
-            m.insert(ustr::ustr("type"), Val::String("user-function".to_string()));
-            m
-        });
+    // The order dispatch resolves a command word in.
+    if env.fns.read().contains_key(name) || env.posix_fns.read().contains_key(name) {
+        return Val::Map(record("user-function"));
+    }
+    if env.get_builtin(name).is_some() || env.get_async_builtin(name).is_some() {
+        return Val::Map(record("builtin"));
+    }
+    if let Some(expansion) = env.get_alias(name) {
+        let mut m = record("alias");
+        m.insert(ustr::ustr("expansion"), Val::String(expansion));
+        return Val::Map(m);
+    }
+    if is_pipeline_keyword(name) {
+        return Val::Map(record("keyword"));
     }
 
     let env_path = Some(env.vars.read()).and_then(|vars| {
@@ -2131,9 +2136,7 @@ fn type_one(name: &str, env: &Env) -> Val {
         let path =
             fshell_engine::resolve_cached_command_path_at(name, Some(&normalized_path), &env.cwd())
                 .map(std::path::PathBuf::from);
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-        m.insert(ustr::ustr("name"), Val::String(name.to_string()));
-        m.insert(ustr::ustr("type"), Val::String("external".to_string()));
+        let mut m = record("external");
         if let Some(p) = path {
             m.insert(
                 ustr::ustr("path"),
@@ -2143,12 +2146,35 @@ fn type_one(name: &str, env: &Env) -> Val {
         return Val::Map(m);
     }
 
-    Val::Map({
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-        m.insert(ustr::ustr("name"), Val::String(name.to_string()));
-        m.insert(ustr::ustr("type"), Val::String("not-found".to_string()));
-        m
-    })
+    Val::Map(record("not-found"))
+}
+
+/// Whether the parser reads `name` after a pipe as one of the language's own
+/// stages rather than as a command.
+fn is_pipeline_keyword(name: &str) -> bool {
+    use fshell_core::{Expr, PipelineStage, Stmt};
+    [format!("x | {name} f"), format!("x | {name}")]
+        .iter()
+        .any(|source| {
+            let Ok(stmts) = fshell_core::Parser::new(source).parse_statements() else {
+                return false;
+            };
+            let [stmt] = stmts.as_slice() else {
+                return false;
+            };
+            let Stmt::Expr(expr) = stmt.unpack() else {
+                return false;
+            };
+            let Expr::Pipeline(pipeline) = expr.unpack() else {
+                return false;
+            };
+            pipeline.stages.get(1).is_some_and(|stage| {
+                !matches!(
+                    stage,
+                    PipelineStage::CommandCall { .. } | PipelineStage::BoundaryOperator { .. }
+                )
+            })
+        })
 }
 
 pub fn pwd_builtin(
