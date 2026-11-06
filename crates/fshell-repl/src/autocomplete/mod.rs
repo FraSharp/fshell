@@ -544,8 +544,7 @@ impl FshellCompleter {
 
         // Help argument: suggest topics AND categories
         if stmt.len() >= 2 && stmt[stmt.len() - 2] == "help" && !last_word.starts_with('-') {
-            let topics = fshell_builtins::help::help_topics();
-            for topic in topics {
+            for topic in fshell_builtins::help::help_topics() {
                 suggestions.push(
                     CompletionCandidate::new(
                         topic.name.to_string(),

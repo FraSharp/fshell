@@ -1,5 +1,7 @@
 //! Effective builtin contracts come from the runtime registry, not keyword names.
 
+use fshell_builtins::help::HelpCategory;
+use fshell_core::ast::{Expr, PipelineStage, Stmt};
 use fshell_engine::{BuiltinContract, BuiltinHandler, Env, InputPreference};
 use std::sync::Arc;
 
@@ -129,4 +131,61 @@ fn optional_sandbox_and_archive_commands_follow_the_selected_build() {
         env.get_builtin("extract").is_some(),
         cfg!(feature = "extract")
     );
+}
+
+/// The subject of a help topic: a registered command for a `Builtin` topic, the
+/// stage the parser builds for a `Pipeline` topic, and a construct described in
+/// prose otherwise. A topic that names nothing is documentation for a feature
+/// the shell does not have.
+#[test]
+fn every_help_topic_names_a_command_keyword_or_concept() {
+    let env = registered_environment();
+    let commands: Vec<String> = env.get_all_builtins();
+    for topic in fshell_builtins::help::help_topics() {
+        match topic.category {
+            HelpCategory::Builtin => {
+                for command in topic.commands() {
+                    assert!(
+                        commands.iter().any(|registered| registered == command),
+                        "help topic `{}` documents `{command}`, which this build does not register",
+                        topic.name
+                    );
+                }
+            }
+            HelpCategory::Pipeline => assert!(
+                is_pipeline_stage(topic.name)
+                    || commands.iter().any(|registered| registered == topic.name),
+                "help topic `{}` is neither a pipeline stage nor a registered command",
+                topic.name
+            ),
+            HelpCategory::Language | HelpCategory::Security | HelpCategory::Concepts => {}
+        }
+    }
+}
+
+/// Whether the parser builds a stage of its own for `name`, rather than a
+/// command call that happens to sit in a pipeline. Each form is tried with and
+/// without an argument, because a stage such as `filter` requires one and an
+/// operator such as `@json` takes none.
+fn is_pipeline_stage(name: &str) -> bool {
+    [format!("x | {name} f"), format!("x | {name}")]
+        .iter()
+        .any(|source| {
+            let Ok(statements) = fshell_core::Parser::new(source).parse_statements() else {
+                return false;
+            };
+            let [stmt] = statements.as_slice() else {
+                return false;
+            };
+            let Stmt::Expr(expr) = stmt.unpack() else {
+                return false;
+            };
+            let Expr::Pipeline(pipeline) = expr.unpack() else {
+                return false;
+            };
+            pipeline
+                .stages
+                .get(1)
+                .is_some_and(|stage| !matches!(stage, PipelineStage::CommandCall { .. }))
+        })
 }

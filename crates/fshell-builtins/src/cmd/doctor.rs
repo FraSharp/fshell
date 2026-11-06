@@ -147,10 +147,6 @@ fn features() -> String {
         ("vault", cfg!(feature = "vault")),
         ("ai", cfg!(feature = "ai")),
         ("http", cfg!(feature = "http")),
-        ("sql", cfg!(feature = "sql")),
-        ("chart", cfg!(feature = "chart")),
-        ("notify", cfg!(feature = "notify")),
-        ("ff", cfg!(feature = "ff")),
         ("replace", cfg!(feature = "replace")),
         ("extract", cfg!(feature = "extract")),
     ] {

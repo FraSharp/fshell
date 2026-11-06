@@ -15,6 +15,7 @@ pub mod frecency;
 pub mod fs;
 pub mod git;
 pub mod hash;
+pub mod history;
 pub mod jobs;
 pub mod misc;
 pub mod profiler_builtin;

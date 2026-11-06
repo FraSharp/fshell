@@ -19,15 +19,11 @@ path = "tests/executable.rs"
 
 [features]
 default = []
-full = ["sandbox", "vault", "ai", "http", "sql", "chart", "notify", "ff", "replace", "extract"]
+full = ["sandbox", "vault", "ai", "http", "replace", "extract"]
 sandbox = ["fshell-builtins/sandbox"]
 vault = ["fshell-builtins/vault"]
 ai = ["fshell-builtins/ai"]
 http = ["fshell-builtins/http"]
-sql = ["fshell-builtins/sql"]
-chart = ["fshell-builtins/chart"]
-notify = ["fshell-builtins/notify"]
-ff = ["fshell-builtins/ff"]
 replace = ["fshell-builtins/replace"]
 extract = ["fshell-builtins/extract"]
 

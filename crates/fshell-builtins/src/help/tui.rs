@@ -3,7 +3,7 @@
 
 //! Modern, two-pane interactive help reference browser built on Ratatui.
 
-use crate::help::{HelpTopic, TOPICS};
+use crate::help::{HelpTopic, help_topics};
 use fshell_core::ShellError;
 use fshell_core::theme::{Theme, ThemeColor};
 use fshell_engine::Env;
@@ -77,13 +77,13 @@ impl FocusArea {
 
 pub fn get_matching_topics(query: &str) -> Vec<&'static HelpTopic> {
     if query.is_empty() {
-        return TOPICS.iter().collect();
+        return help_topics().collect();
     }
     let mut matcher = Matcher::new(Config::DEFAULT);
     let needle = Utf32String::from(query);
     let needle_slice = needle.slice(..);
     let mut matched = Vec::new();
-    for topic in TOPICS {
+    for topic in help_topics() {
         let mut best_score = None;
         if let Some(score) =
             matcher.fuzzy_match(Utf32String::from(topic.name).slice(..), needle_slice)

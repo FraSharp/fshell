@@ -385,7 +385,7 @@ provides the custom fhash sponge digest, XOF, KDF, and MAC APIs, plus a determin
 the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, ShellError>` where `Flow { Normal, ConditionFalse, Break, Continue, Return(Val), Exit(i32) }` separates control flow from errors, pipeline orchestration via `PipelineFailure { ConditionFalse, Hard(FshDiag) }`, reactive watch cells, session handoffs, AST caching, and execution profiling.
 
 ### fshell-builtins
-registers built-in shell utilities (`cd`, `pwd`, `cp`, `mv`, `rm`, `ps`, `df`, `kill`, `curl`, `jq`, `sql`, `vault`, etc.). feature-gated to allow building lightweight or minimal distributions.
+registers the shell's built-in commands: navigation and listing, the record queries (`ls`, `ps`, `du`, `df`, `git`, `history`, `doctor`), the structured text tools (`json`, `csv`, `diff`, `string`), and the feature-gated capability, vault, AI and archive commands. feature-gated so a minimal build carries none of the optional ones.
 
 ### fshell-bridge
 handles external subprocess execution, process IO pipes, argument globbing, and the "did you mean?" command suggestion engine.

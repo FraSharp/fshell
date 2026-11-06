@@ -497,11 +497,6 @@ intent --schema
 the input is always a typed action, never an arbitrary command string. by default nothing
 is executed; `--run` executes after a structural risk check.
 
-### not implemented
-
-`http`, `sql` and `chart` are registered but not implemented in this build; they
-report an error rather than doing nothing.
-
 ## feature-gated builtins
 
 these builtins are compiled out unless their feature is enabled: the default build carries none of them, and `--features full` turns them all on.
@@ -540,10 +535,11 @@ ai --explain "ls | filter size > 1000 | sort size desc"
 ai chat
 ```
 
-### fuzzy filter & replace (`features = "ff", "replace"`)
+### fuzzy filter & replace
 
 - `ff`: interactive fuzzy filter for incoming stream records.
-- `replace <search> <replace>`: stream search and replace across map values.
+- `replace <search> <replace>`: stream search and replace across map values,
+  compiled only with `feature = "replace"`.
 
 ---
 

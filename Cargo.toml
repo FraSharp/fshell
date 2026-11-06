@@ -70,10 +70,6 @@ full = [
     "vault",
     "ai",
     "http",
-    "sql",
-    "chart",
-    "notify",
-    "ff",
     "replace",
     "extract",
 ]
@@ -81,10 +77,6 @@ sandbox = ["fshell-builtins/sandbox"]
 vault = ["fshell-builtins/vault"]
 ai = ["fshell-builtins/ai", "fshell-repl/ai"]
 http = ["fshell-builtins/http"]
-sql = ["fshell-builtins/sql"]
-chart = ["fshell-builtins/chart"]
-notify = ["fshell-builtins/notify"]
-ff = ["fshell-builtins/ff"]
 replace = ["fshell-builtins/replace"]
 extract = ["fshell-builtins/extract"]
 

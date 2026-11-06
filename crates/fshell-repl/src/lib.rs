@@ -4,7 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
-use fshell_core::{Expr, FxIndexMap, Parser, Stmt, Val};
+use fshell_core::{Expr, Parser, Stmt, Val};
 use fshell_engine::{EngineError, Env, Flow, PipelinePayload, eval_stmt, is_stdout_a_tty};
 use nu_ansi_term::Color;
 use std::future::Future;
@@ -84,128 +84,9 @@ pub mod tui;
 pub use autocomplete::*;
 
 use crate::format::*;
-
-#[derive(Default)]
-struct HistoryOptions {
-    interactive: bool,
-    stats: bool,
-    filter_exit: Option<i64>,
-    filter_cwd: Option<String>,
-    filter_session: Option<String>,
-    filter_host: Option<String>,
-    limit: Option<usize>,
-    search_query: Option<String>,
-}
-
-fn parse_history_options(
-    args: &[Val],
-    env: &Env,
-) -> Result<HistoryOptions, fshell_core::ShellError> {
-    let mut options = HistoryOptions::default();
-    let mut i = 0;
-    while i < args.len() {
-        if let Val::String(s) = &args[i] {
-            if s == "-i" || s == "--interactive" {
-                options.interactive = true;
-            } else if s == "--stats" {
-                options.stats = true;
-            } else if s == "--cwd" {
-                options.filter_cwd = Some(env.cwd().to_string_lossy().into_owned());
-            } else if s == "--session" {
-                let vars = env.vars.read();
-                if let Some(Val::String(sess)) = vars.get("FSH_SESSION_ID") {
-                    options.filter_session = Some(sess.clone());
-                }
-            } else if s == "--global" {
-                options.filter_cwd = None;
-                options.filter_session = None;
-            } else if s == "--host" {
-                options.filter_host = Some(history::hostname());
-            } else if s == "--exit" && i + 1 < args.len() {
-                i += 1;
-                if let Val::Int(code) = args[i] {
-                    options.filter_exit = Some(code);
-                } else if let Val::String(code_str) = &args[i]
-                    && let Ok(code) = code_str.parse::<i64>()
-                {
-                    options.filter_exit = Some(code);
-                }
-            } else if s == "--limit" && i + 1 < args.len() {
-                i += 1;
-                if let Val::Int(limit) = args[i] {
-                    if limit < 0 {
-                        return Err(format!(
-                            "--limit requires a non-negative integer, got {}",
-                            limit
-                        )
-                        .into());
-                    }
-                    options.limit = Some(limit as usize);
-                } else if let Val::String(limit) = &args[i]
-                    && let Ok(limit) = limit.parse::<usize>()
-                {
-                    options.limit = Some(limit);
-                }
-            } else if s.starts_with('-') {
-                return Err(format!("Unknown option: {}", s).into());
-            } else {
-                options.search_query = Some(s.clone());
-            }
-        }
-        i += 1;
-    }
-    Ok(options)
-}
-
-fn stats_value(stats: history::HistoryStats) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-    map.insert(ustr("total_commands"), Val::Int(stats.total_commands));
-    map.insert(ustr("unique_commands"), Val::Int(stats.unique_commands));
-    map.insert(ustr("success_rate_percent"), Val::Float(stats.success_rate));
-    let top_commands = stats
-        .top_commands
-        .into_iter()
-        .map(|(command, count)| {
-            let mut entry = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-            entry.insert(ustr("command"), Val::String(command));
-            entry.insert(ustr("count"), Val::Int(count));
-            Val::Map(entry)
-        })
-        .collect();
-    map.insert(ustr("top_commands"), Val::List(top_commands));
-    Val::Map(map)
-}
-
-/// The ledger query the parsed options select.
-fn history_query(options: &HistoryOptions) -> history::HistoryQuery {
-    history::HistoryQuery {
-        limit: options.limit,
-        command: options.search_query.clone(),
-        cwd: options.filter_cwd.clone(),
-        session: options.filter_session.clone(),
-        host: options.filter_host.clone(),
-        exit_code: options.filter_exit,
-        invocation: None,
-    }
-}
-
-fn history_ledger() -> Result<std::sync::Arc<history::HistoryStore>, fshell_core::ShellError> {
-    history::ledger().map_err(|error| error.to_string().into())
-}
-
-fn history_entries(options: &HistoryOptions) -> Result<Vec<history::HistoryEntry>, String> {
-    history_ledger()
-        .map_err(|error| error.to_string())?
-        .query(&history_query(options))
-        .map_err(|error| error.to_string())
-}
-
-fn history_stats() -> Result<history::HistoryStats, String> {
-    history_ledger()
-        .map_err(|error| error.to_string())?
-        .stats()
-        .map_err(|error| error.to_string())
-}
+use fshell_builtins::cmd::history::{
+    history_entries, history_stats, parse_history_options, stats_value,
+};
 
 /// Record a prompt line before it runs. Returns the run `finish_prompt_line`
 /// completes once the command's exit status is known.
@@ -247,45 +128,6 @@ fn record_prompt_line<'a>(
         .ok()?;
     history::record_command_in_memory(command);
     Some(run)
-}
-
-pub fn history_builtin(
-    _in_rx: Option<fshell_engine::PipeStream>,
-    args: Vec<Val>,
-    env: &Env,
-    tx: fshell_engine::PipeSender,
-    _span: Option<miette::SourceSpan>,
-) -> Result<(), fshell_core::ShellError> {
-    let options = parse_history_options(&args, env)?;
-
-    if options.stats {
-        let stats = history_stats()?;
-        tx.blocking_send(PipelinePayload::Data(std::sync::Arc::new(stats_value(
-            stats,
-        ))))
-        .map_err(|_| "history: output channel closed".to_string())?;
-        return Ok(());
-    }
-
-    let is_terminal = !fshell_engine::is_test_mode() && is_stdout_a_tty();
-    let has_pipe_input = _in_rx.is_some();
-    let go_interactive = !fshell_engine::is_test_mode()
-        && (options.interactive || (args.is_empty() && is_terminal && !has_pipe_input));
-
-    if go_interactive {
-        return Err("history: interactive mode requires the async handler".into());
-    }
-
-    for entry in history_entries(&options)? {
-        if tx
-            .blocking_send(PipelinePayload::Data(std::sync::Arc::new(entry.to_val())))
-            .is_err()
-        {
-            break;
-        }
-    }
-
-    Ok(())
 }
 
 async fn history_async_builtin(
@@ -2289,7 +2131,6 @@ pub fn init(env: &Env) {
     if let Err(error) = fshell_history::init() {
         eprintln!("warning: command history disabled: {error}");
     }
-    env.register_builtin("history", std::sync::Arc::new(history_builtin));
     env.register_async_builtin("history", history_async_builtin);
     env.register_builtin("explore", std::sync::Arc::new(explore_builtin));
     env.register_async_builtin("explore", explore_async_builtin);

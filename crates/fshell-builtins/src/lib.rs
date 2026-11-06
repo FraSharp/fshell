@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
+#[cfg(feature = "ai")]
 use fshell_core::ShellError;
 #[allow(unused_imports)]
 use fshell_core::{ResourceHandle, Val};
@@ -62,26 +63,6 @@ pub use cmd::security::*;
 pub use cmd::sort::*;
 pub use integrations::*;
 pub use utils::*;
-
-fn http_stub(
-    _in_rx: Option<fshell_engine::PipeStream>,
-    _args: Vec<Val>,
-    _env: &Env,
-    _tx: fshell_engine::PipeSender,
-    _span: Option<miette::SourceSpan>,
-) -> Result<(), ShellError> {
-    Err("http: not implemented in this build".to_string().into())
-}
-
-fn sql_stub(
-    _in_rx: Option<fshell_engine::PipeStream>,
-    _args: Vec<Val>,
-    _env: &Env,
-    _tx: fshell_engine::PipeSender,
-    _span: Option<miette::SourceSpan>,
-) -> Result<(), ShellError> {
-    Err("sql: not implemented in this build".to_string().into())
-}
 
 pub fn init(env: &Env) {
     #[allow(unused_mut)]
@@ -163,11 +144,13 @@ pub fn init(env: &Env) {
             Arc::new(cmd::session::session_builtin),
         ),
         ("trap".to_string(), Arc::new(trap::trap_builtin)),
+        (
+            "history".to_string(),
+            Arc::new(cmd::history::history_builtin),
+        ),
         ("profile".to_string(), Arc::new(profile_builtin)),
         ("self".to_string(), Arc::new(cmd::self_cmd::self_builtin)),
         ("intent".to_string(), Arc::new(intent::intent_builtin)),
-        ("http".to_string(), Arc::new(http_stub)),
-        ("sql".to_string(), Arc::new(sql_stub)),
         ("chart".to_string(), Arc::new(cmd::chart::chart_builtin)),
     ];
 
@@ -1415,7 +1398,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_help_render_quick_list() {
-        let topics = help::help_topics();
+        let topics: Vec<_> = help::help_topics().collect();
         assert!(!topics.is_empty(), "Should have at least one topic");
 
         let ls = help::find_topic("ls");

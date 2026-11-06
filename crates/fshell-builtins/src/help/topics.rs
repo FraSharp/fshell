@@ -65,7 +65,63 @@ pub struct HelpTopic {
     pub related: &'static [&'static str],
 }
 
+/// The build feature that registers a topic's commands. A topic whose feature
+/// is off names a command this binary does not carry, so help leaves it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpFeature {
+    Ai,
+    Sandbox,
+    Replace,
+    Extract,
+}
+
+impl HelpFeature {
+    fn enabled(self) -> bool {
+        match self {
+            HelpFeature::Ai => cfg!(feature = "ai"),
+            HelpFeature::Sandbox => cfg!(feature = "sandbox"),
+            HelpFeature::Replace => cfg!(feature = "replace"),
+            HelpFeature::Extract => cfg!(feature = "extract"),
+        }
+    }
+}
+
 impl HelpTopic {
+    /// Whether the commands this topic documents are part of this binary.
+    pub fn available(&self) -> bool {
+        self.feature().is_none_or(HelpFeature::enabled)
+    }
+
+    fn feature(&self) -> Option<HelpFeature> {
+        match self.name {
+            "ai" => Some(HelpFeature::Ai),
+            "replace" => Some(HelpFeature::Replace),
+            "extract" => Some(HelpFeature::Extract),
+            "caps-profile"
+            | "caps-audit"
+            | "process-spawn"
+            | "filesystem-capabilities"
+            | "network-capabilities"
+            | "environment-capabilities" => Some(HelpFeature::Sandbox),
+            _ => None,
+        }
+    }
+
+    /// The registry commands this topic documents.
+    ///
+    /// A topic documents the command that shares its name unless it groups
+    /// several, such as the directory stack or a capability family.
+    pub fn commands(&self) -> Vec<&'static str> {
+        match self.name {
+            "directory-stack" => vec!["pushd", "popd", "dirs"],
+            "direnv" => vec!["eval_direnv", "load_env_file"],
+            "filesystem-capabilities" => vec!["fs-read", "fs-write", "fs-readwrite"],
+            "network-capabilities" => vec!["net-connect", "net-all"],
+            "environment-capabilities" => vec!["env-read", "env-write"],
+            _ => vec![self.name],
+        }
+    }
+
     pub fn to_val(&self) -> Val {
         let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
         m.insert(ustr::ustr("name"), Val::String(self.name.to_string()));
@@ -388,54 +444,6 @@ pub static TOPICS: &[HelpTopic] = &[
         related: &["ls", "cd", "z", "filter", "map"],
     },
     HelpTopic {
-        name: "http",
-        category: HelpCategory::Builtin,
-        summary: "Make HTTP requests with structured JSON output",
-        description: "Make HTTP requests to remote APIs and get responses back as structured data. JSON responses are automatically parsed into pipeline records — arrays become multiple records, objects become maps. Use --text to get the raw response body as a string.\n\nBy default the method is GET if the URL is provided first. Or specify the method explicitly: http get|post|put|patch|delete|head <url>.",
-        syntax: "http [method] <url> [-H header...] [-b body] [-t timeout_ms] [--text]",
-        examples: &[
-            HelpExample {
-                input: "http https://api.github.com/repos/FraSharp/fshell",
-                explanation: "Simple GET request. Response JSON is auto-parsed into pipeline records.",
-            },
-            HelpExample {
-                input: "http get https://api.github.com/repos/FraSharp/fshell/issues | filter state == \"open\"",
-                explanation: "Get open issues using pipeline filter on the parsed JSON.",
-            },
-            HelpExample {
-                input: "http https://api.github.com/repos/FraSharp/fshell/issues | count",
-                explanation: "Count total issues from a JSON array response.",
-            },
-            HelpExample {
-                input: "http post https://api.example.com/data -H \"Authorization: Bearer token123\" -b '{\"key\":\"value\"}'",
-                explanation: "POST JSON data with a custom header.",
-            },
-            HelpExample {
-                input: "http get https://example.com --text | grep \"<title>\"",
-                explanation: "Get raw text response and pipe to grep.",
-            },
-        ],
-        flags: &[
-            HelpFlag {
-                flag: "-H <header>",
-                desc: "Add a request header (can be repeated)",
-            },
-            HelpFlag {
-                flag: "-b <body>",
-                desc: "Request body string",
-            },
-            HelpFlag {
-                flag: "-t <ms>",
-                desc: "Request timeout in milliseconds (default: 10000)",
-            },
-            HelpFlag {
-                flag: "--text",
-                desc: "Return response as raw text instead of parsing JSON",
-            },
-        ],
-        related: &["filter", "map", "count", "capabilities"],
-    },
-    HelpTopic {
         name: "chart",
         category: HelpCategory::Builtin,
         summary: "Draw inline ASCII bar charts, tables, and histograms from pipeline data",
@@ -485,62 +493,7 @@ pub static TOPICS: &[HelpTopic] = &[
                 desc: "Show only top N rows",
             },
         ],
-        related: &["ps", "ff", "http", "filter", "count", "group-by"],
-    },
-    HelpTopic {
-        name: "sql",
-        category: HelpCategory::Builtin,
-        summary: "Query SQLite databases directly into structured pipeline data",
-        description: "Opens a local SQLite database file, executes an SQL query, and emits each result row as a structured Val::Map with column names as keys. Column types are preserved: TEXT→String, INTEGER→Int, REAL→Float, NULL→Null, BLOB→hex-encoded String.\n\nRequires read capability on the database file. Large result sets yield periodically to avoid blocking the shell.",
-        syntax: "sql <path> <query>",
-        examples: &[
-            HelpExample {
-                input: "sql ./chinook.db \"SELECT * FROM customers LIMIT 5\"",
-                explanation: "Query a SQLite database and get structured records.",
-            },
-            HelpExample {
-                input: "sql ./chinook.db \"SELECT Name, Milliseconds FROM tracks WHERE AlbumId = 1\" | filter Milliseconds > 200000",
-                explanation: "Filter query results through the pipeline.",
-            },
-            HelpExample {
-                input: "sql ./data.db \"SELECT status, COUNT(*) as cnt FROM orders GROUP BY status\" | chart --by status --val cnt --type bar",
-                explanation: "Pipe SQL results into chart for visualization.",
-            },
-        ],
-        flags: &[],
-        related: &["chart", "filter", "map", "count", "group-by"],
-    },
-    HelpTopic {
-        name: "copy",
-        category: HelpCategory::Builtin,
-        summary: "Copy pipeline data to an in-memory clipboard",
-        description: "Reads pipeline input and stores it in a global structured clipboard buffer. Records are preserved with full type fidelity — Ints stay Ints, Maps stay Maps. Later, paste retrieves them as structured data.",
-        syntax: "copy",
-        examples: &[
-            HelpExample {
-                input: "ps | filter cpu > 20 | copy",
-                explanation: "Copy high-CPU processes to the structured clipboard.",
-            },
-            HelpExample {
-                input: "paste | kill",
-                explanation: "Paste PIDs from clipboard into kill (if paste emits numeric PIDs).",
-            },
-        ],
-        flags: &[],
-        related: &["paste"],
-    },
-    HelpTopic {
-        name: "paste",
-        category: HelpCategory::Builtin,
-        summary: "Emit the contents of the structured clipboard into the pipeline",
-        description: "Emits each record from the global clipboard buffer as a separate pipeline item. Use after copy to retrieve structured data in a different pipeline context.",
-        syntax: "paste",
-        examples: &[HelpExample {
-            input: "paste | filter size > 1000",
-            explanation: "Filter clipboard records with pipeline operators.",
-        }],
-        flags: &[],
-        related: &["copy"],
+        related: &["ps", "ff", "filter", "count"],
     },
     HelpTopic {
         name: "replace",
@@ -1769,37 +1722,6 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         related: &["environment", "export", "config", "setopt"],
     },
     HelpTopic {
-        name: "math",
-        category: HelpCategory::Builtin,
-        summary: "Advanced mathematical functions",
-        description: "fshell provides high-performance built-in mathematical functions for numeric values. Supported functions: sqrt, sin, cos, tan, abs, round, floor, ceil, pow, min, max, ln, log10.",
-        syntax: "<function> <number> [<number2> ...]",
-        examples: &[
-            HelpExample {
-                input: "sqrt 16",
-                explanation: "Calculates the square root of 16 (returns 4.0).",
-            },
-            HelpExample {
-                input: "pow 2 3",
-                explanation: "Raises 2 to the power of 3 (returns 8.0).",
-            },
-            HelpExample {
-                input: "abs -42",
-                explanation: "Calculates absolute value (returns 42).",
-            },
-            HelpExample {
-                input: "round 3.6",
-                explanation: "Rounds 3.6 to the nearest integer (returns 4).",
-            },
-            HelpExample {
-                input: "min 10 5 20",
-                explanation: "Returns the minimum of the provided numbers (returns 5).",
-            },
-        ],
-        flags: &[],
-        related: &["mutability"],
-    },
-    HelpTopic {
         name: "mutability",
         category: HelpCategory::Language,
         summary: "Variable reassignment and mutation",
@@ -1824,7 +1746,7 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
             },
         ],
         flags: &[],
-        related: &["environment", "math"],
+        related: &["environment"],
     },
     HelpTopic {
         name: "z",
@@ -1996,44 +1918,6 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         related: &["head", "tail", "sort"],
     },
     HelpTopic {
-        name: "group-by",
-        category: HelpCategory::Pipeline,
-        summary: "Aggregate streams or lists of maps by key",
-        description: "Groups a list or stream of records (maps) by the value of a specified key. Emits an aggregated Map where keys are the grouped values, and values are lists of matching items.",
-        syntax: "group-by <key> [list_expr]  |  <stream> | group-by <key>",
-        examples: &[
-            HelpExample {
-                input: "ls | group-by type",
-                explanation: "Group files and folders by their type ('file' or 'dir').",
-            },
-            HelpExample {
-                input: "group-by \"category\" $items",
-                explanation: "Group items in list variable by category.",
-            },
-        ],
-        flags: &[],
-        related: &["join", "pipeline", "map"],
-    },
-    HelpTopic {
-        name: "join",
-        category: HelpCategory::Pipeline,
-        summary: "Perform SQL-like inner join on two lists of maps",
-        description: "Merges two lists or streams of records (maps) based on a matching key field. Emits a combined list of maps with attributes from both matching records.",
-        syntax: "join <other_list> <key>  |  <stream> | join <other_list> <key>",
-        examples: &[
-            HelpExample {
-                input: "$servers | join $ports id",
-                explanation: "Join server list with port list on the 'id' field.",
-            },
-            HelpExample {
-                input: "ls | join (ls /tmp) name",
-                explanation: "Join two directory listings by filename for comparison.",
-            },
-        ],
-        flags: &[],
-        related: &["group-by", "pipeline"],
-    },
-    HelpTopic {
         name: "watch",
         category: HelpCategory::Builtin,
         summary: "List directory contents as structured records",
@@ -2089,25 +1973,6 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         ],
         flags: &[],
         related: &["help", "type"],
-    },
-    HelpTopic {
-        name: "graph",
-        category: HelpCategory::Builtin,
-        summary: "Construct a new ObjectGraph",
-        description: "Constructs an immutable in-memory ObjectGraph node-edge structure from two lists of maps representing nodes and edges. The first node in the list becomes the default root.",
-        syntax: "graph(nodes, edges)",
-        examples: &[
-            HelpExample {
-                input: "let n = [{id: 1, label: \"user\", name: \"Alice\"}, {id: 2, label: \"user\", name: \"Bob\"}]; let e = [{source: 1, target: 2, label: \"follows\"}]; graph(n, e)",
-                explanation: "Create a simple ObjectGraph representing a social relationship.",
-            },
-            HelpExample {
-                input: "graph($nodes, $edges) | traverse depends",
-                explanation: "Build a graph from variables and traverse along edge labels.",
-            },
-        ],
-        flags: &[],
-        related: &["traverse", "pipeline"],
     },
     HelpTopic {
         name: "caps-profile",
@@ -2338,7 +2203,7 @@ When piped, the text argument is replaced by each line from stdin. The delimiter
             },
         ],
         flags: &[],
-        related: &["capabilities", "http", "process-spawn"],
+        related: &["capabilities", "process-spawn"],
     },
     HelpTopic {
         name: "environment-capabilities",
@@ -2550,25 +2415,6 @@ When piped, the text argument is replaced by each line from stdin. The delimiter
     },
     // Additional Pipeline Operators
     HelpTopic {
-        name: "traverse",
-        category: HelpCategory::Pipeline,
-        summary: "Walk graph edges to reach connected nodes",
-        description: "Traverse an ObjectGraph along edges matching the given label, starting from the current node. Yields all reachable nodes via depth-first traversal. Useful for navigating relationship graphs.",
-        syntax: "| traverse <edge_label>",
-        examples: &[
-            HelpExample {
-                input: "$graph | traverse follows | map name",
-                explanation: "Follow 'follows' edges and collect names of reachable nodes.",
-            },
-            HelpExample {
-                input: "$graph | traverse depends depth 3",
-                explanation: "Traverse dependency edges up to 3 levels deep.",
-            },
-        ],
-        flags: &[],
-        related: &["graph", "pipeline"],
-    },
-    HelpTopic {
         name: "@yaml",
         category: HelpCategory::Pipeline,
         summary: "YAML serialization boundary",
@@ -2674,24 +2520,5 @@ When piped, the text argument is replaced by each line from stdin. The delimiter
         ],
         flags: &[],
         related: &["setopt"],
-    },
-    HelpTopic {
-        name: "lint",
-        category: HelpCategory::Builtin,
-        summary: "Static analysis for fsh scripts",
-        description: "Analyze an fsh script for potential issues, parse errors, and suspicious patterns. Accepts a file path or inline source code. Reports diagnostics with severity levels (error, warning, info).",
-        syntax: "lint <file_path|source_string>",
-        examples: &[
-            HelpExample {
-                input: "lint myscript.fsh",
-                explanation: "Lint a file on disk.",
-            },
-            HelpExample {
-                input: "lint \"let x = \"",
-                explanation: "Lint inline source code.",
-            },
-        ],
-        flags: &[],
-        related: &["parse", "source"],
     },
 ];

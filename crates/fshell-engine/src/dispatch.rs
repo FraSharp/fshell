@@ -38,7 +38,6 @@ const SHELL_COMMANDS: &[&str] = &[
     "grep",
     "hash",
     "head",
-    "help",
     "jobs",
     "kill",
     "let",

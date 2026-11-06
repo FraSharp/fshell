@@ -5,7 +5,7 @@ use crate::entry::{HistoryEntry, Invocation};
 use crate::error::HistoryError;
 use crate::origin::Origin;
 use r2d2::{ManageConnection, Pool, PooledConnection};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -151,21 +151,28 @@ impl HistoryStore {
     }
 
     fn create_schema(&self) -> Result<(), HistoryError> {
-        let conn = self.connection()?;
+        let mut conn = self.connection()?;
         // Write-ahead logging is a property of the file, not the connection:
         // readers in another process keep working while this one writes.
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if !table_exists(&conn, "history")? {
-            let transaction = conn.unchecked_transaction()?;
-            transaction.execute_batch(CREATE_SCHEMA)?;
-            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            transaction.commit()?;
+        if table_exists(&conn, "history")? && version >= SCHEMA_VERSION {
             return Ok(());
         }
-        if version < SCHEMA_VERSION {
-            migrate(&conn, version)?;
+        // Work is needed. Take the write lock before deciding what: two
+        // processes can open the same fresh ledger at the same time — the
+        // interactive shell and the worker recording its invocation, or a
+        // `history` query beside both — and only one may create the table.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        let transaction = conn.unchecked_transaction()?;
+        let version: i64 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if !table_exists(&transaction, "history")? {
+            transaction.execute_batch(CREATE_SCHEMA)?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else if version < SCHEMA_VERSION {
+            migrate(&transaction, version)?;
         }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -420,9 +427,8 @@ fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 /// an unfinished or killed command has no duration — and records the
 /// invocation. SQLite cannot drop a `NOT NULL` constraint in place, so the
 /// table is rebuilt, which is the documented way to alter a table.
-fn migrate(conn: &Connection, version: i64) -> Result<(), HistoryError> {
+fn migrate(transaction: &Transaction<'_>, version: i64) -> Result<(), HistoryError> {
     if version < 2 {
-        let transaction = conn.unchecked_transaction()?;
         transaction.execute_batch(
             "CREATE TABLE history_v2 (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -450,7 +456,6 @@ fn migrate(conn: &Connection, version: i64) -> Result<(), HistoryError> {
                  ON history(timestamp DESC, id DESC);",
         )?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        transaction.commit()?;
     }
     Ok(())
 }
@@ -577,6 +582,18 @@ mod tests {
             })
             .expect("recorded")
             .finish(exit_code);
+    }
+
+    #[test]
+    fn concurrent_opens_of_a_fresh_ledger_all_succeed() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("history.db");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let path = path.clone();
+                scope.spawn(move || HistoryStore::open(path).expect("concurrent open"));
+            }
+        });
     }
 
     #[test]

@@ -692,6 +692,77 @@ fn pipeline_reference_rows() -> io::Result<()> {
 }
 
 #[test]
+fn history_queries() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = native(&fixture, "history --stats")?;
+    assert_success(&output);
+    let stats = records(&output)
+        .into_iter()
+        .next()
+        .expect("--stats is one record");
+    assert!(
+        stats["total_commands"]
+            .as_i64()
+            .is_some_and(|total| total >= 1),
+        "this invocation is in the ledger: {stats}"
+    );
+    assert!(stats["success_rate_percent"].is_f64(), "{stats}");
+    assert!(stats["top_commands"].is_array(), "{stats}");
+
+    let output = native(&fixture, "history --cwd")?;
+    assert_success(&output);
+    let entries = records(&output);
+    assert!(!entries.is_empty(), "the ledger records this directory");
+    let workspace = fixture.workspace().canonicalize()?;
+    let workspace = workspace.to_str().expect("a UTF-8 fixture path");
+    for entry in &entries {
+        assert_eq!(entry["cwd"], workspace, "{entry}");
+    }
+
+    let failed = native(&fixture, "false")?;
+    assert_eq!(failed.status.code(), Some(1), "false fails");
+    let output = native(&fixture, "history --exit 1 --limit 10")?;
+    assert_success(&output);
+    let failures = records(&output);
+    assert!(
+        failures
+            .iter()
+            .all(|entry| entry["exit_code"].as_i64() == Some(1)),
+        "only failed commands: {failures:?}"
+    );
+    assert!(
+        failures.iter().any(|entry| entry["command"] == "false"),
+        "the failed command is in the ledger: {failures:?}"
+    );
+    fixture.close()
+}
+
+#[test]
+fn help_lists_topics_and_explains_one() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    // The README promises `help` and `help filter` from the quick start, which
+    // auto mode has to route to the shell rather than to the POSIX engine.
+    let output = native(&fixture, "help --topics")?;
+    assert_success(&output);
+    let topics = stdout(&output);
+    for topic in ["filter", "ls", "git", "variables", "journal"] {
+        let listed = topics.lines().any(|line| line == topic);
+        assert_eq!(listed, topic != "journal", "help lists {topic}: {topics}");
+    }
+    let output = command(&fixture)?
+        .args(["-c", "help filter"])
+        .run()
+        .map_err(io::Error::other)?;
+    assert_success(&output);
+    let explanation = stdout(&output);
+    assert!(
+        explanation.contains("filter — Keep records matching a condition"),
+        "{explanation}"
+    );
+    fixture.close()
+}
+
+#[test]
 fn quick_start() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = native(&fixture, "ps | filter cpu > 20.0 | @table")?;

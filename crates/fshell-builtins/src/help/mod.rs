@@ -44,10 +44,11 @@ fn dim(s: &str, color: bool) -> String {
 
 pub mod topics;
 pub mod tui;
-pub use topics::{HelpCategory, HelpExample, HelpFlag, HelpTopic, TOPICS};
+pub use topics::{HelpCategory, HelpExample, HelpFeature, HelpFlag, HelpTopic, TOPICS};
 
-pub fn help_topics() -> &'static [HelpTopic] {
-    TOPICS
+/// Every topic this binary documents, in listing order.
+pub fn help_topics() -> impl Iterator<Item = &'static HelpTopic> {
+    TOPICS.iter().filter(|topic| topic.available())
 }
 
 pub fn find_topic(name: &str) -> Option<&'static HelpTopic> {
@@ -65,7 +66,7 @@ pub fn find_topic(name: &str) -> Option<&'static HelpTopic> {
         "break" | "continue" => "loop-control",
         other => other,
     };
-    TOPICS.iter().find(|t| {
+    help_topics().find(|t| {
         t.name == canonical
             || canonical == t.name.replace('-', "")
             || canonical == t.name.replace('-', " ")
@@ -75,7 +76,7 @@ pub fn find_topic(name: &str) -> Option<&'static HelpTopic> {
 
 pub fn topics_by_category() -> Vec<(HelpCategory, Vec<&'static HelpTopic>)> {
     let mut map: HashMap<HelpCategory, Vec<&'static HelpTopic>> = HashMap::new();
-    for topic in TOPICS {
+    for topic in help_topics() {
         map.entry(topic.category).or_default().push(topic);
     }
     let mut pairs: Vec<_> = map.into_iter().collect();
@@ -167,7 +168,7 @@ pub fn render_full(topic: &HelpTopic, color: bool) -> String {
 /// Compact name + summary listing: `help --quick` (or `-q`)
 pub fn render_quick_list(color: bool) -> String {
     let mut buf = String::new();
-    for topic in TOPICS {
+    for topic in help_topics() {
         buf.push_str(&format!(
             "  {:<20} {}\n",
             cyan(topic.name, color),
@@ -180,7 +181,7 @@ pub fn render_quick_list(color: bool) -> String {
 /// Names-only listing: `help --topics` (or `-t`)
 pub fn render_names_only(_color: bool) -> String {
     let mut buf = String::new();
-    for topic in TOPICS {
+    for topic in help_topics() {
         buf.push_str(&format!("{}\n", topic.name));
     }
     buf
@@ -189,7 +190,7 @@ pub fn render_names_only(_color: bool) -> String {
 /// All topics in full: `help --all`
 pub fn render_all(color: bool) -> String {
     let mut buf = String::new();
-    for topic in TOPICS {
+    for topic in help_topics() {
         buf.push_str(&render_full(topic, color));
     }
     buf
@@ -236,7 +237,7 @@ pub fn render_category_filtered(category: HelpCategory, color: bool) -> String {
     buf.push_str(&yellow(category.header(), color));
     buf.push('\n');
 
-    for topic in TOPICS {
+    for topic in help_topics() {
         if topic.category == category {
             buf.push_str(&format!(
                 "  {:<12} {}\n",
@@ -363,7 +364,7 @@ pub fn render_search_results(text: &str, color: bool) -> (String, bool) {
     let text_lower = text.to_lowercase();
     let mut results: Vec<(&HelpTopic, &str)> = Vec::new();
 
-    for topic in TOPICS {
+    for topic in help_topics() {
         if topic.name.to_lowercase().contains(&text_lower) {
             results.push((topic, "name"));
         } else if topic.summary.to_lowercase().contains(&text_lower) {
@@ -526,8 +527,7 @@ fn filter_topics_by(
     category: Option<HelpCategory>,
     search_text: Option<&str>,
 ) -> Vec<&'static HelpTopic> {
-    TOPICS
-        .iter()
+    help_topics()
         .filter(|t| {
             let cat_ok = category.is_none_or(|c| t.category == c);
             let search_ok = search_text.is_none_or(|q| {
@@ -592,8 +592,7 @@ pub fn help_builtin(
             if let Some(topic) = find_topic(name) {
                 topic.to_val()
             } else if let Some(category) = category_from_str(name) {
-                let list: Vec<Val> = TOPICS
-                    .iter()
+                let list: Vec<Val> = help_topics()
                     .filter(|t| t.category == category)
                     .map(|t| t.to_val())
                     .collect();
@@ -626,8 +625,7 @@ pub fn help_builtin(
     } else if flags.topics {
         // --topics / -t: names only
         if let Some(category) = flags.category {
-            let names: Vec<&str> = TOPICS
-                .iter()
+            let names: Vec<&str> = help_topics()
                 .filter(|t| t.category == category)
                 .map(|t| t.name)
                 .collect();
@@ -639,7 +637,7 @@ pub fn help_builtin(
         // --quick / -q: name + summary
         if let Some(category) = flags.category {
             let mut buf = String::new();
-            for t in TOPICS {
+            for t in help_topics() {
                 if t.category == category {
                     buf.push_str(&format!(
                         "  {:<20} {}\n",

@@ -7,7 +7,6 @@
 use crate::common;
 use common::*;
 
-#[cfg(feature = "ff")]
 use fshell_semantic::{Action, FindFiles};
 use fshell_semantic::{
     Os, Platform, UtilitySet, lower_fsh, render_fsh, render_posix, validate_intent,
@@ -131,7 +130,6 @@ fn one_action_renders_differently_per_target() {
     assert_ne!(fsh, posix);
 }
 
-#[cfg(feature = "ff")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lowered_fsh_pipeline_executes_against_the_real_engine() {
     let env = setup_test_env();
@@ -220,7 +218,6 @@ fn intent_reports_missing_information() {
     output.assert_stdout_contains("Understood so far");
 }
 
-#[cfg(feature = "ff")]
 #[test]
 fn intent_executes_and_composes_in_a_pipeline() {
     let cmd = FshCmd::new();
