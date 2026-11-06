@@ -24,6 +24,10 @@ pub(crate) enum RowExpr {
     Name {
         key: Ustr,
     },
+    /// A record field, `null` when the record does not hold it.
+    Field {
+        key: Ustr,
+    },
     Not(Box<RowExpr>),
     Neg(Box<RowExpr>),
     Binary {
@@ -92,6 +96,25 @@ impl RowExpr {
         })
     }
 
+    /// A `map` projection: a bare name, alone or at the root of a dotted
+    /// path, is a field of the record and never a word or a variable.
+    pub(crate) fn compile_projection(expr: &Expr) -> Option<Self> {
+        match expr {
+            Expr::Spanned { expr, span } => Some(RowExpr::Located {
+                expr: Box::new(Self::compile_projection(expr)?),
+                span: *span,
+            }),
+            Expr::Ident(name) => Some(RowExpr::Field {
+                key: Ustr::from(name),
+            }),
+            Expr::MemberAccess { expr, member } => Some(RowExpr::Member {
+                expr: Box::new(Self::compile_projection(expr)?),
+                member: member.clone(),
+            }),
+            _ => Self::compile(expr),
+        }
+    }
+
     /// The expression under any location wrappers.
     fn unlocated(&self) -> &RowExpr {
         match self {
@@ -109,6 +132,7 @@ impl RowExpr {
                 Some(val) => val.clone(),
                 None => resolve_ident_value(key.as_str(), scope),
             }),
+            RowExpr::Field { key } => Ok(record.get(key).cloned().unwrap_or(Val::Null)),
             RowExpr::Not(inner) => Ok(Val::Bool(!val_to_bool(&inner.eval(record, scope)?)?)),
             RowExpr::Neg(inner) => negate(inner.eval(record, scope)?),
             RowExpr::Binary { op, lhs, rhs } => {

@@ -258,6 +258,23 @@ async fn map_reaches_nested_paths_and_names_computed_columns_by_position() {
 }
 
 #[tokio::test]
+async fn map_projects_a_field_the_record_lacks_as_null_not_as_its_name() {
+    let env = with_files().await;
+    run(r#"let modified = "outer"; let words = ["plain"]"#, &env).await;
+    assert_eq!(
+        collect("$files | limit 1 | map name modified", &env).await,
+        vec![record(&[
+            ("name", text("file1.txt")),
+            ("modified", Val::Null)
+        ])]
+    );
+    assert_eq!(
+        collect("$words | map name", &env).await,
+        vec![record(&[("name", Val::Null)])]
+    );
+}
+
+#[tokio::test]
 async fn sort_orders_records_by_a_field_ascending_unless_descending_is_requested() {
     let env = with_files().await;
     let ascending = vec![

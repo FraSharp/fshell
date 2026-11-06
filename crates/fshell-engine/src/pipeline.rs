@@ -2213,10 +2213,11 @@ async fn execute_pipeline_inner(
                     .collect();
                 let compiled: Option<Vec<crate::row::RowExpr>> = projections
                     .iter()
-                    .map(crate::row::RowExpr::compile)
+                    .map(crate::row::RowExpr::compile_projection)
                     .collect();
                 spawn_stage!(async move {
                     if let Some(mut rx) = current_rx {
+                        let no_fields = crate::row::Record::default();
                         // Clone env once and reuse across items to avoid per-item Arc batching
                         let mut sub_env = env_clone.clone();
                         let base_locals = env_clone.local_vars.clone();
@@ -2231,8 +2232,11 @@ async fn execute_pipeline_inner(
                                         fshell_hash::FxBuildHasher::default(),
                                     );
                                     let mut err = None;
-                                    if let (Val::Map(map), Some(compiled)) = (&*val_arc, &compiled)
-                                    {
+                                    if let Some(compiled) = &compiled {
+                                        let map = match &*val_arc {
+                                            Val::Map(map) => map,
+                                            _ => &no_fields,
+                                        };
                                         for (column, projection) in columns.iter().zip(compiled) {
                                             match projection.eval(map, &env_clone) {
                                                 Ok(val) => {
