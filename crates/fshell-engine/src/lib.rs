@@ -4,7 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
 use fshell_capabilities::CapsRegistry;
-use fshell_core::diagnostic::ErrorCode;
+use fshell_core::diagnostic::{DiagnosticExt, ErrorCode};
 use fshell_core::{Expr, FshDiag, FxIndexMap, PromptConfig, ShellError, Stmt, StringPart, Val};
 use fshell_hash::FxHashMap;
 use miette::SourceSpan;
@@ -112,23 +112,11 @@ pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;
 
 impl From<EngineError> for ShellError {
+    /// The engine's own taxonomy is the single source of the code: a second
+    /// table here drifted, reporting division by zero as a runtime error and a
+    /// missing variable as a generic one.
     fn from(e: EngineError) -> Self {
-        let code = match &e {
-            EngineError::CapabilityDenied { .. } => ErrorCode::CapabilityDenied,
-            EngineError::DivisionByZero { .. } => ErrorCode::RuntimeError,
-            EngineError::IoError { .. } => ErrorCode::IoError,
-            EngineError::MatchNonExhaustive { .. } => ErrorCode::RuntimeError,
-            EngineError::MutationNotAllowed { .. } => ErrorCode::CapabilityDenied,
-            EngineError::ParameterExpansion { .. } => ErrorCode::ParameterExpansion,
-            EngineError::Parse(_) => ErrorCode::ParseError,
-            EngineError::PipelineError { .. } => ErrorCode::PipelineError,
-            EngineError::TypeMismatch { .. } => ErrorCode::TypeError,
-            EngineError::TypeConstraint { .. } => ErrorCode::TypeConstraintError,
-            EngineError::VariableNotFound { .. } => ErrorCode::RuntimeError,
-            EngineError::CycleDetected { .. } => ErrorCode::RuntimeError,
-            EngineError::Generic { .. } => ErrorCode::General,
-            EngineError::Interrupted { .. } => ErrorCode::Cancelled,
-        };
+        let code = e.code_enum().unwrap_or(ErrorCode::General);
         ShellError::new(code, e.to_string())
     }
 }
@@ -3991,6 +3979,47 @@ pub(crate) fn json_to_val(v: serde_json::Value) -> fshell_core::Val {
 
 pub(crate) fn val_to_json(v: &fshell_core::Val) -> serde_json::Value {
     v.into()
+}
+
+#[cfg(test)]
+mod shell_error_mapping {
+    use super::*;
+
+    #[test]
+    fn an_engine_error_keeps_its_own_code() {
+        let errors = [
+            EngineError::VariableNotFound {
+                name: "missing".into(),
+                span: None,
+            },
+            EngineError::DivisionByZero { span: None },
+            EngineError::MutationNotAllowed {
+                message: "cell".into(),
+                span: None,
+            },
+            EngineError::CycleDetected { span: None },
+            EngineError::MatchNonExhaustive { span: None },
+            EngineError::CapabilityDenied {
+                cmd_name: "cmd".into(),
+                action: "write".into(),
+                span: None,
+            },
+            EngineError::Generic {
+                message: "message".into(),
+                span: None,
+            },
+        ];
+        for error in errors {
+            let expected = error.code_enum().expect("every engine error names a code");
+            let message = error.to_string();
+            let converted = ShellError::from(error);
+            assert_eq!(converted.code, expected, "{message}");
+        }
+        assert_eq!(
+            ShellError::from(EngineError::DivisionByZero { span: None }).code,
+            ErrorCode::DivisionByZero
+        );
+    }
 }
 
 #[cfg(test)]
