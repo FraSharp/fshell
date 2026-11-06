@@ -1241,13 +1241,17 @@ mod tests {
     #[tokio::test]
     async fn test_eval_expr_pipeline_single_count() {
         let env = Env::new();
+        // With no upstream, `count` reads standard input; an empty one counts 0.
+        let empty = std::fs::File::open("/dev/null").expect("open /dev/null");
+        env.descriptors
+            .write()
+            .set(0, crate::descriptors::Descriptor::File(Arc::new(empty)));
         let pipeline = Pipeline {
             stages: vec![PipelineStage::Count],
             boundaries: Vec::new(),
         };
         let expr = Expr::Pipeline(pipeline);
         let res = eval_expr(&expr, &env).await.unwrap();
-        // `count` with no upstream still emits a single 0.
         assert_eq!(res, Val::List(vec![Val::Int(0)]));
     }
 
