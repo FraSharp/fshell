@@ -103,6 +103,41 @@ fn a_modified_file_reports_its_worktree_change() -> io::Result<()> {
 }
 
 #[test]
+fn listing_records_carry_each_entry_s_git_status() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    repository(&fixture)?;
+    fixture.create_file(".gitignore", b"ignored.txt\n")?;
+    fixture.create_file("ignored.txt", b"ignored\n")?;
+    fixture.create_file("loose.txt", b"loose\n")?;
+    std::fs::write(fixture.workspace().join("tracked.txt"), b"changed\n")?;
+
+    let output = run(&fixture, "ls | map name git_status | @json")?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        records(&output),
+        [
+            serde_json::json!({"name": "ignored.txt", "git_status": "ignored"}),
+            serde_json::json!({"name": "loose.txt", "git_status": "untracked"}),
+            serde_json::json!({"name": "tracked.txt", "git_status": "modified"}),
+        ]
+    );
+    fixture.close()
+}
+
+#[test]
+fn a_listing_outside_a_repository_has_no_git_status() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("plain.txt", b"plain\n")?;
+    let output = run(&fixture, "ls | map name git_status | @json")?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        records(&output),
+        [serde_json::json!({"name": "plain.txt", "git_status": null})]
+    );
+    fixture.close()
+}
+
+#[test]
 fn a_staged_file_and_an_untracked_file_are_distinguished() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     repository(&fixture)?;

@@ -386,7 +386,7 @@ fn fileinfo_to_val_map(
             );
         }
 
-        let status_str = match meta.git_status {
+        let status = meta.git_status.map(|status| match status {
             fshell_ls::GitStatus::Clean => "clean",
             fshell_ls::GitStatus::Modified => "modified",
             fshell_ls::GitStatus::New => "new",
@@ -395,10 +395,10 @@ fn fileinfo_to_val_map(
             fshell_ls::GitStatus::Ignored => "ignored",
             fshell_ls::GitStatus::Untracked => "untracked",
             fshell_ls::GitStatus::Conflicted => "conflicted",
-        };
+        });
         map.insert(
             ustr::ustr("git_status"),
-            Val::String(status_str.to_string()),
+            status.map_or(Val::Null, |status| Val::String(status.to_string())),
         );
     } else {
         map.insert(ustr::ustr("size"), Val::Int(0));
@@ -555,11 +555,11 @@ pub fn ls_builtin(
         &format!("\x1b[38;2;{};{};{}m", e_r, e_g, e_b),
     );
 
-    // When output goes through the pipeline (not direct terminal), force verbose
-    // so file metadata (size, mode, mtime) is always collected. Without this,
-    // downstream pipeline operators like `filter size > N` see size=0 on every file.
+    // Records carry size, mode, mtime and git status, so collect them all when
+    // the output feeds a pipeline rather than the terminal.
     if env.is_captured || !env.is_last_stage {
         config.verbose = true;
+        config.git = true;
     }
 
     // Tree mode requires recursive scanning to build the full directory tree

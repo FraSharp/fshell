@@ -62,15 +62,17 @@ impl GitStatusCache {
         dereference: bool,
     ) -> io::Result<Option<&GitStatusSnapshot>> {
         let canonical_path = canonical_git_path(path, dereference)?;
-        let repo = match Repository::discover(&canonical_path) {
-            Ok(repo) => repo,
-            Err(fshell_git::repo::Error::NotFound) => return Ok(None),
-            Err(err) => return Err(io::Error::other(err)),
+        // A repository that cannot be read leaves the status unknown; it never
+        // fails the listing itself.
+        let Ok(repo) = Repository::discover(&canonical_path) else {
+            return Ok(None);
         };
         let workdir = repo.work_dir().to_path_buf();
 
         if !self.snapshots.contains_key(&workdir) {
-            let statuses = repo.status().map_err(io::Error::other)?;
+            let Ok(statuses) = repo.status() else {
+                return Ok(None);
+            };
             self.snapshots.insert(
                 workdir.clone(),
                 GitStatusSnapshot {
@@ -491,7 +493,7 @@ fn collect_metadata(
         blocks: if flags.need_blocks { stat.st_blocks } else { 0 },
         ino: if flags.need_ino { stat.st_ino } else { 0 },
         symlink_target,
-        git_status: GitStatus::Clean,
+        git_status: None,
     });
     Ok(())
 }
@@ -600,8 +602,9 @@ fn apply_git_status(
             continue;
         };
 
-        if let Some(status) = statuses.get(relative_path) {
-            meta.git_status = match status {
+        meta.git_status = Some(match statuses.get(relative_path) {
+            None => GitStatus::Clean,
+            Some(status) => match status {
                 FgStatus::Added => GitStatus::New,
                 FgStatus::Renamed => GitStatus::Renamed,
                 FgStatus::Modified | FgStatus::TypeChange => GitStatus::Modified,
@@ -610,8 +613,8 @@ fn apply_git_status(
                 FgStatus::Conflicted => GitStatus::Conflicted,
                 FgStatus::Untracked => GitStatus::Untracked,
                 FgStatus::Clean => GitStatus::Clean,
-            };
-        }
+            },
+        });
     }
     Ok(())
 }
@@ -656,7 +659,7 @@ mod tests {
                 && item
                     .metadata
                     .as_ref()
-                    .is_some_and(|metadata| metadata.git_status == GitStatus::Untracked)
+                    .is_some_and(|metadata| metadata.git_status == Some(GitStatus::Untracked))
         })
     }
 

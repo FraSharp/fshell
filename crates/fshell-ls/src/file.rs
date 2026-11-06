@@ -15,7 +15,8 @@ pub struct Metadata {
     pub blocks: i64,
     pub ino: u64,
     pub symlink_target: Option<Vec<u8>>,
-    pub git_status: GitStatus,
+    /// `None` when the status was not read or the entry is outside a repository.
+    pub git_status: Option<GitStatus>,
 }
 
 #[repr(C)]

@@ -426,7 +426,7 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
             out.write_all(b" ")?;
 
             if show_git {
-                let git_marker = match meta.git_status {
+                let git_marker = match meta.git_status.unwrap_or_default() {
                     crate::args::GitStatus::Modified => "M",
                     crate::args::GitStatus::New => "N",
                     crate::args::GitStatus::Deleted => "D",

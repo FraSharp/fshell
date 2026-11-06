@@ -123,7 +123,7 @@ config edit
 ## filesystem & file inspection
 
 ### `ls`
-git-aware directory listing emitting `Val::Map` records with typed fields (`name: String`, `type: String` ("file"/"dir"), `size: Int`, `modified: DateTime`, `git_status: String`, `is_executable: Bool`, `is_symlink: Bool`):
+git-aware directory listing emitting `Val::Map` records with typed fields (`name: String`, `type: String` ("file"/"dir"), `size: Int`, `last_modified: DateTime`, `git_status: String`, `is_executable: Bool`, `is_symlink: Bool`). `git_status` is `clean`, `modified`, `new`, `deleted`, `renamed`, `untracked`, `ignored` or `conflicted`, and `null` outside a repository:
 
 ```fsh
 ls
