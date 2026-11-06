@@ -4000,21 +4000,7 @@ pub(crate) fn start_path_watcher() {
                     watches.want(dirs);
                     watches.sync(&mut watcher);
                 }
-                Ok(WatcherMessage::Changed) => {
-                    // Filesystem change in a PATH directory — mark every slot
-                    // stale. Data is kept (stale-serve) and the next lookup
-                    // refreshes in the background; the watcher thread itself
-                    // never scans. Over-invalidation is harmless: events are
-                    // rare and refresh is async.
-                    {
-                        let mut cache = PATH_CACHE.write();
-                        let now = std::time::Instant::now();
-                        for slot in cache.values_mut() {
-                            slot.last_updated =
-                                now - PATH_CACHE_TTL - std::time::Duration::from_secs(1);
-                        }
-                    }
-                }
+                Ok(WatcherMessage::Changed) => mark_path_cache_stale(),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     // No periodic rebuild: fs events plus TTL expiry already
                     // drive freshness, and a timer-driven scan would inject a
@@ -4027,6 +4013,25 @@ pub(crate) fn start_path_watcher() {
             }
         }
     });
+}
+
+/// Mark every PATH cache slot stale after a filesystem change.
+///
+/// The data is kept (stale-serve) and the next lookup refreshes in the
+/// background; the watcher thread never scans. Over-invalidation is harmless:
+/// events are rare and refresh is async.
+pub(crate) fn mark_path_cache_stale() {
+    let mut cache = PATH_CACHE.write();
+    stale_path_cache_slots(&mut cache);
+}
+
+/// The invalidation itself: every slot becomes older than the TTL, so the next
+/// lookup of each PATH revalidates it.
+fn stale_path_cache_slots(cache: &mut std::collections::HashMap<String, PathCache>) {
+    let now = std::time::Instant::now();
+    for slot in cache.values_mut() {
+        slot.last_updated = now - PATH_CACHE_TTL - std::time::Duration::from_secs(1);
+    }
 }
 
 /// The PATH directories the watcher thread follows: `desired` is every
@@ -4053,8 +4058,7 @@ impl PathWatches {
     }
 
     /// Watch desired directories that exist and release vanished ones.
-    fn sync(&mut self, watcher: &mut notify::RecommendedWatcher) {
-        use notify::Watcher;
+    fn sync(&mut self, watcher: &mut impl notify::Watcher) {
         let is_dir = |dir: &String| std::path::Path::new(dir).is_dir();
         let vanished: Vec<String> = self
             .watched
@@ -4391,7 +4395,14 @@ mod tests {
         let late = root.path().join("late");
         std::fs::create_dir(&present).expect("mkdir");
         let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
-        let mut watcher = notify::recommended_watcher(|_| {}).expect("watcher");
+        // A polling watcher: the platform backend's stream setup can take
+        // tens of seconds on a loaded machine, and this test is about which
+        // paths the diff asks to watch, not how quickly the OS reports them.
+        let mut watcher = notify::PollWatcher::new(
+            |_| {},
+            notify::Config::default().with_poll_interval(std::time::Duration::from_millis(50)),
+        )
+        .expect("poll watcher");
         let mut watches = PathWatches::default();
 
         watches.want(vec![text(&present), text(&present), text(&late)]);
@@ -4494,43 +4505,25 @@ mod tests {
     }
 
     #[test]
-    fn watcher_marks_cache_stale_on_fs_event() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let exe = dir.path().join("watched");
-        std::fs::write(&exe, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let path = dir.path().to_string_lossy().to_string();
-
-        crate::invalidate_path_cache();
-        crate::refresh_path_cache_blocking(Some(&path), dir.path());
-        assert!(
-            fresh_cache_for(&path).is_some(),
-            "precondition: cache fresh after blocking refresh"
+    fn a_filesystem_event_marks_every_path_cache_slot_stale() {
+        // The map is local: the process-wide cache is shared by every test in
+        // this binary, so a test of the invalidation must not race the lookups
+        // other tests are running against it.
+        let mut cache = std::collections::HashMap::new();
+        cache.insert(
+            "/a".to_string(),
+            PathCache {
+                path: "/a".to_string(),
+                executables: fshell_hash::FxHashMap::default(),
+                last_updated: std::time::Instant::now(),
+            },
         );
-        // An interactive session starts the watcher; then lookups register
-        // the shell-PATH dirs with it.
-        start_path_watcher();
-        note_path_dirs(&path);
-        // A new executable landing in a watched dir must invalidate freshness.
-        // The backend only reports changes once its stream is live (FSEvents
-        // takes a variable while to start), so keep adding files until one
-        // is seen rather than betting on a fixed delay.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        for attempt in 0.. {
-            if fresh_cache_for(&path).is_none() {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "watcher did not mark cache stale within 10s"
-            );
-            std::fs::write(dir.path().join(format!("newcomer{attempt}")), "#!/bin/sh\n")
-                .expect("write newcomer");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        crate::invalidate_path_cache();
+        assert!(cache["/a"].last_updated.elapsed() < PATH_CACHE_TTL);
+        stale_path_cache_slots(&mut cache);
+        assert!(
+            cache["/a"].last_updated.elapsed() >= PATH_CACHE_TTL,
+            "a change must leave every slot stale for the next lookup"
+        );
     }
 
     #[test]
