@@ -9,7 +9,7 @@
 //! and then only as a `CommandCall` — the engine's ordinary fallback path, which keeps all
 //! capability and safety checks in force.
 
-use fshell_core::{BinOp, Expr, Pipeline, PipelineStage, StringPart};
+use fshell_core::{BinOp, Expr, Pipeline, PipelineStage, QuoteKind, StringPart};
 use miette::SourceSpan;
 
 use crate::action::{
@@ -22,8 +22,12 @@ fn span() -> SourceSpan {
     SourceSpan::new(0.into(), 0)
 }
 
+/// An operand as data: quoted, so it is never a pattern or split into words.
 fn lit(value: impl Into<String>) -> Expr {
-    Expr::String(vec![StringPart::unquoted(value)])
+    Expr::String(vec![StringPart::Lit {
+        text: value.into(),
+        quote: QuoteKind::Double,
+    }])
 }
 
 fn whole(value: i64) -> Expr {

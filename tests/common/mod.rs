@@ -12,6 +12,7 @@ pub mod fixtures;
 pub mod guard;
 pub mod semantic_fixtures;
 pub mod subprocess;
+pub mod syntax;
 
 // Re-export everything test files need.
 pub use assertions::*;
@@ -21,6 +22,7 @@ pub use fixtures::*;
 pub use guard::{CwdGuard, EnvVarGuard, ProcessLockGuard};
 pub use semantic_fixtures::SemanticCase;
 pub use subprocess::{FshCmd, FshOutput};
+pub use syntax::{pipeline_tree, statements_tree};
 
 pub use fshell_core::{FxIndexMap, Parser, Stmt, Val, remove_var, set_var};
 pub use fshell_engine::{

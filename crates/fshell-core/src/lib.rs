@@ -25,6 +25,7 @@ pub mod range;
 pub mod sandbox;
 pub mod shell_error;
 pub mod shell_glob;
+pub mod source;
 pub mod theme;
 pub mod val;
 pub mod validator;

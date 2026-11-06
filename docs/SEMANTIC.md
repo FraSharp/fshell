@@ -34,7 +34,7 @@ structured path.
 | Evaluation corpus | `tests/fixtures/semantic/corpus.json` |
 | Tests | `crates/fshell-semantic/src/tests.rs`, `tests/semantic_tests.rs` |
 
-Dependency order: `fshell-core` → `fshell-engine` → `fshell-semantic` → `fshell-builtins`.
+Dependency order: `fshell-core` → `fshell-semantic` → `fshell-builtins`.
 The semantic crate does not depend on `fshell-posix`; POSIX execution goes through the
 existing registered handler. Lowering to fsh builds a `fshell_core::Pipeline` **AST
 directly** (re-parsing generated source would reintroduce quoting bugs); lowering to POSIX

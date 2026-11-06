@@ -3642,10 +3642,10 @@ pub mod compat;
 pub mod contracts;
 pub use contracts::{BuiltinContract, InputPreference, Shadowing};
 pub mod eval;
-pub mod format;
 pub mod glob;
 pub mod handoff;
 pub mod jobs;
+pub mod ordering;
 pub mod pipeline;
 pub mod suggestions;
 pub mod table;
@@ -3659,7 +3659,7 @@ pub use eval::{
     normalize_path_for_cwd, prefetch_path_cache, refresh_path_cache_blocking,
     resolve_cached_command_path, resolve_cached_command_path_at, warmup_path_cache,
 };
-pub use format::{cmp_vals, format_expr, format_pipeline};
+pub use ordering::cmp_vals;
 pub use pipeline::{
     collect_pipeline, execute_pipeline, populate_env_from_host, run_script, run_statements,
     spawn_pipeline_stream,

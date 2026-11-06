@@ -2311,7 +2311,7 @@ impl Parser {
 
 /// `for x in {1..3}`: an unquoted brace word in source is a list of its
 /// expansions, numbers as numbers. A string value is never brace-expanded.
-fn brace_iterable(iter: Expr) -> Expr {
+pub(crate) fn brace_iterable(iter: Expr) -> Expr {
     let Expr::String(parts) = iter.unpack() else {
         return iter;
     };

@@ -8,8 +8,10 @@ use crate::common;
 use common::*;
 
 #[cfg(feature = "ff")]
-use fshell_semantic::{Action, FindFiles, lower_fsh};
-use fshell_semantic::{Os, Platform, UtilitySet, render_fsh, render_posix, validate_intent};
+use fshell_semantic::{Action, FindFiles};
+use fshell_semantic::{
+    Os, Platform, UtilitySet, lower_fsh, render_fsh, render_posix, validate_intent,
+};
 use std::path::PathBuf;
 
 fn lowering_platform() -> Platform {
@@ -68,6 +70,29 @@ fn corpus_cases_validate_and_lower_cleanly() {
 }
 
 #[test]
+fn rendered_fsh_reads_back_as_the_lowered_pipeline() {
+    let platform = lowering_platform();
+    for case in SemanticCase::discover(&corpus_dir()).expect("discover semantic corpus") {
+        let Some(action) = case.intent().action else {
+            continue;
+        };
+        let Ok(lowered) = lower_fsh(&action, &platform) else {
+            continue;
+        };
+        let rendered = render_fsh(&action, &platform).expect("lowered actions render");
+        let parsed = Parser::new(&rendered)
+            .parse_statements()
+            .unwrap_or_else(|error| panic!("case {}: {rendered} does not parse: {error}", case.id));
+        assert_eq!(
+            statements_tree(&parsed),
+            pipeline_tree(&lowered),
+            "case {}: {rendered}",
+            case.id
+        );
+    }
+}
+
+#[test]
 fn ambiguous_cases_are_flagged() {
     let cases = SemanticCase::discover(&corpus_dir()).expect("discover semantic corpus");
     let ambiguous: Vec<&str> = cases
@@ -97,7 +122,7 @@ fn one_action_renders_differently_per_target() {
 
     // fsh prefers the native finder + native operators; POSIX uses `find`.
     assert!(fsh.starts_with("ff "), "fsh rendering: {fsh}");
-    assert!(fsh.contains("filter (name ~"), "fsh rendering: {fsh}");
+    assert!(fsh.contains("filter name ~"), "fsh rendering: {fsh}");
     assert!(posix.starts_with("find "), "posix rendering: {posix}");
     assert!(
         posix.contains("-size +500000000c"),

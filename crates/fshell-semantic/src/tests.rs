@@ -283,7 +283,7 @@ fn find_files_lowers_to_native_ff() {
     });
     assert_eq!(
         render_fsh(&action, &linux_platform()).unwrap(),
-        r#"ff "/var/log" "size" ">=" 500000000 "modified" "<" "604800s" "type" "=" "file" | filter (name ~ "^.*\.log$") | limit 50"#
+        r#"ff "/var/log" "size" ">=" 500000000 "modified" "<" "604800s" "type" "=" "file" | filter name ~ "^.*\.log\$" | limit 50"#
     );
 }
 
@@ -303,7 +303,7 @@ fn list_processes_uses_native_pipeline_operators() {
     });
     assert_eq!(
         render_fsh(&action, &linux_platform()).unwrap(),
-        "ps | filter (rss > 1048576) | sort rss desc | limit 5"
+        "ps | filter rss > 1048576 | sort rss desc | limit 5"
     );
 }
 
@@ -332,7 +332,7 @@ fn environment_info_filters_natively() {
     });
     assert_eq!(
         render_fsh(&action, &linux_platform()).unwrap(),
-        r#"env | filter (key == "PATH")"#
+        r#"env | filter key == "PATH""#
     );
 }
 

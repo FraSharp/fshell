@@ -5,7 +5,7 @@ use crate::pipeline::check_type_constraint;
 use crate::profiler::{ProfilerCategory, ProfilerState};
 use crate::{
     EngineError, Env, Flow, IS_TRUSTED_CONTEXT, PipelinePayload, ReactiveEvent, collect_pipeline,
-    dispatch_on_signal, format_pipeline,
+    dispatch_on_signal,
 };
 use fshell_core::diagnostic::FshDiag;
 use fshell_core::{
@@ -2731,7 +2731,7 @@ async fn eval_stmt_inner(
             // Populate reactive pipelines
             {
                 let mut pipes = env.reactive.pipelines.write();
-                pipes.insert(name.clone(), format_pipeline(pipeline));
+                pipes.insert(name.clone(), fshell_core::source::pipeline(pipeline));
             }
 
             // Send registration event to global scheduler
@@ -2978,15 +2978,11 @@ async fn eval_stmt_inner(
                 let mut pipes = env.reactive.pipelines.write();
                 pipes.insert(
                     name.clone(),
-                    format!(
-                        "every {}{} {{ ... }}",
-                        duration,
-                        match unit {
-                            TimeUnit::Second => "s",
-                            TimeUnit::Minute => "m",
-                            TimeUnit::Hour => "h",
-                        }
-                    ),
+                    fshell_core::source::stmt(&Stmt::Every {
+                        duration: *duration,
+                        unit: *unit,
+                        body: body.clone(),
+                    }),
                 );
             }
 
@@ -3072,14 +3068,7 @@ async fn eval_stmt_inner(
             Ok(Flow::Normal)
         }
         Stmt::Background(stmt) => {
-            let cmd_str = match stmt.as_ref() {
-                Stmt::Expr(expr) => crate::format::format_expr(expr),
-                Stmt::Spanned { stmt: inner, .. } => match &**inner {
-                    Stmt::Expr(expr) => crate::format::format_expr(expr),
-                    other => format!("{:?}", other),
-                },
-                other => format!("{:?}", other),
-            };
+            let cmd_str = fshell_core::source::stmt(stmt);
             // The child runs the parsed statement natively: re-rendering it
             // as text for another engine would change what it means.
             let payload = crate::background::ChildPayload::native(std::slice::from_ref(stmt))?;

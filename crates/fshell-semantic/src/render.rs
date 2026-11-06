@@ -8,11 +8,9 @@ use crate::intent::{InfoQuery, Intent, Issue};
 use crate::lower::{LowerError, lower_fsh, lower_posix};
 use crate::platform::Platform;
 
-/// Render the fsh form of an action using the engine's AST printer.
+/// Render the fsh form of an action as the source of its lowered pipeline.
 pub fn render_fsh(action: &Action, platform: &Platform) -> Result<String, LowerError> {
-    Ok(fshell_engine::format_pipeline(&lower_fsh(
-        action, platform,
-    )?))
+    Ok(fshell_core::source::pipeline(&lower_fsh(action, platform)?))
 }
 
 /// Render the POSIX form of an action.

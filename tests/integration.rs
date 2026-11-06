@@ -43,6 +43,7 @@ mod search_tests;
 mod semantic_tests;
 mod session_handoff_tests;
 mod signals_and_process_lifecycle_tests;
+mod source_tests;
 mod system_and_bridge_tests;
 mod terminal_pipeline_tests;
 

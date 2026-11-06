@@ -264,7 +264,7 @@ fn parse_ansi_escapes(s: &str, base_span: SourceSpan) -> Result<String, ParseErr
 /// Triple-quoted bodies usually put the closing delimiter on its own (possibly
 /// indented) line. Without this, `dedent` would leave a stray trailing newline
 /// (or an indentation-only final line) in the value.
-fn trim_block_tail(content: &mut String) {
+pub(crate) fn trim_block_tail(content: &mut String) {
     if content.ends_with('\n') {
         content.pop();
     } else if let Some(last_newline) = content.rfind('\n') {
@@ -298,7 +298,7 @@ fn strip_leading_chars(line: &str, count: usize) -> &str {
 /// Used by triple-quoted strings, whose documented contract is to dedent the
 /// block. Here-documents do not pass through this function: their bodies are
 /// data and keep their bytes.
-fn dedent(s: &str) -> String {
+pub(crate) fn dedent(s: &str) -> String {
     let lines: Vec<&str> = s.lines().collect();
     let min_indent = lines
         .iter()
