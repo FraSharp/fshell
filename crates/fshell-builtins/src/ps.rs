@@ -6,14 +6,14 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
-use std::io::BufRead;
 use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use ustr::ustr;
 
-pub fn ps_builtin(
+pub async fn ps_builtin(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
-    env: &Env,
+    env: Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
@@ -33,21 +33,14 @@ pub fn ps_builtin(
         })
         .collect();
 
-    let tx_clone = tx.clone();
-    tokio::spawn(async move {
-        if let Err(e) = run_ps(all_users, &pids, tx_clone).await {
-            eprintln!("ps error: {}", e);
-        }
-    });
-
-    Ok(())
+    run_ps(all_users, &pids, tx).await
 }
 
 async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), ShellError> {
     // Use native ps command with structured output.
     // `args` must be last (otherwise BSD truncates it to column width) and we
     // force wide output (`ww`) so long command lines are not clipped at $COLUMNS.
-    let mut cmd = std::process::Command::new("ps");
+    let mut cmd = tokio::process::Command::new("ps");
     let fmt = "pid,ppid,user,%cpu,rss,vsize,state,comm,nice,args";
 
     if !pids.is_empty() {
@@ -95,12 +88,15 @@ async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), 
         .spawn()
         .map_err(|e| format!("ps: failed to spawn: {}", e))?;
     let stdout = child.stdout.take().ok_or("ps: failed to capture stdout")?;
-    let reader = std::io::BufReader::new(stdout);
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
 
     let mut is_first_line = true;
 
-    for line in reader.lines() {
-        let line = line.map_err(|e| format!("ps: read error: {}", e))?;
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|e| format!("ps: read error: {}", e))?
+    {
         let trimmed = line.trim().to_string();
         if trimmed.is_empty() {
             continue;
@@ -165,18 +161,26 @@ async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), 
             .await
             .is_err()
         {
-            break;
+            // The consumer has what it wanted (`ps | limit 1`): stopping the
+            // utility is not a failure of the listing.
+            let _ = child.kill().await;
+            return Ok(());
         }
     }
 
-    // Wait for the child to fully exit
-    let status = child.wait().map_err(|e| format!("ps: wait error: {}", e))?;
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr).await;
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("ps: wait error: {}", e))?;
     if !status.success() {
-        // stderr is not captured in streaming mode; we just signal non-zero exit
         return Err(BuiltinError::CommandFailed {
             cmd: "ps".into(),
             status: status.code().unwrap_or(-1),
-            stderr: String::new(),
+            stderr: stderr.trim().to_string(),
         }
         .into());
     }

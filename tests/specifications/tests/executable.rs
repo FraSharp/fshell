@@ -29,5 +29,6 @@ mod disk_usage;
 mod doctor;
 mod git_repository;
 mod last_result;
+mod process_listing;
 mod process_signals;
 mod sandbox_confinement;

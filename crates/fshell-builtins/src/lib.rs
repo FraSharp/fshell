@@ -111,7 +111,6 @@ pub fn init(env: &Env) {
         ("tail".to_string(), Arc::new(tail_builtin)),
         ("uniq".to_string(), Arc::new(uniq_builtin)),
         ("sort".to_string(), Arc::new(sort_builtin)),
-        ("ps".to_string(), Arc::new(ps::ps_builtin)),
         ("jobs".to_string(), Arc::new(jobs_builtin)),
         ("fg".to_string(), Arc::new(fg_builtin)),
         ("bg".to_string(), Arc::new(bg_builtin)),
@@ -259,6 +258,7 @@ pub fn init(env: &Env) {
             },
         );
     }
+    env.register_async_builtin("ps", ps::ps_builtin);
     env.register_async_builtin("du", cmd::du::du_builtin);
     env.register_async_builtin("df", cmd::df::df_builtin);
     env.register_async_builtin("doctor", cmd::doctor::doctor_builtin);
