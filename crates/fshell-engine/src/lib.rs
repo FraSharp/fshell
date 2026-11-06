@@ -1183,6 +1183,10 @@ pub struct Env {
     /// How many function calls, native or POSIX, enclose this environment.
     pub call_depth: usize,
     pub is_captured: bool,
+    /// True for the environment a `sh { … }` block runs in: POSIX is the
+    /// engine chosen for the block, not an outcome of routing, so builtins that
+    /// describe commands report only what this frontend can run.
+    pub posix_explicit: bool,
     /// When set, a statement's pipeline output is sent here instead of being
     /// written to process stdout. Used to capture the output of a
     /// `$(...)` statement list. Unbounded so a producer never blocks on a
@@ -2141,6 +2145,7 @@ impl Env {
             stage: None,
             call_depth: 0,
             is_captured: false,
+            posix_explicit: false,
             output: None,
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2289,6 +2294,7 @@ impl Env {
             stage: None,
             call_depth: 0,
             is_captured: false,
+            posix_explicit: false,
             output: None,
             posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2386,6 +2392,7 @@ impl Env {
             stage: self.stage.clone(),
             call_depth: self.call_depth,
             is_captured: self.is_captured,
+            posix_explicit: self.posix_explicit,
             output: self.output.clone(),
             posix_traps: self.posix_traps.clone(),
             posix_fns: self.posix_fns.clone(),

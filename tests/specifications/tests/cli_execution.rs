@@ -1138,3 +1138,61 @@ fn sourcing_a_url_without_http_support_names_the_missing_feature() -> io::Result
     );
     fixture.close()
 }
+
+/// `type` describes the command the router would run: in auto mode that can be
+/// an fsh builtin even though the `type` builtin itself is executed by the
+/// POSIX frontend, and with `--posix` there is no router to consult.
+#[test]
+fn type_reports_the_command_the_router_would_run() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args(["-c", "type z doctor history echo"])
+        .run()
+        .expect("auto type");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.capture.stdout,
+        b"z is a shell builtin\ndoctor is a shell builtin\nhistory is a shell builtin\necho is a shell builtin\n",
+        "{output:?}"
+    );
+
+    let output = command(&fixture)?
+        .args(["--posix", "-c", "type z"])
+        .run()
+        .expect("posix type");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(output.capture.stderr, b"type: z: not found\n", "{output:?}");
+
+    // A utility the POSIX frontend owns stays a utility in both modes.
+    let output = command(&fixture)?
+        .args(["-c", "type ls"])
+        .run()
+        .expect("auto type of a utility");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let listing = String::from_utf8_lossy(&output.capture.stdout);
+    assert!(listing.starts_with("ls is /"), "{listing}");
+    assert!(listing.trim_end().ends_with("/ls"), "{listing}");
+
+    // A `sh { … }` block chooses POSIX explicitly, so the island reports only
+    // what it can run even though the surrounding invocation is in auto mode.
+    let output = command(&fixture)?
+        .args(["-c", "sh { type z; }"])
+        .run()
+        .expect("type inside a POSIX island");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stderr, b"type: z: not found\n", "{output:?}");
+
+    let output = command(&fixture)?
+        .args(["-c", "command -v z"])
+        .run()
+        .expect("auto command -v");
+    assert_eq!(output.capture.stdout, b"z\n", "{output:?}");
+    let output = command(&fixture)?
+        .args(["--posix", "-c", "command -v z"])
+        .run()
+        .expect("posix command -v");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    fixture.close()
+}

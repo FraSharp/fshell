@@ -115,6 +115,19 @@ pub fn resolve_command(name: &str, env: &Env, path_override: Option<&str>) -> Co
     {
         return CommandResolution::Builtin;
     }
+    // In auto mode the router, not this frontend, owns a command word, so a
+    // name this engine has nothing for may still be an fsh command. With
+    // `--posix` there is no router: only what this engine can run is reported.
+    if env.options.read().interp_mode == fshell_engine::frontend::InterpMode::Auto
+        && !env.posix_explicit
+    {
+        if env.fns.read().contains_key(name) {
+            return CommandResolution::Function;
+        }
+        if fshell_engine::dispatch::is_native_command(name, env) {
+            return CommandResolution::Builtin;
+        }
+    }
     resolve_in_path(name, env, path_override)
         .map(CommandResolution::Path)
         .unwrap_or(CommandResolution::NotFound)

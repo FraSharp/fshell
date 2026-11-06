@@ -81,8 +81,12 @@ fn is_shell_command(name: &str) -> bool {
     SHELL_COMMANDS.contains(&name)
 }
 
-/// Whether a command word must run in the native engine.
-fn is_native_command(name: &str, env: &Env) -> bool {
+/// Whether the router hands this command word to the native engine: an fsh
+/// builtin or function that is not also a shell command or standard utility.
+///
+/// `type` and `command -v` consult this so the answer they give about a name is
+/// the engine that would actually run it.
+pub fn is_native_command(name: &str, env: &Env) -> bool {
     if is_shell_command(name) {
         return false;
     }

@@ -350,6 +350,9 @@ reads and executes commands from a file in the caller's environment context.
 ### `type`, `command`, `exec`, `alias`
 
 - `type <name>`: displays resolution type (builtin, function, alias, file path).
+  in auto mode it also reports an fsh command the router would run natively
+  (`type git` says builtin); `--posix` and a `sh { … }` block report only what
+  the POSIX frontend itself can run.
 - `command <name> [args]`: bypasses shell functions and aliases.
 - `exec <cmd>`: replaces the shell process.
 - `alias <name>=<val>` / `unalias <name>`: defines/removes command aliases.

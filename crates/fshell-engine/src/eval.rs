@@ -3076,7 +3076,12 @@ async fn eval_stmt_inner(
         Stmt::PosixBlock { body } => {
             let handler = crate::posix_handler()
                 .ok_or_else(|| EngineError::from("sh { … }: the POSIX engine is not registered"))?;
-            let (code, _) = handler(body.clone(), Vec::new(), env.clone(), false).await?;
+            // Inside the block POSIX is the chosen engine, not a routing
+            // outcome: `type` there must not offer commands only the native
+            // engine can run.
+            let mut block_env = env.clone();
+            block_env.posix_explicit = true;
+            let (code, _) = handler(body.clone(), Vec::new(), block_env, false).await?;
             env.set_exit_code(code as i64);
             Ok(Flow::Normal)
         }
