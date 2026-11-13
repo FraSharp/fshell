@@ -384,3 +384,29 @@ fn navigation_builtins_take_directories_and_keywords() -> Result<(), &'static st
     assert!(matches!(parse("popd", &["+1"]), Some(Err(_))), "popd +1");
     Ok(())
 }
+
+/// Options lead: after the first operand, a word starting with `-` is part of
+/// a value or an alias expansion.
+#[test]
+fn definition_builtins_keep_dashed_words_as_values() -> Result<(), &'static str> {
+    use fshell_engine::command::Invocation;
+
+    let env = registered_environment();
+    let rest = |name: &str, args: &[&str]| -> Result<usize, &'static str> {
+        let args: Vec<fshell_core::Val> = args
+            .iter()
+            .map(|w| fshell_core::Val::String((*w).to_string()))
+            .collect();
+        match env
+            .command_spec(name)
+            .ok_or("no specification")?
+            .parse(&args)
+        {
+            Ok(Invocation::Run(parsed)) => Ok(parsed.rest().len()),
+            _ => Err("not admitted"),
+        }
+    };
+    assert_eq!(rest("export", &["-U", "A=", "-v"])?, 2);
+    assert_eq!(rest("alias", &["ll", "=", "ls", "-la"])?, 4);
+    Ok(())
+}

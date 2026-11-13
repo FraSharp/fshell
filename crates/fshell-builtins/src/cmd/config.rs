@@ -5,37 +5,72 @@ use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Signature, Value, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload, ShellOptions};
 use miette::SourceSpan;
 use nu_ansi_term::Color;
 use std::sync::Arc;
 
-fn setopt_impl(args: &[Val], env: &Env, value: bool) -> Result<(), ShellError> {
-    for arg in args {
-        let name = match arg {
-            Val::String(s) => s.as_str(),
-            _ => {
-                return Err(BuiltinError::InvalidArgument {
-                    cmd: "setopt".into(),
-                    arg: format!("{:?}", arg),
-                    span: None,
-                }
-                .into());
-            }
-        };
-        apply_option(env, name, &Val::Bool(value))?;
+fn setopt_impl(args: &Arguments, env: &Env, value: bool) -> Result<(), ShellError> {
+    for name in args.rest().iter().map(Val::to_text) {
+        apply_option(env, &name, &Val::Bool(value))?;
     }
     Ok(())
 }
 
+const fn option_names(required: bool) -> Positional {
+    Positional {
+        name: "OPTION",
+        kind: ValueKind::Text,
+        description: "",
+        required,
+    }
+}
+
+pub static SETOPT: CommandSpec = CommandSpec {
+    name: "setopt",
+    summary: "Turn shell options on",
+    description: "Turns on each OPTION. Without one it prints the main options and \
+        their values. `set -o` lists every boolean option.",
+    signature: Signature {
+        rest: Some(option_names(false)),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "setopt pipefail",
+        explanation: "A pipeline fails when any of its stages does.",
+    }],
+    related: &["unsetopt", "set", "config"],
+    contract: Contract::NONE,
+};
+
+pub static UNSETOPT: CommandSpec = CommandSpec {
+    name: "unsetopt",
+    summary: "Turn shell options off",
+    description: "Turns off each OPTION.",
+    signature: Signature {
+        rest: Some(option_names(true)),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "unsetopt did_you_mean",
+        explanation: "Stop suggesting a command for a mistyped one.",
+    }],
+    related: &["setopt", "set"],
+    contract: Contract::NONE,
+};
+
 pub fn setopt_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
+    if args.rest().is_empty() {
         let opts = env.options.read();
         let mut out = String::new();
         out.push_str(&format!(
@@ -82,63 +117,66 @@ pub fn setopt_builtin(
 
 pub fn unsetopt_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "unsetopt: missing option names")
-                .maybe_with_span(span),
-        );
-    }
     setopt_impl(&args, env, false)
 }
 
+const fn unset_kind(short: char, kind: &'static str, description: &'static str) -> Flag {
+    Flag {
+        id: "kind",
+        short: Some(short),
+        long: None,
+        aliases: &[],
+        value: FlagValue::Set(kind),
+        description,
+    }
+}
+
+pub static UNSET: CommandSpec = CommandSpec {
+    name: "unset",
+    summary: "Remove variables and functions",
+    description: "Removes each NAME as a variable and as a function, or with `-f` \
+        only the function.",
+    signature: Signature {
+        flags: &[
+            unset_kind('f', "function", "Remove only functions"),
+            unset_kind(
+                'v',
+                "variable",
+                "Remove variables and functions (the default)",
+            ),
+        ],
+        rest: Some(Positional {
+            name: "NAME",
+            kind: ValueKind::Text,
+            description: "",
+            required: true,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "unset -f greet",
+        explanation: "Remove the function greet, keeping any variable greet.",
+    }],
+    related: &["export", "set"],
+    contract: Contract::NONE,
+};
+
 pub fn unset_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(ShellError::new(
-            ErrorCode::InvalidArgument,
-            "unset: expected variable or function name",
-        )
-        .maybe_with_span(span));
-    }
-
     env.ensure_env_populated();
+    let unset_fns_only = args.text("kind") == Some("function");
 
-    let mut unset_fns_only = false;
-    let mut names = Vec::new();
-
-    for arg in args {
-        match arg {
-            Val::String(ref s) if s == "-f" => {
-                unset_fns_only = true;
-            }
-            Val::String(ref s) if s == "-v" => {
-                unset_fns_only = false;
-            }
-            Val::String(ref name) => {
-                names.push(name.clone());
-            }
-            _ => {
-                return Err(BuiltinError::InvalidArgument {
-                    cmd: "unset".into(),
-                    arg: format!("{:?}", arg),
-                    span,
-                }
-                .into());
-            }
-        }
-    }
-
-    for name in names {
+    for name in args.rest().iter().map(Val::to_text) {
         if unset_fns_only {
             let mut fns = env.fns.write();
             fns.remove(&name);
@@ -839,24 +877,69 @@ pub fn config_builtin(
     }
 }
 
+pub static ALIAS: CommandSpec = CommandSpec {
+    name: "alias",
+    summary: "Define, show or remove aliases",
+    description: "Defines NAME to expand to the words that follow, written `NAME=WORDS`, \
+        `NAME = WORDS` or `NAME WORDS`, and saves the definition to `init.fsh`. A \
+        lone NAME shows its expansion; without arguments every alias is listed. An \
+        alias never replaces a builtin or a function of the same name.",
+    signature: Signature {
+        flags: &[Flag {
+            id: "delete",
+            short: Some('d'),
+            long: Some("delete"),
+            aliases: &[],
+            value: FlagValue::Required(Value {
+                name: "NAME",
+                kind: ValueKind::Text,
+            }),
+            description: "Remove the alias NAME, here and from init.fsh",
+        }],
+        rest: Some(Positional {
+            name: "DEFINITION",
+            kind: ValueKind::Text,
+            description: "",
+            required: false,
+        }),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "alias ll = ls -la",
+            explanation: "`ll` now runs `ls -la`.",
+        },
+        Example {
+            input: "alias -d ll",
+            explanation: "Remove it again.",
+        },
+    ],
+    related: &["type"],
+    contract: Contract::NONE,
+};
+
 pub fn alias_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let str_args: Vec<String> = args
-        .iter()
-        .filter_map(|a| {
-            if let Val::String(s) = a {
-                Some(s.clone())
-            } else {
-                None
-            }
-        })
-        .collect();
+    if let Some(name) = args.text("delete") {
+        let removed = env.remove_alias(name);
+        if removed.is_none() {
+            eprintln!("\x1b[1;33mNotice:\x1b[0m alias '{}' was not defined.", name);
+        } else if let Err(e) = fshell_engine::config::remove_alias(name) {
+            eprintln!("\x1b[1;31mWarning:\x1b[0m could not update init.fsh: {}", e);
+        } else {
+            println!("alias '{}' removed.", name);
+        }
+        drop(tx);
+        return Ok(());
+    }
 
+    let str_args: Vec<String> = args.rest().iter().map(Val::to_text).collect();
     if str_args.is_empty() {
         let all = env.get_all_aliases();
         if all.is_empty() {
@@ -868,25 +951,6 @@ pub fn alias_builtin(
                     name,
                     fshell_engine::config::fshell_quote(expansion)
                 )))));
-            }
-        }
-        drop(tx);
-        return Ok(());
-    }
-
-    if str_args[0] == "--delete" || str_args[0] == "-d" {
-        if str_args.len() < 2 {
-            return Err("alias --delete requires a name".to_string().into());
-        }
-        let name = &str_args[1];
-        let removed = env.remove_alias(name);
-        if removed.is_none() {
-            eprintln!("\x1b[1;33mNotice:\x1b[0m alias '{}' was not defined.", name);
-        } else {
-            if let Err(e) = fshell_engine::config::remove_alias(name) {
-                eprintln!("\x1b[1;31mWarning:\x1b[0m could not update init.fsh: {}", e);
-            } else {
-                println!("alias '{}' removed.", name);
             }
         }
         drop(tx);
@@ -1042,77 +1106,114 @@ fn register_alias_entry(name: &str, expansion: &str, env: &Env) -> Result<(), Sh
     Ok(())
 }
 
+fn hook_event(val: &Val) -> Option<Val> {
+    fshell_engine::normalize_hook_event(&val.to_text()).map(Val::String)
+}
+
+pub static HOOK: CommandSpec = CommandSpec {
+    name: "hook",
+    summary: "Run a function on a shell event",
+    description: "Registers FUNCTION to run on EVENT and saves it to `init.fsh`: \
+        `precmd` before each prompt, `preexec` before each command line, `chpwd` \
+        after the directory changes, `exit` when the shell exits, or a signal such \
+        as `INT` or `SIGWINCH`. Without arguments every hook is listed.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "delete",
+            Some('d'),
+            Some("delete"),
+            "Remove the hook instead, here and from init.fsh",
+        )],
+        positionals: &[
+            Positional {
+                name: "EVENT",
+                kind: ValueKind::Custom {
+                    expected: "precmd, preexec, chpwd, exit or a signal such as INT",
+                    convert: hook_event,
+                },
+                description: "",
+                required: false,
+            },
+            Positional {
+                name: "FUNCTION",
+                kind: ValueKind::Text,
+                description: "",
+                required: false,
+            },
+        ],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "fn stamp() { date }; hook precmd stamp",
+        explanation: "Print the date before each prompt.",
+    }],
+    related: &[],
+    contract: Contract::NONE,
+};
+
 pub fn hook_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
+    span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let str_args: Vec<String> = args
-        .iter()
-        .filter_map(|a| {
-            if let Val::String(s) = a {
-                Some(s.clone())
-            } else {
-                None
-            }
-        })
-        .collect();
+    let event = args.operand("EVENT").map(Val::to_text);
+    let function = args.operand("FUNCTION").map(Val::to_text);
+    let (event, function) = match (event, function) {
+        (Some(event), Some(function)) => (event, function),
+        (Some(_), None) => {
+            return Err(ShellError::new(
+                ErrorCode::MissingArgument,
+                "hook: missing operand FUNCTION",
+            )
+            .with_help(format!("usage: {}", HOOK.synopsis()))
+            .maybe_with_span(span));
+        }
+        _ if args.flag("delete") => {
+            return Err(ShellError::new(
+                ErrorCode::MissingArgument,
+                "hook: --delete needs EVENT and FUNCTION",
+            )
+            .with_help(format!("usage: {}", HOOK.synopsis()))
+            .maybe_with_span(span));
+        }
+        _ => return list_hooks(env, tx),
+    };
 
-    if str_args.is_empty() {
-        let mut found = false;
-        for event in &["precmd", "preexec", "chpwd"] {
-            for h in &fshell_engine::get_hooks(event, env) {
-                let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(format!(
-                    "hook {} {}",
-                    event, h
-                )))));
-                found = true;
-            }
-        }
-        if !found {
-            println!("No hooks defined.");
-        }
+    if args.flag("delete") {
+        fshell_engine::remove_hook(&event, &function, env)?;
+        let _ = fshell_engine::config::remove_hook(&event, &function);
+        println!("hook {event} {function} removed.");
         drop(tx);
         return Ok(());
     }
 
-    if str_args[0] == "--delete" || str_args[0] == "-d" {
-        if str_args.len() < 3 {
-            return Err("hook --delete requires EVENT and FN_NAME"
-                .to_string()
-                .into());
-        }
-        fshell_engine::remove_hook(&str_args[1], &str_args[2], env)?;
-        let _ = fshell_engine::config::remove_hook(&str_args[1], &str_args[2]);
-        println!("hook {} {} removed.", str_args[1], str_args[2]);
-        drop(tx);
-        return Ok(());
-    }
-
-    if str_args.len() < 2 {
-        return Err(
-            "hook requires at least 2 arguments: hook EVENT FN_NAME\n\
-             Usage:\n  hook EVENT FN_NAME    — register hook\n  hook                  — list hooks\n  hook --delete EVENT FN_NAME — remove hook"
-                .to_string().into(),
-        );
-    }
-
-    fshell_engine::register_hook(&str_args[0], &str_args[1], env)?;
+    fshell_engine::register_hook(&event, &function, env)?;
     if !env
         .is_loading_init_script
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        let _ = fshell_engine::config::persist_hook(&str_args[0], &str_args[1]);
-    }
-    if !env
-        .is_loading_init_script
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        println!("hook {} {} registered.", str_args[0], str_args[1]);
+        let _ = fshell_engine::config::persist_hook(&event, &function);
+        println!("hook {event} {function} registered.");
     }
     drop(tx);
+    Ok(())
+}
+
+fn list_hooks(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+    let mut found = false;
+    for event in &fshell_engine::HOOK_EVENTS {
+        for h in &fshell_engine::get_hooks(event, env) {
+            let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(format!(
+                "hook {event} {h}"
+            )))));
+            found = true;
+        }
+    }
+    if !found {
+        println!("No hooks defined.");
+    }
     Ok(())
 }
 

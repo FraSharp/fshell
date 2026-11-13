@@ -4,7 +4,10 @@
 use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
-use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Shadowing, Signature};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, OptionSyntax, Positional, Shadowing,
+    Signature, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
@@ -58,30 +61,52 @@ fn val_to_text(value: &Val) -> String {
     }
 }
 
+pub static EXPORT: CommandSpec = CommandSpec {
+    name: "export",
+    summary: "Export variables to the environment of commands",
+    description: "Sets and exports each `NAME=VALUE` (also written `NAME = VALUE` or \
+        `NAME= VALUE`), or marks a bare NAME for export so that its value, now or \
+        once assigned, reaches the commands the shell runs. Without arguments it \
+        lists the exported environment, as `env` does.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "universal",
+            Some('U'),
+            Some("universal"),
+            "Also save the variables so every new shell starts with them",
+        )],
+        rest: Some(Positional {
+            name: "ASSIGNMENT",
+            kind: ValueKind::Any,
+            description: "",
+            required: false,
+        }),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "export EDITOR=vim",
+            explanation: "Commands started from now on see EDITOR=vim.",
+        },
+        Example {
+            input: "export -U PATH=\"$HOME/bin:$PATH\"",
+            explanation: "Prepend ~/bin to PATH here and in every new shell.",
+        },
+    ],
+    related: &["env", "unset", "set"],
+    contract: Contract::NONE,
+};
+
 pub fn export_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return show_env_vars(env, tx);
-    }
-
-    let mut universal = false;
-    let words: Vec<Val> = args
-        .into_iter()
-        .filter(|arg| {
-            if let Val::String(s) = arg
-                && (s == "--universal" || s == "-U")
-            {
-                universal = true;
-                return false;
-            }
-            true
-        })
-        .collect();
+    let universal = args.flag("universal");
+    let words = args.rest();
     if words.is_empty() {
         return show_env_vars(env, tx);
     }

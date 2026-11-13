@@ -86,7 +86,7 @@ manages the shell directory stack:
 ## environment & configuration
 
 ### `export`
-exports a variable to child processes.
+exports variables to the commands the shell runs: `NAME=VALUE` sets and exports, a bare `NAME` marks it for export, and with no arguments it lists the environment as `env` does. `-U` also saves the variable so every new shell starts with it.
 
 ```fsh
 export EDITOR="vim"
@@ -98,7 +98,7 @@ lists the exported environment as one record per variable, with its `key` and `v
 
 ### `set` / `unset`
 - `set <name>=<val>`: assigns a shell variable.
-- `unset <name>`: removes a variable from the environment.
+- `unset <name>`: removes the variable and the function `<name>`; `unset -f <name>` removes only the function.
 
 ### `setopt` / `unsetopt`
 toggles fshell runtime options (`crates/fshell-engine/src/options.rs`):
@@ -370,7 +370,7 @@ alias ll="ls -l"
 a command-position alias also expands in the line editor when you type the space after it, so you can see the real command before running it (see `expand_aliases` to turn it off).
 
 ### `hook`
-manages event hooks (`precmd`, `preexec`, `chpwd`):
+runs a function on a shell event: `precmd`, `preexec`, `chpwd`, `exit`, or a signal such as `INT` or `SIGWINCH` (case-insensitive, with or without `SIG`). `hook` lists every hook and `hook -d EVENT FUNCTION` removes one:
 
 ```fsh
 hook chpwd update_status_bar

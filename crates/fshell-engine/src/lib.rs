@@ -3506,7 +3506,7 @@ pub const HOOK_EVENTS: [&str; 13] = [
 
 /// Map a user-written event name to its canonical form: case-insensitive, and
 /// `INT`/`SIGINT` both accepted.
-fn normalize_hook_event(event: &str) -> Option<String> {
+pub fn normalize_hook_event(event: &str) -> Option<String> {
     let lower = event.to_ascii_lowercase();
     if HOOK_EVENTS.contains(&lower.as_str()) {
         return Some(lower);

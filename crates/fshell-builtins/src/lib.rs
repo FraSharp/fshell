@@ -84,7 +84,6 @@ pub fn init(env: &Env) {
         ("fg".to_string(), Arc::new(fg_builtin)),
         ("bg".to_string(), Arc::new(bg_builtin)),
         ("kill".to_string(), Arc::new(kill_builtin)),
-        ("export".to_string(), Arc::new(export_builtin)),
         ("funced".to_string(), Arc::new(funced_builtin)),
         ("funcsave".to_string(), Arc::new(funcsave_builtin)),
         ("help".to_string(), Arc::new(help::help_builtin)),
@@ -102,11 +101,6 @@ pub fn init(env: &Env) {
         ("wrap".to_string(), Arc::new(wrap_builtin)),
         ("type".to_string(), Arc::new(type_builtin)),
         ("reload".to_string(), Arc::new(reload_builtin)),
-        ("alias".to_string(), Arc::new(alias_builtin)),
-        ("hook".to_string(), Arc::new(hook_builtin)),
-        ("setopt".to_string(), Arc::new(setopt_builtin)),
-        ("unsetopt".to_string(), Arc::new(unsetopt_builtin)),
-        ("unset".to_string(), Arc::new(unset_builtin)),
         ("config".to_string(), Arc::new(config_builtin)),
         ("set".to_string(), Arc::new(set_builtin)),
         ("wait".to_string(), Arc::new(wait_builtin)),
@@ -207,6 +201,12 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::fs::DIRS, dirs_builtin);
     env.register_command(&cmd::frecency::Z, z_builtin);
     env.register_command(&cmd::frecency::ZI, zi_builtin);
+    env.register_command(&cmd::env::EXPORT, export_builtin);
+    env.register_command(&cmd::config::SETOPT, setopt_builtin);
+    env.register_command(&cmd::config::UNSETOPT, unsetopt_builtin);
+    env.register_command(&cmd::config::UNSET, unset_builtin);
+    env.register_command(&cmd::config::ALIAS, alias_builtin);
+    env.register_command(&cmd::config::HOOK, hook_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),
@@ -1570,10 +1570,10 @@ mod tests {
     // setopt / unsetopt
     #[tokio::test]
     async fn test_setopt_list() {
-        let env = fshell_engine::Env::new();
+        let env = init_test_env();
         let (tx, mut rx) = tokio::sync::mpsc::channel(100);
 
-        setopt_builtin(None, vec![], &env, tx, None).unwrap();
+        call(&env, "setopt", vec![], tx).unwrap();
         let payload = rx.try_recv().unwrap();
         let output_str = if let PipelinePayload::Data(val) = payload {
             match val.as_ref() {
@@ -1598,11 +1598,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_var("FSH_CONFIG_DIR", &tmp.path().to_string_lossy());
 
-        let env = fshell_engine::Env::new();
+        let env = init_test_env();
         let (tx, _rx) = tokio::sync::mpsc::channel(100);
 
         // Disable autocd
-        unsetopt_builtin(None, vec![Val::String("autocd".into())], &env, tx, None).unwrap();
+        call(&env, "unsetopt", vec![Val::String("autocd".into())], tx).unwrap();
         {
             let opts = env.options.read();
             assert!(!opts.autocd, "autocd should be off after unsetopt");
@@ -1610,7 +1610,7 @@ mod tests {
 
         // Re-enable it
         let (tx2, _rx2) = tokio::sync::mpsc::channel(100);
-        setopt_builtin(None, vec![Val::String("autocd".into())], &env, tx2, None).unwrap();
+        call(&env, "setopt", vec![Val::String("autocd".into())], tx2).unwrap();
         {
             let opts = env.options.read();
             assert!(opts.autocd, "autocd should be on after setopt");
@@ -1618,12 +1618,11 @@ mod tests {
 
         // Disable json_auto_parse
         let (tx3, _rx3) = tokio::sync::mpsc::channel(100);
-        unsetopt_builtin(
-            None,
-            vec![Val::String("json_auto_parse".into())],
+        call(
             &env,
+            "unsetopt",
+            vec![Val::String("json_auto_parse".into())],
             tx3,
-            None,
         )
         .unwrap();
         {
@@ -1636,12 +1635,11 @@ mod tests {
 
         // Re-enable json_auto_parse
         let (tx4, _rx4) = tokio::sync::mpsc::channel(100);
-        setopt_builtin(
-            None,
-            vec![Val::String("json_auto_parse".into())],
+        call(
             &env,
+            "setopt",
+            vec![Val::String("json_auto_parse".into())],
             tx4,
-            None,
         )
         .unwrap();
         {
@@ -1781,15 +1779,15 @@ mod tests {
         set_var("FSH_CONFIG_DIR", &cfg_dir.to_string_lossy());
 
         let env = fshell_engine::Env::new();
+        init(&env);
         let (tx, _rx) = tokio::sync::mpsc::channel(100);
 
         // Gate is open (false) by default, so setopt should persist
-        setopt_builtin(
-            None,
-            vec![Val::String("pipefail".into()), Val::String("notify".into())],
+        call(
             &env,
+            "setopt",
+            vec![Val::String("pipefail".into()), Val::String("notify".into())],
             tx.clone(),
-            None,
         )
         .unwrap();
 
@@ -1810,7 +1808,7 @@ mod tests {
         );
 
         // Now test unsetopt persistence
-        unsetopt_builtin(None, vec![Val::String("pipefail".into())], &env, tx, None).unwrap();
+        call(&env, "unsetopt", vec![Val::String("pipefail".into())], tx).unwrap();
 
         {
             let opts = env.options.read();
@@ -1843,13 +1841,13 @@ mod tests {
         std::fs::create_dir_all(&cfg_dir).unwrap();
         set_var("FSH_CONFIG_DIR", &cfg_dir.to_string_lossy());
 
-        let env = fshell_engine::Env::new();
+        let env = init_test_env();
         // Simulate startup — gate closed
         env.is_loading_init_script
             .store(true, std::sync::atomic::Ordering::SeqCst);
 
         let (tx, _rx) = tokio::sync::mpsc::channel(100);
-        setopt_builtin(None, vec![Val::String("pipefail".into())], &env, tx, None).unwrap();
+        call(&env, "setopt", vec![Val::String("pipefail".into())], tx).unwrap();
 
         // Should NOT have created init.fsh
         assert!(
