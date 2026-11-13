@@ -76,9 +76,6 @@ pub fn init(env: &Env) {
         ("explain".to_string(), Arc::new(explain_builtin)),
         ("ls".to_string(), Arc::new(ls_builtin)),
         ("files".to_string(), Arc::new(files::files_builtin)),
-        ("json".to_string(), Arc::new(json::json_builtin)),
-        ("csv".to_string(), Arc::new(csv::csv_builtin)),
-        ("select".to_string(), Arc::new(select::select_builtin)),
         ("watch".to_string(), Arc::new(watch_builtin)),
         ("kill".to_string(), Arc::new(kill_builtin)),
         ("funced".to_string(), Arc::new(funced_builtin)),
@@ -207,6 +204,9 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::fs::WRAP, wrap_builtin);
     env.register_command(&cmd::misc::TRUE, true_builtin);
     env.register_command(&cmd::misc::FALSE, false_builtin);
+    env.register_command(&json::JSON, json::json_builtin);
+    env.register_command(&csv::CSV, csv::csv_builtin);
+    env.register_command(&select::SELECT, select::select_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),

@@ -20,9 +20,12 @@ use ratatui::widgets::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use fshell_core::diagnostic::ErrorCode;
 use fshell_core::theme::{Theme, ThemeColor};
 use fshell_core::{ShellError, Val};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
+    ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_terminal::input::{InputEvent, Key, KeyAction, Modifiers, MouseAction, UnixEventStream};
 use fshell_terminal::runner::{AppFlow, ShellTuiApp, run_tui};
@@ -625,76 +628,75 @@ impl<'a> ShellTuiApp for SelectApp<'a> {
     }
 }
 
+pub static SELECT: CommandSpec = CommandSpec {
+    name: "select",
+    summary: "Choose items interactively",
+    description: "Shows the ITEMs, and the items arriving from the pipeline, in a \
+        list to move through and filter by typing, and emits the one chosen with \
+        Enter, or with `-m` each one toggled with Space. Escape cancels.",
+    signature: Signature {
+        flags: &[
+            Flag {
+                id: "prompt",
+                short: Some('p'),
+                long: Some("prompt"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "TEXT",
+                    kind: ValueKind::Text,
+                }),
+                description: "The title above the list (default: Select item:)",
+            },
+            Flag::switch("multi", Some('m'), Some("multi"), "Choose several items"),
+            Flag {
+                id: "height",
+                short: None,
+                long: Some("height"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "N",
+                    kind: ValueKind::Count,
+                }),
+                description: "Rows the inline list takes, at least 4 (default: 10)",
+            },
+            Flag::switch(
+                "fullscreen",
+                None,
+                Some("fullscreen"),
+                "Use the whole screen instead of rows below the prompt",
+            ),
+        ],
+        rest: Some(Positional {
+            name: "ITEM",
+            kind: ValueKind::Any,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "git branch | map name | select -p 'Switch to'",
+        explanation: "Pick a branch name.",
+    }],
+    related: &["zi"],
+    contract: Contract::NONE,
+};
+
 /// Builtin handler for `select`.
 pub fn select_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let mut prompt = "Select item:".to_string();
-    let mut multi = false;
-    let mut height = 10u16;
-    let mut fullscreen = false;
-    let mut initial_items = Vec::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        let s = match &args[i] {
-            Val::String(st) => st.clone(),
-            other => other.to_text(),
-        };
-        if s == "-p" || s == "--prompt" {
-            if i + 1 < args.len() {
-                i += 1;
-                prompt = args[i].to_text();
-            } else {
-                return Err(ShellError::new(
-                    ErrorCode::InvalidArgument,
-                    "select: expected prompt string after -p / --prompt",
-                )
-                .maybe_with_span(span));
-            }
-        } else if s == "-m" || s == "--multi" {
-            multi = true;
-        } else if s == "--height" {
-            if i + 1 < args.len() {
-                i += 1;
-                if let Ok(h) = args[i].to_text().parse::<u16>() {
-                    height = h.max(4);
-                }
-            }
-        } else if s == "--fullscreen" {
-            fullscreen = true;
-        } else if s == "-h" || s == "--help" {
-            let help_text = "\
-Usage: select [OPTIONS] [ITEMS...]
-       upstream | select [OPTIONS]
-
-Interactively choose item(s) from arguments or upstream pipeline streams.
-
-Options:
-  -p, --prompt <TEXT>   Prompt title (default: 'Select item:')
-  -m, --multi           Enable multi-item selection (Space toggles, Enter confirms)
-      --height <N>      Inline viewport height (default: 10)
-      --fullscreen      Run in fullscreen alternate screen mode
-  -h, --help            Print help information
-";
-            let tx_clone = tx.clone();
-            tokio::spawn(async move {
-                let _ = tx_clone
-                    .send(PipelinePayload::Data(Arc::new(Val::String(
-                        help_text.to_string(),
-                    ))))
-                    .await;
-            });
-            return Ok(());
-        } else {
-            initial_items.push(args[i].clone());
-        }
-        i += 1;
-    }
+    let prompt = args.text("prompt").unwrap_or("Select item:").to_string();
+    let multi = args.flag("multi");
+    let height = args
+        .int("height")
+        .map_or(10, |h| u16::try_from(h).unwrap_or(u16::MAX).max(4));
+    let fullscreen = args.flag("fullscreen");
+    let initial_items = args.rest().to_vec();
 
     let theme = env.active_theme();
 

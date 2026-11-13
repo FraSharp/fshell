@@ -21,6 +21,14 @@ compatibility_cases! {
         0,
     )
     .tree(&[("data.json", "{\n  \"name\": \"fshell\",\n  \"stars\": 231\n}\n")]);
+    // A CSV document is one stream: its header is read once, whether the
+    // lines arrive as records from `cat` or as bytes from a utility.
+    csv_reads_one_document_across_the_stream: Case::native(
+        "cat people.csv | csv | map n | @json; /bin/cat people.csv | csv | map age | @json",
+        "{\"n\":\"x\"}\n{\"n\":\"y\"}\n{\"age\":40}\n{\"age\":7}\n",
+        0,
+    )
+    .tree(&[("people.csv", "n,age\nx,40\ny,7\n")]);
     // A top-level array is a sequence of values, one pipeline item each.
     json_array_spreads_one_item_per_element: Case::native(
         "echo '[{\"n\": 1}, {\"n\": 2}, {\"n\": 3}]' | @json | filter n > 1 | count",

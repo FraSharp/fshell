@@ -294,13 +294,13 @@ end) and `[]` (iterate). a path that does not exist selects `null`; a selected
 array spreads into one pipeline item per element; a malformed path is an error.
 
 ### `csv`
-parses CSV input into structured maps or formats maps into CSV.
+parses its input as one CSV document, whether it arrives as text records or as bytes from a utility: the first line names the fields and every later non-empty line becomes a record, with numbers, booleans and `null` typed.
 
 ### `diff`
 compares two files line by line and emits a record for each line that differs: `type` (`removed` for the first file's line, `added` for the second's), `line_number` and `content`. reading standard input (`-`) and every flag are the `diff` utility's.
 
 ### `select`
-projects specific columns from incoming maps (companion to `map`).
+lets you choose interactively among its arguments and the items arriving from the pipeline, filtering as you type, and emits the choice (`-m` for several). `-p` sets the prompt, `--height` the rows it takes, and `--fullscreen` uses the whole screen.
 
 ### `serve`
 serves the current directory over HTTP until interrupted (default port 8080):

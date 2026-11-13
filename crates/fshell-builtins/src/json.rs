@@ -12,6 +12,9 @@
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
+};
 use fshell_engine::json::{StreamDecoder, send_value};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
@@ -114,31 +117,44 @@ impl Query {
     }
 }
 
+pub static JSON: CommandSpec = CommandSpec {
+    name: "json",
+    summary: "Parse JSON input and select values from it",
+    description: "Parses its input, a whole document, line-delimited values or typed \
+        pipeline values, and emits the values QUERY selects, or every value \
+        without one. A QUERY is built from `.field`, `[n]` (a negative index \
+        counts from the end) and `[]` (iterate). A path that does not exist \
+        selects `null`, and a selected array spreads into one item per element.",
+    signature: Signature {
+        positionals: &[Positional {
+            name: "QUERY",
+            kind: ValueKind::Text,
+            description: "",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "cat payload.json | json '.users[0].name'",
+        explanation: "The first user's name.",
+    }],
+    related: &["csv"],
+    contract: Contract::NONE,
+};
+
 pub fn json_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let query = match args.as_slice() {
-        [] => None,
-        [Val::String(text)] => Some(
-            Query::parse(text)
+    let query = match args.operand("QUERY").map(Val::to_text) {
+        Some(text) => Some(
+            Query::parse(&text)
                 .map_err(|message| ShellError::new(ErrorCode::InvalidArgument, message))?,
         ),
-        [other] => {
-            return Err(ShellError::new(
-                ErrorCode::InvalidArgument,
-                format!("json: query must be a string, got {}", other.type_name()),
-            ));
-        }
-        _ => {
-            return Err(ShellError::new(
-                ErrorCode::InvalidArgument,
-                "json: expected at most one query expression".to_string(),
-            ));
-        }
+        None => None,
     };
 
     let env = env.clone();
