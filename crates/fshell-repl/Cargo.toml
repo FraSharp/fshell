@@ -36,7 +36,6 @@ chrono = { workspace = true }
 libc = { workspace = true }
 hostname = { workspace = true }
 toml_edit = { workspace = true }
-dirs = { workspace = true }
 hex = { workspace = true }
 lscolors = { workspace = true }
 base64 = { workspace = true }

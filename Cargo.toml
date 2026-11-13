@@ -34,7 +34,6 @@ license = "GPL-3.0-or-later"
 description = "A modern shell"
 repository = "https://github.com/FraSharp/fshell"
 readme = "README.md"
-homepage = "https://github.com/FraSharp/fshell"
 keywords = ["shell", "cli", "pipeline", "structured-data", "terminal"]
 categories = ["command-line-utilities", "development-tools"]
 
@@ -48,7 +47,6 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 readme.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 autobins = false
@@ -169,7 +167,6 @@ csv = "1.4"
 ureq = { version = "3.4.0", default-features = false, features = ["rustls", "gzip"] }
 tempfile = "3"
 criterion = { version = "0.8.2", features = ["async_tokio", "html_reports"] }
-dirs = "7"
 nu-ansi-term = "0.50.3"
 proptest = "1.6"
 regex = "1.12"
