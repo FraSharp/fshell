@@ -419,13 +419,7 @@ fn is_metavar_text(s: &str) -> bool {
         return true;
     }
     let first_word = s.split_whitespace().next().unwrap_or("");
-    if first_word.len() >= 2
-        && first_word.len() <= 8
-        && first_word.chars().all(|c| c.is_uppercase() || c == '_')
-    {
-        return true;
-    }
-    false
+    (2..=8).contains(&first_word.len()) && first_word.chars().all(|c| c.is_uppercase() || c == '_')
 }
 
 fn find_bracket_anywhere(s: &str) -> Option<String> {

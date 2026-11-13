@@ -1714,10 +1714,7 @@ pub(crate) fn match_pattern_into(
                         None => return false,
                     }
                 }
-                if !rest && fields.len() != map.len() {
-                    return false;
-                }
-                true
+                *rest || fields.len() == map.len()
             }
             _ => false,
         },

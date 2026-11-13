@@ -370,19 +370,25 @@ impl TextBuffer {
         end
     }
 
-    pub fn move_up(&mut self) -> bool {
-        if self.chars.is_empty() {
-            return false;
-        }
+    /// The `(start, end)` char range of each line, excluding its newline.
+    fn line_ranges(&self) -> Vec<(usize, usize)> {
         let mut lines = Vec::new();
         let mut current_start = 0;
-        for i in 0..self.chars.len() {
-            if self.chars[i] == '\n' {
+        for (i, &c) in self.chars.iter().enumerate() {
+            if c == '\n' {
                 lines.push((current_start, i));
                 current_start = i + 1;
             }
         }
         lines.push((current_start, self.chars.len()));
+        lines
+    }
+
+    pub fn move_up(&mut self) -> bool {
+        if self.chars.is_empty() {
+            return false;
+        }
+        let lines = self.line_ranges();
 
         let mut cursor_line = 0;
         for (idx, &(start, end)) in lines.iter().enumerate() {
@@ -406,15 +412,7 @@ impl TextBuffer {
         if self.chars.is_empty() {
             return false;
         }
-        let mut lines = Vec::new();
-        let mut current_start = 0;
-        for i in 0..self.chars.len() {
-            if self.chars[i] == '\n' {
-                lines.push((current_start, i));
-                current_start = i + 1;
-            }
-        }
-        lines.push((current_start, self.chars.len()));
+        let lines = self.line_ranges();
 
         let mut cursor_line = 0;
         for (idx, &(start, end)) in lines.iter().enumerate() {
