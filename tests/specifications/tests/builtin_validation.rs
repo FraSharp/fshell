@@ -26,10 +26,20 @@ fn assert_rejected(program: &str, message: &str) -> io::Result<()> {
     fixture.close()
 }
 
+/// With no `sleep` utility to hand them to, the builtin rejects them as a
+/// usage error.
 #[test]
 fn sleep_rejects_durations_it_cannot_wait() -> io::Result<()> {
     for duration in ["-1", "nan", "1e400", "99999999999999999999"] {
-        assert_rejected(&format!("sleep {duration}"), "sleep: invalid duration")?;
+        let program = format!("export PATH=/nonexistent; sleep {duration}");
+        let (fixture, output) = native(&program)?;
+        assert_eq!(output.status.code(), Some(2), "{program}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.capture.stderr)
+                .contains(&format!("sleep: invalid value '{duration}' for DURATION")),
+            "{program}: {output:?}"
+        );
+        fixture.close()?;
     }
     Ok(())
 }

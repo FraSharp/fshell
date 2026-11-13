@@ -47,7 +47,7 @@ builtins are registered into the environment at startup via `fshell_builtins::in
 
 ### command specifications
 
-a builtin registered with `env.register_command(&SPEC, handler)` is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its summary, description, examples, signature (flags, operands, subcommands) and runtime contract (input preference, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `head`, `tail`, `sort`, `uniq` and `mkdir` use them.
+a builtin registered with `env.register_command(&SPEC, handler)` is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its summary, description, examples, signature (flags, operands, subcommands) and runtime contract (input preference, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `Env::command_specs` lists the ones that have one.
 
 ---
 
@@ -92,7 +92,7 @@ export PATH="/custom/bin:$PATH"
 ```
 
 ### `env`
-inspects or modifies environment variables. when run without arguments, returns the environment map as structured `Val::Map` entries.
+lists the exported environment as one record per variable, with its `key` and `value`. running a command in a modified environment (`env FOO=1 cmd`), and any other argument, is the `env` utility's.
 
 ### `set` / `unset`
 - `set <name>=<val>`: assigns a shell variable.
@@ -269,7 +269,7 @@ kill -s SIGTERM %1
 waits for background processes or jobs to complete.
 
 ### `sleep`
-pauses execution for a specified duration (`10s`, `500ms`, `2m`).
+pauses execution for a duration: seconds, or a number with an `ms`, `s`, `m` or `h` suffix (`10s`, `500ms`, `2m`). a duration it does not take, such as GNU's `1d`, is the `sleep` utility's.
 
 ### `exec`
 replaces the current shell process with the specified command.
@@ -295,7 +295,7 @@ array spreads into one pipeline item per element; a malformed path is an error.
 parses CSV input into structured maps or formats maps into CSV.
 
 ### `diff`
-compares two files or stream values and outputs visual diff records.
+compares two files line by line and emits a record for each line that differs: `type` (`removed` for the first file's line, `added` for the second's), `line_number` and `content`. reading standard input (`-`) and every flag are the `diff` utility's.
 
 ### `select`
 projects specific columns from incoming maps (companion to `map`).

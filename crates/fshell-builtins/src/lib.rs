@@ -73,16 +73,12 @@ pub fn init(env: &Env) {
         ("fzf_init".to_string(), Arc::new(fzf_init_builtin)),
         ("bind".to_string(), Arc::new(builtin_bind)),
         ("bindkey".to_string(), Arc::new(builtin_bind)),
-        ("which".to_string(), Arc::new(which_builtin)),
         ("explain".to_string(), Arc::new(explain_builtin)),
         ("ls".to_string(), Arc::new(ls_builtin)),
         ("files".to_string(), Arc::new(files::files_builtin)),
         ("json".to_string(), Arc::new(json::json_builtin)),
         ("csv".to_string(), Arc::new(csv::csv_builtin)),
-        ("diff".to_string(), Arc::new(diff::diff_builtin)),
         ("select".to_string(), Arc::new(select::select_builtin)),
-        ("touch".to_string(), Arc::new(touch_builtin)),
-        ("cat".to_string(), Arc::new(cat_builtin)),
         ("watch".to_string(), Arc::new(watch_builtin)),
         ("cd".to_string(), Arc::new(cd_builtin)),
         ("z".to_string(), Arc::new(z_builtin)),
@@ -92,7 +88,6 @@ pub fn init(env: &Env) {
         ("bg".to_string(), Arc::new(bg_builtin)),
         ("kill".to_string(), Arc::new(kill_builtin)),
         ("export".to_string(), Arc::new(export_builtin)),
-        ("env".to_string(), Arc::new(env_builtin)),
         ("funced".to_string(), Arc::new(funced_builtin)),
         ("funcsave".to_string(), Arc::new(funcsave_builtin)),
         ("help".to_string(), Arc::new(help::help_builtin)),
@@ -125,7 +120,6 @@ pub fn init(env: &Env) {
         ("disown".to_string(), Arc::new(disown_builtin)),
         ("true".to_string(), Arc::new(true_builtin)),
         ("false".to_string(), Arc::new(false_builtin)),
-        ("sleep".to_string(), Arc::new(sleep_builtin)),
         ("test".to_string(), Arc::new(test_builtin)),
         ("[".to_string(), Arc::new(bracket_builtin)),
         ("printf".to_string(), Arc::new(printf_builtin)),
@@ -207,6 +201,12 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::fs::UNIQ, uniq_builtin);
     env.register_command(&cmd::fs::MKDIR, mkdir_builtin);
     env.register_command(&cmd::sort::SORT, sort_builtin);
+    env.register_command(&cmd::fs::CAT, cat_builtin);
+    env.register_command(&cmd::fs::TOUCH, touch_builtin);
+    env.register_command(&diff::DIFF, diff::diff_builtin);
+    env.register_command(&cmd::env::ENV, env_builtin);
+    env.register_command(&cmd::misc::WHICH, which_builtin);
+    env.register_command(&cmd::misc::SLEEP, sleep_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),

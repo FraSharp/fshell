@@ -115,6 +115,16 @@ compatibility_cases! {
     )
     .engines(&[Engine::Native])
     .expect_engine(Engine::Native);
+    // A value the builtin cannot take is the utility's too: `sleep 1d`
+    // is GNU's, not an error.
+    shadowing_builtins_hand_over_values_they_do_not_take: Case::native(
+        "sleep 1d",
+        "utility sleep 1d\n",
+        0,
+    )
+    .stubs(&[("sleep", "#!/bin/sh\necho \"utility sleep $*\"\n")])
+    .engines(&[Engine::Native])
+    .expect_engine(Engine::Native);
     cat_reports_a_missing_file_and_continues: Case::native(
         "cat nope a.txt 2>/dev/null; emit --stdout \"rc=$?\"",
         "alpha\nrc=1\n",

@@ -285,19 +285,15 @@ mod tests {
     #[test]
     fn cancellation_interrupts_synchronous_builtin_work() {
         let env = Env::new();
+        fshell_builtins::init(&env);
+        let sleep = env.get_builtin("sleep").unwrap();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
         env.register_builtin(
             "waitchoices",
             Arc::new(move |input, _, env, output, span| {
                 started_tx.send(()).unwrap();
-                let result = fshell_builtins::cmd::misc::sleep_builtin(
-                    input,
-                    vec![Val::String("30".into())],
-                    env,
-                    output,
-                    span,
-                );
+                let result = sleep(input, vec![Val::String("30".into())], env, output, span);
                 finished_tx.send(()).unwrap();
                 result
             }),

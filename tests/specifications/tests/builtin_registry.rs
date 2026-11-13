@@ -282,5 +282,45 @@ fn shadowing_builtins_admit_what_they_implement() -> Result<(), &'static str> {
         parse("mkdir", words(&[])).is_none(),
         "mkdir with no operand"
     );
+
+    let cat = parse("cat", words(&["a", "-"])).ok_or("cat with - is not admitted")?;
+    assert!(reads_stdin("cat", &cat), "cat a -");
+    let cat = parse("cat", words(&["a"])).ok_or("cat FILE is not admitted")?;
+    assert!(!reads_stdin("cat", &cat), "cat FILE");
+    let cat = parse("cat", words(&[])).ok_or("bare cat is not admitted")?;
+    assert!(reads_stdin("cat", &cat), "bare cat");
+    assert!(parse("cat", words(&["-n", "a"])).is_none(), "cat -n");
+
+    let diff = parse("diff", words(&["a", "b"])).ok_or("diff is not admitted")?;
+    assert!(!defers("diff", &diff), "diff FILE FILE");
+    let diff = parse("diff", words(&["-", "b"])).ok_or("diff - is not admitted")?;
+    assert!(defers("diff", &diff), "diff - FILE");
+    assert!(parse("diff", words(&["a"])).is_none(), "diff FILE");
+    assert!(parse("diff", words(&["-u", "a", "b"])).is_none(), "diff -u");
+
+    assert!(parse("env", words(&[])).is_some());
+    assert!(
+        parse("env", words(&["FOO=1", "cmd"])).is_none(),
+        "env FOO=1 cmd"
+    );
+
+    for duration in ["2", "0.5", "50ms", "1m"] {
+        assert!(
+            parse("sleep", words(&[duration])).is_some(),
+            "sleep {duration}"
+        );
+    }
+    assert!(parse("sleep", words(&["1", "2"])).is_none(), "sleep 1 2");
+    assert!(parse("sleep", words(&["soon"])).is_none(), "sleep soon");
+
+    assert!(parse("touch", words(&["a", "b"])).is_some());
+    assert!(parse("touch", words(&[])).is_none(), "bare touch");
+    assert!(
+        parse("touch", words(&["-d", "now", "a"])).is_none(),
+        "touch -d"
+    );
+
+    assert!(parse("which", words(&["ls"])).is_some());
+    assert!(parse("which", words(&["-a", "ls"])).is_none(), "which -a");
     Ok(())
 }

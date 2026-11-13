@@ -4,6 +4,7 @@
 use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Shadowing, Signature};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
@@ -162,9 +163,27 @@ fn set_exported(env: &Env, key: &str, value: Val, universal: bool) -> Result<(),
     Ok(())
 }
 
+pub static ENV: CommandSpec = CommandSpec {
+    name: "env",
+    summary: "List the exported environment",
+    description: "Emits one record per exported variable, with its `key` and \
+        `value`. Running a command in a modified environment \
+        (`env FOO=1 cmd`) is the `env` utility's.",
+    signature: Signature::NONE,
+    examples: &[Example {
+        input: "env | filter key == \"PATH\"",
+        explanation: "The record for PATH.",
+    }],
+    related: &["export"],
+    contract: Contract {
+        shadows: Some(Shadowing::NONE),
+        ..Contract::NONE
+    },
+};
+
 pub fn env_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,

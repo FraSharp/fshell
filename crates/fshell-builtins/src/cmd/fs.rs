@@ -2318,29 +2318,42 @@ fn touch_existing_file(_path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub static TOUCH: CommandSpec = CommandSpec {
+    name: "touch",
+    summary: "Create files or update their timestamps",
+    description: "Creates each file that does not exist, empty, and sets the access \
+        and modification times of each one that does to now, under the write \
+        capabilities in force.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "FILE",
+            kind: ValueKind::Path,
+            description: "",
+            required: true,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "touch notes.md",
+        explanation: "Create notes.md, or mark it as modified now.",
+    }],
+    related: &["mkdir"],
+    contract: Contract {
+        shadows: Some(Shadowing::NONE),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn touch_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "touch: missing file operand")
-                .maybe_with_span(span),
-        );
-    }
-
-    for arg in args {
-        let Val::String(s) = arg else {
-            return Err(ShellError::new(
-                ErrorCode::InvalidArgument,
-                "touch: argument must be a string",
-            )
-            .maybe_with_span(span));
-        };
-        let path = resolve_user_path(&s, env);
+    for file in file_operands(&args) {
+        let path = resolve_user_path(&file, env);
         env.enforce_capability("touch", CapAction::WriteFile(path.clone()))?;
 
         if path.exists() {
@@ -2360,14 +2373,46 @@ pub fn touch_builtin(
     Ok(())
 }
 
+pub static CAT: CommandSpec = CommandSpec {
+    name: "cat",
+    summary: "Print files, or pass a pipeline through",
+    description: "Prints each file in turn, with `-` standing for the input. A stage \
+        that takes records receives one record per line; the terminal and byte \
+        readers get the bytes as stored. A file that cannot be read is reported \
+        and the rest are still printed.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "FILE",
+            kind: ValueKind::Path,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "cat a.txt b.txt",
+        explanation: "Print a.txt, then b.txt.",
+    }],
+    related: &["head", "tail"],
+    contract: Contract {
+        shadows: Some(Shadowing {
+            reads_stdin: Some(files_read_stdin),
+            ..Shadowing::NONE
+        }),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn cat_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
+    let paths = file_operands(&args);
+    if paths.is_empty() {
         if let Some(mut stream) = in_rx {
             tokio::spawn(async move {
                 while let Some(payload) = stream.recv().await {
@@ -2378,15 +2423,6 @@ pub fn cat_builtin(
             });
         }
         return Ok(());
-    }
-
-    let mut paths = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if let Val::String(ref s) = args[i] {
-            paths.push(s.clone());
-        }
-        i += 1;
     }
 
     // A records consumer — a structured stage, or a collection of the

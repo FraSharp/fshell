@@ -4,6 +4,9 @@
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_engine::CapAction;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Positional, Shadowing, Signature, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
@@ -20,35 +23,58 @@ impl From<ShellError> for DiffError {
     }
 }
 
+fn names_stdin(args: &Arguments) -> bool {
+    args.operands().iter().any(|file| file.to_text() == "-")
+}
+
+pub static DIFF: CommandSpec = CommandSpec {
+    name: "diff",
+    summary: "Compare two files line by line",
+    description: "Compares the files line by line, position against position, and \
+        emits a record for each line that differs: `type` is `removed` for the \
+        first file's line and `added` for the second's, with its `line_number` \
+        and `content`.",
+    signature: Signature {
+        positionals: &[
+            Positional {
+                name: "FILE1",
+                kind: ValueKind::Path,
+                description: "",
+                required: true,
+            },
+            Positional {
+                name: "FILE2",
+                kind: ValueKind::Path,
+                description: "",
+                required: true,
+            },
+        ],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "diff old.txt new.txt | filter type == \"added\"",
+        explanation: "The lines new.txt has where old.txt differs.",
+    }],
+    related: &[],
+    contract: Contract {
+        shadows: Some(Shadowing {
+            defers: Some(names_stdin),
+            ..Shadowing::NONE
+        }),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn diff_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.len() < 2 {
-        return Err("diff requires two file paths".to_string().into());
-    }
-
-    let file1 = match &args[0] {
-        Val::String(s) => s.clone(),
-        _ => {
-            return Err("diff: first argument must be a file path"
-                .to_string()
-                .into());
-        }
-    };
-
-    let file2 = match &args[1] {
-        Val::String(s) => s.clone(),
-        _ => {
-            return Err("diff: second argument must be a file path"
-                .to_string()
-                .into());
-        }
-    };
-
+    let file = |name| args.operand(name).map(Val::to_text).unwrap_or_default();
+    let (file1, file2) = (file("FILE1"), file("FILE2"));
     let file1 = env.resolve_path(file1);
     let file2 = env.resolve_path(file2);
     env.enforce_capability("diff", CapAction::ReadFile(file1.clone()))?;

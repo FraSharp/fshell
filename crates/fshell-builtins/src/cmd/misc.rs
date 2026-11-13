@@ -6,6 +6,9 @@ use crate::utils::{get_home_dir, val_to_display_string};
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Positional, Shadowing, Signature, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use nu_ansi_term::Color;
@@ -246,20 +249,39 @@ pub fn reload_builtin(
     .maybe_with_span(span))
 }
 
+pub static WHICH: CommandSpec = CommandSpec {
+    name: "which",
+    summary: "Locate executables on PATH",
+    description: "Emits the path of the first executable file named NAME in each \
+        PATH directory, in order, and fails at the first name it cannot find.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "NAME",
+            kind: ValueKind::Text,
+            description: "",
+            required: true,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "which git",
+        explanation: "The git executable a command would run.",
+    }],
+    related: &["type"],
+    contract: Contract {
+        shadows: Some(Shadowing::NONE),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn which_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "which: missing argument")
-                .maybe_with_span(span),
-        );
-    }
-
     let mut paths = Vec::new();
     let current_path = Some(env.vars.read())
         .and_then(|vars| {
@@ -274,12 +296,7 @@ pub fn which_builtin(
         .or_else(|| std::env::var("PATH").ok())
         .unwrap_or_default();
 
-    for arg in args {
-        let name = match arg {
-            Val::String(s) => s,
-            other => other.to_text(),
-        };
-
+    for name in args.rest().iter().map(Val::to_text) {
         let mut found = false;
         for dir in current_path.split(':') {
             let path = env.resolve_path(dir).join(&name);
@@ -797,22 +814,53 @@ fn parse_duration(s: &str) -> Result<std::time::Duration, ShellError> {
         .ok_or_else(|| format!("sleep: invalid duration '{s}'").into())
 }
 
+fn seconds(val: &Val) -> Option<Val> {
+    parse_duration(&val_to_display_string(val))
+        .ok()
+        .map(|duration| Val::Float(duration.as_secs_f64()))
+}
+
+pub static SLEEP: CommandSpec = CommandSpec {
+    name: "sleep",
+    summary: "Wait for a duration",
+    description: "Waits for DURATION, a non-negative number of seconds or of the \
+        unit its suffix names (`ms`, `s`, `m`, `h`). An interrupt ends the wait \
+        and fails the command.",
+    signature: Signature {
+        positionals: &[Positional {
+            name: "DURATION",
+            kind: ValueKind::Custom {
+                expected: "a duration such as 2, 0.5, 50ms or 1m",
+                convert: seconds,
+            },
+            description: "",
+            required: true,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "sleep 250ms",
+        explanation: "Wait a quarter of a second.",
+    }],
+    related: &[],
+    contract: Contract {
+        shadows: Some(Shadowing::NONE),
+        ..Contract::NONE
+    },
+};
+
 pub fn sleep_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "sleep: missing duration")
-                .maybe_with_span(span),
-        );
-    }
-
-    let duration_str = val_to_display_string(&args[0]);
-    let duration = parse_duration(&duration_str)?;
+    let seconds = match args.operand("DURATION") {
+        Some(Val::Float(seconds)) => *seconds,
+        _ => 0.0,
+    };
+    let duration = std::time::Duration::from_secs_f64(seconds);
 
     let start = std::time::Instant::now();
     while start.elapsed() < duration {

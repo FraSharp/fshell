@@ -12,47 +12,6 @@
 use fshell_core::Val;
 use fshell_engine::Env;
 
-fn is_option(arg: &Val) -> bool {
-    matches!(arg, Val::String(s) if s.starts_with('-') && s != "-")
-}
-
-/// Operands only: no option at all.
-fn operands_only(args: &[Val]) -> bool {
-    !args.iter().any(is_option)
-}
-
-fn cat(args: &[Val]) -> bool {
-    operands_only(args)
-}
-
-fn is_stdin_operand(arg: &Val) -> bool {
-    matches!(arg, Val::String(s) if s == "-")
-}
-
-/// No file at all, or `-`.
-fn cat_reads_stdin(args: &[Val]) -> bool {
-    args.is_empty() || args.iter().any(is_stdin_operand)
-}
-
-fn diff(args: &[Val]) -> bool {
-    args.len() == 2 && operands_only(args)
-}
-
-fn diff_reads_stdin(args: &[Val]) -> bool {
-    args.iter().any(is_stdin_operand)
-}
-
-/// The builtin prints the environment; running a command in a modified one
-/// is the utility's.
-fn env(args: &[Val]) -> bool {
-    args.is_empty()
-}
-
-/// One duration (`sleep 2`, `sleep 50ms`).
-fn sleep(args: &[Val]) -> bool {
-    args.len() == 1 && operands_only(args)
-}
-
 /// No arguments, `-a`/`-A`/`-u` (all users) and `-pPID`; BSD-style `aux`,
 /// `-ef`, `-o` formats and the rest are the utility's.
 fn ps(args: &[Val]) -> bool {
@@ -104,11 +63,8 @@ const fn shadows(
 }
 
 const SHADOWING: &[(&str, Shadowing)] = &[
-    ("cat", shadows(cat, Some(cat_reads_stdin))),
     ("df", shadows(df, None)),
-    ("diff", shadows(diff, Some(diff_reads_stdin))),
     ("du", shadows(du, None)),
-    ("env", shadows(env, None)),
     (
         "git",
         Shadowing {
@@ -117,17 +73,13 @@ const SHADOWING: &[(&str, Shadowing)] = &[
         },
     ),
     ("ps", shadows(ps, None)),
-    ("sleep", shadows(sleep, None)),
-    ("touch", shadows(operands_only, None)),
-    ("which", shadows(operands_only, None)),
 ];
 
 /// Builtins whose arguments are shell words — paths, flags and names — and
 /// so reach them as text even when they look like numbers (`ls -1`,
 /// `cat 2024`).
 const WORD_ARGUMENTS: &[&str] = &[
-    "cat", "cd", "df", "diff", "dirs", "du", "extract", "files", "git", "hash", "ls", "pushd",
-    "touch", "type", "which", "z",
+    "cd", "df", "dirs", "du", "extract", "files", "git", "hash", "ls", "pushd", "type", "z",
 ];
 
 fn registered(env: &Env, name: &str) -> bool {
@@ -169,16 +121,8 @@ mod tests {
 
     #[test]
     fn builtins_keep_what_they_implement_and_hand_over_the_rest() {
-        assert!(cat(&words(&["a", "-"])));
-        assert!(!cat(&words(&["-n", "a"])));
         assert!(ps(&words(&["-p123"])));
         assert!(!ps(&words(&["aux"])));
-        assert!(env(&[]));
-        assert!(!env(&words(&["FOO=1", "cmd"])));
-        assert!(cat_reads_stdin(&[]));
-        assert!(cat_reads_stdin(&words(&["a", "-"])));
-        assert!(!cat_reads_stdin(&words(&["a"])));
-        assert!(diff_reads_stdin(&words(&["-", "b"])));
         assert!(du(&words(&["-sh", "src"])));
         assert!(!du(&words(&["--time", "src"])));
         assert!(df(&words(&["-h", "/"])));
