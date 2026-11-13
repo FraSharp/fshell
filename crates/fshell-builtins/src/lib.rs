@@ -80,9 +80,6 @@ pub fn init(env: &Env) {
         ("csv".to_string(), Arc::new(csv::csv_builtin)),
         ("select".to_string(), Arc::new(select::select_builtin)),
         ("watch".to_string(), Arc::new(watch_builtin)),
-        ("jobs".to_string(), Arc::new(jobs_builtin)),
-        ("fg".to_string(), Arc::new(fg_builtin)),
-        ("bg".to_string(), Arc::new(bg_builtin)),
         ("kill".to_string(), Arc::new(kill_builtin)),
         ("funced".to_string(), Arc::new(funced_builtin)),
         ("funcsave".to_string(), Arc::new(funcsave_builtin)),
@@ -97,16 +94,10 @@ pub fn init(env: &Env) {
             Arc::new(dev_env::load_env_file_builtin),
         ),
         ("echo".to_string(), Arc::new(echo_builtin)),
-        ("clear".to_string(), Arc::new(clear_builtin)),
-        ("wrap".to_string(), Arc::new(wrap_builtin)),
         ("type".to_string(), Arc::new(type_builtin)),
         ("reload".to_string(), Arc::new(reload_builtin)),
         ("config".to_string(), Arc::new(config_builtin)),
         ("set".to_string(), Arc::new(set_builtin)),
-        ("wait".to_string(), Arc::new(wait_builtin)),
-        ("disown".to_string(), Arc::new(disown_builtin)),
-        ("true".to_string(), Arc::new(true_builtin)),
-        ("false".to_string(), Arc::new(false_builtin)),
         ("test".to_string(), Arc::new(test_builtin)),
         ("[".to_string(), Arc::new(bracket_builtin)),
         ("printf".to_string(), Arc::new(printf_builtin)),
@@ -207,6 +198,15 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::config::UNSET, unset_builtin);
     env.register_command(&cmd::config::ALIAS, alias_builtin);
     env.register_command(&cmd::config::HOOK, hook_builtin);
+    env.register_command(&cmd::jobs::JOBS, jobs_builtin);
+    env.register_command(&cmd::jobs::FG, fg_builtin);
+    env.register_command(&cmd::jobs::BG, bg_builtin);
+    env.register_command(&cmd::jobs::WAIT, wait_builtin);
+    env.register_command(&cmd::jobs::DISOWN, disown_builtin);
+    env.register_command(&cmd::fs::CLEAR, clear_builtin);
+    env.register_command(&cmd::fs::WRAP, wrap_builtin);
+    env.register_command(&cmd::misc::TRUE, true_builtin);
+    env.register_command(&cmd::misc::FALSE, false_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),
@@ -1455,7 +1455,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        let result = clear_builtin(None, vec![], &env, tx, None);
+        let result = call(&env, "clear", vec![], tx);
         assert!(result.is_ok(), "clear should succeed");
 
         let payload = rx.recv().await;
@@ -1467,7 +1467,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        let result = wrap_builtin(None, vec![], &env, tx, None);
+        let result = call(&env, "wrap", vec![], tx);
         assert!(result.is_ok(), "wrap should succeed");
 
         let payload = rx.recv().await;

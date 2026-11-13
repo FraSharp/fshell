@@ -7,7 +7,8 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_engine::command::{
-    Arguments, CommandSpec, Contract, Example, Positional, Shadowing, Signature, ValueKind,
+    Arguments, CommandSpec, Contract, Example, OptionSyntax, Positional, Shadowing, Signature,
+    ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
@@ -777,9 +778,43 @@ pub fn printf_builtin(
     Ok(())
 }
 
+const IGNORED: Signature = Signature {
+    rest: Some(Positional {
+        name: "ARGUMENT",
+        kind: ValueKind::Any,
+        description: "Ignored",
+        required: false,
+    }),
+    options: OptionSyntax::Verbatim,
+    ..Signature::NONE
+};
+
+pub static TRUE: CommandSpec = CommandSpec {
+    name: "true",
+    summary: "Succeed",
+    description: "Does nothing and succeeds, whatever its arguments.",
+    signature: IGNORED,
+    examples: &[Example {
+        input: "while true { sleep 1 }",
+        explanation: "Loop until interrupted.",
+    }],
+    related: &["false"],
+    contract: Contract::NONE,
+};
+
+pub static FALSE: CommandSpec = CommandSpec {
+    name: "false",
+    summary: "Fail",
+    description: "Does nothing and fails with status 1, whatever its arguments.",
+    signature: IGNORED,
+    examples: &[],
+    related: &["true"],
+    contract: Contract::NONE,
+};
+
 pub fn true_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
@@ -790,7 +825,7 @@ pub fn true_builtin(
 
 pub fn false_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,

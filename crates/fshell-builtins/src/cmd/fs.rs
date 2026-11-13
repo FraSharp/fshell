@@ -2035,9 +2035,19 @@ pub fn echo_builtin(
     Ok(())
 }
 
+pub static CLEAR: CommandSpec = CommandSpec {
+    name: "clear",
+    summary: "Clear the terminal",
+    description: "Clears the screen and the scrollback, and moves the cursor home.",
+    signature: Signature::NONE,
+    examples: &[],
+    related: &["wrap"],
+    contract: Contract::NONE,
+};
+
 pub fn clear_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     _env: &Env,
     _tx: PipeSender,
     _span: Option<SourceSpan>,
@@ -2047,9 +2057,20 @@ pub fn clear_builtin(
     Ok(())
 }
 
+pub static WRAP: CommandSpec = CommandSpec {
+    name: "wrap",
+    summary: "Scroll the screen clear, keeping the scrollback",
+    description: "Prints a screenful of blank lines and moves the cursor home, so \
+        the screen is empty but what was on it stays in the scrollback.",
+    signature: Signature::NONE,
+    examples: &[],
+    related: &["clear"],
+    contract: Contract::NONE,
+};
+
 pub fn wrap_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     _env: &Env,
     _tx: PipeSender,
     _span: Option<SourceSpan>,

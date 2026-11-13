@@ -5,14 +5,31 @@ use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
+};
 use fshell_engine::jobs::{Disposition, JobState, WaitTarget};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
 
+pub static JOBS: CommandSpec = CommandSpec {
+    name: "jobs",
+    summary: "List background and suspended jobs",
+    description: "Prints each job this shell started and has not disowned: its \
+        number, whether it is running or suspended, and its command.",
+    signature: Signature::NONE,
+    examples: &[Example {
+        input: "sleep 60 &; jobs",
+        explanation: "The sleep, running as job 1.",
+    }],
+    related: &["fg", "bg", "disown", "wait"],
+    contract: Contract::NONE,
+};
+
 pub fn jobs_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
@@ -41,25 +58,87 @@ pub fn jobs_builtin(
     Ok(())
 }
 
-fn resolve_job(args: &[Val], env: &Env, cmd: &str) -> Result<(usize, i32, String), ShellError> {
-    let job_id = if !args.is_empty() {
-        match &args[0] {
-            Val::Int(i) => *i as usize,
-            Val::String(s) => {
-                let s_trimmed = s.trim_start_matches('%');
-                s_trimmed
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid job format: {s}"))?
-            }
-            _ => {
-                return Err(BuiltinError::InvalidArgument {
-                    cmd: cmd.into(),
-                    arg: "argument must be a job ID".into(),
-                    span: None,
-                }
-                .into());
-            }
-        }
+/// A job number, written `N` or `%N`.
+fn job_number(val: &Val) -> Option<Val> {
+    match val {
+        Val::Int(n) if *n >= 0 => Some(val.clone()),
+        Val::String(text) => text
+            .strip_prefix('%')
+            .unwrap_or(text)
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 0)
+            .map(Val::Int),
+        _ => None,
+    }
+}
+
+const JOB: Positional = Positional {
+    name: "JOB",
+    kind: ValueKind::Custom {
+        expected: "a job number such as 1 or %1",
+        convert: job_number,
+    },
+    description: "",
+    required: false,
+};
+
+const fn job_command(
+    name: &'static str,
+    summary: &'static str,
+    description: &'static str,
+    example: &'static [Example],
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        summary,
+        description,
+        signature: Signature {
+            positionals: &[JOB],
+            ..Signature::NONE
+        },
+        examples: example,
+        related: &["jobs"],
+        contract: Contract::NONE,
+    }
+}
+
+pub static FG: CommandSpec = job_command(
+    "fg",
+    "Bring a job to the foreground",
+    "Resumes JOB, the current job by default, in the foreground and gives it \
+        the terminal until it exits or is suspended again.",
+    &[Example {
+        input: "fg %1",
+        explanation: "Continue job 1 in the foreground.",
+    }],
+);
+
+pub static BG: CommandSpec = job_command(
+    "bg",
+    "Resume a suspended job in the background",
+    "Resumes JOB, the current job by default, in the background.",
+    &[Example {
+        input: "bg",
+        explanation: "Continue the job just suspended with Ctrl-Z.",
+    }],
+);
+
+pub static DISOWN: CommandSpec = job_command(
+    "disown",
+    "Forget a job",
+    "Removes JOB, the current job by default, from the job table, so the \
+        shell neither lists it nor waits for it, and it keeps running when the \
+        shell exits.",
+    &[Example {
+        input: "disown %2",
+        explanation: "Let job 2 outlive the shell.",
+    }],
+);
+
+fn resolve_job(args: &Arguments, env: &Env, cmd: &str) -> Result<(usize, i32, String), ShellError> {
+    let job_id = if let Some(Val::Int(n)) = args.operand("JOB") {
+        usize::try_from(*n).unwrap_or(usize::MAX)
     } else {
         env.job_control
             .jobs
@@ -78,7 +157,7 @@ fn resolve_job(args: &[Val], env: &Env, cmd: &str) -> Result<(usize, i32, String
 
 pub fn fg_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     _tx: PipeSender,
     _span: Option<SourceSpan>,
@@ -173,7 +252,7 @@ pub fn fg_builtin(
 
 pub fn bg_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     _tx: PipeSender,
     _span: Option<SourceSpan>,
@@ -416,15 +495,38 @@ pub fn kill_builtin(
 /// `wait [pid|%job ...]`: wait for every background job, or for the given
 /// ones, and leave the last one's exit status (127 for one this shell does
 /// not know). It prints nothing.
+pub static WAIT: CommandSpec = CommandSpec {
+    name: "wait",
+    summary: "Wait for background jobs to finish",
+    description: "Waits for every background job, or for each TARGET (a process ID \
+        or `%N` job), and leaves the last one's exit status: 127 for a target \
+        this shell did not start. It prints nothing.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "TARGET",
+            kind: ValueKind::Text,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "build &; test &; wait",
+        explanation: "Run build and test side by side, then continue.",
+    }],
+    related: &["jobs"],
+    contract: Contract::NONE,
+};
+
 pub fn wait_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
     let env = env.clone();
-    let operands: Vec<String> = args.iter().map(Val::to_text).collect();
+    let operands: Vec<String> = args.rest().iter().map(Val::to_text).collect();
     tokio::spawn(async move {
         // Holding the output sender keeps the stage open until waiting ends.
         let _stage_open = tx;
@@ -470,7 +572,7 @@ pub fn wait_builtin(
 
 pub fn disown_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     _tx: PipeSender,
     _span: Option<SourceSpan>,
@@ -516,7 +618,9 @@ mod tests {
             });
         }
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        disown_builtin(None, vec![Val::String("%1".to_string())], &env, tx, None).unwrap();
+        crate::init(&env);
+        let disown = env.get_builtin("disown").unwrap();
+        disown(None, vec![Val::String("%1".to_string())], &env, tx, None).unwrap();
         let jobs = env.job_control.jobs.read();
         assert_eq!(jobs.count(), 0, "a disowned job is no longer the user's");
         assert!(jobs.get(1).is_some_and(|job| job.disowned));
