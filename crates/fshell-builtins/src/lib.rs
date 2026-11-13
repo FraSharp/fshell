@@ -67,10 +67,8 @@ pub use utils::*;
 pub fn init(env: &Env) {
     #[allow(unused_mut)]
     let mut entries: Vec<(String, fshell_engine::BuiltinHandler)> = vec![
-        ("direnv_init".to_string(), Arc::new(direnv_init_builtin)),
         ("zoxide_init".to_string(), Arc::new(zoxide_init_builtin)),
         ("starship_init".to_string(), Arc::new(starship_init_builtin)),
-        ("fzf_init".to_string(), Arc::new(fzf_init_builtin)),
         ("bind".to_string(), Arc::new(builtin_bind)),
         ("bindkey".to_string(), Arc::new(builtin_bind)),
         ("explain".to_string(), Arc::new(explain_builtin)),
@@ -82,14 +80,6 @@ pub fn init(env: &Env) {
         ("funcsave".to_string(), Arc::new(funcsave_builtin)),
         ("help".to_string(), Arc::new(help::help_builtin)),
         ("read".to_string(), Arc::new(read::read_builtin)),
-        (
-            "eval_direnv".to_string(),
-            Arc::new(dev_env::eval_direnv_builtin),
-        ),
-        (
-            "load_env_file".to_string(),
-            Arc::new(dev_env::load_env_file_builtin),
-        ),
         ("echo".to_string(), Arc::new(echo_builtin)),
         ("type".to_string(), Arc::new(type_builtin)),
         ("reload".to_string(), Arc::new(reload_builtin)),
@@ -207,6 +197,10 @@ pub fn init(env: &Env) {
     env.register_command(&json::JSON, json::json_builtin);
     env.register_command(&csv::CSV, csv::csv_builtin);
     env.register_command(&select::SELECT, select::select_builtin);
+    env.register_command(&integrations::DIRENV_INIT, direnv_init_builtin);
+    env.register_command(&integrations::FZF_INIT, fzf_init_builtin);
+    env.register_command(&dev_env::EVAL_DIRENV, dev_env::eval_direnv_builtin);
+    env.register_command(&dev_env::LOAD_ENV_FILE, dev_env::load_env_file_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),
@@ -1738,7 +1732,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_env_file() {
-        let env = fshell_engine::Env::new();
+        let env = init_test_env();
         let (tx, _rx) = tokio::sync::mpsc::channel(100);
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1756,7 +1750,7 @@ mod tests {
             caps.grant(ResourceHandle::ReadFile(tmp.path().join(".env")));
         }
 
-        dev_env::load_env_file_builtin(None, vec![], &env, tx, None).unwrap();
+        call(&env, "load_env_file", vec![], tx).unwrap();
 
         {
             let vars = env.vars.read();

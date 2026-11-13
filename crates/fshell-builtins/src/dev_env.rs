@@ -4,12 +4,25 @@
 use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_engine::command::{Arguments, CommandSpec, Contract, Signature};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream};
 use miette::SourceSpan;
 
+pub static EVAL_DIRENV: CommandSpec = CommandSpec {
+    name: "eval_direnv",
+    summary: "Load the directory's environment",
+    description: "When the working directory has a `.envrc` or `.env`, runs `direnv export json` \
+        and applies the variables it sets and unsets. Without direnv, or when it \
+        fails, a `.env` is loaded as `load_env_file` does.",
+    signature: Signature::NONE,
+    examples: &[],
+    related: &["direnv_init", "load_env_file"],
+    contract: Contract::NONE,
+};
+
 pub fn eval_direnv_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
@@ -90,9 +103,21 @@ pub fn eval_direnv_builtin(
     Ok(())
 }
 
+pub static LOAD_ENV_FILE: CommandSpec = CommandSpec {
+    name: "load_env_file",
+    summary: "Load variables from .env",
+    description: "Sets each `KEY=VALUE` line of the working directory's `.env` as a shell \
+        variable, under the read capability for the file. Without a `.env` it \
+        does nothing.",
+    signature: Signature::NONE,
+    examples: &[],
+    related: &["eval_direnv"],
+    contract: Contract::NONE,
+};
+
 pub fn load_env_file_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,

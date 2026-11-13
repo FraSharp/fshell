@@ -10,13 +10,24 @@
 
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_engine::command::{Arguments, CommandSpec, Contract, Signature};
 use fshell_engine::{Env, PipeSender, PipeStream, register_hook};
 use miette::SourceSpan;
 
-/// `direnv_init` builtin: registers native chpwd and precmd hooks for direnv.
+pub static DIRENV_INIT: CommandSpec = CommandSpec {
+    name: "direnv_init",
+    summary: "Apply direnv on every directory change",
+    description: "Hooks `eval_direnv` to `chpwd` and `precmd`, so the environment direnv \
+        allows for a directory is applied whenever the shell enters it.",
+    signature: Signature::NONE,
+    examples: &[],
+    related: &["eval_direnv", "hook"],
+    contract: Contract::NONE,
+};
+
 pub fn direnv_init_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     _out: PipeSender,
     _span: Option<SourceSpan>,
@@ -51,10 +62,20 @@ pub fn starship_init_builtin(
     Ok(())
 }
 
-/// `fzf_init` builtin: binds default FZF shortcuts into active keymaps.
+pub static FZF_INIT: CommandSpec = CommandSpec {
+    name: "fzf_init",
+    summary: "Bind the fzf key shortcuts",
+    description: "Binds, in the emacs keymap, Ctrl-T to pick a file with fzf, Alt-C to pick a \
+        directory to change to, and Ctrl-R to search the history interactively.",
+    signature: Signature::NONE,
+    examples: &[],
+    related: &["bind"],
+    contract: Contract::NONE,
+};
+
 pub fn fzf_init_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     _out: PipeSender,
     _span: Option<SourceSpan>,

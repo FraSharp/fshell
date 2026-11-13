@@ -444,7 +444,11 @@ history --global --exit 1 | sort timestamp desc | map command | limit 20
 ## integrations
 
 ### `direnv_init` / `zoxide_init` / `starship_init` / `fzf_init`
-helper builtins that emit initialization scripts for third-party shell tools.
+wire third-party tools into the shell's own hooks and key bindings instead of evaluating the scripts those tools print:
+
+- `direnv_init` hooks `eval_direnv` to `chpwd` and `precmd`, applying the environment direnv allows (or a plain `.env`) whenever the directory changes;
+- `fzf_init` binds Ctrl-T (pick a file), Alt-C (pick a directory) and Ctrl-R (history search) in the emacs keymap;
+- `starship_init` hooks `starship_precmd`/`starship_preexec` and `zoxide_init` hooks `zoxide_hook`, functions the shell does not define, so until you define them each hook reports that its function is missing.
 
 ---
 
