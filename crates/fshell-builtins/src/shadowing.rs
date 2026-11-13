@@ -34,60 +34,6 @@ fn cat_reads_stdin(args: &[Val]) -> bool {
     args.is_empty() || args.iter().any(is_stdin_operand)
 }
 
-fn sort(args: &[Val]) -> bool {
-    crate::cmd::sort::parse_sort_args(args, None).is_ok()
-}
-
-/// `-n N`, `-nN` and `-N` line counts; the parser takes any other word as a
-/// file name, so other options (`-c`) are checked for here.
-fn head(args: &[Val]) -> bool {
-    let mut words = args.iter();
-    while let Some(arg) = words.next() {
-        let Val::String(word) = arg else { continue };
-        if word == "-n" {
-            words.next();
-        } else if is_option(arg) {
-            let count = word.strip_prefix("-n").unwrap_or(&word[1..]);
-            if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-        }
-    }
-    crate::cmd::fs::parse_head_tail_args(args).is_ok()
-}
-
-/// `tail +N` (from line N) is the utility's; the builtin counts from the end.
-fn tail(args: &[Val]) -> bool {
-    head(args)
-        && !args
-            .iter()
-            .any(|a| matches!(a, Val::String(s) if s.starts_with('+')))
-}
-
-/// No file, or `-`, after the line count.
-fn head_tail_read_stdin(args: &[Val]) -> bool {
-    crate::cmd::fs::parse_head_tail_args(args)
-        .is_ok_and(|(_, files)| files.is_empty() || files.iter().any(|f| f == "-"))
-}
-
-/// The builtin sorts its input only; a file operand is the utility's.
-fn sort_reads_stdin(_args: &[Val]) -> bool {
-    true
-}
-
-fn uniq(args: &[Val]) -> bool {
-    crate::cmd::fs::parse_uniq_args(args, None).is_ok()
-}
-
-fn uniq_reads_stdin(args: &[Val]) -> bool {
-    crate::cmd::fs::parse_uniq_args(args, None).is_ok_and(|config| config.reads_stdin())
-}
-
-fn mkdir(args: &[Val]) -> bool {
-    args.iter()
-        .all(|a| !is_option(a) || matches!(a, Val::String(s) if s == "-p" || s == "--parents"))
-}
-
 fn diff(args: &[Val]) -> bool {
     args.len() == 2 && operands_only(args)
 }
@@ -170,14 +116,9 @@ const SHADOWING: &[(&str, Shadowing)] = &[
             ..shadows(git, None)
         },
     ),
-    ("head", shadows(head, Some(head_tail_read_stdin))),
-    ("mkdir", shadows(mkdir, None)),
     ("ps", shadows(ps, None)),
     ("sleep", shadows(sleep, None)),
-    ("sort", shadows(sort, Some(sort_reads_stdin))),
-    ("tail", shadows(tail, Some(head_tail_read_stdin))),
     ("touch", shadows(operands_only, None)),
-    ("uniq", shadows(uniq, Some(uniq_reads_stdin))),
     ("which", shadows(operands_only, None)),
 ];
 
@@ -185,8 +126,8 @@ const SHADOWING: &[(&str, Shadowing)] = &[
 /// so reach them as text even when they look like numbers (`ls -1`,
 /// `cat 2024`).
 const WORD_ARGUMENTS: &[&str] = &[
-    "cat", "cd", "df", "diff", "dirs", "du", "extract", "files", "git", "hash", "head", "ls",
-    "mkdir", "pushd", "sort", "tail", "touch", "type", "uniq", "which", "z",
+    "cat", "cd", "df", "diff", "dirs", "du", "extract", "files", "git", "hash", "ls", "pushd",
+    "touch", "type", "which", "z",
 ];
 
 fn registered(env: &Env, name: &str) -> bool {
@@ -228,14 +169,8 @@ mod tests {
 
     #[test]
     fn builtins_keep_what_they_implement_and_hand_over_the_rest() {
-        assert!(sort(&words(&["-r"])));
-        assert!(!sort(&words(&["-n"])));
-        assert!(!sort(&words(&["file.txt"])));
         assert!(cat(&words(&["a", "-"])));
         assert!(!cat(&words(&["-n", "a"])));
-        assert!(head(&words(&["-n", "3"])));
-        assert!(!head(&words(&["-c", "3"])));
-        assert!(!tail(&words(&["+2", "f"])));
         assert!(ps(&words(&["-p123"])));
         assert!(!ps(&words(&["aux"])));
         assert!(env(&[]));
@@ -243,10 +178,6 @@ mod tests {
         assert!(cat_reads_stdin(&[]));
         assert!(cat_reads_stdin(&words(&["a", "-"])));
         assert!(!cat_reads_stdin(&words(&["a"])));
-        assert!(head_tail_read_stdin(&words(&["-n", "3"])));
-        assert!(!head_tail_read_stdin(&words(&["-n", "3", "f"])));
-        assert!(uniq_reads_stdin(&[]));
-        assert!(!uniq_reads_stdin(&words(&["in.txt"])));
         assert!(diff_reads_stdin(&words(&["-", "b"])));
         assert!(du(&words(&["-sh", "src"])));
         assert!(!du(&words(&["--time", "src"])));

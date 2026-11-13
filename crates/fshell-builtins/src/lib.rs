@@ -81,17 +81,12 @@ pub fn init(env: &Env) {
         ("csv".to_string(), Arc::new(csv::csv_builtin)),
         ("diff".to_string(), Arc::new(diff::diff_builtin)),
         ("select".to_string(), Arc::new(select::select_builtin)),
-        ("mkdir".to_string(), Arc::new(mkdir_builtin)),
         ("touch".to_string(), Arc::new(touch_builtin)),
         ("cat".to_string(), Arc::new(cat_builtin)),
         ("watch".to_string(), Arc::new(watch_builtin)),
         ("cd".to_string(), Arc::new(cd_builtin)),
         ("z".to_string(), Arc::new(z_builtin)),
         ("zi".to_string(), Arc::new(zi_builtin)),
-        ("head".to_string(), Arc::new(head_builtin)),
-        ("tail".to_string(), Arc::new(tail_builtin)),
-        ("uniq".to_string(), Arc::new(uniq_builtin)),
-        ("sort".to_string(), Arc::new(sort_builtin)),
         ("jobs".to_string(), Arc::new(jobs_builtin)),
         ("fg".to_string(), Arc::new(fg_builtin)),
         ("bg".to_string(), Arc::new(bg_builtin)),
@@ -207,6 +202,11 @@ pub fn init(env: &Env) {
     entries.push(("vault".to_string(), Arc::new(cmd::vault::vault_builtin)));
 
     env.register_builtins(entries);
+    env.register_command(&cmd::fs::HEAD, head_builtin);
+    env.register_command(&cmd::fs::TAIL, tail_builtin);
+    env.register_command(&cmd::fs::UNIQ, uniq_builtin);
+    env.register_command(&cmd::fs::MKDIR, mkdir_builtin);
+    env.register_command(&cmd::sort::SORT, sort_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),
@@ -1890,7 +1890,8 @@ mod tests {
             }
             drop(in_tx);
 
-            uniq_builtin(Some(in_rx), args, env, out_tx, None).unwrap();
+            let uniq = env.get_builtin("uniq").unwrap();
+            uniq(Some(in_rx), args, env, out_tx, None).unwrap();
 
             let mut results = Vec::new();
             while let Some(payload) = out_rx.recv().await {

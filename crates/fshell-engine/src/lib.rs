@@ -1139,6 +1139,8 @@ pub struct Shared {
     pub exe_path: Arc<PathBuf>,
     pub builtins: Arc<RwLock<FxHashMap<String, BuiltinHandler>>>,
     pub command_contracts: Arc<RwLock<FxHashMap<String, crate::BuiltinContract>>>,
+    /// The specification of each builtin registered with one.
+    pub command_specs: Arc<RwLock<FxHashMap<String, &'static crate::command::CommandSpec>>>,
     pub async_builtins: Arc<RwLock<FxHashMap<String, AsyncBuiltinHandler>>>,
     pub aliases: Arc<RwLock<indexmap::IndexMap<String, String>>>,
     pub fallback: Arc<RwLock<Option<FallbackHandler>>>,
@@ -2107,6 +2109,7 @@ impl Env {
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
             command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
+            command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),
             fallback: Arc::new(RwLock::new(None)),
         });
@@ -2256,6 +2259,7 @@ impl Env {
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
             command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
+            command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),
             fallback: Arc::new(RwLock::new(None)),
         });
@@ -2457,6 +2461,7 @@ impl Env {
         let mut reg = self.builtins.write();
         reg.insert(name.to_string(), handler);
         self.command_contracts.write().remove(name);
+        self.command_specs.write().remove(name);
         // Invalidate the builtins cache
         let mut cache = self.builtins_cache.lock();
         *cache = None;
@@ -2485,6 +2490,7 @@ impl Env {
             .write()
             .insert(name.to_string(), handler);
         self.command_contracts.write().remove(name);
+        self.command_specs.write().remove(name);
         let mut cache = self.builtins_cache.lock();
         *cache = None;
     }
@@ -2495,11 +2501,101 @@ impl Env {
         let mut reg = self.builtins.write();
         for (name, handler) in builtins {
             self.command_contracts.write().remove(&name);
+            self.command_specs.write().remove(&name);
             reg.insert(name, handler);
         }
         // Invalidate the builtins cache
         let mut cache = self.builtins_cache.lock();
         *cache = None;
+    }
+
+    /// Register a builtin by its specification. The handler receives the
+    /// arguments as the signature parsed them; `--help` prints the
+    /// specification's help, and arguments it does not admit fail with its
+    /// usage before the handler runs.
+    pub fn register_command<F>(&self, spec: &'static crate::command::CommandSpec, handler: F)
+    where
+        F: Fn(
+                Option<PipeStream>,
+                crate::command::Arguments,
+                &Env,
+                PipeSender,
+                Option<SourceSpan>,
+            ) -> Result<(), ShellError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        use crate::command::Invocation;
+        let parsed: BuiltinHandler =
+            Arc::new(
+                move |input, args, env, output, span| match spec.parse(&args) {
+                    Ok(Invocation::Run(arguments)) => handler(input, arguments, env, output, span),
+                    Ok(Invocation::Help(spec)) => env.emit_help(spec, output),
+                    Err(error) => Err(ShellError::from(error).maybe_with_span(span)),
+                },
+            );
+        self.register_builtin(spec.name, parsed);
+        let contract = &spec.contract;
+        self.set_builtin_contract(
+            spec.name,
+            BuiltinContract {
+                input: contract.input,
+                query: contract.query,
+                shadows: None,
+                word_arguments: contract.word_arguments,
+                schema: contract.schema,
+            },
+        );
+        self.command_specs
+            .write()
+            .insert(spec.name.to_string(), spec);
+    }
+
+    /// Print a command's help, or pass it downstream as one text record.
+    fn emit_help(
+        &self,
+        spec: &crate::command::CommandSpec,
+        output: PipeSender,
+    ) -> Result<(), ShellError> {
+        let text = spec.help_text();
+        if self.writes_directly() {
+            use std::io::Write;
+            return match std::io::stdout().lock().write_all(text.as_bytes()) {
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+                    Err(ShellError::new(
+                        ErrorCode::IoError,
+                        format!("cannot write to stdout: {error}"),
+                    ))
+                }
+                _ => Ok(()),
+            };
+        }
+        tokio::spawn(async move {
+            // A closed downstream stage has nothing left to read.
+            let _ = output
+                .send(PipelinePayload::Data(Arc::new(Val::String(text))))
+                .await;
+        });
+        Ok(())
+    }
+
+    /// The specification of the builtin `name` would run, when it has one.
+    /// An alias, a function or a disabled builtin shadowing it has none.
+    pub fn command_spec(&self, name: &str) -> Option<&'static crate::command::CommandSpec> {
+        if self.fns.read().contains_key(name)
+            || self.posix_fns.read().contains_key(name)
+            || self.get_alias(name).is_some()
+            || self.get_builtin(name).is_none()
+        {
+            return None;
+        }
+        self.command_specs.read().get(name).copied()
+    }
+
+    /// Every registered specification, in no particular order.
+    pub fn command_specs(&self) -> Vec<&'static crate::command::CommandSpec> {
+        self.command_specs.read().values().copied().collect()
     }
 
     pub fn register_builtin_with_contract(
@@ -2548,6 +2644,42 @@ impl Env {
     /// no pipeline (`piped`) feeds the command, or the output is direct and
     /// the utility presents it. See [`Shadowing`].
     pub fn builtin_declines(&self, name: &str, args: &[Val], piped: bool) -> bool {
+        let declines = match self.command_spec(name) {
+            Some(spec) => self.spec_declines(spec, args, piped),
+            None => self.contract_declines(name, args, piped),
+        };
+        if !declines {
+            return false;
+        }
+        let path = self.vars.read().get("PATH").map(Val::to_text);
+        crate::eval::is_external_command_at(name, path.as_deref(), &self.cwd())
+    }
+
+    /// Whether a specified command leaves these arguments to its utility:
+    /// its signature does not admit them, or admits them only for the utility
+    /// to act on. `--help` describes the utility.
+    fn spec_declines(
+        &self,
+        spec: &'static crate::command::CommandSpec,
+        args: &[Val],
+        piped: bool,
+    ) -> bool {
+        use crate::command::Invocation;
+        let Some(shadowing) = &spec.contract.shadows else {
+            return false;
+        };
+        let Ok(Invocation::Run(arguments)) = spec.parse(args) else {
+            return true;
+        };
+        let holds = |predicate: Option<fn(&crate::command::Arguments) -> bool>| {
+            predicate.is_some_and(|predicate| predicate(&arguments))
+        };
+        holds(shadowing.defers)
+            || (!piped && holds(shadowing.reads_stdin))
+            || (self.writes_directly() && holds(shadowing.utility_presents))
+    }
+
+    fn contract_declines(&self, name: &str, args: &[Val], piped: bool) -> bool {
         let Some(shadowing) = self.builtin_contract(name).shadows else {
             return false;
         };
@@ -2557,11 +2689,7 @@ impl Env {
             && shadowing
                 .utility_presents
                 .is_some_and(|utility| utility(args));
-        if !unimplemented && !needs_stdin && !presented_by_utility {
-            return false;
-        }
-        let path = self.vars.read().get("PATH").map(Val::to_text);
-        crate::eval::is_external_command_at(name, path.as_deref(), &self.cwd())
+        unimplemented || needs_stdin || presented_by_utility
     }
 
     /// What the command `name` wants as input. A native command declares it in
@@ -3658,6 +3786,7 @@ pub type AsyncFallbackHandler = Arc<
 >;
 
 // Extracted modules
+pub mod command;
 pub mod compat;
 pub mod contracts;
 pub use contracts::{BuiltinContract, InputPreference, Shadowing};

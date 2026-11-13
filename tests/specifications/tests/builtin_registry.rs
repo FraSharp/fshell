@@ -189,3 +189,98 @@ fn is_pipeline_stage(name: &str) -> bool {
                 .is_some_and(|stage| !matches!(stage, PipelineStage::CommandCall { .. }))
         })
 }
+
+/// A specification is what the shell parses with and what help renders, so a
+/// mistake in one is a defect in the command.
+#[test]
+fn every_registered_specification_is_well_formed() {
+    let env = registered_environment();
+    let specs = env.command_specs();
+    assert!(!specs.is_empty(), "no builtin registers a specification");
+    for spec in specs {
+        assert_eq!(spec.problems(), Vec::<String>::new(), "{}", spec.name);
+    }
+}
+
+/// What a shadowing builtin's signature admits, and which admitted
+/// invocations still belong to its utility.
+#[test]
+fn shadowing_builtins_admit_what_they_implement() -> Result<(), &'static str> {
+    use fshell_engine::command::{Arguments, Invocation};
+
+    let env = registered_environment();
+    let parse = |name: &str, args: Vec<fshell_core::Val>| -> Option<Arguments> {
+        match env.command_spec(name)?.parse(&args) {
+            Ok(Invocation::Run(arguments)) => Some(arguments),
+            _ => None,
+        }
+    };
+    let words = |words: &[&str]| -> Vec<fshell_core::Val> {
+        words
+            .iter()
+            .map(|w| fshell_core::Val::String((*w).to_string()))
+            .collect()
+    };
+    let shadowing = |name: &str| {
+        env.command_spec(name)
+            .and_then(|spec| spec.contract.shadows.as_ref())
+    };
+    let reads_stdin = |name: &str, args: &Arguments| {
+        shadowing(name)
+            .and_then(|s| s.reads_stdin)
+            .is_some_and(|reads| reads(args))
+    };
+    let defers = |name: &str, args: &Arguments| {
+        shadowing(name)
+            .and_then(|s| s.defers)
+            .is_some_and(|defers| defers(args))
+    };
+
+    for name in ["head", "tail"] {
+        for args in [&["-n", "3"][..], &["-3"], &["--lines=3"], &["-n3"]] {
+            let parsed = parse(name, words(args));
+            assert_eq!(
+                parsed.as_ref().and_then(|a| a.int("lines")),
+                Some(3),
+                "{name} {args:?}"
+            );
+        }
+        assert!(parse(name, words(&["-c", "3"])).is_none(), "{name} -c");
+        assert!(parse(name, words(&["-n", "+2"])).is_none(), "{name} -n +2");
+        let stdin = parse(name, words(&["-n", "3"])).ok_or("stdin is not admitted")?;
+        assert!(reads_stdin(name, &stdin), "{name} with no file");
+        let file = parse(name, words(&["-n", "3", "f"])).ok_or("file is not admitted")?;
+        assert!(!reads_stdin(name, &file), "{name} with a file");
+    }
+    let from_start = parse("tail", words(&["+2", "f"])).ok_or("from_start is not admitted")?;
+    assert!(defers("tail", &from_start), "tail +2");
+
+    assert!(parse("sort", words(&["-r", "-k", "size"])).is_some());
+    assert!(parse("sort", words(&["-n"])).is_none(), "sort -n");
+    assert!(parse("sort", words(&["file.txt"])).is_none(), "sort FILE");
+    assert!(parse("sort", words(&["--key="])).is_none(), "sort --key=");
+    let list = vec![fshell_core::Val::List(vec![fshell_core::Val::Int(2)])];
+    let sorted = parse("sort", list).ok_or("sorted is not admitted")?;
+    assert!(!reads_stdin("sort", &sorted), "sort LIST");
+
+    let uniq =
+        parse("uniq", words(&["-cdi", "-f", "2", "in.txt"])).ok_or("uniq is not admitted")?;
+    assert!(uniq.flag("count") && uniq.flag("ignore-case"));
+    assert_eq!(
+        (uniq.text("filter"), uniq.int("skip-fields")),
+        (Some("repeated"), Some(2))
+    );
+    assert!(!reads_stdin("uniq", &uniq), "uniq FILE");
+    assert!(parse("uniq", words(&["-x"])).is_none(), "uniq -x");
+
+    assert!(parse("mkdir", words(&["-p", "a/b"])).is_some());
+    assert!(
+        parse("mkdir", words(&["-m", "755", "a"])).is_none(),
+        "mkdir -m"
+    );
+    assert!(
+        parse("mkdir", words(&[])).is_none(),
+        "mkdir with no operand"
+    );
+    Ok(())
+}

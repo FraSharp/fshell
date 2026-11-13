@@ -10,6 +10,10 @@ use crate::utils::{
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_hash::{FxHashMap, FxHashSet};
 use miette::SourceSpan;
@@ -1067,75 +1071,110 @@ fn split_bytes_lines(payload: &PipelinePayload) -> Vec<PipelinePayload> {
         .collect()
 }
 
-pub(crate) fn parse_head_tail_args(args: &[Val]) -> Result<(usize, Vec<String>), ShellError> {
-    let mut n = 10usize;
-    let mut paths = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match &args[i] {
-            Val::String(s) if s == "-n" => {
-                if i + 1 < args.len() {
-                    match &args[i + 1] {
-                        Val::Int(val) => n = *val as usize,
-                        Val::String(val_str) => {
-                            n = val_str
-                                .parse::<usize>()
-                                .map_err(|_| format!("Invalid number for -n: {val_str}"))?;
-                        }
-                        _ => {
-                            return Err(ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                "Expected a number after -n",
-                            ));
-                        }
-                    }
-                    i += 2;
-                } else {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "Expected a number after -n",
-                    ));
-                }
-            }
-            Val::String(s) if s.starts_with("-n") => {
-                n = s[2..]
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid option: {s}"))?;
-                i += 1;
-            }
-            Val::Int(count) if *count < 0 => {
-                let abs = (*count).unsigned_abs() as usize;
-                if abs > 0 {
-                    n = abs;
-                }
-                i += 1;
-            }
-            // The obsolescent `-N` form of `-n N`.
-            Val::String(s)
-                if s.len() > 1
-                    && s.starts_with('-')
-                    && s[1..].bytes().all(|b| b.is_ascii_digit()) =>
-            {
-                n = s[1..]
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid line count: {s}"))?;
-                i += 1;
-            }
-            Val::String(s) => {
-                paths.push(s.clone());
-                i += 1;
-            }
-            _ => {
-                return Err(BuiltinError::UnexpectedArgument {
-                    cmd: "head/tail".into(),
-                    arg: format!("{:?}", args[i]),
-                    span: None,
-                }
-                .into());
-            }
-        }
-    }
-    Ok((n, paths))
+const LINES: Flag = Flag {
+    id: "lines",
+    short: Some('n'),
+    long: Some("lines"),
+    aliases: &[],
+    value: FlagValue::Required(Value {
+        name: "N",
+        kind: ValueKind::Count,
+    }),
+    description: "How many lines or items to return (10 when not given)",
+};
+
+const FILES: Positional = Positional {
+    name: "FILE",
+    kind: ValueKind::Path,
+    description: "Read these files instead of the pipeline",
+    required: false,
+};
+
+const LINE_COUNT_SIGNATURE: Signature = Signature {
+    flags: &[LINES],
+    rest: Some(FILES),
+    number_flag: Some("lines"),
+    ..Signature::NONE
+};
+
+/// No file at all, or `-`: the shell's standard input when no pipeline feeds
+/// the command.
+fn files_read_stdin(args: &Arguments) -> bool {
+    args.rest().is_empty() || args.rest().iter().any(|file| file.to_text() == "-")
+}
+
+pub static HEAD: CommandSpec = CommandSpec {
+    name: "head",
+    summary: "Return the first N lines of a file or items of a pipeline",
+    description: "Reads a file line by line, or a pipeline item by item, and stops \
+        as soon as it has N of them, so the upstream stages are cancelled rather \
+        than run to completion.",
+    signature: LINE_COUNT_SIGNATURE,
+    examples: &[
+        Example {
+            input: "ls | head -n 5",
+            explanation: "The first five entries ls returns.",
+        },
+        Example {
+            input: "head -3 log.txt",
+            explanation: "The first three lines of log.txt.",
+        },
+    ],
+    related: &["tail", "uniq"],
+    contract: Contract {
+        shadows: Some(Shadowing {
+            reads_stdin: Some(files_read_stdin),
+            ..Shadowing::NONE
+        }),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
+pub static TAIL: CommandSpec = CommandSpec {
+    name: "tail",
+    summary: "Return the last N lines of a file or items of a pipeline",
+    description: "Keeps the last N lines of a file, or items of a pipeline, and \
+        returns them once the input ends. Counting from the start (`tail +N`, \
+        `tail -n +N`) and following a file (`-f`) are the `tail` utility's.",
+    signature: LINE_COUNT_SIGNATURE,
+    examples: &[
+        Example {
+            input: "tail -n 20 error.log",
+            explanation: "The last twenty lines of error.log.",
+        },
+        Example {
+            input: "ls | tail -n 3",
+            explanation: "The last three entries ls returns.",
+        },
+    ],
+    related: &["head", "uniq"],
+    contract: Contract {
+        shadows: Some(Shadowing {
+            defers: Some(counts_from_start),
+            reads_stdin: Some(files_read_stdin),
+            ..Shadowing::NONE
+        }),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
+/// `tail +N` starts at line N, which the builtin, counting from the end, does
+/// not do.
+fn counts_from_start(args: &Arguments) -> bool {
+    args.rest()
+        .iter()
+        .any(|file| matches!(file, Val::String(word) if word.starts_with('+')))
+}
+
+fn line_count(args: &Arguments) -> usize {
+    args.int("lines")
+        .map_or(10, |n| usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+fn file_operands(args: &Arguments) -> Vec<String> {
+    args.rest().iter().map(Val::to_text).collect()
 }
 
 fn resolve_canonical_paths(
@@ -1155,12 +1194,13 @@ fn resolve_canonical_paths(
 
 pub fn head_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let (n, paths) = parse_head_tail_args(&args)?;
+    let n = line_count(&args);
+    let paths = file_operands(&args);
 
     if paths.is_empty() {
         if let Some(mut rx) = in_rx {
@@ -1239,12 +1279,13 @@ pub fn head_builtin(
 
 pub fn tail_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let (n, paths) = parse_head_tail_args(&args)?;
+    let n = line_count(&args);
+    let paths = file_operands(&args);
 
     if paths.is_empty() {
         if let Some(mut rx) = in_rx {
@@ -1349,234 +1390,137 @@ pub(crate) struct UniqArgs {
 }
 
 impl UniqArgs {
-    /// Whether uniq reads its standard input: no input file, or `-`.
-    pub(crate) fn reads_stdin(&self) -> bool {
-        self.input_file.as_deref().is_none_or(|file| file == "-")
-    }
-}
-
-pub(crate) fn parse_uniq_args(
-    args: &[Val],
-    span: Option<SourceSpan>,
-) -> Result<UniqArgs, ShellError> {
-    let mut config = UniqArgs {
-        filter: DuplicateFilter::All,
-        count: false,
-        ignore_case: false,
-        skip_fields: 0,
-        skip_chars: 0,
-        zero_terminated: false,
-        input_file: None,
-        output_file: None,
-    };
-    let mut end_of_opts = false;
-    let mut idx = 0;
-
-    while idx < args.len() {
-        let arg = &args[idx];
-        idx += 1;
-
-        let s = match arg {
-            Val::String(s) => s.clone(),
-            Val::Int(n) if !end_of_opts && *n < 0 => n.to_string(),
-            other => {
-                if end_of_opts || config.input_file.is_none() || config.output_file.is_none() {
-                    val_to_display_string(other)
-                } else {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "uniq: unexpected non-string argument",
-                    )
-                    .maybe_with_span(span));
-                }
-            }
+    fn from_arguments(args: &Arguments) -> Self {
+        let count = |id| {
+            args.int(id)
+                .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
         };
-
-        if !end_of_opts && s == "--" {
-            end_of_opts = true;
-            continue;
-        }
-
-        if !end_of_opts && s.starts_with("--") && s.len() > 2 {
-            let opt = &s[2..];
-            if let Some(eq_pos) = opt.find('=') {
-                let key = &opt[..eq_pos];
-                let val = &opt[eq_pos + 1..];
-                match key {
-                    "count" => config.count = true,
-                    "repeated" => config.filter = DuplicateFilter::RepeatedOnly,
-                    "all-repeated" => config.filter = DuplicateFilter::AllRepeated,
-                    "unique" => config.filter = DuplicateFilter::UniqueOnly,
-                    "ignore-case" => config.ignore_case = true,
-                    "zero-terminated" => config.zero_terminated = true,
-                    "skip-fields" => {
-                        config.skip_fields = val.parse::<usize>().map_err(|_| {
-                            ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                format!("uniq: invalid number of fields to skip: '{val}'"),
-                            )
-                            .maybe_with_span(span)
-                        })?;
-                    }
-                    "skip-chars" => {
-                        config.skip_chars = val.parse::<usize>().map_err(|_| {
-                            ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                format!("uniq: invalid number of bytes to skip: '{val}'"),
-                            )
-                            .maybe_with_span(span)
-                        })?;
-                    }
-                    _ => {
-                        return Err(ShellError::new(
-                            ErrorCode::InvalidArgument,
-                            format!("uniq: unrecognized option '--{key}'"),
-                        )
-                        .maybe_with_span(span));
-                    }
-                }
-            } else {
-                match opt {
-                    "count" => config.count = true,
-                    "repeated" => config.filter = DuplicateFilter::RepeatedOnly,
-                    "all-repeated" => config.filter = DuplicateFilter::AllRepeated,
-                    "unique" => config.filter = DuplicateFilter::UniqueOnly,
-                    "ignore-case" => config.ignore_case = true,
-                    "zero-terminated" => config.zero_terminated = true,
-                    "skip-fields" => {
-                        if idx < args.len() {
-                            let val_str = val_to_display_string(&args[idx]);
-                            idx += 1;
-                            config.skip_fields = val_str.parse::<usize>().map_err(|_| {
-                                ShellError::new(
-                                    ErrorCode::InvalidArgument,
-                                    format!("uniq: invalid number of fields to skip: '{val_str}'"),
-                                )
-                                .maybe_with_span(span)
-                            })?;
-                        } else {
-                            return Err(ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                "uniq: option '--skip-fields' requires an argument",
-                            )
-                            .maybe_with_span(span));
-                        }
-                    }
-                    "skip-chars" => {
-                        if idx < args.len() {
-                            let val_str = val_to_display_string(&args[idx]);
-                            idx += 1;
-                            config.skip_chars = val_str.parse::<usize>().map_err(|_| {
-                                ShellError::new(
-                                    ErrorCode::InvalidArgument,
-                                    format!("uniq: invalid number of bytes to skip: '{val_str}'"),
-                                )
-                                .maybe_with_span(span)
-                            })?;
-                        } else {
-                            return Err(ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                "uniq: option '--skip-chars' requires an argument",
-                            )
-                            .maybe_with_span(span));
-                        }
-                    }
-                    _ => {
-                        return Err(ShellError::new(
-                            ErrorCode::InvalidArgument,
-                            format!("uniq: unrecognized option '--{opt}'"),
-                        )
-                        .maybe_with_span(span));
-                    }
-                }
-            }
-        } else if !end_of_opts && s.starts_with('-') && s.len() > 1 && s != "-" {
-            let chars: Vec<char> = s[1..].chars().collect();
-            let mut c_idx = 0;
-            while c_idx < chars.len() {
-                let ch = chars[c_idx];
-                match ch {
-                    'c' => config.count = true,
-                    'd' => config.filter = DuplicateFilter::RepeatedOnly,
-                    'D' => config.filter = DuplicateFilter::AllRepeated,
-                    'u' => config.filter = DuplicateFilter::UniqueOnly,
-                    'i' => config.ignore_case = true,
-                    'z' => config.zero_terminated = true,
-                    'f' => {
-                        let val_str = if c_idx + 1 < chars.len() {
-                            chars[c_idx + 1..].iter().collect()
-                        } else if idx < args.len() {
-                            let val = val_to_display_string(&args[idx]);
-                            idx += 1;
-                            val
-                        } else {
-                            return Err(ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                "uniq: option requires an argument -- 'f'",
-                            )
-                            .maybe_with_span(span));
-                        };
-                        config.skip_fields = val_str.parse::<usize>().map_err(|_| {
-                            ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                format!("uniq: invalid number of fields to skip: '{val_str}'"),
-                            )
-                            .maybe_with_span(span)
-                        })?;
-                        break;
-                    }
-                    's' => {
-                        let val_str = if c_idx + 1 < chars.len() {
-                            chars[c_idx + 1..].iter().collect()
-                        } else if idx < args.len() {
-                            let val = val_to_display_string(&args[idx]);
-                            idx += 1;
-                            val
-                        } else {
-                            return Err(ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                "uniq: option requires an argument -- 's'",
-                            )
-                            .maybe_with_span(span));
-                        };
-                        config.skip_chars = val_str.parse::<usize>().map_err(|_| {
-                            ShellError::new(
-                                ErrorCode::InvalidArgument,
-                                format!("uniq: invalid number of bytes to skip: '{val_str}'"),
-                            )
-                            .maybe_with_span(span)
-                        })?;
-                        break;
-                    }
-                    _ => {
-                        return Err(ShellError::new(
-                            ErrorCode::InvalidArgument,
-                            format!("uniq: invalid option -- '{ch}'"),
-                        )
-                        .maybe_with_span(span));
-                    }
-                }
-                c_idx += 1;
-            }
-        } else if config.input_file.is_none() {
-            if s != "-" {
-                config.input_file = Some(s);
-            }
-        } else if config.output_file.is_none() {
-            if s != "-" {
-                config.output_file = Some(s);
-            }
-        } else {
-            return Err(ShellError::new(
-                ErrorCode::InvalidArgument,
-                format!("uniq: extra operand '{s}'"),
-            )
-            .maybe_with_span(span));
+        let file = |name| {
+            args.operand(name)
+                .map(Val::to_text)
+                .filter(|file| file != "-")
+        };
+        UniqArgs {
+            filter: match args.text("filter") {
+                Some("repeated") => DuplicateFilter::RepeatedOnly,
+                Some("all-repeated") => DuplicateFilter::AllRepeated,
+                Some("unique") => DuplicateFilter::UniqueOnly,
+                _ => DuplicateFilter::All,
+            },
+            count: args.flag("count"),
+            ignore_case: args.flag("ignore-case"),
+            skip_fields: count("skip-fields"),
+            skip_chars: count("skip-chars"),
+            zero_terminated: args.flag("zero-terminated"),
+            input_file: file("INPUT"),
+            output_file: file("OUTPUT"),
         }
     }
-
-    Ok(config)
 }
+
+const fn filter(short: char, long: &'static str, description: &'static str) -> Flag {
+    Flag {
+        id: "filter",
+        short: Some(short),
+        long: Some(long),
+        aliases: &[],
+        value: FlagValue::Set(long),
+        description,
+    }
+}
+
+const fn skip(short: char, long: &'static str, description: &'static str) -> Flag {
+    Flag {
+        id: long,
+        short: Some(short),
+        long: Some(long),
+        aliases: &[],
+        value: FlagValue::Required(Value {
+            name: "N",
+            kind: ValueKind::Count,
+        }),
+        description,
+    }
+}
+
+/// No input file, or `-`.
+fn uniq_reads_stdin(args: &Arguments) -> bool {
+    args.operand("INPUT")
+        .is_none_or(|file| file.to_text() == "-")
+}
+
+pub static UNIQ: CommandSpec = CommandSpec {
+    name: "uniq",
+    summary: "Collapse adjacent duplicate lines or items",
+    description: "Compares each line of a file, or item of a pipeline, with the \
+        one before it and keeps one of each run of equal neighbours. Sort first \
+        to collapse duplicates that are not adjacent.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "count",
+                Some('c'),
+                Some("count"),
+                "Prefix each line with how many times it occurred",
+            ),
+            filter('d', "repeated", "Only lines that repeat, once per run"),
+            filter('D', "all-repeated", "Every line of each repeated run"),
+            filter('u', "unique", "Only lines that do not repeat"),
+            Flag::switch(
+                "ignore-case",
+                Some('i'),
+                Some("ignore-case"),
+                "Compare without regard to case",
+            ),
+            skip('f', "skip-fields", "Compare from field N + 1 on"),
+            skip('s', "skip-chars", "Compare from character N + 1 on"),
+            Flag::switch(
+                "zero-terminated",
+                Some('z'),
+                Some("zero-terminated"),
+                "Lines end with a NUL byte instead of a newline",
+            ),
+        ],
+        positionals: &[
+            Positional {
+                name: "INPUT",
+                kind: ValueKind::Path,
+                description: "Read this file instead of the pipeline; `-` is standard input",
+                required: false,
+            },
+            Positional {
+                name: "OUTPUT",
+                kind: ValueKind::Path,
+                description: "Write to this file; `-` is standard output",
+                required: false,
+            },
+        ],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "echo a a b b c | uniq",
+            explanation: "One of each run: a, b, c.",
+        },
+        Example {
+            input: "echo a a b c c | uniq -d",
+            explanation: "Only the lines that repeat: a, c.",
+        },
+        Example {
+            input: "echo a a b | uniq -c",
+            explanation: "Each line with its count.",
+        },
+    ],
+    related: &["sort", "head", "tail"],
+    contract: Contract {
+        shadows: Some(Shadowing {
+            reads_stdin: Some(uniq_reads_stdin),
+            ..Shadowing::NONE
+        }),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
 
 fn extract_comparison_key<'a>(
     s: &'a str,
@@ -1858,12 +1802,12 @@ impl UniqEngine {
 
 pub fn uniq_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let config = parse_uniq_args(&args, span)?;
+    let config = UniqArgs::from_arguments(&args);
 
     let canonical_input = if let Some(ref p) = config.input_file {
         let raw = resolve_user_path(p, env);
@@ -2297,42 +2241,48 @@ pub fn watch_builtin(
     Ok(())
 }
 
+pub static MKDIR: CommandSpec = CommandSpec {
+    name: "mkdir",
+    summary: "Create directories",
+    description: "Creates each directory named, under the write capabilities in \
+        force. Without `-p` the parent must exist and the directory must not.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "parents",
+            Some('p'),
+            Some("parents"),
+            "Create missing parents too, and accept a directory that exists",
+        )],
+        rest: Some(Positional {
+            name: "DIRECTORY",
+            kind: ValueKind::Path,
+            description: "",
+            required: true,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "mkdir -p build/out",
+        explanation: "Create build/out and build if it is missing.",
+    }],
+    related: &["touch"],
+    contract: Contract {
+        shadows: Some(Shadowing::NONE),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn mkdir_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "mkdir: missing operand")
-                .maybe_with_span(span),
-        );
-    }
-
-    let mut make_parents = false;
-    let mut paths = Vec::new();
-
-    for arg in args {
-        if let Val::String(s) = arg {
-            if s == "-p" || s == "--parents" {
-                make_parents = true;
-            } else {
-                paths.push(s);
-            }
-        }
-    }
-
-    if paths.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "mkdir: missing operand")
-                .maybe_with_span(span),
-        );
-    }
-
-    for path_str in paths {
-        let path = resolve_user_path(&path_str, env);
+    let make_parents = args.flag("parents");
+    for directory in args.rest() {
+        let path = resolve_user_path(&directory.to_text(), env);
         env.enforce_capability("mkdir", CapAction::WriteDir(path.clone()))?;
 
         if make_parents {

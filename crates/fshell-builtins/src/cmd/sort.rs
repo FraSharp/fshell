@@ -1,128 +1,102 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-pub(crate) struct SortArgs {
-    reverse: bool,
-    key: Option<String>,
-    direct_list: Option<Vec<Val>>,
+fn field_name(value: &Val) -> Option<Val> {
+    matches!(value, Val::String(name) if !name.is_empty()).then(|| value.clone())
 }
 
-/// The options this builtin implements: `-r`/`--reverse`, `-k`/`--key FIELD`
-/// and a list operand. Anything else is the `sort` utility's.
-pub(crate) fn parse_sort_args(
-    args: &[Val],
-    span: Option<SourceSpan>,
-) -> Result<SortArgs, ShellError> {
-    let mut reverse = false;
-    let mut key = None;
-    let mut direct_list = None;
-    let mut end_of_opts = false;
-
-    let mut idx = 0;
-    while idx < args.len() {
-        match &args[idx] {
-            Val::String(s) if !end_of_opts && (s == "-r" || s == "--reverse") => {
-                reverse = true;
-            }
-            Val::String(s) if !end_of_opts && (s == "-k" || s == "--key") => {
-                if idx + 1 < args.len() {
-                    if let Val::String(k) = &args[idx + 1] {
-                        key = Some(k.clone());
-                        idx += 1;
-                    } else {
-                        return Err(BuiltinError::InvalidArgument {
-                            cmd: "sort".into(),
-                            arg: format!(
-                                "value for -k/--key must be a string, got: {:?}",
-                                args[idx + 1]
-                            ),
-                            span,
-                        }
-                        .into());
-                    }
-                } else {
-                    return Err(BuiltinError::MissingArgument {
-                        cmd: "sort".into(),
-                        description: "key field name after -k/--key".into(),
-                        span,
-                    }
-                    .into());
-                }
-            }
-            Val::String(s) if !end_of_opts && s.starts_with("--key=") => {
-                let k = s["--key=".len()..].to_string();
-                if k.is_empty() {
-                    return Err(BuiltinError::InvalidArgument {
-                        cmd: "sort".into(),
-                        arg: s.clone(),
-                        span,
-                    }
-                    .into());
-                }
-                key = Some(k);
-            }
-            Val::String(s) if !end_of_opts && s == "--" => {
-                end_of_opts = true;
-            }
-            Val::String(s) if !end_of_opts && s.starts_with('-') => {
-                return Err(BuiltinError::InvalidArgument {
-                    cmd: "sort".into(),
-                    arg: s.clone(),
-                    span,
-                }
-                .into());
-            }
-            Val::List(l) => {
-                if direct_list.is_some() {
-                    return Err(BuiltinError::InvalidArgument {
-                        cmd: "sort".into(),
-                        arg: "multiple list arguments".into(),
-                        span,
-                    }
-                    .into());
-                }
-                direct_list = Some(l.clone());
-            }
-            other => {
-                return Err(BuiltinError::InvalidArgument {
-                    cmd: "sort".into(),
-                    arg: format!("{:?}", other),
-                    span,
-                }
-                .into());
-            }
-        }
-        idx += 1;
-    }
-
-    Ok(SortArgs {
-        reverse,
-        key,
-        direct_list,
-    })
+fn list(value: &Val) -> Option<Val> {
+    matches!(value, Val::List(_)).then(|| value.clone())
 }
+
+/// With no list operand the builtin sorts its input; sorting files is the
+/// utility's, which the signature leaves to it by admitting no file.
+fn sorts_input(args: &Arguments) -> bool {
+    args.operands().is_empty()
+}
+
+pub static SORT: CommandSpec = CommandSpec {
+    name: "sort",
+    summary: "Sort pipeline items, or a list, by value or by a field",
+    description: "Collects every item of the pipeline, or of the list given, and \
+        returns them in ascending order. Records are compared by the field `-k` \
+        names; text read as bytes is sorted line by line. Options it does not \
+        implement (`-n`, `-t`) and file operands are the `sort` utility's.",
+    signature: Signature {
+        flags: &[
+            Flag::switch("reverse", Some('r'), Some("reverse"), "Descending order"),
+            Flag {
+                id: "key",
+                short: Some('k'),
+                long: Some("key"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "FIELD",
+                    kind: ValueKind::Custom {
+                        expected: "a field name",
+                        convert: field_name,
+                    },
+                }),
+                description: "Compare records by this field",
+            },
+        ],
+        positionals: &[Positional {
+            name: "LIST",
+            kind: ValueKind::Custom {
+                expected: "a list",
+                convert: list,
+            },
+            description: "Sort this list instead of the pipeline",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "ls | sort -k size -r",
+            explanation: "Entries from largest to smallest.",
+        },
+        Example {
+            input: "sort [3, 1, 2]",
+            explanation: "The list in ascending order.",
+        },
+    ],
+    related: &["uniq", "head"],
+    contract: Contract {
+        shadows: Some(Shadowing {
+            reads_stdin: Some(sorts_input),
+            ..Shadowing::NONE
+        }),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
 
 pub fn sort_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let SortArgs {
-        reverse,
-        key,
-        direct_list,
-    } = parse_sort_args(&args, span)?;
+    let reverse = args.flag("reverse");
+    let key = args.text("key").map(str::to_string);
+    let direct_list = match args.operand("LIST") {
+        Some(Val::List(items)) => Some(items.clone()),
+        _ => None,
+    };
 
     let sort_max_items = env.options.read().sort_max_items;
 

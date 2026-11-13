@@ -45,6 +45,10 @@ Arc<dyn Fn(
 
 builtins are registered into the environment at startup via `fshell_builtins::init(&env)` or dynamically via `env.register_builtin(name, handler)`.
 
+### command specifications
+
+a builtin registered with `env.register_command(&SPEC, handler)` is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its summary, description, examples, signature (flags, operands, subcommands) and runtime contract (input preference, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `head`, `tail`, `sort`, `uniq` and `mkdir` use them.
+
 ---
 
 ## navigation & directory stack

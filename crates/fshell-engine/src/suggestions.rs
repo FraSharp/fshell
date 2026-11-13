@@ -5,7 +5,7 @@ use crate::{Env, PATH_CACHE, resolve_config_dir};
 use fshell_core::Val;
 
 /// The largest edit distance a suggestion may be from what was typed.
-const MAX_SUGGESTION_DISTANCE: usize = 2;
+pub(crate) const MAX_SUGGESTION_DISTANCE: usize = 2;
 
 /// The edit distance from `target` to `candidate` when it is at most `limit`,
 /// counting an insertion, deletion, substitution or swap of two adjacent
