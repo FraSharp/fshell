@@ -1217,26 +1217,40 @@ fn list_hooks(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
     Ok(())
 }
 
+const FUNCTION_NAME: Signature = Signature {
+    positionals: &[Positional {
+        name: "FUNCTION",
+        kind: ValueKind::Text,
+        description: "",
+        required: true,
+    }],
+    ..Signature::NONE
+};
+
+pub static FUNCED: CommandSpec = CommandSpec {
+    name: "funced",
+    summary: "Edit a function in your editor",
+    description: "Writes FUNCTION's source to a temporary file, opens it in `$EDITOR` (or `$VISUAL`, or nano), and defines the function again from what you save.",
+    signature: FUNCTION_NAME,
+    examples: &[Example {
+        input: "funced greet",
+        explanation: "Edit greet and reload it.",
+    }],
+    related: &["funced", "funcsave"],
+    contract: Contract::NONE,
+};
+
 pub fn funced_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::InvalidArgument, "funced: expected function name")
-                .maybe_with_span(span),
-        );
-    }
-    let Val::String(name) = &args[0] else {
-        return Err(ShellError::new(
-            ErrorCode::InvalidArgument,
-            "funced: function name must be a string",
-        )
-        .maybe_with_span(span));
-    };
+    let name = &args
+        .operand("FUNCTION")
+        .map(Val::to_text)
+        .unwrap_or_default();
 
     // 1. Retrieve function from memory
     let Some(def) = env.fns.read().get(name).cloned() else {
@@ -1404,25 +1418,30 @@ pub fn funced_builtin(
     Ok(())
 }
 
+pub static FUNCSAVE: CommandSpec = CommandSpec {
+    name: "funcsave",
+    summary: "Save a function to init.fsh",
+    description: "Writes FUNCTION's source to `init.fsh`, replacing an earlier definition, so every new shell has it.",
+    signature: FUNCTION_NAME,
+    examples: &[Example {
+        input: "funcsave greet",
+        explanation: "Keep greet across sessions.",
+    }],
+    related: &["funced", "funcsave"],
+    contract: Contract::NONE,
+};
+
 pub fn funcsave_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        return Err(ShellError::new(
-            ErrorCode::InvalidArgument,
-            "funcsave: expected function name",
-        )
-        .maybe_with_span(span));
-    }
-    let Val::String(name) = &args[0] else {
-        return Err("funcsave: function name must be a string"
-            .to_string()
-            .into());
-    };
+    let name = &args
+        .operand("FUNCTION")
+        .map(Val::to_text)
+        .unwrap_or_default();
 
     // 1. Retrieve function from memory
     let Some(def) = env.fns.read().get(name).cloned() else {

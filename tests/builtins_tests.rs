@@ -1298,61 +1298,6 @@ async fn test_integration_pushd_popd_dirs_streaming() {
 }
 
 #[tokio::test]
-async fn test_explain_builtin_specific_code_and_list() {
-    let env = setup_test_env();
-
-    // Test explain with specific code
-    let mut parser = fshell_core::Parser::new("explain FSH-TYPE-001");
-    let stmts = parser.parse_statements().unwrap();
-    if let Stmt::Expr(expr) = stmts[0].unpack()
-        && let Expr::Pipeline(pipeline) = expr.unpack()
-    {
-        let res = fshell_engine::collect_pipeline(pipeline, &env)
-            .await
-            .unwrap();
-        assert_eq!(res.len(), 1);
-        let text = res[0].to_text();
-        assert!(text.contains("TypeError: FSH-TYPE-001"));
-        if option_env!("FSHELL_DOCS_BASE").is_some() {
-            assert!(text.contains("FSH-TYPE-001") && text.contains("docs:"));
-        } else {
-            assert!(!text.contains("↳ docs:"));
-        }
-    } else {
-        panic!("Expected pipeline statement");
-    }
-
-    // Test explain --list
-    let mut parser_list = fshell_core::Parser::new("explain --list");
-    let stmts_list = parser_list.parse_statements().unwrap();
-    if let Stmt::Expr(expr) = stmts_list[0].unpack()
-        && let Expr::Pipeline(pipeline) = expr.unpack()
-    {
-        let res_list = fshell_engine::collect_pipeline(pipeline, &env)
-            .await
-            .unwrap();
-        assert_eq!(res_list.len(), 1);
-        if let Val::List(items) = &res_list[0] {
-            assert!(items.len() >= 40);
-            let first_map = &items[0];
-            if let Val::Map(m) = first_map {
-                assert!(m.contains_key(&ustr::ustr("code")));
-                assert!(m.contains_key(&ustr::ustr("name")));
-                if option_env!("FSHELL_DOCS_BASE").is_some() {
-                    assert!(m.contains_key(&ustr::ustr("docs_url")));
-                }
-            } else {
-                panic!("Expected map item in explain --list output");
-            }
-        } else {
-            panic!("Expected list from explain --list");
-        }
-    } else {
-        panic!("Expected pipeline statement");
-    }
-}
-
-#[tokio::test]
 async fn test_bind_and_keybindings_architecture() {
     let env = setup_test_env();
 

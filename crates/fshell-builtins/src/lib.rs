@@ -71,18 +71,13 @@ pub fn init(env: &Env) {
         ("starship_init".to_string(), Arc::new(starship_init_builtin)),
         ("bind".to_string(), Arc::new(builtin_bind)),
         ("bindkey".to_string(), Arc::new(builtin_bind)),
-        ("explain".to_string(), Arc::new(explain_builtin)),
         ("ls".to_string(), Arc::new(ls_builtin)),
         ("files".to_string(), Arc::new(files::files_builtin)),
         ("watch".to_string(), Arc::new(watch_builtin)),
         ("kill".to_string(), Arc::new(kill_builtin)),
-        ("funced".to_string(), Arc::new(funced_builtin)),
-        ("funcsave".to_string(), Arc::new(funcsave_builtin)),
         ("help".to_string(), Arc::new(help::help_builtin)),
         ("read".to_string(), Arc::new(read::read_builtin)),
         ("echo".to_string(), Arc::new(echo_builtin)),
-        ("type".to_string(), Arc::new(type_builtin)),
-        ("reload".to_string(), Arc::new(reload_builtin)),
         ("config".to_string(), Arc::new(config_builtin)),
         ("set".to_string(), Arc::new(set_builtin)),
         ("test".to_string(), Arc::new(test_builtin)),
@@ -201,6 +196,11 @@ pub fn init(env: &Env) {
     env.register_command(&integrations::FZF_INIT, fzf_init_builtin);
     env.register_command(&dev_env::EVAL_DIRENV, dev_env::eval_direnv_builtin);
     env.register_command(&dev_env::LOAD_ENV_FILE, dev_env::load_env_file_builtin);
+    env.register_command(&cmd::explain::EXPLAIN, explain_builtin);
+    env.register_command(&cmd::fs::TYPE, type_builtin);
+    env.register_command(&cmd::config::FUNCED, funced_builtin);
+    env.register_command(&cmd::config::FUNCSAVE, funcsave_builtin);
+    env.register_command(&cmd::misc::RELOAD, reload_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),
@@ -1472,7 +1472,7 @@ mod tests {
     async fn test_type_builtin_no_args_errors() {
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
-        let result = type_builtin(None, vec![], &env, tx, None);
+        let result = call(&env, "type", vec![], tx);
         assert!(result.is_err());
         assert!(result.unwrap_err().message.contains("missing operand"));
     }
@@ -1482,7 +1482,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        type_builtin(None, vec![Val::String("ls".to_string())], &env, tx, None).unwrap();
+        call(&env, "type", vec![Val::String("ls".to_string())], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some());
@@ -1510,12 +1510,11 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        type_builtin(
-            None,
-            vec![Val::String("nonexistent_command_xyzzy".to_string())],
+        call(
             &env,
+            "type",
+            vec![Val::String("nonexistent_command_xyzzy".to_string())],
             tx,
-            None,
         )
         .unwrap();
 
@@ -1542,7 +1541,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(100);
 
         // "wc" is a standard system binary, not an fshell builtin
-        type_builtin(None, vec![Val::String("wc".to_string())], &env, tx, None).unwrap();
+        call(&env, "type", vec![Val::String("wc".to_string())], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some());

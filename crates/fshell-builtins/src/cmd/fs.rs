@@ -2082,29 +2082,40 @@ pub fn wrap_builtin(
     Ok(())
 }
 
+pub static TYPE: CommandSpec = CommandSpec {
+    name: "type",
+    summary: "Tell what a command name runs",
+    description: "Emits a record per NAME with its `type`, resolved in the order \
+        dispatch resolves a command: `user-function`, `builtin`, `alias` (with its \
+        `expansion`), `keyword`, `external` (with its `path`) or `not-found`.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "NAME",
+            kind: ValueKind::Text,
+            description: "",
+            required: true,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "type ls git ll",
+        explanation: "Whether each is a builtin, an alias or a program.",
+    }],
+    related: &["which", "alias"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn type_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let names: Vec<String> = args
-        .into_iter()
-        .map(|arg| match arg {
-            Val::String(s) => Ok(s),
-            other => Err(format!("type: arguments must be strings, got {:?}", other)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    if names.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "type: missing operand")
-                .maybe_with_span(span),
-        );
-    }
-
-    for name in names {
+    for name in args.rest().iter().map(Val::to_text) {
         let result = type_one(&name, env);
         let tx_clone = tx.clone();
         tokio::spawn(async move {

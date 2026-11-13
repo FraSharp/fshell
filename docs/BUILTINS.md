@@ -357,7 +357,7 @@ for a plain-language explanation of a pipeline, use the assistant:
 `ai --explain "ps | filter cpu > 50.0 | map pid command"`.
 
 ### `reload`
-reloads configuration or performs a full process handoff (`reload --full`) while preserving state.
+re-runs `init.fsh`, or with `--full` replaces the shell process with a fresh `fsh` that keeps its variables, functions, capabilities, hooks, options and directory. `-b`/`--build` (with `-d`/`--build-debug` or `-r`/`--build-release` to choose the profile, as in `-br`) first rebuilds fshell from its source tree with cargo.
 
 ### `alias`
 defines or lists command aliases:

@@ -5,6 +5,9 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::{ErrorCode, FshDiag};
 use fshell_core::val::FxIndexMap;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, Positional, Signature, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_hash::FxBuildHasher;
 use fshell_render::{RenderConfig, RenderFormat};
@@ -13,9 +16,43 @@ use std::str::FromStr;
 use std::sync::Arc;
 use ustr::ustr;
 
+pub static EXPLAIN: CommandSpec = CommandSpec {
+    name: "explain",
+    summary: "Explain errors and error codes",
+    description: "Describes the most recent error in this session, the error CODE \
+        given, or with `--list` every registered code and its category.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "list",
+            Some('l'),
+            Some("list"),
+            "List every error code and its category",
+        )],
+        positionals: &[Positional {
+            name: "CODE",
+            kind: ValueKind::Text,
+            description: "An error code such as FSH-TYPE-001",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "explain",
+            explanation: "Why the last command failed.",
+        },
+        Example {
+            input: "explain FSH-IO-001",
+            explanation: "What that error code means.",
+        },
+    ],
+    related: &["help"],
+    contract: Contract::NONE,
+};
+
 pub fn explain_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
@@ -28,36 +65,7 @@ pub fn explain_builtin(
         is_interactive: false,
     };
 
-    let arg_strings: Vec<String> = args
-        .iter()
-        .map(|v| match v {
-            Val::String(s) => s.clone(),
-            other => other.to_text(),
-        })
-        .collect();
-
-    if arg_strings.iter().any(|a| a == "--help" || a == "-h") {
-        let help_text = "\
-explain - Inspect diagnostics, error codes, and failure details
-
-USAGE:
-    explain              Explain the most recent error in this session
-    explain <CODE>       Explain a specific error code (e.g. FSH-TYPE-001)
-    explain --list       List all registered error codes and categories
-
-EXAMPLES:
-    explain
-    explain FSH-IO-001
-    explain --list
-";
-        let payload = Arc::new(Val::String(help_text.to_string()));
-        tokio::spawn(async move {
-            let _ = tx.send(PipelinePayload::Data(payload)).await;
-        });
-        return Ok(());
-    }
-
-    if arg_strings.iter().any(|a| a == "--list" || a == "-l") {
+    if args.flag("list") {
         let all_codes = [
             ErrorCode::General,
             ErrorCode::ParseError,
@@ -127,14 +135,21 @@ EXAMPLES:
             })
             .collect();
 
-        let payload = Arc::new(Val::List(list));
         tokio::spawn(async move {
-            let _ = tx.send(PipelinePayload::Data(payload)).await;
+            for record in list {
+                if tx
+                    .send(PipelinePayload::Data(Arc::new(record)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
         });
         return Ok(());
     }
 
-    if let Some(target_code_str) = arg_strings.first() {
+    if let Some(target_code_str) = args.operand("CODE").map(Val::to_text).as_ref() {
         let code_res = ErrorCode::from_str(target_code_str);
         match code_res {
             Ok(code) => {

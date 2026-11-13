@@ -7,8 +7,8 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_engine::command::{
-    Arguments, CommandSpec, Contract, Example, OptionSyntax, Positional, Shadowing, Signature,
-    ValueKind,
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Shadowing, Signature, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
@@ -86,33 +86,70 @@ fn clone_workspace_root() -> Result<PathBuf, ShellError> {
     Ok(cache_dir)
 }
 
+const fn build_profile(short: char, long: &'static str, profile: &'static str) -> Flag {
+    Flag {
+        id: "profile",
+        short: Some(short),
+        long: Some(long),
+        aliases: &[],
+        value: FlagValue::Set(profile),
+        description: "Rebuild with this cargo profile, then restart",
+    }
+}
+
+pub static RELOAD: CommandSpec = CommandSpec {
+    name: "reload",
+    summary: "Re-read the configuration, or restart the shell",
+    description: "Runs `init.fsh` again. `--full` instead replaces the shell process \
+        with a fresh `fsh` that keeps the variables, functions, capabilities, \
+        hooks, options and directory. The build options first rebuild fshell \
+        from its source tree with cargo (`-b` in the profile of the running \
+        binary) and then restart into the result. `-bd` and `-br` combine `-b` \
+        with a profile.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "full",
+                None,
+                Some("full"),
+                "Restart the shell, keeping its state",
+            ),
+            Flag::switch(
+                "build",
+                Some('b'),
+                Some("build"),
+                "Rebuild fshell, then restart",
+            ),
+            build_profile('d', "build-debug", "debug"),
+            build_profile('r', "build-release", "release"),
+        ],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "reload",
+            explanation: "Apply edits to init.fsh.",
+        },
+        Example {
+            input: "reload -br",
+            explanation: "Rebuild in release mode and restart into it.",
+        },
+    ],
+    related: &["config"],
+    contract: Contract::NONE,
+};
+
 pub fn reload_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     _tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let is_build_debug = args.iter().any(|arg| match arg {
-        Val::String(s) => s == "--build-debug" || s == "-bd",
-        _ => false,
-    });
-    let is_build_release = args.iter().any(|arg| match arg {
-        Val::String(s) => s == "--build-release" || s == "-br",
-        _ => false,
-    });
-    let is_build = is_build_debug
-        || is_build_release
-        || args.iter().any(|arg| match arg {
-            Val::String(s) => s == "--build" || s == "-b",
-            _ => false,
-        });
-
-    let is_full = is_build
-        || args.iter().any(|arg| match arg {
-            Val::String(s) => s == "--full",
-            _ => false,
-        });
+    let is_build_debug = args.text("profile") == Some("debug");
+    let is_build_release = args.text("profile") == Some("release");
+    let is_build = args.flag("build") || args.flag("profile");
+    let is_full = is_build || args.flag("full");
 
     if !is_full {
         let env_clone = env.clone();

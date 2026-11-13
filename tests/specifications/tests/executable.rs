@@ -28,6 +28,7 @@ mod directory_listing;
 mod directory_navigation;
 mod disk_usage;
 mod doctor;
+mod error_explanations;
 mod git_repository;
 mod last_result;
 mod process_listing;
