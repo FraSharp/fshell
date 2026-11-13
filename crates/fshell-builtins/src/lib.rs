@@ -80,9 +80,6 @@ pub fn init(env: &Env) {
         ("csv".to_string(), Arc::new(csv::csv_builtin)),
         ("select".to_string(), Arc::new(select::select_builtin)),
         ("watch".to_string(), Arc::new(watch_builtin)),
-        ("cd".to_string(), Arc::new(cd_builtin)),
-        ("z".to_string(), Arc::new(z_builtin)),
-        ("zi".to_string(), Arc::new(zi_builtin)),
         ("jobs".to_string(), Arc::new(jobs_builtin)),
         ("fg".to_string(), Arc::new(fg_builtin)),
         ("bg".to_string(), Arc::new(bg_builtin)),
@@ -91,7 +88,6 @@ pub fn init(env: &Env) {
         ("funced".to_string(), Arc::new(funced_builtin)),
         ("funcsave".to_string(), Arc::new(funcsave_builtin)),
         ("help".to_string(), Arc::new(help::help_builtin)),
-        ("pwd".to_string(), Arc::new(pwd_builtin)),
         ("read".to_string(), Arc::new(read::read_builtin)),
         (
             "eval_direnv".to_string(),
@@ -101,9 +97,6 @@ pub fn init(env: &Env) {
             "load_env_file".to_string(),
             Arc::new(dev_env::load_env_file_builtin),
         ),
-        ("pushd".to_string(), Arc::new(pushd_builtin)),
-        ("popd".to_string(), Arc::new(popd_builtin)),
-        ("dirs".to_string(), Arc::new(dirs_builtin)),
         ("echo".to_string(), Arc::new(echo_builtin)),
         ("clear".to_string(), Arc::new(clear_builtin)),
         ("wrap".to_string(), Arc::new(wrap_builtin)),
@@ -207,6 +200,13 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::env::ENV, env_builtin);
     env.register_command(&cmd::misc::WHICH, which_builtin);
     env.register_command(&cmd::misc::SLEEP, sleep_builtin);
+    env.register_command(&cmd::fs::CD, cd_builtin);
+    env.register_command(&cmd::fs::PWD, pwd_builtin);
+    env.register_command(&cmd::fs::PUSHD, pushd_builtin);
+    env.register_command(&cmd::fs::POPD, popd_builtin);
+    env.register_command(&cmd::fs::DIRS, dirs_builtin);
+    env.register_command(&cmd::frecency::Z, z_builtin);
+    env.register_command(&cmd::frecency::ZI, zi_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),
@@ -223,10 +223,6 @@ pub fn init(env: &Env) {
             Arc::new(ff::ff_builtin) as fshell_engine::BuiltinHandler,
         ),
         ("ls", Arc::new(ls_builtin) as fshell_engine::BuiltinHandler),
-        (
-            "pwd",
-            Arc::new(pwd_builtin) as fshell_engine::BuiltinHandler,
-        ),
         (
             "echo",
             Arc::new(echo_builtin) as fshell_engine::BuiltinHandler,
@@ -292,6 +288,17 @@ mod tests {
         let lock = CD_LOCK.lock();
         let home = PathBuf::from(std::env::var("HOME").unwrap());
         (lock, home)
+    }
+
+    /// Run the registered builtin `name`, as dispatch would.
+    fn call(
+        env: &Env,
+        name: &str,
+        args: Vec<Val>,
+        tx: fshell_engine::PipeSender,
+    ) -> Result<(), fshell_core::ShellError> {
+        let handler = env.get_builtin(name).unwrap();
+        handler(None, args, env, tx, None)
     }
 
     fn init_test_env() -> Env {
@@ -716,12 +723,11 @@ mod tests {
             .grant(ResourceHandle::ReadDir(tmp.clone()));
 
         let (tx, _rx) = mpsc::channel(100);
-        let result = cd_builtin(
-            None,
-            vec![Val::String(tmp.to_string_lossy().to_string())],
+        let result = call(
             &env,
+            "cd",
+            vec![Val::String(tmp.to_string_lossy().to_string())],
             tx,
-            None,
         );
         assert!(result.is_ok(), "cd to valid dir failed: {:?}", result.err());
         assert_eq!(env.cwd(), tmp);
@@ -734,12 +740,11 @@ mod tests {
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = cd_builtin(
-            None,
-            vec![Val::String("/fshell_test_nonexistent_xyz".into())],
+        let err = call(
             &env,
+            "cd",
+            vec![Val::String("/fshell_test_nonexistent_xyz".into())],
             tx,
-            None,
         )
         .unwrap_err();
         assert!(
@@ -750,12 +755,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cd_non_string_argument_returns_error() {
+    async fn test_cd_rejects_a_value_that_is_not_a_path() {
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = cd_builtin(None, vec![Val::Bool(false)], &env, tx, None).unwrap_err();
-        assert!(err.message.contains("string"), "got: {err}");
+        let err = call(&env, "cd", vec![Val::List(vec![])], tx).unwrap_err();
+        assert_eq!(
+            err.code,
+            fshell_core::diagnostic::ErrorCode::InvalidArgument
+        );
+        assert!(err.message.contains("for DIRECTORY"), "got: {err}");
     }
 
     #[tokio::test]
@@ -773,7 +782,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(100);
 
-        let result = cd_builtin(None, vec![], &env, tx, None);
+        let result = call(&env, "cd", vec![], tx);
         assert!(result.is_ok(), "cd with no args failed: {:?}", result.err());
         assert_eq!(env.cwd(), home_canonical, "expected to land in HOME");
     }
@@ -796,7 +805,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = cd_builtin(None, vec![Val::String(".".into())], &env, tx, None).unwrap_err();
+        let err = call(&env, "cd", vec![Val::String(".".into())], tx).unwrap_err();
         assert!(
             err.message.contains("Permission denied") || err.message.contains("Capability denied"),
             "got: {err}"
@@ -817,7 +826,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(100);
 
-        let result = cd_builtin(None, vec![Val::String("~".into())], &env, tx, None);
+        let result = call(&env, "cd", vec![Val::String("~".into())], tx);
         assert!(result.is_ok(), "cd ~ failed: {:?}", result.err());
         assert_eq!(env.cwd(), home_canonical, "expected ~ to expand to HOME");
     }
@@ -839,12 +848,11 @@ mod tests {
             .grant(ResourceHandle::ReadDir(tmp.clone()));
 
         let (tx, _rx) = mpsc::channel(100);
-        cd_builtin(
-            None,
-            vec![Val::String(tmp.to_string_lossy().to_string())],
+        call(
             &env,
+            "cd",
+            vec![Val::String(tmp.to_string_lossy().to_string())],
             tx,
-            None,
         )
         .unwrap();
 
@@ -973,12 +981,11 @@ mod tests {
 
         // CD to target_dir
         let (tx, _rx) = mpsc::channel(100);
-        cd_builtin(
-            None,
-            vec![Val::String(target_dir.to_string_lossy().to_string())],
+        call(
             &env,
+            "cd",
+            vec![Val::String(target_dir.to_string_lossy().to_string())],
             tx,
-            None,
         )
         .unwrap();
 
@@ -998,7 +1005,7 @@ mod tests {
 
         // Check CD - back
         let (tx2, _rx2) = mpsc::channel(100);
-        cd_builtin(None, vec![Val::String("-".to_string())], &env, tx2, None).unwrap();
+        call(&env, "cd", vec![Val::String("-".to_string())], tx2).unwrap();
         assert_eq!(env.cwd(), old_dir);
 
         // Test Smart CD Fallback
@@ -1016,14 +1023,7 @@ mod tests {
 
         // Try CD with a fuzzy argument that doesn't exist on disk
         let (tx3, _rx3) = mpsc::channel(100);
-        z_builtin(
-            None,
-            vec![Val::String("target_dir".to_string())],
-            &env,
-            tx3,
-            None,
-        )
-        .unwrap();
+        call(&env, "z", vec![Val::String("target_dir".to_string())], tx3).unwrap();
 
         assert_eq!(env.cwd(), target_dir);
 
@@ -1065,12 +1065,11 @@ mod tests {
 
         // Test exact fallback (since target_dir exists, z target_dir will navigate directly)
         let (tx, _rx) = mpsc::channel(100);
-        z_builtin(
-            None,
-            vec![Val::String(target_dir.to_string_lossy().to_string())],
+        call(
             &env,
+            "z",
+            vec![Val::String(target_dir.to_string_lossy().to_string())],
             tx,
-            None,
         )
         .unwrap();
         assert_eq!(env.cwd(), target_dir);
@@ -1089,14 +1088,7 @@ mod tests {
 
         // Verify z_builtin fuzzy matching works
         let (tx2, _rx2) = mpsc::channel(100);
-        z_builtin(
-            None,
-            vec![Val::String("z_target".to_string())],
-            &env,
-            tx2,
-            None,
-        )
-        .unwrap();
+        call(&env, "z", vec![Val::String("z_target".to_string())], tx2).unwrap();
         assert_eq!(env.cwd(), target_dir);
 
         // Change back to dummy_home to test subdirectory matching
@@ -1131,12 +1123,11 @@ mod tests {
 
         // Verify "z foo /" matches subdirectory under target_dir (i.e. subdir), NOT unrelated_foo
         let (tx3, _rx3) = mpsc::channel(100);
-        z_builtin(
-            None,
-            vec![Val::String("foo".to_string()), Val::String("/".to_string())],
+        call(
             &env,
+            "z",
+            vec![Val::String("foo".to_string()), Val::String("/".to_string())],
             tx3,
-            None,
         )
         .unwrap();
         assert_eq!(env.cwd(), subdir);

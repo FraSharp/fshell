@@ -7,6 +7,9 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::lock::Mutex;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, OptionSyntax, Positional, Signature, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::path::PathBuf;
@@ -255,14 +258,68 @@ fn age_factor(age_secs: u64) -> f64 {
     }
 }
 
+const KEYWORDS: Positional = Positional {
+    name: "KEYWORD",
+    kind: ValueKind::Text,
+    description: "",
+    required: false,
+};
+
+/// `KEYWORD`s as fragments of the path to match, lowercased, and whether a
+/// `/` among them limits the match to directories below the current one.
+fn match_terms(args: &Arguments) -> (Vec<String>, bool) {
+    let mut fragments = Vec::new();
+    let mut subdirectory_only = false;
+    for word in args.rest().iter().map(Val::to_text) {
+        if word == "/" {
+            subdirectory_only = true;
+        } else {
+            fragments.push(word.to_lowercase());
+        }
+    }
+    (fragments, subdirectory_only)
+}
+
+pub static Z: CommandSpec = CommandSpec {
+    name: "z",
+    summary: "Jump to a frequently used directory",
+    description: "Changes to the highest-ranked directory whose path contains every \
+        KEYWORD, case-insensitively, ranking by how often and how recently `cd` \
+        visited it. A KEYWORD that names a directory changes to it directly, `-` \
+        returns to `$OLDPWD`, and a `/` among the KEYWORDs limits the match to \
+        directories below this one. Without KEYWORDs it emits the 20 best-ranked \
+        directories as records with `path` and `score`.",
+    signature: Signature {
+        rest: Some(KEYWORDS),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "z proj api",
+            explanation: "The best-ranked directory whose path has `proj` and `api` in it.",
+        },
+        Example {
+            input: "z | head -n 5",
+            explanation: "The five best-ranked directories.",
+        },
+    ],
+    related: &["zi", "cd"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn z_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
+    let words = args.rest();
+    if words.is_empty() {
         let db_path = match get_frecency_db_path() {
             Some(p) => p,
             None => return Err("HOME not set".to_string().into()),
@@ -303,7 +360,7 @@ pub fn z_builtin(
     }
 
     // Check if it's "-" first
-    let is_dash = args.len() == 1 && matches!(&args[0], Val::String(s) if s == "-");
+    let is_dash = words.len() == 1 && words[0].to_text() == "-";
     if is_dash {
         let oldpwd = match env.vars.read().get("OLDPWD") {
             Some(Val::String(path)) => PathBuf::from(path),
@@ -320,10 +377,8 @@ pub fn z_builtin(
     }
 
     // If there is a single argument that represents an existing directory (exact match)
-    if args.len() == 1
-        && let Val::String(ref s) = args[0]
-    {
-        let expanded = resolve_user_path(s, env);
+    if let [word] = words {
+        let expanded = resolve_user_path(&word.to_text(), env);
         if expanded.is_dir()
             && let Ok(target_path) = std::fs::canonicalize(&expanded)
         {
@@ -334,27 +389,7 @@ pub fn z_builtin(
         }
     }
 
-    let mut fragments = Vec::new();
-    let mut subdirectory_only = false;
-    for arg in args {
-        match arg {
-            Val::String(s) => {
-                if s == "/" {
-                    subdirectory_only = true;
-                } else {
-                    fragments.push(s.to_lowercase());
-                }
-            }
-            _ => {
-                return Err(ShellError::new(
-                    ErrorCode::InvalidArgument,
-                    "z arguments must be strings",
-                )
-                .maybe_with_span(span));
-            }
-        }
-    }
-
+    let (fragments, subdirectory_only) = match_terms(&args);
     let target = resolve_z_match(&fragments, subdirectory_only, Some(&env.cwd()))?;
 
     // Optional echo matched path if _ZO_ECHO == 1 or Z_ECHO == 1
@@ -373,33 +408,36 @@ pub fn z_builtin(
     Ok(())
 }
 
+pub static ZI: CommandSpec = CommandSpec {
+    name: "zi",
+    summary: "Pick a frequently used directory interactively",
+    description: "Lists the directories `z` would match for the KEYWORDs, best-ranked \
+        first, and changes to the one you pick: through `fzf` when it is installed \
+        (`$_ZO_FZF_OPTS` adds options), otherwise from a numbered list.",
+    signature: Signature {
+        rest: Some(KEYWORDS),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "zi src",
+        explanation: "Choose among the visited directories with `src` in the path.",
+    }],
+    related: &["z", "cd"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn zi_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let mut fragments = Vec::new();
-    let mut subdirectory_only = false;
-    for arg in args {
-        match arg {
-            Val::String(s) => {
-                if s == "/" {
-                    subdirectory_only = true;
-                } else {
-                    fragments.push(s.to_lowercase());
-                }
-            }
-            _ => {
-                return Err(ShellError::new(
-                    ErrorCode::InvalidArgument,
-                    "zi arguments must be strings",
-                )
-                .maybe_with_span(span));
-            }
-        }
-    }
+    let (fragments, subdirectory_only) = match_terms(&args);
 
     let db_path = match get_frecency_db_path() {
         Some(p) => p,

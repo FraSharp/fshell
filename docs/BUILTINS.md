@@ -66,7 +66,7 @@ cd ~            # switch to home directory
 prints the absolute path of the current working directory.
 
 ### `z` / `zi`
-frecency-based directory jumping powered by SQLite (`frecency.db`).
+jumps to the directory `cd` visited most often and most recently whose path contains every keyword. visits are kept as JSON in `frecency.db` under the config directory (`$FSH_Z_DB_PATH` overrides it). `z` with no keywords lists the best-ranked directories as `path`/`score` records.
 
 ```fsh
 z fshell        # jump to highest-scoring match containing "fshell"
@@ -75,9 +75,11 @@ zi              # open interactive fuzzy selector for frequent directories
 
 ### `pushd` / `popd` / `dirs`
 manages the shell directory stack:
-- `pushd <dir>`: pushes current directory to stack and switches to `<dir>`.
-- `popd`: pops the top directory off stack and navigates to it.
-- `dirs`: prints current directory stack as a `Val::List`.
+- `pushd <dir>`: pushes the current directory onto the stack and switches to `<dir>`; with no directory it swaps the current directory with the top of the stack.
+- `popd`: pops the top directory off the stack and switches to it.
+- `dirs`: prints the current directory followed by the stack on one line, or with `-v` one numbered entry per line.
+
+`pushd` and `popd` print the stack they leave, as `dirs` does.
 
 ---
 

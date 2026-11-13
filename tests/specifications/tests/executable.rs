@@ -25,6 +25,7 @@ mod compatibility_structured_streams;
 mod compatibility_words;
 mod complex_commands;
 mod directory_listing;
+mod directory_navigation;
 mod disk_usage;
 mod doctor;
 mod git_repository;

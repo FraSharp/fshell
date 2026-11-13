@@ -349,3 +349,38 @@ fn shadowing_builtins_admit_what_they_implement() -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+/// Navigation commands take a directory, or for `z` free-text keywords that
+/// may start with `-`.
+#[test]
+fn navigation_builtins_take_directories_and_keywords() -> Result<(), &'static str> {
+    use fshell_engine::command::Invocation;
+
+    let env = registered_environment();
+    let parse = |name: &str, args: &[&str]| {
+        let args: Vec<fshell_core::Val> = args
+            .iter()
+            .map(|w| fshell_core::Val::String((*w).to_string()))
+            .collect();
+        env.command_spec(name).map(|spec| spec.parse(&args))
+    };
+    match parse("z", &["-foo", "/"]).ok_or("z has no specification")? {
+        Ok(Invocation::Run(z)) => assert_eq!(z.rest().len(), 2),
+        other => {
+            return Err(if other.is_err() {
+                "z -foo is an error"
+            } else {
+                "z help"
+            });
+        }
+    }
+    for args in [&["-"][..], &[], &["dir"]] {
+        assert!(
+            matches!(parse("cd", args), Some(Ok(Invocation::Run(_)))),
+            "cd {args:?}"
+        );
+    }
+    assert!(matches!(parse("cd", &["a", "b"]), Some(Err(_))), "cd a b");
+    assert!(matches!(parse("popd", &["+1"]), Some(Err(_))), "popd +1");
+    Ok(())
+}

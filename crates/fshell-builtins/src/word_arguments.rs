@@ -8,10 +8,8 @@ use fshell_engine::Env;
 
 /// Builtins whose arguments are shell words — paths, flags and names — and
 /// so reach them as text even when they look like numbers (`ls -1`,
-/// `cd 2024`).
-const WORD_ARGUMENTS: &[&str] = &[
-    "cd", "dirs", "extract", "files", "hash", "ls", "pushd", "type", "z",
-];
+/// `ls 2024`).
+const WORD_ARGUMENTS: &[&str] = &["extract", "files", "hash", "ls", "type"];
 
 /// Mark each registered word-taking builtin's contract.
 pub(crate) fn register(env: &Env) {

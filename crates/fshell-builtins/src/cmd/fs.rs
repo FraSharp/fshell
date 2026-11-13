@@ -791,43 +791,59 @@ fn cd_change_dir(target: &std::path::Path, env: &Env) -> Result<(), ShellError> 
     Ok(())
 }
 
+const DIRECTORY: Positional = Positional {
+    name: "DIRECTORY",
+    kind: ValueKind::Path,
+    description: "",
+    required: false,
+};
+
+pub static CD: CommandSpec = CommandSpec {
+    name: "cd",
+    summary: "Change the working directory",
+    description: "Changes to DIRECTORY, or to your home directory without one; `-` \
+        changes back to `$OLDPWD` and prints it. With `cdable_vars` set, a \
+        DIRECTORY that does not exist may name a variable holding the path. Each \
+        change updates `$PWD` and `$OLDPWD`, is recorded for `z`, and with \
+        `autopushd` set pushes the previous directory onto the stack.",
+    signature: Signature {
+        positionals: &[DIRECTORY],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "cd ~/src",
+            explanation: "Change to the src directory under your home.",
+        },
+        Example {
+            input: "cd -",
+            explanation: "Return to the previous directory.",
+        },
+    ],
+    related: &["z", "pushd", "pwd"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn cd_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let raw_path = if !args.is_empty() {
-        match &args[0] {
-            Val::String(s) => {
-                let expanded = expand_tilde_for_env(s, env);
-                if !expanded.exists() {
-                    let cdable_vars = env.options.read().cdable_vars;
-                    if cdable_vars {
-                        let vars = env.vars.read();
-                        if let Some(Val::String(var_val)) = vars.get(s) {
-                            expand_tilde_for_env(var_val, env)
-                        } else {
-                            expanded
-                        }
-                    } else {
-                        expanded
-                    }
-                } else {
-                    expanded
-                }
-            }
-            _ => {
-                return Err(ShellError::new(
-                    ErrorCode::InvalidArgument,
-                    "cd argument must be a string path",
-                )
-                .maybe_with_span(span));
+    let raw_path = match args.operand("DIRECTORY").map(Val::to_text) {
+        Some(s) => {
+            let expanded = expand_tilde_for_env(&s, env);
+            let cdable = !expanded.exists() && env.options.read().cdable_vars;
+            match env.vars.read().get(&s) {
+                Some(Val::String(var_val)) if cdable => expand_tilde_for_env(var_val, env),
+                _ => expanded,
             }
         }
-    } else {
-        env.home_dir()
+        None => env.home_dir(),
     };
 
     if raw_path.to_str() == Some("-") {
@@ -861,9 +877,30 @@ pub fn cd_builtin(
     Ok(())
 }
 
+pub static PUSHD: CommandSpec = CommandSpec {
+    name: "pushd",
+    summary: "Change directory, remembering the current one",
+    description: "Pushes the working directory onto the directory stack and changes \
+        to DIRECTORY. Without one it swaps the working directory with the top of \
+        the stack. Prints the stack afterwards, the working directory first.",
+    signature: Signature {
+        positionals: &[DIRECTORY],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "pushd /tmp",
+        explanation: "Change to /tmp; `popd` returns here.",
+    }],
+    related: &["popd", "dirs", "cd"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn pushd_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
@@ -877,7 +914,17 @@ pub fn pushd_builtin(
 
     let current_dir = env.cwd();
 
-    if args.is_empty() {
+    if let Some(target_arg) = args.operand("DIRECTORY").map(Val::to_text) {
+        let target = std::fs::canonicalize(resolve_user_path(&target_arg, env))
+            .map_err(|e| format!("pushd: {}: {}", target_arg, e))?;
+
+        stack.insert(0, Val::String(current_dir.to_string_lossy().to_string()));
+        vars.insert("DIRSTACK".to_string(), Val::List(stack));
+        drop(vars);
+
+        change_dir_and_update_caps(&target, env)?;
+        let _ = crate::cmd::frecency::log_frecency_visit(&target);
+    } else {
         if stack.is_empty() {
             return Err("pushd: directory stack empty".to_string().into());
         }
@@ -900,26 +947,6 @@ pub fn pushd_builtin(
 
         change_dir_and_update_caps(&target, env)?;
         let _ = crate::cmd::frecency::log_frecency_visit(&target);
-    } else {
-        let target_arg = match &args[0] {
-            Val::String(s) => s.clone(),
-            _ => {
-                return Err(ShellError::new(
-                    ErrorCode::InvalidArgument,
-                    "pushd: argument must be a string path",
-                )
-                .maybe_with_span(span));
-            }
-        };
-        let target = std::fs::canonicalize(resolve_user_path(&target_arg, env))
-            .map_err(|e| format!("pushd: {}: {}", target_arg, e))?;
-
-        stack.insert(0, Val::String(current_dir.to_string_lossy().to_string()));
-        vars.insert("DIRSTACK".to_string(), Val::List(stack));
-        drop(vars);
-
-        change_dir_and_update_caps(&target, env)?;
-        let _ = crate::cmd::frecency::log_frecency_visit(&target);
     }
 
     send_dir_stack(env, &tx)?;
@@ -927,9 +954,23 @@ pub fn pushd_builtin(
     Ok(())
 }
 
+pub static POPD: CommandSpec = CommandSpec {
+    name: "popd",
+    summary: "Return to the directory on top of the stack",
+    description: "Removes the top of the directory stack and changes to it, then \
+        prints the stack, the working directory first.",
+    signature: Signature::NONE,
+    examples: &[Example {
+        input: "pushd /tmp; popd",
+        explanation: "Visit /tmp and come back.",
+    }],
+    related: &["pushd", "dirs"],
+    contract: Contract::NONE,
+};
+
 pub fn popd_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
@@ -969,21 +1010,39 @@ pub fn popd_builtin(
     Ok(())
 }
 
+pub static DIRS: CommandSpec = CommandSpec {
+    name: "dirs",
+    summary: "Print the directory stack",
+    description: "Prints the working directory followed by the directory stack on \
+        one line, or with `-v` one numbered entry per line.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "verbose",
+            Some('v'),
+            None,
+            "One entry per line, numbered from 0",
+        )],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "dirs -v",
+        explanation: "The stack with the index of each entry.",
+    }],
+    related: &["pushd", "popd"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn dirs_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let mut verbose = false;
-    for arg in args {
-        if let Val::String(s) = arg
-            && s == "-v"
-        {
-            verbose = true;
-        }
-    }
+    let verbose = args.flag("verbose");
 
     let vars = env.vars.read();
     let stack = match vars.get("DIRSTACK") {
@@ -2121,9 +2180,25 @@ fn is_pipeline_keyword(name: &str) -> bool {
         })
 }
 
+pub static PWD: CommandSpec = CommandSpec {
+    name: "pwd",
+    summary: "Print the working directory",
+    description: "Emits the absolute path of the working directory.",
+    signature: Signature::NONE,
+    examples: &[Example {
+        input: "pwd",
+        explanation: "Where the shell is.",
+    }],
+    related: &["cd"],
+    contract: Contract {
+        query: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn pwd_builtin(
     _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
+    _args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,

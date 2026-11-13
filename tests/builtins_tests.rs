@@ -426,47 +426,6 @@ async fn test_integration_help() {
     eval_stmt(&stmts_topics[0], &env, false).await.unwrap();
 }
 
-#[tokio::test]
-async fn test_integration_z_builtin() {
-    // Use an isolated temp database so tests don't pollute the user's real z database
-    let tmp_db = std::env::temp_dir().join("fshell_test_z_integration.json");
-    let _ = std::fs::remove_file(&tmp_db);
-    set_var("FSH_Z_DB_PATH", &tmp_db.to_string_lossy());
-
-    let env = setup_test_env();
-    let tmp = std::env::temp_dir();
-    let target = tmp.join("fshell_test_z_target");
-    let _ = std::fs::create_dir_all(&target);
-
-    // Grant directory read/write capability to target path
-    {
-        let mut caps = env.caps.caps.write();
-        caps.grant(ResourceHandle::ReadDir(target.clone()));
-        caps.grant(ResourceHandle::WriteDir(target.clone()));
-        caps.grant(ResourceHandle::ReadFile(target.clone()));
-        caps.grant(ResourceHandle::WriteFile(target.clone()));
-    }
-
-    // Log a visit to target path
-    fshell_builtins::log_frecency_visit(&target).unwrap();
-
-    // Call z_builtin with a fragment of the directory name
-    let fragment = target.file_name().unwrap().to_string_lossy().to_string();
-    let (tx, _rx) = tokio::sync::mpsc::channel(100);
-    fshell_builtins::z_builtin(None, vec![Val::String(fragment)], &env, tx, None).unwrap();
-
-    // Verify PWD is changed to the target path
-    let current = env.cwd();
-    assert_eq!(
-        current.canonicalize().unwrap(),
-        target.canonicalize().unwrap()
-    );
-
-    // Clean up
-    let _ = std::fs::remove_file(&tmp_db);
-    remove_var("FSH_Z_DB_PATH");
-}
-
 #[cfg(feature = "extract")]
 #[tokio::test]
 async fn test_integration_extract_builtin_capabilities() {
@@ -801,73 +760,6 @@ async fn test_integration_touch_rm_mkdir() {
     assert_eq!(results[1], Val::String("world".to_string()));
 
     let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test]
-async fn test_integration_pushd_popd_dirs() {
-    let _cwd_guard = CwdGuard::new_temp();
-    let env = setup_test_env();
-    let tmp = std::env::temp_dir();
-    let dir1 = tmp.join("fshell_test_dir1");
-    let dir2 = tmp.join("fshell_test_dir2");
-    let _ = std::fs::create_dir_all(&dir1);
-    let _ = std::fs::create_dir_all(&dir2);
-
-    // Grant caps
-    {
-        let mut caps = env.caps.caps.write();
-        caps.grant(ResourceHandle::ReadDir(dir1.clone()));
-        caps.grant(ResourceHandle::ReadDir(dir2.clone()));
-        caps.grant(ResourceHandle::ReadDir(tmp.clone()));
-    }
-
-    let initial_dir = env.cwd();
-
-    // 1. pushd to dir1
-    let (tx1, _rx1) = tokio::sync::mpsc::channel(100);
-    fshell_builtins::pushd_builtin(
-        None,
-        vec![Val::String(dir1.to_string_lossy().to_string())],
-        &env,
-        tx1,
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        env.cwd().canonicalize().unwrap(),
-        dir1.canonicalize().unwrap()
-    );
-
-    // 2. pushd to dir2
-    let (tx2, _rx2) = tokio::sync::mpsc::channel(100);
-    fshell_builtins::pushd_builtin(
-        None,
-        vec![Val::String(dir2.to_string_lossy().to_string())],
-        &env,
-        tx2,
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        env.cwd().canonicalize().unwrap(),
-        dir2.canonicalize().unwrap()
-    );
-
-    // 3. popd
-    let (tx3, _rx3) = tokio::sync::mpsc::channel(100);
-    fshell_builtins::popd_builtin(None, vec![], &env, tx3, None).unwrap();
-    assert_eq!(
-        env.cwd().canonicalize().unwrap(),
-        dir1.canonicalize().unwrap()
-    );
-
-    // 4. popd
-    let (tx4, _rx4) = tokio::sync::mpsc::channel(100);
-    fshell_builtins::popd_builtin(None, vec![], &env, tx4, None).unwrap();
-    assert_eq!(
-        env.cwd().canonicalize().unwrap(),
-        initial_dir.canonicalize().unwrap()
-    );
 }
 
 #[tokio::test]
