@@ -2536,13 +2536,51 @@ impl Env {
                 },
             );
         self.register_builtin(spec.name, parsed);
+        self.record_spec(spec);
+    }
+
+    /// [`Env::register_command`] for a handler that runs as a future.
+    pub fn register_async_command<F, Fut>(
+        &self,
+        spec: &'static crate::command::CommandSpec,
+        handler: F,
+    ) where
+        F: Fn(
+                Option<PipeStream>,
+                crate::command::Arguments,
+                Env,
+                PipeSender,
+                Option<SourceSpan>,
+            ) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = Result<(), ShellError>> + Send + 'static,
+    {
+        use crate::command::Invocation;
+        self.register_async_builtin(spec.name, move |input, args, env, output, span| {
+            let ready = |result| -> Pin<Box<dyn Future<Output = Result<(), ShellError>> + Send>> {
+                Box::pin(std::future::ready(result))
+            };
+            match spec.parse(&args) {
+                Ok(Invocation::Run(arguments)) => {
+                    Box::pin(handler(input, arguments, env, output, span))
+                }
+                Ok(Invocation::Help(spec)) => ready(env.emit_help(spec, output)),
+                Err(error) => ready(Err(ShellError::from(error).maybe_with_span(span))),
+            }
+        });
+        self.record_spec(spec);
+    }
+
+    /// Make `spec` the registered command's contract and specification.
+    fn record_spec(&self, spec: &'static crate::command::CommandSpec) {
         let contract = &spec.contract;
         self.set_builtin_contract(
             spec.name,
             BuiltinContract {
                 input: contract.input,
                 query: contract.query,
-                shadows: None,
                 word_arguments: contract.word_arguments,
                 schema: contract.schema,
             },
@@ -2586,7 +2624,7 @@ impl Env {
         if self.fns.read().contains_key(name)
             || self.posix_fns.read().contains_key(name)
             || self.get_alias(name).is_some()
-            || self.get_builtin(name).is_none()
+            || (self.get_builtin(name).is_none() && self.get_async_builtin(name).is_none())
         {
             return None;
         }
@@ -2642,13 +2680,12 @@ impl Env {
     /// standard utility it shadows, which must exist on the shell's PATH: the
     /// builtin does not implement the arguments, they read standard input and
     /// no pipeline (`piped`) feeds the command, or the output is direct and
-    /// the utility presents it. See [`Shadowing`].
+    /// the utility presents it. See [`crate::command::Shadowing`].
     pub fn builtin_declines(&self, name: &str, args: &[Val], piped: bool) -> bool {
-        let declines = match self.command_spec(name) {
-            Some(spec) => self.spec_declines(spec, args, piped),
-            None => self.contract_declines(name, args, piped),
+        let Some(spec) = self.command_spec(name) else {
+            return false;
         };
-        if !declines {
+        if !self.spec_declines(spec, args, piped) {
             return false;
         }
         let path = self.vars.read().get("PATH").map(Val::to_text);
@@ -2677,19 +2714,6 @@ impl Env {
         holds(shadowing.defers)
             || (!piped && holds(shadowing.reads_stdin))
             || (self.writes_directly() && holds(shadowing.utility_presents))
-    }
-
-    fn contract_declines(&self, name: &str, args: &[Val], piped: bool) -> bool {
-        let Some(shadowing) = self.builtin_contract(name).shadows else {
-            return false;
-        };
-        let unimplemented = !(shadowing.accepts)(args);
-        let needs_stdin = !piped && shadowing.reads_stdin.is_some_and(|reads| reads(args));
-        let presented_by_utility = self.writes_directly()
-            && shadowing
-                .utility_presents
-                .is_some_and(|utility| utility(args));
-        unimplemented || needs_stdin || presented_by_utility
     }
 
     /// What the command `name` wants as input. A native command declares it in
@@ -3789,7 +3813,7 @@ pub type AsyncFallbackHandler = Arc<
 pub mod command;
 pub mod compat;
 pub mod contracts;
-pub use contracts::{BuiltinContract, InputPreference, Shadowing};
+pub use contracts::{BuiltinContract, InputPreference};
 pub mod eval;
 pub mod glob;
 pub mod handoff;

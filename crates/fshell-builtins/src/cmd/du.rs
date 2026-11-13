@@ -4,13 +4,17 @@
 //! `du`: the bytes each path occupies, as records or as terminal output.
 //!
 //! The walk itself lives in `fshell_disk`; this module owns the argument
-//! grammar, capability checks and the two output shapes.
+//! specification, capability checks and the two output shapes.
 
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::{FxIndexMap, ShellError};
 use fshell_disk::human::human_size;
 use fshell_disk::usage::{Node, NodeKind, Options, Usage, Walker};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::fmt::Write as _;
@@ -36,124 +40,172 @@ pub struct DuArgs {
     pub paths: Vec<String>,
     pub units: Units,
     pub total: bool,
-    pub help: bool,
 }
 
 impl DuArgs {
-    fn new() -> Self {
-        Self {
-            options: Options::default(),
-            paths: Vec::new(),
-            units: Units::Kibi,
-            total: false,
-            help: false,
+    fn from_arguments(args: &Arguments, span: Option<SourceSpan>) -> Result<Self, ShellError> {
+        let units = match args.text("units") {
+            Some("bytes") => Units::Bytes,
+            Some("human") => Units::Human,
+            _ => Units::Kibi,
+        };
+        let mut options = Options {
+            all: args.flag("all"),
+            apparent: args.flag("apparent-size")
+                || args.values("units").iter().any(|u| u.to_text() == "bytes"),
+            follow_links: args.flag("dereference"),
+            one_file_system: args.flag("one-file-system"),
+            max_depth: if args.flag("summarize") {
+                Some(0)
+            } else {
+                args.int("max-depth")
+                    .map(|depth| usize::try_from(depth).unwrap_or(usize::MAX))
+            },
+            ..Options::default()
+        };
+        let excludes: Vec<String> = args.values("exclude").iter().map(Val::to_text).collect();
+        if !excludes.is_empty() {
+            options = options.exclude(&excludes).map_err(|error| {
+                at(
+                    ShellError::new(ErrorCode::InvalidArgument, format!("du: {error}")),
+                    span,
+                )
+            })?;
         }
+        Ok(DuArgs {
+            options,
+            paths: args.rest().iter().map(Val::to_text).collect(),
+            units,
+            total: args.flag("total"),
+        })
     }
 }
 
-/// Parse `du` arguments. Any flag this builtin does not implement is an error,
-/// which is how [`crate::shadowing`] hands that invocation to the utility.
-pub fn parse_du_args(args: &[Val], span: Option<SourceSpan>) -> Result<DuArgs, ShellError> {
-    let mut parsed = DuArgs::new();
-    let mut excludes: Vec<String> = Vec::new();
-    let mut words = args.iter().map(Val::to_text);
-    let mut operands_only = false;
-
-    while let Some(word) = words.next() {
-        if operands_only || word == "-" || !word.starts_with('-') {
-            parsed.paths.push(word);
-            continue;
-        }
-        if word == "--" {
-            operands_only = true;
-            continue;
-        }
-        if let Some(long) = word.strip_prefix("--") {
-            let (name, inline) = match long.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_string())),
-                None => (long, None),
-            };
-            match name {
-                "all" => parsed.options.all = true,
-                "apparent-size" => parsed.options.apparent = true,
-                "bytes" => {
-                    parsed.options.apparent = true;
-                    parsed.units = Units::Bytes;
-                }
-                "dereference" => parsed.options.follow_links = true,
-                "one-file-system" => parsed.options.one_file_system = true,
-                "summarize" => parsed.options.max_depth = Some(0),
-                "human-readable" => parsed.units = Units::Human,
-                "total" => parsed.total = true,
-                "help" => parsed.help = true,
-                "max-depth" => {
-                    let value = match inline {
-                        Some(value) => value,
-                        None => words.next().unwrap_or_default(),
-                    };
-                    parsed.options.max_depth = Some(depth(&value, span)?);
-                }
-                "exclude" => {
-                    let value = match inline {
-                        Some(value) => value,
-                        None => words.next().unwrap_or_default(),
-                    };
-                    excludes.push(value);
-                }
-                _ => return Err(unsupported(&word, span)),
-            }
-            continue;
-        }
-        let mut shorts = word.trim_start_matches('-').chars();
-        while let Some(flag) = shorts.next() {
-            match flag {
-                'a' => parsed.options.all = true,
-                'b' => {
-                    parsed.options.apparent = true;
-                    parsed.units = Units::Bytes;
-                }
-                'k' => parsed.units = Units::Kibi,
-                'L' => parsed.options.follow_links = true,
-                'x' => parsed.options.one_file_system = true,
-                's' => parsed.options.max_depth = Some(0),
-                'h' => parsed.units = Units::Human,
-                'c' => parsed.total = true,
-                'd' => {
-                    let rest: String = shorts.collect();
-                    let value = if rest.is_empty() {
-                        words.next().unwrap_or_default()
-                    } else {
-                        rest
-                    };
-                    parsed.options.max_depth = Some(depth(&value, span)?);
-                    break;
-                }
-                _ => return Err(unsupported(&word, span)),
-            }
-        }
+const fn units(
+    short: char,
+    long: Option<&'static str>,
+    unit: &'static str,
+    description: &'static str,
+) -> Flag {
+    Flag {
+        id: "units",
+        short: Some(short),
+        long,
+        aliases: &[],
+        value: FlagValue::Set(unit),
+        description,
     }
-
-    if !excludes.is_empty() {
-        parsed.options = parsed.options.exclude(&excludes).map_err(|error| {
-            at(
-                ShellError::new(ErrorCode::InvalidArgument, format!("du: {error}")),
-                span,
-            )
-        })?;
-    }
-    Ok(parsed)
 }
 
-fn unsupported(word: &str, span: Option<SourceSpan>) -> ShellError {
-    at(
-        ShellError::new(
-            ErrorCode::InvalidArgument,
-            format!("du: unsupported option '{word}'"),
-        )
-        .with_help("Run `help du` for the options this builtin implements."),
-        span,
-    )
-}
+pub static DU: CommandSpec = CommandSpec {
+    name: "du",
+    summary: "Measure the disk space paths use",
+    description: "Walks each PATH, the current directory by default, and reports \
+        the space each directory and the files under it occupy. Read directly it \
+        prints the utility's `SIZE<TAB>PATH` lines; in a pipeline it emits a record \
+        per path with `size` and `own` in bytes. A path that cannot be read is \
+        reported and the command fails once the rest are measured.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "all",
+                Some('a'),
+                Some("all"),
+                "Report files as well as directories",
+            ),
+            Flag::switch(
+                "apparent-size",
+                None,
+                Some("apparent-size"),
+                "Measure file lengths rather than the blocks they occupy",
+            ),
+            units(
+                'b',
+                Some("bytes"),
+                "bytes",
+                "Print exact apparent sizes in bytes",
+            ),
+            units('k', None, "kibi", "Print sizes in kibibytes (the default)"),
+            units(
+                'h',
+                Some("human-readable"),
+                "human",
+                "Print sizes such as 4.0K and 23M",
+            ),
+            Flag::switch(
+                "dereference",
+                Some('L'),
+                Some("dereference"),
+                "Follow every symbolic link",
+            ),
+            Flag::switch(
+                "one-file-system",
+                Some('x'),
+                Some("one-file-system"),
+                "Stay on the file system each PATH is on",
+            ),
+            Flag::switch(
+                "summarize",
+                Some('s'),
+                Some("summarize"),
+                "Report only each PATH itself",
+            ),
+            Flag {
+                id: "max-depth",
+                short: Some('d'),
+                long: Some("max-depth"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "DEPTH",
+                    kind: ValueKind::Count,
+                }),
+                description: "Report directories at most DEPTH levels below PATH",
+            },
+            Flag::switch(
+                "total",
+                Some('c'),
+                Some("total"),
+                "Add a total of every PATH",
+            ),
+            Flag {
+                id: "exclude",
+                short: None,
+                long: Some("exclude"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "PATTERN",
+                    kind: ValueKind::Text,
+                }),
+                description: "Skip paths matching the glob PATTERN; repeatable",
+            },
+        ],
+        rest: Some(Positional {
+            name: "PATH",
+            kind: ValueKind::Path,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "du -sh src",
+            explanation: "The total size of src, human-readable.",
+        },
+        Example {
+            input: "du -d 1 | sort -r -k size | head -n 5",
+            explanation: "The five largest directories just below this one.",
+        },
+    ],
+    related: &["df", "ls"],
+    contract: Contract {
+        query: true,
+        shadows: Some(Shadowing::NONE),
+        word_arguments: true,
+        schema: Some(crate::schema::du_schema),
+        ..Contract::NONE
+    },
+};
 
 /// Attach the source span when the call site has one.
 fn at(error: ShellError, span: Option<SourceSpan>) -> ShellError {
@@ -161,18 +213,6 @@ fn at(error: ShellError, span: Option<SourceSpan>) -> ShellError {
         Some(span) => error.with_span(span),
         None => error,
     }
-}
-
-fn depth(value: &str, span: Option<SourceSpan>) -> Result<usize, ShellError> {
-    value.parse::<usize>().map_err(|_| {
-        at(
-            ShellError::new(
-                ErrorCode::InvalidArgument,
-                format!("du: invalid depth '{value}'"),
-            ),
-            span,
-        )
-    })
 }
 
 /// One root as the user spelled it, alongside the path the walker reads.
@@ -266,18 +306,12 @@ fn render_text(roots: &[Root], usages: &[Usage], units: Units, total: bool) -> S
 /// `du [OPTION]... [PATH]...`
 pub async fn du_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let parsed = parse_du_args(&args, span)?;
-    if parsed.help {
-        let topic = crate::help::find_topic("du")
-            .ok_or_else(|| ShellError::new(ErrorCode::General, "du: help is unavailable"))?;
-        let color = env.options.read().error_color;
-        return crate::utils::emit_text(&env, &tx, crate::help::render_full(topic, color)).await;
-    }
+    let parsed = DuArgs::from_arguments(&args, span)?;
     let roots = roots(&parsed.paths, &env);
     for root in &roots {
         env.enforce_capability("du", CapAction::ReadDir(root.resolved.clone()))?;
@@ -370,6 +404,16 @@ mod tests {
 
     fn words(args: &[&str]) -> Vec<Val> {
         args.iter().map(|a| Val::String((*a).to_string())).collect()
+    }
+
+    /// `args` as the registered `du` receives them, or why they are not.
+    fn parse_du_args(args: &[Val], span: Option<SourceSpan>) -> Result<DuArgs, ShellError> {
+        match DU.parse(args)? {
+            fshell_engine::command::Invocation::Run(arguments) => {
+                DuArgs::from_arguments(&arguments, span)
+            }
+            fshell_engine::command::Invocation::Help(_) => Err("help".into()),
+        }
     }
 
     #[test]

@@ -11,6 +11,9 @@ use fshell_core::diagnostic::ErrorCode;
 use fshell_core::{FxIndexMap, ShellError};
 use fshell_disk::Space;
 use fshell_disk::human::{blocks_kib, human_size};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, Positional, Shadowing, Signature, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::cmp::max;
@@ -27,63 +30,81 @@ pub struct DfArgs {
     pub inodes: bool,
     pub fstype: bool,
     pub all: bool,
-    pub help: bool,
 }
 
-/// Parse `df` arguments. An option this builtin does not implement is an
-/// error, which is how [`crate::shadowing`] hands the invocation to the utility.
-pub fn parse_df_args(args: &[Val], span: Option<SourceSpan>) -> Result<DfArgs, ShellError> {
-    let mut parsed = DfArgs::default();
-    let words = args.iter().map(Val::to_text);
-    let mut operands_only = false;
-
-    for word in words {
-        if operands_only || word == "-" || !word.starts_with('-') {
-            parsed.paths.push(word);
-            continue;
-        }
-        if word == "--" {
-            operands_only = true;
-            continue;
-        }
-        if let Some(long) = word.strip_prefix("--") {
-            match long {
-                "human-readable" => parsed.human = true,
-                "inodes" => parsed.inodes = true,
-                "print-type" => parsed.fstype = true,
-                "all" => parsed.all = true,
-                "help" => parsed.help = true,
-                _ => return Err(unsupported(&word, span)),
-            }
-            continue;
-        }
-        for flag in word.trim_start_matches('-').chars() {
-            match flag {
-                'h' => parsed.human = true,
-                'i' => parsed.inodes = true,
-                'T' => parsed.fstype = true,
-                'a' => parsed.all = true,
-                // POSIX output format; this builtin's table already is one row
-                // per filesystem with no wrapping.
-                'P' => {}
-                _ => return Err(unsupported(&word, span)),
-            }
+impl DfArgs {
+    fn from_arguments(args: &Arguments) -> Self {
+        DfArgs {
+            paths: args.rest().iter().map(Val::to_text).collect(),
+            human: args.flag("human-readable"),
+            inodes: args.flag("inodes"),
+            fstype: args.flag("print-type"),
+            all: args.flag("all"),
         }
     }
-    Ok(parsed)
 }
 
-fn unsupported(word: &str, span: Option<SourceSpan>) -> ShellError {
-    let error = ShellError::new(
-        ErrorCode::InvalidArgument,
-        format!("df: unsupported option '{word}'"),
-    )
-    .with_help("Run `help df` for the options this builtin implements.");
-    match span {
-        Some(span) => error.with_span(span),
-        None => error,
-    }
-}
+pub static DF: CommandSpec = CommandSpec {
+    name: "df",
+    summary: "Report file system space",
+    description: "Reports the size, use and free space of the file system each PATH \
+        is on, or of every mounted one. Read directly it prints a table; in a \
+        pipeline it emits a record per file system with every field, sizes in \
+        bytes, whatever the flags, which only shape the table.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "human-readable",
+                Some('h'),
+                Some("human-readable"),
+                "Print sizes such as 4.0K and 23M",
+            ),
+            Flag::switch(
+                "inodes",
+                Some('i'),
+                Some("inodes"),
+                "Print inode use instead of blocks",
+            ),
+            Flag::switch(
+                "print-type",
+                Some('T'),
+                Some("print-type"),
+                "Print each file system's type",
+            ),
+            Flag::switch(
+                "all",
+                Some('a'),
+                Some("all"),
+                "Include pseudo, duplicate and inaccessible file systems",
+            ),
+            Flag::switch(
+                "portability",
+                Some('P'),
+                None,
+                "Use the POSIX output format, which the table already is",
+            ),
+        ],
+        rest: Some(Positional {
+            name: "PATH",
+            kind: ValueKind::Path,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "df | filter use_percent > 90 | map mount use_percent",
+        explanation: "File systems more than nine-tenths full.",
+    }],
+    related: &["du"],
+    contract: Contract {
+        query: true,
+        shadows: Some(Shadowing::NONE),
+        word_arguments: true,
+        schema: Some(crate::schema::df_schema),
+        ..Contract::NONE
+    },
+};
 
 /// `df` rounds usage up, so a filesystem with any data in use never reports 0%.
 fn percent(used: u64, available: u64) -> u64 {
@@ -261,18 +282,12 @@ fn size_cell(bytes: u64, human: bool) -> String {
 /// `df [OPTION]... [PATH]...`
 pub async fn df_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let parsed = parse_df_args(&args, span)?;
-    if parsed.help {
-        let topic = crate::help::find_topic("df")
-            .ok_or_else(|| ShellError::new(ErrorCode::General, "df: help is unavailable"))?;
-        let color = env.options.read().error_color;
-        return crate::utils::emit_text(&env, &tx, crate::help::render_full(topic, color)).await;
-    }
+    let parsed = DfArgs::from_arguments(&args);
 
     let paths: Vec<PathBuf> = parsed
         .paths
@@ -475,16 +490,22 @@ mod tests {
     }
 
     #[test]
-    fn flags_and_paths_parse_together() {
-        let parsed = parse_df_args(&words(&["-hi", "/", "/tmp"]), None).expect("df -hi");
+    fn flags_and_paths_parse_together() -> Result<(), &'static str> {
+        let Ok(fshell_engine::command::Invocation::Run(arguments)) =
+            DF.parse(&words(&["-hi", "/", "/tmp"]))
+        else {
+            return Err("df -hi is not admitted");
+        };
+        let parsed = DfArgs::from_arguments(&arguments);
         assert!(parsed.human);
         assert!(parsed.inodes);
         assert_eq!(parsed.paths, vec!["/".to_string(), "/tmp".to_string()]);
+        Ok(())
     }
 
     #[test]
     fn an_unimplemented_option_is_rejected_so_the_utility_gets_it() {
-        assert!(parse_df_args(&words(&["-B1M"]), None).is_err());
-        assert!(parse_df_args(&words(&["--output=size"]), None).is_err());
+        assert!(DF.parse(&words(&["-B1M"])).is_err());
+        assert!(DF.parse(&words(&["--output=size"])).is_err());
     }
 }

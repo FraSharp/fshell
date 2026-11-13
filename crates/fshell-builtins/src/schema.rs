@@ -55,15 +55,15 @@ fn ls_schema(_args: &[Val]) -> &'static [&'static str] {
     LS
 }
 
-fn ps_schema(_args: &[Val]) -> &'static [&'static str] {
+pub(crate) fn ps_schema(_args: &[Val]) -> &'static [&'static str] {
     PS
 }
 
-fn du_schema(_args: &[Val]) -> &'static [&'static str] {
+pub(crate) fn du_schema(_args: &[Val]) -> &'static [&'static str] {
     DU
 }
 
-fn df_schema(_args: &[Val]) -> &'static [&'static str] {
+pub(crate) fn df_schema(_args: &[Val]) -> &'static [&'static str] {
     DF
 }
 
@@ -76,7 +76,7 @@ fn files_schema(_args: &[Val]) -> &'static [&'static str] {
 }
 
 /// `git`'s fields depend on the subcommand it was asked for.
-fn git_schema(args: &[Val]) -> &'static [&'static str] {
+pub(crate) fn git_schema(args: &[Val]) -> &'static [&'static str] {
     match args.first().map(Val::to_text).as_deref() {
         Some("branch") => GIT_BRANCH,
         Some("head") => GIT_HEAD,
@@ -90,15 +90,12 @@ fn git_schema(args: &[Val]) -> &'static [&'static str] {
 
 const SCHEMAS: &[(&str, Schema)] = &[
     ("ls", ls_schema),
-    ("ps", ps_schema),
-    ("du", du_schema),
-    ("df", df_schema),
     ("doctor", doctor_schema),
     ("files", files_schema),
-    ("git", git_schema),
 ];
 
-/// Declare each registered query builtin's fields.
+/// Declare the fields of each registered query builtin without a specification;
+/// a specified one declares them in its contract.
 ///
 /// A builtin that declares a schema answers with records, so it is marked as a
 /// query in the same pass: the two facts come from one table and cannot drift.
@@ -164,15 +161,5 @@ mod tests {
         let env = registered();
         assert!(env.builtin_contract("grep").schema.is_none());
         assert!(env.builtin_contract("echo").schema.is_none());
-    }
-
-    #[test]
-    fn a_shadowed_builtin_keeps_its_own_grammar_and_its_schema() {
-        // Shadowing replaces the contract, so the schema pass must run on the
-        // contract it leaves behind rather than on a stale copy.
-        let env = registered();
-        let contract = env.builtin_contract("du");
-        assert!(contract.shadows.is_some(), "du owns its arguments");
-        assert_eq!((contract.schema.expect("du schema"))(&[]), DU);
     }
 }

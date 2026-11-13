@@ -606,6 +606,10 @@ fn a_specified_builtin_declines_what_its_utility_owns() {
     assert!(declines(&env, &[], false), "reads the shell's stdin");
     assert!(!declines(&env, &[], true), "reads the pipeline");
 
+    assert!(
+        !declines(&env, &["-p", "file"], true),
+        "a later stage consumes it"
+    );
     env.is_last_stage = true;
     assert!(declines(&env, &["-p", "file"], true), "presented directly");
     env.is_captured = true;
@@ -640,6 +644,36 @@ fn registration_parses_before_the_handler_and_owns_the_contract() -> Result<(), 
 
     // Registering a plain handler under the name drops the specification.
     env.register_builtin("head", std::sync::Arc::new(|_, _, _, _, _| Ok(())));
+    assert!(env.command_spec("head").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn async_registration_parses_before_the_future_runs() -> Result<(), &'static str> {
+    let env = crate::Env::for_command();
+    env.register_async_command(&HEAD, |_, args, _, _, _| async move {
+        assert_eq!(args.int("lines"), Some(3));
+        Ok(())
+    });
+    assert!(env.command_spec("head").is_some());
+    let handler = env
+        .get_async_builtin("head")
+        .ok_or("head is not registered")?;
+    let (output, _input) = tokio::sync::mpsc::channel(1);
+    let ran = handler(None, words(&["-3"]), env.clone(), output.clone(), None).await;
+    assert!(ran.is_ok());
+
+    let span = miette::SourceSpan::from((4, 2));
+    let error = handler(None, words(&["-x"]), env.clone(), output, Some(span))
+        .await
+        .err();
+    assert_eq!(
+        error.as_ref().map(|e| e.code),
+        Some(ErrorCode::InvalidArgument)
+    );
+    assert_eq!(error.and_then(|e| e.span), Some(span));
+
+    env.register_async_builtin("head", |_, _, _, _, _| async { Ok(()) });
     assert!(env.command_spec("head").is_none());
     Ok(())
 }

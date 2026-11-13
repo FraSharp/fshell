@@ -43,10 +43,10 @@ mod search_input;
 mod search_output;
 pub mod select;
 pub mod serve;
-mod shadowing;
 pub mod string_ops;
 pub mod trap;
 pub mod utils;
+mod word_arguments;
 
 pub use cmd::bind::*;
 pub use cmd::config::*;
@@ -241,11 +241,11 @@ pub fn init(env: &Env) {
             },
         );
     }
-    env.register_async_builtin("ps", ps::ps_builtin);
-    env.register_async_builtin("du", cmd::du::du_builtin);
-    env.register_async_builtin("df", cmd::df::df_builtin);
+    env.register_async_command(&ps::PS, ps::ps_builtin);
+    env.register_async_command(&cmd::du::DU, cmd::du::du_builtin);
+    env.register_async_command(&cmd::df::DF, cmd::df::df_builtin);
     env.register_async_builtin("doctor", cmd::doctor::doctor_builtin);
-    env.register_async_builtin("git", cmd::git::git_builtin);
+    env.register_async_command(&cmd::git::GIT, cmd::git::git_builtin);
     env.register_async_builtin("exec", exec_builtin);
     env.register_async_builtin("command", external::command_builtin);
     env.register_async_builtin("serve", serve::serve_builtin);
@@ -261,9 +261,9 @@ pub fn init(env: &Env) {
     #[cfg(feature = "replace")]
     env.register_async_builtin("replace", replace::replace_builtin);
     env.register_alias("cksum", "hash");
-    // Every handler exists by now, so the shadowing grammar covers them all,
-    // and the fields each query emits are known to a downstream stage.
-    shadowing::register(env);
+    // Every handler exists by now, so these passes over the registry see
+    // both the synchronous and the asynchronous ones.
+    word_arguments::register(env);
     schema::register(env);
 }
 

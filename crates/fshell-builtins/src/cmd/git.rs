@@ -10,10 +10,13 @@
 //! status --porcelain` must still print what the utility prints, and a `git
 //! log` read at the terminal is git's own.
 
-use crate::error::BuiltinError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::{FxIndexMap, ShellError};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_git::objects::CommitInfo;
 use fshell_git::repo::Repository;
@@ -28,28 +31,117 @@ const DEFAULT_LOG_DEPTH: usize = 10;
 /// The deepest history one invocation may walk.
 const MAX_LOG_DEPTH: usize = 10_000;
 
-/// The subcommands this builtin implements, and the only argument shapes it
-/// implements them in.
-pub fn accepts_git(args: &[Val]) -> bool {
-    match args.first().map(Val::to_text).as_deref() {
-        Some("status") | Some("branch") | Some("head") => args.len() == 1,
-        Some("log") => match args.len() {
-            1 => true,
-            2 => args[1].to_text().parse::<usize>().is_ok(),
-            3 => args[1].to_text() == "-n" && args[2].to_text().parse::<usize>().is_ok(),
-            _ => false,
-        },
-        _ => false,
+const fn subcommand(
+    name: &'static str,
+    summary: &'static str,
+    description: &'static str,
+    signature: Signature,
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        summary,
+        description,
+        signature,
+        examples: &[],
+        related: &[],
+        contract: Contract::NONE,
     }
 }
+
+const COUNT: Value = Value {
+    name: "N",
+    kind: ValueKind::Count,
+};
+
+pub static GIT: CommandSpec = CommandSpec {
+    name: "git",
+    summary: "Read repository state as records",
+    description: "Answers `status`, `branch`, `head` and `log` from the repository \
+        directly, without starting git, as records for the shell to consume. Read \
+        with nothing consuming them, `git status`, `git branch` and `git log` are \
+        git's own; `git head`, which git lacks, and `git log N`, a count git does \
+        not accept, print what the builtin finds. Every other subcommand and flag \
+        belongs to the `git` on PATH.",
+    signature: Signature {
+        subcommands: &[
+            subcommand(
+                "status",
+                "Changed paths",
+                "A record per changed path: `path`, `status`, and whether it is \
+                    `staged` or changed in the `worktree`.",
+                Signature::NONE,
+            ),
+            subcommand(
+                "branch",
+                "Local branches",
+                "A record per local branch: `name`, whether it is `current`, how \
+                    far it is `ahead` and `behind` its upstream, and its `oid`.",
+                Signature::NONE,
+            ),
+            subcommand(
+                "head",
+                "The checked-out commit",
+                "One record: the `branch`, its `label`, the `oid`, and whether HEAD \
+                    is `detached`.",
+                Signature::NONE,
+            ),
+            subcommand(
+                "log",
+                "Recent commits",
+                "A record per commit, newest first: `oid`, `author`, `email`, \
+                    `time`, `subject`, `message` and `parents`. It walks 10 commits \
+                    unless N says otherwise, and at most 10000.",
+                Signature {
+                    flags: &[Flag {
+                        id: "max-count",
+                        short: Some('n'),
+                        long: Some("max-count"),
+                        aliases: &[],
+                        value: FlagValue::Required(COUNT),
+                        description: "Walk N commits",
+                    }],
+                    positionals: &[Positional {
+                        name: "N",
+                        kind: ValueKind::Count,
+                        description: "Walk N commits",
+                        required: false,
+                    }],
+                    ..Signature::NONE
+                },
+            ),
+        ],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "git status | filter staged | map path",
+            explanation: "The staged paths.",
+        },
+        Example {
+            input: "git log 5 | map short subject",
+            explanation: "The last five commits, one line each.",
+        },
+    ],
+    related: &[],
+    contract: Contract {
+        query: true,
+        shadows: Some(Shadowing {
+            utility_presents: Some(utility_presents),
+            ..Shadowing::NONE
+        }),
+        word_arguments: true,
+        schema: Some(crate::schema::git_schema),
+        ..Contract::NONE
+    },
+};
 
 /// Whether git itself presents this invocation's direct output: it runs the
 /// invocation and means the same by it. `git head` and the bare count of
 /// `git log 5` are the builtin's own, so the builtin presents those.
-pub fn utility_presents(args: &[Val]) -> bool {
-    match args.first().map(Val::to_text).as_deref() {
-        Some("head") => false,
-        Some("log") => args.len() != 2,
+fn utility_presents(args: &Arguments) -> bool {
+    match args.subcommand() {
+        Some(sub) if sub.spec().name == "head" => false,
+        Some(sub) if sub.spec().name == "log" => sub.operand("N").is_none(),
         _ => true,
     }
 }
@@ -68,22 +160,16 @@ fn status_name(status: Status) -> &'static str {
     }
 }
 
-fn log_depth(args: &[Val]) -> Result<usize, ShellError> {
-    let depth = match args.len() {
-        1 => DEFAULT_LOG_DEPTH,
-        2 => parse_depth(&args[1].to_text())?,
-        _ => parse_depth(&args[2].to_text())?,
-    };
-    Ok(depth.min(MAX_LOG_DEPTH))
-}
-
-fn parse_depth(word: &str) -> Result<usize, ShellError> {
-    word.parse::<usize>().map_err(|_| {
-        ShellError::new(
-            ErrorCode::InvalidArgument,
-            format!("git log: '{word}' is not a number of commits"),
-        )
-    })
+fn log_depth(log: &Arguments) -> usize {
+    log.int("max-count")
+        .or_else(|| match log.operand("N") {
+            Some(Val::Int(n)) => Some(*n),
+            _ => None,
+        })
+        .map_or(DEFAULT_LOG_DEPTH, |n| {
+            usize::try_from(n).unwrap_or(usize::MAX)
+        })
+        .min(MAX_LOG_DEPTH)
 }
 
 fn short(oid: &[u8; 20]) -> String {
@@ -125,24 +211,19 @@ enum Output {
 /// `git status | git branch | git head | git log [-n N | N]`
 pub async fn git_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let subcommand =
-        args.first()
-            .map(Val::to_text)
-            .ok_or_else(|| BuiltinError::MissingArgument {
-                cmd: "git".into(),
-                description: "a subcommand".into(),
-                span: None,
-            })?;
-    let depth = if subcommand == "log" {
-        log_depth(&args)?
-    } else {
-        0
+    let Some(sub) = args.subcommand() else {
+        return Err(ShellError::new(
+            ErrorCode::MissingArgument,
+            "git: missing subcommand",
+        ));
     };
+    let subcommand = sub.spec().name;
+    let depth = log_depth(sub);
     let cwd = env.cwd();
     // Reaching the builtin with direct output means git cannot present this
     // invocation (`git log 5`), so the builtin prints what git would.
@@ -153,7 +234,7 @@ pub async fn git_builtin(
             other => ShellError::new(ErrorCode::CommandFailed, format!("git: {other}"))
                 .with_exit_status(128),
         })?;
-        let output = match subcommand.as_str() {
+        let output = match subcommand {
             "status" => Output::Records(status_records(&repository)?),
             "branch" => Output::Records(branch_records(&repository)?),
             "head" => Output::Records(head_records(&repository)?),
@@ -346,35 +427,51 @@ mod tests {
         args.iter().map(|a| Val::String((*a).to_string())).collect()
     }
 
-    #[test]
-    fn the_implemented_subcommands_are_claimed_and_everything_else_is_not() {
-        assert!(accepts_git(&words(&["status"])));
-        assert!(accepts_git(&words(&["branch"])));
-        assert!(accepts_git(&words(&["head"])));
-        assert!(accepts_git(&words(&["log"])));
-        assert!(accepts_git(&words(&["log", "5"])));
-        assert!(accepts_git(&words(&["log", "-n", "5"])));
-
-        assert!(!accepts_git(&[]), "no subcommand belongs to the utility");
-        assert!(!accepts_git(&words(&["status", "--porcelain"])));
-        assert!(!accepts_git(&words(&["commit", "-m", "x"])));
-        assert!(!accepts_git(&words(&["log", "-n"])));
-        assert!(!accepts_git(&words(&["log", "--all"])));
+    fn parse(args: &[&str]) -> Option<Arguments> {
+        match GIT.parse(&words(args)) {
+            Ok(fshell_engine::command::Invocation::Run(arguments)) => Some(arguments),
+            _ => None,
+        }
     }
 
     #[test]
-    fn a_log_depth_is_bounded_and_must_be_a_number() {
-        assert_eq!(
-            log_depth(&words(&["log"])).expect("default"),
-            DEFAULT_LOG_DEPTH
-        );
-        assert_eq!(log_depth(&words(&["log", "3"])).expect("count"), 3);
-        assert_eq!(log_depth(&words(&["log", "-n", "3"])).expect("flag"), 3);
-        assert!(log_depth(&words(&["log", "many"])).is_err());
-        assert_eq!(
-            log_depth(&words(&["log", "99999999"])).expect("bounded"),
-            MAX_LOG_DEPTH
-        );
+    fn the_implemented_subcommands_are_claimed_and_everything_else_is_not() {
+        for args in [
+            &["status"][..],
+            &["branch"],
+            &["head"],
+            &["log"],
+            &["log", "5"],
+            &["log", "-n", "5"],
+            &["log", "-n5"],
+            &["log", "--max-count=5"],
+        ] {
+            assert!(parse(args).is_some(), "{args:?}");
+        }
+        for args in [
+            &[][..],
+            &["status", "--porcelain"],
+            &["commit", "-m", "x"],
+            &["log", "-n"],
+            &["log", "--all"],
+            &["log", "many"],
+            &["-C", "repo", "status"],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_log_depth_is_bounded_and_defaults_to_ten() -> Result<(), &'static str> {
+        let depth = |args: &[&str]| -> Result<usize, &'static str> {
+            let git = parse(args).ok_or("not admitted")?;
+            Ok(log_depth(git.subcommand().ok_or("no subcommand")?))
+        };
+        assert_eq!(depth(&["log"])?, DEFAULT_LOG_DEPTH);
+        assert_eq!(depth(&["log", "3"])?, 3);
+        assert_eq!(depth(&["log", "-n", "3"])?, 3);
+        assert_eq!(depth(&["log", "99999999"])?, MAX_LOG_DEPTH);
+        Ok(())
     }
 
     #[test]
@@ -390,15 +487,18 @@ mod tests {
     }
 
     #[test]
-    fn invocations_git_cannot_run_are_not_presented_by_git() {
-        assert!(utility_presents(&words(&["log"])));
-        assert!(utility_presents(&words(&["log", "-n", "3"])));
-        assert!(utility_presents(&words(&["status"])));
-        assert!(
-            !utility_presents(&words(&["log", "3"])),
+    fn invocations_git_cannot_run_are_not_presented_by_git() -> Result<(), &'static str> {
+        let presents = |args: &[&str]| parse(args).map(|git| utility_presents(&git));
+        assert_eq!(presents(&["log"]), Some(true));
+        assert_eq!(presents(&["log", "-n", "3"]), Some(true));
+        assert_eq!(presents(&["status"]), Some(true));
+        assert_eq!(
+            presents(&["log", "3"]),
+            Some(false),
             "git rejects a bare count"
         );
-        assert!(!utility_presents(&words(&["head"])), "git has no `head`");
+        assert_eq!(presents(&["head"]), Some(false), "git has no `head`");
+        Ok(())
     }
 
     #[test]

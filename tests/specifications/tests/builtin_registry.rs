@@ -322,5 +322,30 @@ fn shadowing_builtins_admit_what_they_implement() -> Result<(), &'static str> {
 
     assert!(parse("which", words(&["ls"])).is_some());
     assert!(parse("which", words(&["-a", "ls"])).is_none(), "which -a");
+
+    let ps = parse("ps", words(&["-A", "-p", "1", "-p2"])).ok_or("ps is not admitted")?;
+    assert!(ps.flag("all"));
+    assert_eq!(ps.values("pid").len(), 2);
+    for args in [&["aux"][..], &["-ef"], &["-o", "pid"]] {
+        assert!(parse("ps", words(args)).is_none(), "ps {args:?}");
+    }
+
+    let du = parse("du", words(&["-sh", "--exclude", "target", "src"])).ok_or("du")?;
+    assert_eq!(du.text("units"), Some("human"));
+    for args in [&["--time", "src"][..], &["-H"], &["-d", "many"]] {
+        assert!(parse("du", words(args)).is_none(), "du {args:?}");
+    }
+
+    assert!(parse("df", words(&["-hiT", "/"])).is_some());
+    assert!(parse("df", words(&["-B1M"])).is_none(), "df -B1M");
+
+    let git = parse("git", words(&["log", "-n", "3"])).ok_or("git log is not admitted")?;
+    assert_eq!(
+        git.subcommand().and_then(|log| log.int("max-count")),
+        Some(3)
+    );
+    for args in [&[][..], &["push", "origin", "main"], &["status", "-s"]] {
+        assert!(parse("git", words(args)).is_none(), "git {args:?}");
+    }
     Ok(())
 }

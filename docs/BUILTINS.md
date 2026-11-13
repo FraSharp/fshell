@@ -47,7 +47,7 @@ builtins are registered into the environment at startup via `fshell_builtins::in
 
 ### command specifications
 
-a builtin registered with `env.register_command(&SPEC, handler)` is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its summary, description, examples, signature (flags, operands, subcommands) and runtime contract (input preference, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `Env::command_specs` lists the ones that have one.
+a builtin registered with `env.register_command(&SPEC, handler)`, or `env.register_async_command` for a handler that is a future, is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its summary, description, examples, signature (flags, operands, subcommands) and runtime contract (input preference, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `Env::command_specs` lists the ones that have one.
 
 ---
 
@@ -244,7 +244,7 @@ Syntax: `extract [-C DIR | --directory DIR] [--max-bytes N] [--max-entries N] [-
 ## process management & job control
 
 ### `ps`
-inspects running system processes and yields structured `Val::Map` items (`pid: Int`, `ppid: Int`, `cpu: Float`, `mem: Float`, `command: String`, `user: String`):
+lists your processes as records (`pid`, `ppid`, `user`, `cpu` as a percentage, `rss` and `vsize` in KiB, `state`, `command`, `args`, `comm`, `nice`). `-a`, `-A` or `-u` lists every user's and `-p PID` only those named; any other form, such as `ps aux` or `ps -o`, is the `ps` utility's:
 
 ```fsh
 ps | filter cpu > 10.0 | sort cpu desc | @table

@@ -4,36 +4,71 @@
 use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Shadowing, Signature, Value,
+    ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use ustr::ustr;
 
+const fn all_users(short: char) -> Flag {
+    Flag::switch("all", Some(short), None, "Every user's processes")
+}
+
+pub static PS: CommandSpec = CommandSpec {
+    name: "ps",
+    summary: "List processes as records",
+    description: "Emits a record per process: `pid`, `ppid`, `user`, `cpu`, `rss`, \
+        `vsize`, `state`, `command`, `args`, `comm` and `nice`. By default it lists \
+        your processes, with `-a`, `-A` or `-u` every user's, and with `-p` only \
+        the processes named. Any other form (`ps aux`, `ps -ef`, `-o`) is the `ps` \
+        utility's.",
+    signature: Signature {
+        flags: &[
+            all_users('a'),
+            all_users('A'),
+            all_users('u'),
+            Flag {
+                id: "pid",
+                short: Some('p'),
+                long: None,
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "PID",
+                    kind: ValueKind::Count,
+                }),
+                description: "Only process PID; repeatable",
+            },
+        ],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "ps | filter cpu > 20.0 | map pid command cpu",
+        explanation: "Your processes using more than a fifth of a core.",
+    }],
+    related: &["kill", "jobs"],
+    contract: Contract {
+        query: true,
+        shadows: Some(Shadowing::NONE),
+        schema: Some(crate::schema::ps_schema),
+        ..Contract::NONE
+    },
+};
+
 pub async fn ps_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
     // Check process spawn capability (we delegate to ps command)
     env.enforce_capability("ps", fshell_engine::CapAction::ProcessSpawn)?;
-
-    let all_users = args.iter().any(|a| {
-        let s = a.to_text();
-        s == "-a" || s == "-A" || s == "-u"
-    });
-
-    let pids: Vec<String> = args
-        .iter()
-        .filter_map(|a| {
-            let s = a.to_text();
-            s.strip_prefix("-p").map(|p| p.trim().to_string())
-        })
-        .collect();
-
-    run_ps(all_users, &pids, tx).await
+    let pids: Vec<String> = args.values("pid").iter().map(Val::to_text).collect();
+    run_ps(args.flag("all"), &pids, tx).await
 }
 
 async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), ShellError> {
