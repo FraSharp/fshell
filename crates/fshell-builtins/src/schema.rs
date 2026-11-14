@@ -9,10 +9,6 @@
 //! completer, which only knows names.
 
 use fshell_core::Val;
-use fshell_engine::{BuiltinContract, Env};
-
-/// A schema resolver: the fields for the arguments a builtin was given.
-pub type Schema = fn(&[Val]) -> &'static [&'static str];
 
 const LS: &[&str] = &[
     "name",
@@ -67,7 +63,7 @@ pub(crate) fn df_schema(_args: &[Val]) -> &'static [&'static str] {
     DF
 }
 
-fn doctor_schema(_args: &[Val]) -> &'static [&'static str] {
+pub(crate) fn doctor_schema(_args: &[Val]) -> &'static [&'static str] {
     DOCTOR
 }
 
@@ -85,25 +81,6 @@ pub(crate) fn git_schema(args: &[Val]) -> &'static [&'static str] {
         // No subcommand is the utility's; the union is the best a reader of
         // the contract can be offered.
         _ => GIT_STATUS,
-    }
-}
-
-const SCHEMAS: &[(&str, Schema)] = &[("doctor", doctor_schema), ("files", files_schema)];
-
-/// Declare the fields of each registered query builtin without a specification;
-/// a specified one declares them in its contract.
-///
-/// A builtin that declares a schema answers with records, so it is marked as a
-/// query in the same pass: the two facts come from one table and cannot drift.
-pub(crate) fn register(env: &Env) {
-    for (name, schema) in SCHEMAS {
-        if env.get_builtin(name).is_none() && env.get_async_builtin(name).is_none() {
-            continue;
-        }
-        let mut contract: BuiltinContract = env.builtin_contract(name);
-        contract.query = true;
-        contract.schema = Some(*schema);
-        env.set_builtin_contract(name, contract);
     }
 }
 

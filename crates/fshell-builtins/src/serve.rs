@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! `serve [--bind ADDRESS] [PORT]`: serve the current directory over HTTP
+//! `serve`: serve the current directory over HTTP
 //! until interrupted.
 //!
 //! It listens on the loopback interface unless an address is given, and
 //! never serves a dotfile or anything that resolves outside the directory.
 
 use fshell_core::{ShellError, Val};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
+    ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream};
 use miette::SourceSpan;
 use std::ffi::OsString;
@@ -18,36 +22,68 @@ use tokio::net::{TcpListener, TcpStream};
 
 const MAX_REQUEST_HEAD: usize = 16 * 1024;
 
+fn port(value: &Val) -> Option<Val> {
+    let number = match value {
+        Val::Int(number) => *number,
+        Val::String(text) => text.parse().ok()?,
+        _ => return None,
+    };
+    u16::try_from(number).ok().map(|port| Val::Int(port.into()))
+}
+
+pub static SERVE: CommandSpec = CommandSpec {
+    name: "serve",
+    aliases: &[],
+    summary: "Serve the current directory over HTTP",
+    description: "Answers GET and HEAD requests with the files under the current \
+        directory, and a directory's `index.html`, until interrupted. It listens on the loopback interface unless \
+        `--bind` gives another address, and never serves a dotfile or anything \
+        that resolves outside the directory.",
+    signature: Signature {
+        flags: &[Flag {
+            id: "bind",
+            short: None,
+            long: Some("bind"),
+            aliases: &[],
+            value: FlagValue::Required(Value {
+                name: "ADDRESS",
+                kind: ValueKind::Text,
+            }),
+            description: "Listen on ADDRESS instead of 127.0.0.1",
+        }],
+        positionals: &[Positional {
+            name: "PORT",
+            kind: ValueKind::Custom {
+                expected: "a port from 0 to 65535",
+                convert: port,
+            },
+            description: "The TCP port, 8080 by default; 0 picks a free one",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "serve --bind 0.0.0.0 3000",
+        explanation: "Share this directory with the local network on port 3000.",
+    }],
+    related: &[],
+    contract: Contract::NONE,
+};
+
 pub async fn serve_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     _tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let mut address = "127.0.0.1".to_string();
-    let mut port = 8080u16;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        match arg {
-            Val::String(flag) if flag == "--bind" => {
-                address = args
-                    .next()
-                    .map(|value| value.to_text())
-                    .ok_or("serve: --bind requires an address")?;
-            }
-            Val::Int(number) => {
-                port =
-                    u16::try_from(number).map_err(|_| format!("serve: invalid port {number}"))?;
-            }
-            Val::String(text) => {
-                port = text
-                    .parse()
-                    .map_err(|_| format!("serve: invalid port {text}"))?;
-            }
-            other => return Err(format!("serve: unexpected argument {}", other.to_text()).into()),
+    let address = args.text("bind").unwrap_or("127.0.0.1").to_string();
+    let port = match args.operand("PORT") {
+        Some(Val::Int(port)) => {
+            u16::try_from(*port).map_err(|_| format!("serve: invalid port {port}"))?
         }
-    }
+        _ => 8080,
+    };
 
     let root = env
         .cwd()

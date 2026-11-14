@@ -1433,17 +1433,57 @@ pub fn prompt_builtin(
     }
 }
 
+/// The command to run and its arguments, for the commands that run another.
+pub(crate) const COMMAND_LINE: (Positional, Positional) = (
+    Positional {
+        name: "COMMAND",
+        kind: ValueKind::Text,
+        description: "",
+        required: true,
+    },
+    Positional {
+        name: "ARGUMENT",
+        kind: ValueKind::Any,
+        description: "",
+        required: false,
+    },
+);
+
+pub static EXEC: CommandSpec = CommandSpec {
+    name: "exec",
+    aliases: &[],
+    summary: "Replace the shell with a command",
+    description: "Runs COMMAND in place of the shell, which therefore ends with the \
+        command's status and runs nothing after it. In a pipeline or a capture the \
+        command runs as that stage instead, and the shell continues. Without a \
+        command `exec` does nothing.",
+    signature: Signature {
+        positionals: &[Positional {
+            required: false,
+            ..COMMAND_LINE.0
+        }],
+        rest: Some(COMMAND_LINE.1),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "exec zsh",
+        explanation: "Leave fsh for zsh in the same terminal.",
+    }],
+    related: &["command"],
+    contract: Contract::NONE,
+};
+
 pub async fn exec_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
-        // `exec` with no arguments is a no-op (handles fd manipulation in bash).
+    let Some(command) = args.operand("COMMAND") else {
         return Ok(());
-    }
+    };
     // An in-process interpreter cannot replace its own process image: doing so
     // would abandon the evaluator, the runtime and any enclosing subshell. The
     // observable contract is still that the current shell leaves with the
@@ -1453,8 +1493,8 @@ pub async fn exec_builtin(
     // running exactly as it does in a shell.
     let standalone =
         in_rx.is_none() && env.is_last_stage && !env.is_captured && env.pipeline_job.is_none();
-    let cmd_name = args[0].to_text();
-    let cmd_args: Vec<Val> = args[1..].to_vec();
+    let cmd_name = command.to_text();
+    let cmd_args: Vec<Val> = args.rest().to_vec();
     if standalone && let Some(handler) = env.get_exec_handler() {
         // The handler replaces this process; it returns only when the command
         // cannot run. A non-interactive shell then leaves with the status POSIX

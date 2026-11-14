@@ -16,16 +16,6 @@ fn native(program: &str) -> io::Result<(ShellFixture, ProcessOutput)> {
     Ok((fixture, output))
 }
 
-fn assert_rejected(program: &str, message: &str) -> io::Result<()> {
-    let (fixture, output) = native(program)?;
-    assert_eq!(output.status.code(), Some(1), "{program}: {output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.capture.stderr).contains(message),
-        "{program}: {output:?}"
-    );
-    fixture.close()
-}
-
 /// With no `sleep` utility to hand them to, the builtin rejects them as a
 /// usage error.
 #[test]
@@ -44,9 +34,32 @@ fn sleep_rejects_durations_it_cannot_wait() -> io::Result<()> {
     Ok(())
 }
 
+/// Commands that run another or serve files reject a malformed invocation
+/// before doing anything.
 #[test]
-fn serve_rejects_a_port_outside_the_tcp_range() -> io::Result<()> {
-    assert_rejected("serve 70000", "serve: invalid port 70000")
+fn runners_reject_invocations_outside_their_signature() -> io::Result<()> {
+    for (program, message) in [
+        (
+            "serve 70000",
+            "serve: invalid value '70000' for PORT: expected a port from 0 to 65535",
+        ),
+        (
+            "serve --bind",
+            "serve: option '--bind' requires a value (ADDRESS)",
+        ),
+        ("command", "command: missing operand COMMAND"),
+        ("command -v ls", "command: unknown option '-v'"),
+        ("exec -l ls", "exec: unknown option '-l'"),
+    ] {
+        let (fixture, output) = native(program)?;
+        assert_eq!(output.status.code(), Some(2), "{program}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.capture.stderr).contains(message),
+            "{program}: {output:?}"
+        );
+        fixture.close()?;
+    }
+    Ok(())
 }
 
 #[test]

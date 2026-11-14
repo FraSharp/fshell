@@ -208,11 +208,11 @@ pub fn init(env: &Env) {
     env.register_async_command(&ps::PS, ps::ps_builtin);
     env.register_async_command(&cmd::du::DU, cmd::du::du_builtin);
     env.register_async_command(&cmd::df::DF, cmd::df::df_builtin);
-    env.register_async_builtin("doctor", cmd::doctor::doctor_builtin);
+    env.register_async_command(&cmd::doctor::DOCTOR, cmd::doctor::doctor_builtin);
     env.register_async_command(&cmd::git::GIT, cmd::git::git_builtin);
-    env.register_async_builtin("exec", exec_builtin);
-    env.register_async_builtin("command", external::command_builtin);
-    env.register_async_builtin("serve", serve::serve_builtin);
+    env.register_async_command(&cmd::misc::EXEC, exec_builtin);
+    env.register_async_command(&external::COMMAND, external::command_builtin);
+    env.register_async_command(&serve::SERVE, serve::serve_builtin);
     #[cfg(feature = "sandbox")]
     {
         env.register_async_builtin("strict", strict_builtin);
@@ -223,12 +223,11 @@ pub fn init(env: &Env) {
     // propagate as the stage exit status instead of being swallowed.
     env.register_async_builtin("string", string_ops::string_builtin);
     #[cfg(feature = "replace")]
-    env.register_async_builtin("replace", replace::replace_builtin);
+    env.register_async_command(&replace::REPLACE, replace::replace_builtin);
     env.register_alias("cksum", "hash");
-    // Every handler exists by now, so these passes over the registry see
-    // both the synchronous and the asynchronous ones.
+    // Every handler exists by now, so this pass over the registry sees both
+    // the synchronous and the asynchronous ones.
     word_arguments::register(env);
-    schema::register(env);
 }
 
 #[cfg(test)]

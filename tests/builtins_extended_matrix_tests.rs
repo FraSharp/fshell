@@ -84,30 +84,6 @@ let type_tool = (type custom_tool)
 }
 
 // ---------------------------------------------------------------------------
-// 3. Text Search & Replace Builtins
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "replace")]
-#[tokio::test]
-async fn test_replace_builtin_in_files() {
-    let env = setup_test_env();
-    let temp_dir = tempfile::tempdir().unwrap();
-    let file_path = temp_dir.path().join("code.rs");
-    std::fs::write(&file_path, "let old_name = 100;\n").unwrap();
-    let file_str = file_path.to_string_lossy();
-
-    let script = format!("replace old_name new_name in \"{file_str}\"");
-    run_script(&script, &env).await.unwrap();
-
-    // Small delay for async file write
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    let content = std::fs::read_to_string(&file_path).unwrap();
-    assert!(content.contains("new_name"));
-    assert!(!content.contains("old_name"));
-}
-
-// ---------------------------------------------------------------------------
 // 4. Data Serialization Formats (@yaml, @text, @table)
 // ---------------------------------------------------------------------------
 

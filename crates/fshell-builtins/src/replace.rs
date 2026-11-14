@@ -4,75 +4,109 @@
 use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_core::diagnostic::ErrorCode;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, Positional, Signature, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
 use ustr::ustr;
 
-pub async fn replace_builtin(
-    in_rx: Option<PipeStream>,
-    args: Vec<Val>,
-    env: Env,
-    tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
-    let (old_text, new_text, globs, dry_run) = parse_args(&args)?;
-    // Run in the caller's task so errors become the stage's exit status rather
-    // than being printed while the stage reports success.
-    run_replace(in_rx, &old_text, &new_text, &globs, dry_run, &env, tx).await
+pub static REPLACE: CommandSpec = CommandSpec {
+    name: "replace",
+    aliases: &[],
+    summary: "Replace text in files",
+    description: "Replaces every occurrence of OLD with NEW in the files the globs \
+        after `in` match, or else in the files whose paths arrive on the input. \
+        It emits a record per file it changed, or with `--dry-run` would change, \
+        with the file's `path` and its number of `replacements`.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "dry-run",
+            None,
+            Some("dry-run"),
+            "Report what would change without writing",
+        )],
+        positionals: &[
+            Positional {
+                name: "OLD",
+                kind: ValueKind::Text,
+                description: "The text to replace",
+                required: true,
+            },
+            Positional {
+                name: "NEW",
+                kind: ValueKind::Text,
+                description: "What replaces it",
+                required: true,
+            },
+        ],
+        rest: Some(Positional {
+            name: "in GLOB",
+            kind: ValueKind::Text,
+            description: "`in` followed by the globs naming the files",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "replace old_name new_name in \"src/**/*.rs\"",
+            explanation: "Rename an identifier across the Rust sources.",
+        },
+        Example {
+            input: "ff --paths name = \"*.md\" | replace colour color --dry-run",
+            explanation: "Preview a spelling change in every Markdown file.",
+        },
+    ],
+    related: &["ff", "grep"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
+/// The globs after `in`: none when the operands end at NEW, and `None`
+/// when what follows NEW is not `in` and at least one glob.
+fn globs(args: &Arguments) -> Option<Vec<String>> {
+    match args.rest() {
+        [] => Some(Vec::new()),
+        [keyword, globs @ ..] if keyword.to_text() == "in" && !globs.is_empty() => {
+            Some(globs.iter().map(Val::to_text).collect())
+        }
+        _ => None,
+    }
 }
 
-fn parse_args(args: &[Val]) -> Result<(String, String, Vec<String>, bool), String> {
-    let mut raw: Vec<String> = Vec::new();
-    for arg in args {
-        raw.push(match arg {
-            Val::String(s) => s.clone(),
-            Val::Int(i) => i.to_string(),
-            Val::Float(f) => f.to_string(),
-            other => other.to_text(),
-        });
-    }
-
-    if raw.len() < 2 {
-        return Err(BuiltinError::MissingArgument {
-            cmd: "replace".into(),
-            description: "old and new text: <old> <new> [in <glob>...]".into(),
-            span: None,
-        }
-        .to_string());
-    }
-
-    let old_text = raw[0].clone();
-    let new_text = raw[1].clone();
-    let mut globs = Vec::new();
-    let mut dry_run = false;
-    let mut i = 2;
-
-    while i < raw.len() {
-        match raw[i].as_str() {
-            "in" => {
-                i += 1;
-                while i < raw.len() && !raw[i].starts_with("--") {
-                    globs.push(raw[i].clone());
-                    i += 1;
-                }
-            }
-            "--dry-run" => {
-                dry_run = true;
-                i += 1;
-            }
-            other => {
-                return Err(BuiltinError::UnexpectedArgument {
-                    cmd: "replace".into(),
-                    arg: other.to_string(),
-                    span: None,
-                }
-                .to_string());
-            }
-        }
-    }
-
-    Ok((old_text, new_text, globs, dry_run))
+pub async fn replace_builtin(
+    in_rx: Option<PipeStream>,
+    args: Arguments,
+    env: Env,
+    tx: PipeSender,
+    span: Option<SourceSpan>,
+) -> Result<(), ShellError> {
+    let text = |name| args.operand(name).map(Val::to_text).unwrap_or_default();
+    let globs = globs(&args).ok_or_else(|| {
+        ShellError::new(
+            ErrorCode::InvalidArgument,
+            "replace: the files follow `in`, as in `replace OLD NEW in GLOB`",
+        )
+        .with_help(format!("usage: {}", REPLACE.synopsis()))
+        .maybe_with_span(span)
+    })?;
+    // Run in the caller's task so errors become the stage's exit status rather
+    // than being printed while the stage reports success.
+    run_replace(
+        in_rx,
+        &text("OLD"),
+        &text("NEW"),
+        &globs,
+        args.flag("dry-run"),
+        &env,
+        tx,
+    )
+    .await
 }
 
 async fn run_replace(
@@ -230,41 +264,25 @@ async fn process_file(
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_parse_args_basic() {
-        let args = vec![
-            Val::String("old".to_string()),
-            Val::String("new".to_string()),
-            Val::String("in".to_string()),
-            Val::String("*.rs".to_string()),
-        ];
-        let (old, new, globs, dry) = parse_args(&args).unwrap();
-        assert_eq!(old, "old");
-        assert_eq!(new, "new");
-        assert_eq!(globs, vec!["*.rs"]);
-        assert!(!dry);
+    fn parse(words: &[&str]) -> Arguments {
+        let words: Vec<Val> = words.iter().map(|w| Val::String((*w).into())).collect();
+        let invocation = REPLACE.parse(&words).ok();
+        match invocation {
+            Some(fshell_engine::command::Invocation::Run(args)) => Some(args),
+            _ => None,
+        }
+        .unwrap()
     }
 
     #[test]
-    fn test_parse_args_dry_run() {
-        let args = vec![
-            Val::String("foo".to_string()),
-            Val::String("bar".to_string()),
-            Val::String("in".to_string()),
-            Val::String("*.txt".to_string()),
-            Val::String("--dry-run".to_string()),
-        ];
-        let (old, new, globs, dry) = parse_args(&args).unwrap();
-        assert_eq!(old, "foo");
-        assert_eq!(new, "bar");
-        assert_eq!(globs, vec!["*.txt"]);
-        assert!(dry);
-    }
-
-    #[test]
-    fn test_parse_args_too_few() {
-        let args = vec![Val::String("only".to_string())];
-        assert!(parse_args(&args).is_err());
+    fn the_globs_follow_in() {
+        let args = parse(&["foo", "bar", "in", "*.txt", "--dry-run"]);
+        assert_eq!(globs(&args), Some(vec!["*.txt".to_string()]));
+        assert!(args.flag("dry-run"));
+        assert_eq!(globs(&parse(&["foo", "bar"])), Some(vec![]));
+        assert_eq!(globs(&parse(&["foo", "bar", "in"])), None);
+        assert_eq!(globs(&parse(&["foo", "bar", "*.txt"])), None);
+        assert!(REPLACE.parse(&[Val::String("only".into())]).is_err());
     }
 
     #[test]

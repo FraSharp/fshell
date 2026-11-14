@@ -296,7 +296,10 @@ waits for background processes or jobs to complete.
 pauses execution for a duration: seconds, or a number with an `ms`, `s`, `m` or `h` suffix (`10s`, `500ms`, `2m`). a duration it does not take, such as GNU's `1d`, is the `sleep` utility's.
 
 ### `exec`
-replaces the current shell process with the specified command.
+runs a command in place of the shell, which ends with the command's status and runs nothing after it. in a pipeline or a capture the command runs as that stage instead, and the shell continues. `exec` alone does nothing.
+
+### `command`
+runs the program a name resolves to on PATH even when a function, alias or builtin shares the name: `command ls -F` is the system `ls`. it accepts no options in the native engine; the POSIX engine's `command` keeps `-v`, `-V` and `-p`.
 
 ---
 
@@ -338,12 +341,13 @@ it listens on the loopback interface unless `--bind` names another address, answ
 comprehensive string transformations:
 
 ```fsh
-string upper "hello"           # HELLO
-string lower "HELLO"           # hello
-string trim "  data  "         # data
-string split "," "a,b,c"       # ["a", "b", "c"]
-string length "antigravity"    # 12
-string replace "foo" "bar" "foobar" # barbar
+string upper "hello"                  # HELLO
+string lower "HELLO"                  # hello
+string trim "  data  "                # data
+string split "a,b,c" ","              # ["a", "b", "c"]
+string length "antigravity"           # 11
+string contains "hello world" "world" # true
+echo "a,b" | string split ","         # text from the input: the operand is the delimiter
 ```
 
 ### `watch`

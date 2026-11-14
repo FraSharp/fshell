@@ -8,8 +8,8 @@
 //! command that addresses it.
 
 use fshell_core::Val;
-use fshell_core::diagnostic::ErrorCode;
 use fshell_core::{FxIndexMap, ShellError};
+use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Flag, Signature};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::fmt::Write as _;
@@ -90,39 +90,43 @@ impl Finding {
     }
 }
 
-/// A parsed `doctor` invocation.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DoctorArgs {
-    /// Only report checks that are not healthy.
-    pub quiet: bool,
-    pub help: bool,
-}
-
-/// Parse `doctor` arguments.
-pub fn parse_doctor_args(args: &[Val], span: Option<SourceSpan>) -> Result<DoctorArgs, ShellError> {
-    let mut parsed = DoctorArgs::default();
-    for arg in args {
-        let word = arg.to_text();
-        match word.as_str() {
-            "-q" | "--quiet" => parsed.quiet = true,
-            "--help" | "-h" => parsed.help = true,
-            // A doctor that silently ignores an argument would hide a typo in
-            // a script that runs it.
-            other => {
-                let error = ShellError::new(
-                    ErrorCode::InvalidArgument,
-                    format!("doctor: unexpected argument '{other}'"),
-                )
-                .with_help("Run `help doctor` for the options it implements.");
-                return Err(match span {
-                    Some(span) => error.with_span(span),
-                    None => error,
-                });
-            }
-        }
-    }
-    Ok(parsed)
-}
+pub static DOCTOR: CommandSpec = CommandSpec {
+    name: "doctor",
+    aliases: &[],
+    summary: "Check the shell's installation and environment",
+    description: "Runs one check per subsystem: the binary, configuration, history, \
+        frecency database, PATH, login shell, terminal, environment, capabilities \
+        and sandbox. Every check only reads; nothing is repaired. At a terminal it \
+        prints aligned lines and a summary; feeding a pipeline it emits a record \
+        per check with its `check`, `status` (`ok`, `warn`, `fail` or `skip`), \
+        `detail` and `hint`. The exit status is 1 when a check fails; a warning \
+        alone is not a failure.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "quiet",
+            Some('q'),
+            Some("quiet"),
+            "Report only the checks that need attention",
+        )],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "doctor -q",
+            explanation: "Only what needs attention.",
+        },
+        Example {
+            input: "doctor | filter status == \"fail\"",
+            explanation: "The failing checks, in a startup script or health check.",
+        },
+    ],
+    related: &[],
+    contract: Contract {
+        query: true,
+        schema: Some(crate::schema::doctor_schema),
+        ..Contract::NONE
+    },
+};
 
 /// The checks, in the order a person reads them.
 fn diagnose(env: &Env) -> Vec<Finding> {
@@ -553,25 +557,19 @@ fn plural(count: usize) -> &'static str {
 /// `doctor [--quiet]`
 pub async fn doctor_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let parsed = parse_doctor_args(&args, span)?;
-    if parsed.help {
-        let topic = crate::help::find_topic("doctor")
-            .ok_or_else(|| ShellError::new(ErrorCode::General, "doctor: help is unavailable"))?;
-        let color = env.options.read().error_color;
-        return crate::utils::emit_text(&env, &tx, crate::help::render_full(topic, color)).await;
-    }
+    let quiet = args.flag("quiet");
 
     let findings = diagnose(&env);
     if env.writes_directly() {
-        crate::utils::write_stdout(&render(&findings, parsed.quiet))?;
+        crate::utils::write_stdout(&render(&findings, quiet))?;
     } else {
         for finding in &findings {
-            if parsed.quiet && !finding.status.is_problem() {
+            if quiet && !finding.status.is_problem() {
                 continue;
             }
             if tx
@@ -598,19 +596,6 @@ pub async fn doctor_builtin(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse(args: &[&str]) -> Result<DoctorArgs, ShellError> {
-        let values: Vec<Val> = args.iter().map(|a| Val::String((*a).to_string())).collect();
-        parse_doctor_args(&values, None)
-    }
-
-    #[test]
-    fn quiet_is_the_only_option_and_an_unknown_one_is_rejected() {
-        assert!(!parse(&[]).expect("no arguments").quiet);
-        assert!(parse(&["-q"]).expect("quiet").quiet);
-        assert!(parse(&["--quiet"]).expect("long quiet").quiet);
-        assert!(parse(&["--fix"]).is_err(), "doctor never repairs");
-    }
 
     #[test]
     fn a_quiet_rendering_keeps_only_what_needs_attention() {
