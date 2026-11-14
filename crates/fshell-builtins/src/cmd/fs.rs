@@ -11,8 +11,8 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_engine::command::{
-    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
-    Value, ValueKind,
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing,
+    Signature, Value, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_hash::{FxHashMap, FxHashSet};
@@ -42,305 +42,263 @@ fn format_permissions_from_mode(mode: u32) -> String {
         .collect()
 }
 
-enum LsParseResult {
-    Help,
-    List {
-        config: fshell_ls::Config,
-        path_args: Vec<String>,
-        verbose: bool,
+const WHEN: &[Choice] = &[
+    Choice {
+        value: "always",
+        aliases: &["yes", "force"],
+        description: "Always",
     },
-}
+    Choice {
+        value: "auto",
+        aliases: &["tty", "if-tty"],
+        description: "When the output is a terminal",
+    },
+    Choice {
+        value: "never",
+        aliases: &["no", "none"],
+        description: "Never",
+    },
+];
 
-fn parse_ls_args_to_rrls_config(args: &[Val], env: &Env) -> Result<LsParseResult, String> {
-    let is_tty = fshell_engine::is_stdout_a_tty();
-
-    let mut ls = LsArgs {
-        sort: fshell_ls::SortMode::Name,
-        reverse: false,
-        color: is_tty,
-        icons: false,
-        tree: false,
-        depth: None,
-        exclude: Vec::new(),
-        show_hidden: false,
-        long: false,
-        list_dirs: false,
-        one_per_line: !is_tty,
-        human: false,
-        raw: false,
-        inode: false,
-        group_dirs: false,
-        git: false,
-        dereference: false,
-        recursive: false,
-        verbose: false,
-    };
-    let mut path_args: Vec<String> = Vec::new();
-    let mut end_of_opts = false;
-
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
-        let Val::String(s) = arg else {
-            return Err("ls argument must be a string path".to_string());
-        };
-        idx += 1;
-
-        if !end_of_opts && s == "--help" {
-            return Ok(LsParseResult::Help);
-        }
-
-        if !end_of_opts && s == "--" {
-            end_of_opts = true;
-            continue;
-        }
-
-        if !end_of_opts && s.starts_with("--") && s.len() > 2 {
-            let opt = &s[2..];
-            if let Some(eq_pos) = opt.find('=') {
-                let key = &opt[..eq_pos];
-                let val = &opt[eq_pos + 1..];
-                match key {
-                    "sort" => match val {
-                        "size" => ls.sort = fshell_ls::SortMode::Size,
-                        "time" => ls.sort = fshell_ls::SortMode::Time,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "ls".into(),
-                                arg: format!("invalid sort type '{val}'"),
-                                span: None,
-                            }
-                            .to_string());
-                        }
-                    },
-                    "format" => match val {
-                        "single-column" => ls.one_per_line = true,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "ls".into(),
-                                arg: format!("invalid format '{val}'"),
-                                span: None,
-                            }
-                            .to_string());
-                        }
-                    },
-                    "color" | "colour" => match val {
-                        "always" | "yes" | "force" => ls.color = true,
-                        "auto" | "tty" | "if-tty" => ls.color = is_tty,
-                        "never" | "no" | "none" => ls.color = false,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "ls".into(),
-                                arg: format!("invalid argument '{val}' for --color"),
-                                span: None,
-                            }
-                            .to_string());
-                        }
-                    },
-                    "icons" => match val {
-                        "always" | "yes" | "force" => ls.icons = true,
-                        "auto" | "tty" | "if-tty" => ls.icons = is_tty,
-                        "never" | "no" | "none" => ls.icons = false,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "ls".into(),
-                                arg: format!("invalid argument '{val}' for --icons"),
-                                span: None,
-                            }
-                            .to_string());
-                        }
-                    },
-                    "depth" => {
-                        if let Ok(d) = val.parse::<usize>() {
-                            ls.depth = Some(d);
-                        } else {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "ls".into(),
-                                arg: format!("invalid depth '{val}'"),
-                                span: None,
-                            }
-                            .to_string());
-                        }
-                    }
-                    "exclude" | "ignore" | "hide" => ls.exclude.push(val.to_string()),
-                    _ => {
-                        return Err(BuiltinError::InvalidArgument {
-                            cmd: "ls".into(),
-                            arg: format!("unknown option --{key}"),
-                            span: None,
-                        }
-                        .to_string());
-                    }
-                }
-            } else {
-                match opt {
-                    "all" => ls.show_hidden = true,
-                    "list-dirs" => ls.list_dirs = true,
-                    "long" => {
-                        ls.long = true;
-                        ls.verbose = true;
-                    }
-                    "human-readable" => ls.human = true,
-                    "raw" => ls.raw = true,
-                    "inode" => ls.inode = true,
-                    "reverse" => ls.reverse = true,
-                    "color" | "colour" => ls.color = true,
-                    "tree" => ls.tree = true,
-                    "depth" => {
-                        if idx < args.len() {
-                            if let Val::String(depth_str) = &args[idx] {
-                                if let Ok(d) = depth_str.parse::<usize>() {
-                                    ls.depth = Some(d);
-                                    idx += 1;
-                                } else {
-                                    return Err(BuiltinError::InvalidArgument {
-                                        cmd: "ls".into(),
-                                        arg: format!("invalid depth '{depth_str}'"),
-                                        span: None,
-                                    }
-                                    .to_string());
-                                }
-                            } else {
-                                return Err("ls: --depth requires a string value".to_string());
-                            }
-                        } else {
-                            return Err("ls: option '--depth' requires an argument".to_string());
-                        }
-                    }
-                    "exclude" | "ignore" | "hide" => {
-                        if idx < args.len() {
-                            if let Val::String(pattern) = &args[idx] {
-                                ls.exclude.push(pattern.clone());
-                                idx += 1;
-                            } else {
-                                return Err(format!("ls: --{opt} requires a string value"));
-                            }
-                        } else {
-                            return Err(format!("ls: option '--{opt}' requires an argument"));
-                        }
-                    }
-                    "group-directories-first" => ls.group_dirs = true,
-                    "icons" => ls.icons = true,
-                    "git" => ls.git = true,
-                    "dereference" => ls.dereference = true,
-                    "recurse" | "recursive" => ls.recursive = true,
-                    "verbose" => ls.verbose = true,
-                    _ => {
-                        return Err(BuiltinError::InvalidArgument {
-                            cmd: "ls".into(),
-                            arg: format!("unknown option --{opt}"),
-                            span: None,
-                        }
-                        .to_string());
-                    }
-                }
-            }
-        } else if !end_of_opts && s.starts_with('-') && s.len() > 1 {
-            for (byte_idx, ch) in s.char_indices().skip(1) {
-                match ch {
-                    'I' => {
-                        let next_byte = byte_idx + ch.len_utf8();
-                        if next_byte < s.len() {
-                            ls.exclude.push(s[next_byte..].to_string());
-                            break;
-                        } else if idx < args.len() {
-                            if let Val::String(pattern) = &args[idx] {
-                                ls.exclude.push(pattern.clone());
-                                idx += 1;
-                                break;
-                            } else {
-                                return Err("ls: -I requires a string value".to_string());
-                            }
-                        } else {
-                            return Err("ls: option requires an argument -- 'I'".to_string());
-                        }
-                    }
-                    'a' => ls.show_hidden = true,
-                    'd' => ls.list_dirs = true,
-                    'l' => {
-                        ls.long = true;
-                        ls.verbose = true;
-                    }
-                    '1' => ls.one_per_line = true,
-                    'h' => ls.human = true,
-                    'i' => ls.inode = true,
-                    'S' => ls.sort = fshell_ls::SortMode::Size,
-                    't' => ls.sort = fshell_ls::SortMode::Time,
-                    'r' => ls.reverse = true,
-                    'L' => ls.dereference = true,
-                    'R' => ls.recursive = true,
-                    'v' => ls.verbose = true,
-                    _ => {
-                        return Err(BuiltinError::InvalidArgument {
-                            cmd: "ls".into(),
-                            arg: format!("unknown option -{ch}"),
-                            span: None,
-                        }
-                        .to_string());
-                    }
-                }
-            }
-        } else {
-            path_args.push(s.clone());
-        }
+const fn when(
+    id: &'static str,
+    long: &'static str,
+    aliases: &'static [&'static str],
+    description: &'static str,
+) -> Flag {
+    Flag {
+        id,
+        short: None,
+        long: Some(long),
+        aliases,
+        value: FlagValue::Optional {
+            value: Value {
+                name: "WHEN",
+                kind: ValueKind::Choice(WHEN),
+            },
+            bare: "always",
+        },
+        description,
     }
-
-    let raw_path = if !path_args.is_empty() {
-        resolve_user_path(&path_args[0], env)
-    } else {
-        env.cwd()
-    };
-
-    let config = fshell_ls::Config {
-        path: raw_path,
-        show_all: ls.show_hidden,
-        list_dirs: ls.list_dirs,
-        long_listing: ls.long,
-        one_per_line: ls.one_per_line,
-        human_readable: ls.human,
-        raw: ls.raw,
-        show_inode: ls.inode,
-        sort_mode: ls.sort,
-        reverse_sort: ls.reverse,
-        use_color: ls.color,
-        tree: ls.tree,
-        tree_depth: ls.depth,
-        tree_exclude: ls.exclude,
-        group_directories_first: ls.group_dirs,
-        show_icons: ls.icons,
-        git: ls.git,
-        dereference: ls.dereference,
-        recursive: ls.recursive,
-        verbose: ls.verbose,
-    };
-
-    Ok(LsParseResult::List {
-        config,
-        path_args,
-        verbose: ls.verbose,
-    })
 }
 
-struct LsArgs {
-    sort: fshell_ls::SortMode,
-    reverse: bool,
-    color: bool,
-    icons: bool,
-    tree: bool,
-    depth: Option<usize>,
-    exclude: Vec<String>,
-    show_hidden: bool,
-    long: bool,
-    list_dirs: bool,
-    one_per_line: bool,
-    human: bool,
-    raw: bool,
-    inode: bool,
-    group_dirs: bool,
-    git: bool,
-    dereference: bool,
-    recursive: bool,
-    verbose: bool,
+const fn sort_by(short: char, value: &'static str, description: &'static str) -> Flag {
+    Flag {
+        id: "sort",
+        short: Some(short),
+        long: None,
+        aliases: &[],
+        value: FlagValue::Set(value),
+        description,
+    }
+}
+
+pub static LS: CommandSpec = CommandSpec {
+    name: "ls",
+    aliases: &[],
+    summary: "List directory contents",
+    description: "Lists each DIRECTORY, the current one by default. At a terminal it \
+        prints names in columns, or a table with `-l`; feeding a pipeline it emits \
+        one record per entry with its `name`, `type`, `size`, `last_modified`, \
+        `git_status`, `is_executable` and `is_symlink`, and its `permissions` with \
+        `-l` or `-v`. Options it does not implement belong to the `ls` on PATH.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "all",
+                Some('a'),
+                Some("all"),
+                "Include entries whose names begin with .",
+            ),
+            Flag::switch(
+                "list-dirs",
+                Some('d'),
+                Some("list-dirs"),
+                "List directories themselves, not their contents",
+            ),
+            Flag::switch(
+                "long",
+                Some('l'),
+                Some("long"),
+                "One entry per line with its details",
+            ),
+            Flag::switch("one", Some('1'), None, "One entry per line"),
+            Flag {
+                id: "format",
+                short: None,
+                long: Some("format"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "FORMAT",
+                    kind: ValueKind::Choice(&[Choice {
+                        value: "single-column",
+                        aliases: &[],
+                        description: "One entry per line, as -1",
+                    }]),
+                }),
+                description: "The layout",
+            },
+            Flag::switch(
+                "human",
+                Some('h'),
+                Some("human-readable"),
+                "Sizes in K, M and G",
+            ),
+            Flag::switch("raw", None, Some("raw"), "Sizes as text, exactly as stored"),
+            Flag::switch(
+                "inode",
+                Some('i'),
+                Some("inode"),
+                "Each entry's inode number",
+            ),
+            sort_by('S', "size", "Largest first"),
+            sort_by('t', "time", "Newest first"),
+            Flag {
+                id: "sort",
+                short: None,
+                long: Some("sort"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "KEY",
+                    kind: ValueKind::Choice(&[
+                        Choice {
+                            value: "size",
+                            aliases: &[],
+                            description: "Largest first",
+                        },
+                        Choice {
+                            value: "time",
+                            aliases: &[],
+                            description: "Newest first",
+                        },
+                    ]),
+                }),
+                description: "Sort by KEY instead of name",
+            },
+            Flag::switch("reverse", Some('r'), Some("reverse"), "Reverse the order"),
+            Flag::switch(
+                "group-directories-first",
+                None,
+                Some("group-directories-first"),
+                "Directories before files",
+            ),
+            when("color", "color", &["colour"], "Colour the names"),
+            when("icons", "icons", &[], "Show an icon per entry"),
+            Flag::switch("git", None, Some("git"), "Each entry's git status"),
+            Flag::switch(
+                "dereference",
+                Some('L'),
+                Some("dereference"),
+                "Describe what symbolic links point to",
+            ),
+            Flag {
+                id: "recursive",
+                short: Some('R'),
+                long: Some("recursive"),
+                aliases: &["recurse"],
+                value: FlagValue::Switch,
+                description: "List subdirectories too",
+            },
+            Flag::switch("tree", None, Some("tree"), "Draw subdirectories as a tree"),
+            Flag {
+                id: "depth",
+                short: None,
+                long: Some("depth"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "N",
+                    kind: ValueKind::Count,
+                }),
+                description: "Descend at most N levels",
+            },
+            Flag {
+                id: "exclude",
+                short: Some('I'),
+                long: Some("exclude"),
+                aliases: &["ignore", "hide"],
+                value: FlagValue::Required(Value {
+                    name: "PATTERN",
+                    kind: ValueKind::Text,
+                }),
+                description: "Leave out entries whose names match the glob PATTERN",
+            },
+            Flag::switch(
+                "verbose",
+                Some('v'),
+                Some("verbose"),
+                "Include permissions in records",
+            ),
+        ],
+        rest: Some(Positional {
+            name: "DIRECTORY",
+            kind: ValueKind::Path,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "ls -la",
+            explanation: "Every entry, hidden ones too, with details.",
+        },
+        Example {
+            input: "ls | filter size > 1000000 | sort size desc",
+            explanation: "Entries over a megabyte, largest first.",
+        },
+        Example {
+            input: "ls --tree --depth 2 -I target",
+            explanation: "Two levels of the tree, without target directories.",
+        },
+    ],
+    related: &["files", "du"],
+    contract: Contract {
+        query: true,
+        shadows: Some(Shadowing::NONE),
+        word_arguments: true,
+        schema: Some(crate::schema::ls_schema),
+        ..Contract::NONE
+    },
+};
+
+/// Whether `id`, an option taking WHEN, holds on a terminal or not.
+fn when_given(args: &Arguments, id: &str, is_tty: bool) -> bool {
+    match args.text(id) {
+        Some("always") => true,
+        Some("never") => false,
+        _ => is_tty,
+    }
+}
+
+fn ls_config(args: &Arguments, env: &Env) -> fshell_ls::Config {
+    let is_tty = fshell_engine::is_stdout_a_tty();
+    let long = args.flag("long");
+    fshell_ls::Config {
+        path: env.cwd(),
+        show_all: args.flag("all"),
+        list_dirs: args.flag("list-dirs"),
+        long_listing: long,
+        one_per_line: !is_tty || args.flag("one") || args.flag("format"),
+        human_readable: args.flag("human"),
+        raw: args.flag("raw"),
+        show_inode: args.flag("inode"),
+        sort_mode: match args.text("sort") {
+            Some("size") => fshell_ls::SortMode::Size,
+            Some("time") => fshell_ls::SortMode::Time,
+            _ => fshell_ls::SortMode::Name,
+        },
+        reverse_sort: args.flag("reverse"),
+        use_color: when_given(args, "color", is_tty),
+        tree: args.flag("tree"),
+        tree_depth: args.int("depth").and_then(|n| usize::try_from(n).ok()),
+        tree_exclude: args.values("exclude").iter().map(Val::to_text).collect(),
+        group_directories_first: args.flag("group-directories-first"),
+        show_icons: args.flag("icons") && when_given(args, "icons", is_tty),
+        git: args.flag("git"),
+        dereference: args.flag("dereference"),
+        recursive: args.flag("recursive"),
+        verbose: long || args.flag("verbose"),
+    }
 }
 
 fn fileinfo_to_val_map(
@@ -512,41 +470,14 @@ fn do_recursive_walk(
 
 pub fn ls_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    fshell_core::debug_log!(
-        "ls_builtin called, is_captured={}, is_last_stage={}",
-        env.is_captured,
-        env.is_last_stage
-    );
-    // 1. Parse flags into rrls Config and collect path arguments
-    let (mut config, path_args, verbose) = match parse_ls_args_to_rrls_config(&args, env)? {
-        LsParseResult::Help => {
-            let topic = crate::help::find_topic("ls")
-                .ok_or_else(|| ShellError::new(ErrorCode::General, "ls: help is unavailable"))?;
-            let color = env.options.read().error_color;
-            let text = crate::help::render_full(topic, color);
-
-            if !env.is_captured && env.is_last_stage {
-                print!("{text}");
-            } else {
-                tokio::spawn(async move {
-                    let _ = tx
-                        .send(PipelinePayload::Data(Arc::new(Val::String(text))))
-                        .await;
-                });
-            }
-            return Ok(());
-        }
-        LsParseResult::List {
-            config,
-            path_args,
-            verbose,
-        } => (config, path_args, verbose),
-    };
+    let mut config = ls_config(&args, env);
+    let verbose = config.verbose;
+    let path_args: Vec<String> = args.rest().iter().map(Val::to_text).collect();
 
     // Set theme colors for fshell-ls
     let theme = env.active_theme();

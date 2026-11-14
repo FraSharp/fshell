@@ -115,6 +115,17 @@ compatibility_cases! {
     )
     .engines(&[Engine::Native])
     .expect_engine(Engine::Native);
+    listing_and_search_hand_over_unimplemented_options: Case::native(
+        "ls -F; ls --sort=extension; grep -o x f",
+        "utility ls -F\nutility ls --sort=extension\nutility grep -o x f\n",
+        0,
+    )
+    .stubs(&[
+        ("ls", "#!/bin/sh\necho \"utility ls $*\"\n"),
+        ("grep", "#!/bin/sh\necho \"utility grep $*\"\n"),
+    ])
+    .engines(&[Engine::Native])
+    .expect_engine(Engine::Native);
     // A value the builtin cannot take is the utility's too: `sleep 1d`
     // is GNU's, not an error.
     shadowing_builtins_hand_over_values_they_do_not_take: Case::native(

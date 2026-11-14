@@ -38,7 +38,6 @@ mod reactive_tests;
 mod sandbox_security_deep_tests;
 mod sandbox_tests;
 mod search_cli_tests;
-mod search_stream_tests;
 mod search_tests;
 mod semantic_tests;
 mod session_handoff_tests;

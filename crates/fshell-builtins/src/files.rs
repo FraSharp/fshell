@@ -3,22 +3,55 @@
 
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
 use ustr::ustr;
 
+pub static FILES: CommandSpec = CommandSpec {
+    name: "files",
+    aliases: &[],
+    summary: "Walk a directory tree as records",
+    description: "Emits a record for every entry under DIRECTORY, the current one by \
+        default, descending up to 20 levels and leaving out entries whose names \
+        begin with `.` and everything beneath them. Each record has the entry's \
+        `name`, `path`, `extension`, `type` (`file`, `dir` or `other`), `size` \
+        and `last_modified`.",
+    signature: Signature {
+        positionals: &[Positional {
+            name: "DIRECTORY",
+            kind: ValueKind::Path,
+            description: "",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "files src | filter extension == \"rs\" | map path size",
+        explanation: "Every Rust source under src, with its size.",
+    }],
+    related: &["ls", "ff"],
+    contract: Contract {
+        query: true,
+        word_arguments: true,
+        schema: Some(crate::schema::files_schema),
+        ..Contract::NONE
+    },
+};
+
 pub fn files_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let path_str = match args.first() {
-        Some(Val::String(s)) => s.clone(),
-        _ => ".".to_string(),
-    };
+    let path_str = args
+        .operand("DIRECTORY")
+        .map_or_else(|| ".".to_string(), Val::to_text);
 
     let path = crate::utils::resolve_user_path(&path_str, env);
     let path = std::fs::canonicalize(&path).unwrap_or(path);
@@ -103,10 +136,7 @@ async fn scan_dir(
 
             let modified = metadata
                 .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| Val::Int(d.as_secs() as i64))
-                .unwrap_or(Val::Null);
+                .map_or(Val::Null, |time| Val::DateTime(time.into()));
             map.insert(ustr("last_modified"), modified);
 
             if tx

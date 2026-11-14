@@ -4,6 +4,10 @@
 use crate::search_output::{Output, byte_value, search_error, utility_error};
 use chrono::{DateTime, Utc};
 use fshell_core::{FxIndexMap, ShellError, Val};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
+    ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream};
 use fshell_search::{
     Control, SearchError,
@@ -37,13 +41,12 @@ struct Config {
 /// into detached Tokio tasks.
 pub fn ff_builtin(
     _input: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let config =
-        parse_args(&args, env).map_err(|e| utility_error("ff", e).maybe_with_span(span))?;
+    let config = config(&args, env).map_err(|e| utility_error("ff", e).maybe_with_span(span))?;
     let output = Output::new(env, tx);
     for path in &config.plan.roots {
         env.track_read(path.clone());
@@ -153,57 +156,215 @@ impl FinderSink {
     }
 }
 
-fn parse_args(args: &[Val], env: &Env) -> Result<Config, String> {
-    let args: Vec<String> = args
-        .iter()
-        .map(|v| match v {
-            Val::String(s) => Ok(s.clone()),
-            Val::Int(n) => Ok(n.to_string()),
-            Val::Float(n) => Ok(n.to_string()),
-            _ => Err("arguments must be strings or numbers".into()),
-        })
-        .collect::<Result<_, String>>()?;
-    let mut config = Config {
-        plan: TraversalPlan::new(env.cwd()),
-        mode: Mode::Records,
-        null: false,
+const fn option(
+    id: &'static str,
+    short: Option<char>,
+    long: &'static str,
+    value: FlagValue,
+    description: &'static str,
+) -> Flag {
+    Flag {
+        id,
+        short,
+        long: Some(long),
+        aliases: &[],
+        value,
+        description,
+    }
+}
+
+const fn count(name: &'static str) -> FlagValue {
+    FlagValue::Required(Value {
+        name,
+        kind: ValueKind::Count,
+    })
+}
+
+fn positive(value: &Val) -> Option<Val> {
+    match ValueKind::Count.convert(value)? {
+        Val::Int(0) => None,
+        count => Some(count),
+    }
+}
+
+pub static FF: CommandSpec = CommandSpec {
+    name: "ff",
+    aliases: &[],
+    summary: "Find files by name, size, type and age",
+    description: "Walks each PATH, the current directory by default, and emits a \
+        record for every entry the predicates admit, with its `path`, `abs_path`, \
+        `name`, `type`, `size` and `modified`. A predicate is a field, an operator \
+        and a value, and `and` may join them:\n\n\
+        - `name = GLOB`, `name != GLOB`: the entry's name;\n\
+        - `size OP N`: N bytes, or with a unit: `kb`, `mb`, `gb`, `kib`, `mib`, `gib`;\n\
+        - `modified OP AGE`: how long ago, in `s`, `min`, `h`, `d` or `w`;\n\
+        - `type = KIND`: `file`, `dir`, `symlink` or `other`, at most once;\n\
+        - `hidden`: as `--hidden`.\n\n\
+        OP is one of `<`, `<=`, `=`, `==`, `!=`, `>=`, `>`. Other words are paths; \
+        words after `--` are paths whatever they say. Hidden entries and what \
+        `.ignore` and `.gitignore` exclude are left out unless asked for. Entries \
+        arrive in no particular order unless `--sort` is given.",
+    signature: Signature {
+        flags: &[
+            option(
+                "hidden",
+                Some('H'),
+                "hidden",
+                FlagValue::Switch,
+                "Include hidden entries",
+            ),
+            option(
+                "no-ignore",
+                None,
+                "no-ignore",
+                FlagValue::Switch,
+                "Include what .ignore and .gitignore exclude",
+            ),
+            option(
+                "sort",
+                None,
+                "sort",
+                FlagValue::Switch,
+                "Emit entries in path order",
+            ),
+            option(
+                "follow",
+                Some('L'),
+                "follow",
+                FlagValue::Switch,
+                "Follow symbolic links",
+            ),
+            option(
+                "mode",
+                None,
+                "paths",
+                FlagValue::Set("paths"),
+                "Emit only paths",
+            ),
+            option(
+                "mode",
+                None,
+                "count",
+                FlagValue::Set("count"),
+                "Emit only how many entries matched",
+            ),
+            option(
+                "mode",
+                Some('0'),
+                "print0",
+                FlagValue::Set("print0"),
+                "Write paths ended by NUL bytes, for xargs -0",
+            ),
+            option(
+                "depth",
+                None,
+                "depth",
+                count("N"),
+                "Descend at most N levels",
+            ),
+            option(
+                "max-results",
+                Some('n'),
+                "max-results",
+                count("N"),
+                "Stop after N entries",
+            ),
+            option(
+                "threads",
+                Some('j'),
+                "threads",
+                FlagValue::Required(Value {
+                    name: "N",
+                    kind: ValueKind::Custom {
+                        expected: "a positive integer",
+                        convert: positive,
+                    },
+                }),
+                "Walk with N workers",
+            ),
+        ],
+        rest: Some(Positional {
+            name: "PREDICATE|PATH",
+            kind: ValueKind::Text,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "ff name = \"*.rs\" and size > 1mb src",
+            explanation: "Rust files over a megabyte under src.",
+        },
+        Example {
+            input: "ff type = dir and modified < 7d",
+            explanation: "Directories changed in the last week.",
+        },
+        Example {
+            input: "ff --paths name = \"*.log\" | xargs rm",
+            explanation: "Delete every log file.",
+        },
+    ],
+    related: &["files", "grep", "ls"],
+    contract: Contract {
+        query: true,
+        ..Contract::NONE
+    },
+};
+
+fn config(args: &Arguments, env: &Env) -> Result<Config, String> {
+    let mode = match args.text("mode") {
+        Some("paths" | "print0") => Mode::Paths,
+        Some("count") => Mode::Count,
+        _ => Mode::Records,
     };
+    let mut plan = TraversalPlan::new(env.cwd());
+    plan.hidden = args.flag("hidden");
+    plan.respect_ignore = !args.flag("no-ignore");
+    plan.sorted = args.flag("sort");
+    plan.follow_links = args.flag("follow");
+    plan.max_depth = args.int("depth").and_then(|n| usize::try_from(n).ok());
+    plan.max_results = args
+        .int("max-results")
+        .and_then(|n| usize::try_from(n).ok());
+    if let Some(threads) = args.int("threads").and_then(|n| usize::try_from(n).ok()) {
+        plan.threads = threads;
+    }
+    plan.metadata = mode == Mode::Records;
+
+    let words: Vec<String> = args
+        .operands_before_separator()
+        .iter()
+        .map(Val::to_text)
+        .collect();
     let mut roots = vec![];
     let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
+    while let Some(word) = words.get(i) {
         i += 1;
-        match arg.as_str() {
-            "--" => {
-                roots.extend(args[i..].iter().map(|p| env.resolve_path(p)));
-                break;
-            }
+        match word.as_str() {
             "and" => {}
+            "hidden" => plan.hidden = true,
             "name" | "size" | "modified" | "type" => {
-                let operator = args
-                    .get(i)
-                    .ok_or_else(|| format!("{arg} requires an operator and value"))?;
-                let value = args
-                    .get(i + 1)
-                    .ok_or_else(|| format!("{arg} requires an operator and value"))?;
+                let (Some(operator), Some(value)) = (words.get(i), words.get(i + 1)) else {
+                    return Err(format!("{word} requires an operator and value"));
+                };
                 i += 2;
                 let op = comparison(operator)?;
-                match arg.as_str() {
+                match word.as_str() {
                     "name" => {
                         if !matches!(op, Compare::Equal | Compare::NotEqual) {
                             return Err("name supports only = and !=".into());
                         }
-                        config.plan.names.push(
+                        plan.names.push(
                             NamePredicate::compile(value, matches!(op, Compare::NotEqual), false)
                                 .map_err(|e| e.to_string())?,
                         );
                     }
-                    "size" => config.plan.sizes.push((op, quantity(value, true)?)),
-                    "modified" => config
-                        .plan
+                    "size" => plan.sizes.push((op, quantity(value, true)?)),
+                    "modified" => plan
                         .ages
                         .push((op, Duration::from_secs(quantity(value, false)?))),
-                    "type" => {
+                    _ => {
                         if !matches!(op, Compare::Equal) {
                             return Err("type supports only =".into());
                         }
@@ -214,51 +375,28 @@ fn parse_args(args: &[Val], env: &Env) -> Result<Config, String> {
                             "other" => FileKind::Other,
                             _ => return Err(format!("unknown file type {value}")),
                         };
-                        if config.plan.kind.replace(kind).is_some() {
+                        if plan.kind.replace(kind).is_some() {
                             return Err("type may only be specified once".into());
                         }
                     }
-                    _ => unreachable!(),
                 }
             }
-            "hidden" | "--hidden" | "-H" => config.plan.hidden = true,
-            "--no-ignore" => config.plan.respect_ignore = false,
-            "--sort" => config.plan.sorted = true,
-            "--follow" | "-L" => config.plan.follow_links = true,
-            "--paths" => config.mode = Mode::Paths,
-            "--count" => config.mode = Mode::Count,
-            "--print0" | "-0" => {
-                config.mode = Mode::Paths;
-                config.null = true;
-            }
-            "--depth" | "-n" | "--max-results" | "-j" | "--threads" => {
-                let value = args
-                    .get(i)
-                    .ok_or_else(|| format!("{arg} requires a number"))?;
-                i += 1;
-                let number = value
-                    .parse::<usize>()
-                    .map_err(|_| format!("invalid nonnegative integer {value}"))?;
-                match arg.as_str() {
-                    "--depth" => config.plan.max_depth = Some(number),
-                    "-j" | "--threads" => {
-                        if number == 0 {
-                            return Err("worker count must be positive".into());
-                        }
-                        config.plan.threads = number;
-                    }
-                    _ => config.plan.max_results = Some(number),
-                }
-            }
-            flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             path => roots.push(env.resolve_path(path)),
         }
     }
+    roots.extend(
+        args.operands_after_separator()
+            .iter()
+            .map(|path| env.resolve_path(path.to_text())),
+    );
     if !roots.is_empty() {
-        config.plan.roots = roots;
+        plan.roots = roots;
     }
-    config.plan.metadata = config.mode == Mode::Records;
-    Ok(config)
+    Ok(Config {
+        plan,
+        mode,
+        null: args.text("mode") == Some("print0"),
+    })
 }
 
 fn comparison(op: &str) -> Result<Compare, String> {
@@ -353,22 +491,26 @@ mod tests {
         }
     }
     #[test]
-    fn parse_errors_do_not_ignore_unknown_options() {
+    fn the_predicates_and_paths_come_from_the_operands() {
         let env = Env::new();
-        assert!(parse_args(&[Val::String("--typo".into())], &env).is_err());
-        assert!(parse_args(&[Val::String("size".into())], &env).is_err());
-        let config = parse_args(
-            &[
-                Val::String("-n".into()),
-                Val::Int(0),
-                Val::String("--paths".into()),
-            ],
-            &env,
-        )
-        .unwrap();
+        let parse = |words: &[&str]| -> Result<Config, String> {
+            let words: Vec<Val> = words.iter().map(|w| Val::String((*w).into())).collect();
+            match FF.parse(&words).map_err(|e| e.to_string())? {
+                fshell_engine::command::Invocation::Run(args) => config(&args, &env),
+                fshell_engine::command::Invocation::Help(_) => Err("help".into()),
+            }
+        };
+        assert!(parse(&["--typo"]).is_err());
+        assert!(parse(&["size"]).is_err());
+        let config = parse(&["-n", "0", "--paths", "src"]).unwrap();
         assert_eq!(config.plan.max_results, Some(0));
         assert!(!config.plan.metadata);
+        assert_eq!(config.plan.roots, [env.resolve_path("src")]);
+        let config = parse(&["type", "=", "dir", "--", "size"]).unwrap();
+        assert_eq!(config.plan.kind, Some(FileKind::Directory));
+        assert_eq!(config.plan.roots, [env.resolve_path("size")]);
     }
+
     #[test]
     fn filename_classes_are_supported() {
         assert!(glob_match("[ab]*.rs", "a.rs"));

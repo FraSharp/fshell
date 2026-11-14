@@ -4,6 +4,7 @@
 use clap::Parser;
 use fshell_core::Val;
 use fshell_core::diagnostic::FshDiag;
+use fshell_engine::command::Invocation;
 use fshell_engine::profiler::{ProfilerCategory, ProfilerState};
 use fshell_engine::trace::{SpanOutcome, TraceMode, TraceSink};
 use fshell_engine::{EngineError, Flow, PipelinePayload};
@@ -835,11 +836,23 @@ async fn run_ls_utility(args: &[String], trace: Arc<TraceSink>) -> i32 {
     let (tx, _rx) = tokio::sync::mpsc::channel::<PipelinePayload>(1);
     let converted: Vec<Val> = args.iter().map(|s| Val::String(s.clone())).collect();
 
-    match fshell_builtins::ls_builtin(None, converted, &env, tx, None) {
-        Ok(_) => 0,
-        Err(e) => {
-            eprintln!("ls: {}", e.message);
-            1
+    match fshell_builtins::cmd::fs::LS.parse(&converted) {
+        Ok(Invocation::Run(arguments)) => {
+            match fshell_builtins::ls_builtin(None, arguments, &env, tx, None) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("ls: {}", e.message);
+                    1
+                }
+            }
+        }
+        Ok(Invocation::Help(spec)) => {
+            print!("{}", spec.help_text());
+            0
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            2
         }
     }
 }

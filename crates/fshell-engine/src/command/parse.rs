@@ -22,6 +22,8 @@ pub struct Arguments {
     spec: &'static CommandSpec,
     flags: FxIndexMap<&'static str, Vec<Val>>,
     operands: Vec<Val>,
+    /// How many operands preceded `--`, when it was given.
+    separator: Option<usize>,
     subcommand: Option<Box<Arguments>>,
 }
 
@@ -90,6 +92,18 @@ impl Arguments {
     pub fn rest(&self) -> &[Val] {
         let fixed = self.spec.signature.positionals.len();
         self.operands.get(fixed..).unwrap_or_default()
+    }
+
+    /// The operands given before `--`, or all of them without it. A command
+    /// whose operands form a grammar of its own reads the words it gives
+    /// meaning to only from these.
+    pub fn operands_before_separator(&self) -> &[Val] {
+        &self.operands[..self.separator.unwrap_or(self.operands.len())]
+    }
+
+    /// The operands given after `--`, which are to be taken literally.
+    pub fn operands_after_separator(&self) -> &[Val] {
+        &self.operands[self.separator.unwrap_or(self.operands.len())..]
     }
 
     /// The selected subcommand's arguments.
@@ -218,6 +232,7 @@ impl CommandSpec {
             spec: self,
             flags: FxIndexMap::default(),
             operands: Vec::new(),
+            separator: None,
             subcommand: None,
         };
         let mut options_open = signature.options != OptionSyntax::Verbatim;
@@ -228,6 +243,7 @@ impl CommandSpec {
                 match arg {
                     Val::String(word) if word == "--" => {
                         options_open = false;
+                        parsed.separator = Some(parsed.operands.len());
                         continue;
                     }
                     Val::String(word) if word.starts_with("--") => {

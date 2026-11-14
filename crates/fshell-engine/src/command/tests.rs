@@ -438,6 +438,28 @@ fn operand_arity_is_checked() -> Result<(), ArgumentError> {
 }
 
 #[test]
+fn the_operands_are_divided_where_the_separator_was() -> Result<(), ArgumentError> {
+    let parsed = run(&GIT, &words(&["-q", "log", "-n", "3"]))?;
+    let log = parsed.subcommand();
+    assert_eq!(log.map(|log| log.operands_after_separator().len()), Some(0));
+
+    static FIND: CommandSpec = spec(
+        "find",
+        Signature {
+            rest: Some(FILE),
+            ..Signature::NONE
+        },
+    );
+    let parsed = run(&FIND, &words(&["name", "--", "size"]))?;
+    assert_eq!(parsed.operands_before_separator(), words(&["name"]));
+    assert_eq!(parsed.operands_after_separator(), words(&["size"]));
+    let parsed = run(&FIND, &words(&["name"]))?;
+    assert_eq!(parsed.operands_before_separator(), words(&["name"]));
+    assert!(parsed.operands_after_separator().is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_subcommand_takes_the_arguments_after_it() -> Result<(), ArgumentError> {
     let parsed = run(&GIT, &words(&["-q", "log", "-n", "3"]))?;
     assert!(parsed.flag("quiet"));

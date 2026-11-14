@@ -2,7 +2,11 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::search_output::{Output, byte_value, search_error, utility_error};
-use fshell_core::{FxIndexMap, ShellError, Val};
+use fshell_core::{ErrorCode, FxIndexMap, ShellError, Val};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_search::{
     Control, SearchError,
@@ -51,13 +55,12 @@ struct Config {
 
 pub fn grep_builtin(
     input: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let mut config =
-        parse_args(&args, env).map_err(|e| utility_error("grep", e).maybe_with_span(span))?;
+    let mut config = config(&args, env).map_err(|e| e.maybe_with_span(span))?;
     // Only an otherwise input-less terminal invocation defaults to searching
     // cwd. A pipeline (even an empty one) or redirected stdin remains a stream.
     if config.paths.is_empty() && !config.stdin && input.is_none() && io::stdin().is_terminal() {
@@ -650,197 +653,359 @@ fn stream_search(
     Ok(stream.hits)
 }
 
-fn parse_args(args: &[Val], env: &Env) -> Result<Config, String> {
-    let args: Vec<String> = args
-        .iter()
-        .map(|arg| match arg {
-            Val::String(s) => Ok(s.clone()),
-            Val::Int(n) => Ok(n.to_string()),
-            _ => Err("arguments must be strings or integers".into()),
-        })
-        .collect::<Result<_, String>>()?;
-    let mut config = Config {
-        patterns: vec![],
-        matching: MatchOptions::default(),
-        scan: ScanOptions::default(),
-        paths: vec![],
-        labels: vec![],
-        recursive: false,
-        stdin: false,
-        follow_links: false,
-        hidden: false,
-        ignore: true,
-        threads: std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
-        sorted: false,
-        mode: Mode::Lines,
-        number: false,
-        filename: None,
-        structured: false,
-        text_output: false,
+fn config(args: &Arguments, env: &Env) -> Result<Config, ShellError> {
+    let count = |id| args.int(id).and_then(|n| usize::try_from(n).ok());
+    let context = count("context");
+    let mut scan = ScanOptions {
+        invert: args.flag("invert"),
+        max_matches: args.int("max-count").and_then(|n| u64::try_from(n).ok()),
+        before: count("before").or(context).unwrap_or_default(),
+        after: count("after").or(context).unwrap_or_default(),
+        encoding: args.text("encoding").map(str::to_string),
+        ..ScanOptions::default()
     };
-    let mut positional = vec![];
-    let mut options = true;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-        i += 1;
-        if options && arg == "--" {
-            options = false;
-            continue;
-        }
-        if options && arg.starts_with("--") {
-            let (flag, inline) = arg
-                .split_once('=')
-                .map_or((arg.as_str(), None), |(f, v)| (f, Some(v)));
-            match flag {
-                "--fixed-strings" => config.matching.fixed = true,
-                "--ignore-case" => config.matching.ignore_case = true,
-                "--invert-match" => config.scan.invert = true,
-                "--line-number" => config.number = true,
-                "--with-filename" => config.filename = Some(true),
-                "--no-filename" => config.filename = Some(false),
-                "--count" => config.mode = Mode::Count,
-                "--quiet" => config.mode = Mode::Quiet,
-                "--recursive" => config.recursive = true,
-                "--stdin" => config.stdin = true,
-                "--hidden" => config.hidden = true,
-                "--no-ignore" => config.ignore = false,
-                "--sort" => config.sorted = true,
-                "--structured" => config.structured = true,
-                "--text-output" => config.text_output = true,
-                "--text" => config.scan.binary = BinaryPolicy::Text,
-                "--word-regexp" => config.matching.word = true,
-                "--line-regexp" => config.matching.whole_line = true,
-                "--regexp" | "--encoding" | "--threads" | "--max-count" | "--before-context"
-                | "--after-context" | "--context" => {
-                    let value = if let Some(v) = inline {
-                        v
-                    } else {
-                        let v = args
-                            .get(i)
-                            .ok_or_else(|| format!("{flag} requires a value"))?;
-                        i += 1;
-                        v
-                    };
-                    option_value(&mut config, flag, value)?;
-                }
-                _ => return Err(format!("unknown option {flag}")),
-            }
-            if inline.is_some()
-                && !matches!(
-                    flag,
-                    "--regexp"
-                        | "--encoding"
-                        | "--threads"
-                        | "--max-count"
-                        | "--before-context"
-                        | "--after-context"
-                        | "--context"
-                )
-            {
-                return Err(format!("{flag} does not take a value"));
-            }
-        } else if options && arg.starts_with('-') && arg != "-" {
-            let flags: Vec<(usize, char)> = arg.char_indices().skip(1).collect();
-            for (offset, flag) in flags {
-                match flag {
-                    'E' => {}
-                    'F' => config.matching.fixed = true,
-                    'i' => config.matching.ignore_case = true,
-                    'v' => config.scan.invert = true,
-                    'n' => config.number = true,
-                    'H' => config.filename = Some(true),
-                    'h' => config.filename = Some(false),
-                    'c' => config.mode = Mode::Count,
-                    'q' => config.mode = Mode::Quiet,
-                    'l' => config.mode = Mode::FilesWithMatches,
-                    'L' => config.mode = Mode::FilesWithoutMatches,
-                    'r' => config.recursive = true,
-                    'R' => {
-                        config.recursive = true;
-                        config.follow_links = true;
-                    }
-                    'a' => config.scan.binary = BinaryPolicy::Text,
-                    'w' => config.matching.word = true,
-                    'x' => config.matching.whole_line = true,
-                    'e' | 'm' | 'A' | 'B' | 'C' | 'j' => {
-                        let tail = &arg[offset + flag.len_utf8()..];
-                        let value = if tail.is_empty() {
-                            let v = args
-                                .get(i)
-                                .ok_or_else(|| format!("-{flag} requires a value"))?;
-                            i += 1;
-                            v
-                        } else {
-                            tail
-                        };
-                        let name = match flag {
-                            'e' => "--regexp",
-                            'm' => "--max-count",
-                            'A' => "--after-context",
-                            'B' => "--before-context",
-                            'C' => "--context",
-                            _ => "--threads",
-                        };
-                        option_value(&mut config, name, value)?;
-                        break;
-                    }
-                    _ => return Err(format!("unknown option -{flag}")),
-                }
-            }
-        } else {
-            positional.push(arg.clone());
-        }
+    if args.flag("text") {
+        scan.binary = BinaryPolicy::Text;
     }
-    if config.patterns.is_empty() {
-        if positional.is_empty() {
-            return Err("a pattern is required".into());
-        }
-        config.patterns.push(positional.remove(0));
-    }
-    if config.stdin && !positional.is_empty() {
-        return Err("--stdin cannot be combined with file paths".into());
-    }
-    config.paths = positional
-        .iter()
-        .map(|path| env.resolve_path(path))
-        .collect();
-    config.labels = positional.iter().map(PathBuf::from).collect();
-    config.scan.quiet = matches!(config.mode, Mode::Quiet | Mode::FilesWithMatches);
-    config.scan.count_only = config.mode != Mode::Lines;
-    Ok(config)
-}
-fn option_value(config: &mut Config, option: &str, value: &str) -> Result<(), String> {
-    match option {
-        "--regexp" => config.patterns.push(value.into()),
-        "--encoding" => config.scan.encoding = Some(value.into()),
-        "--max-count" => {
-            config.scan.max_matches = Some(
-                value
-                    .parse()
-                    .map_err(|_| format!("invalid count {value}"))?,
+    let mode = match args.text("mode") {
+        Some("count") => Mode::Count,
+        Some("quiet") => Mode::Quiet,
+        Some("matching") => Mode::FilesWithMatches,
+        Some("unmatched") => Mode::FilesWithoutMatches,
+        _ => Mode::Lines,
+    };
+    scan.quiet = matches!(mode, Mode::Quiet | Mode::FilesWithMatches);
+    scan.count_only = mode != Mode::Lines;
+
+    let mut patterns: Vec<String> = args.values("regexp").iter().map(Val::to_text).collect();
+    let mut operands: Vec<String> = args.operands().iter().map(Val::to_text).collect();
+    if patterns.is_empty() {
+        if operands.is_empty() {
+            return Err(ShellError::new(
+                ErrorCode::MissingArgument,
+                "grep: missing operand PATTERN",
             )
+            .with_help(format!("usage: {}", GREP.synopsis())));
         }
-        _ => {
-            let n: usize = value
-                .parse()
-                .map_err(|_| format!("invalid nonnegative integer {value}"))?;
-            match option {
-                "--threads" => {
-                    if n == 0 {
-                        return Err("worker count must be positive".into());
-                    }
-                    config.threads = n;
-                }
-                "--before-context" => config.scan.before = n,
-                "--after-context" => config.scan.after = n,
-                "--context" => {
-                    config.scan.before = n;
-                    config.scan.after = n;
-                }
-                _ => return Err(format!("unknown option {option}")),
-            }
-        }
+        patterns.push(operands.remove(0));
     }
-    Ok(())
+    let stdin = args.flag("stdin");
+    if stdin && !operands.is_empty() {
+        return Err(utility_error(
+            "grep",
+            "--stdin cannot be combined with file paths",
+        ));
+    }
+    Ok(Config {
+        patterns,
+        matching: MatchOptions {
+            fixed: args.flag("fixed"),
+            ignore_case: args.flag("ignore-case"),
+            word: args.flag("word"),
+            whole_line: args.flag("line"),
+        },
+        scan,
+        paths: operands.iter().map(|path| env.resolve_path(path)).collect(),
+        labels: operands.iter().map(PathBuf::from).collect(),
+        recursive: args.flag("recursive") || args.flag("dereference-recursive"),
+        stdin,
+        follow_links: args.flag("dereference-recursive"),
+        hidden: args.flag("hidden"),
+        ignore: !args.flag("no-ignore"),
+        threads: count("threads")
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8))),
+        sorted: args.flag("sort"),
+        mode,
+        number: args.flag("line-number"),
+        filename: args.text("filename").map(|shown| shown == "with"),
+        structured: args.flag("structured"),
+        text_output: args.flag("text-output"),
+    })
 }
+
+const fn value(name: &'static str, kind: ValueKind) -> FlagValue {
+    FlagValue::Required(Value { name, kind })
+}
+
+const fn option(
+    id: &'static str,
+    short: Option<char>,
+    long: &'static str,
+    value: FlagValue,
+    description: &'static str,
+) -> Flag {
+    Flag {
+        id,
+        short,
+        long: Some(long),
+        aliases: &[],
+        value,
+        description,
+    }
+}
+
+fn positive(value: &Val) -> Option<Val> {
+    match ValueKind::Count.convert(value)? {
+        Val::Int(0) => None,
+        count => Some(count),
+    }
+}
+
+pub static GREP: CommandSpec = CommandSpec {
+    name: "grep",
+    aliases: &[],
+    summary: "Search text for patterns",
+    description: "Searches each FILE, every file under a directory with `-r`, or the \
+        input: the records or bytes piped in, or else standard input. Run alone at \
+        a terminal with no FILE, it searches the current directory recursively. A \
+        PATTERN is a regular expression unless `-F` makes it literal; `-e` gives \
+        patterns instead of the first operand. Recursive searches skip hidden \
+        files and what `.gitignore` excludes unless asked not to. Feeding a \
+        pipeline, a file search emits a record per line with its `file`, `line`, \
+        `offset`, `text`, and whether it `matched` or is context. The exit status is 1 when nothing matched. Options it \
+        does not implement belong to the `grep` on PATH.",
+    signature: Signature {
+        flags: &[
+            option(
+                "regexp",
+                Some('e'),
+                "regexp",
+                value("PATTERN", ValueKind::Text),
+                "Search for PATTERN; may be repeated",
+            ),
+            option(
+                "extended",
+                Some('E'),
+                "extended-regexp",
+                FlagValue::Switch,
+                "Patterns are extended regular expressions, as they are anyway",
+            ),
+            option(
+                "fixed",
+                Some('F'),
+                "fixed-strings",
+                FlagValue::Switch,
+                "Patterns are literal text",
+            ),
+            option(
+                "ignore-case",
+                Some('i'),
+                "ignore-case",
+                FlagValue::Switch,
+                "Ignore case",
+            ),
+            option(
+                "word",
+                Some('w'),
+                "word-regexp",
+                FlagValue::Switch,
+                "Match whole words only",
+            ),
+            option(
+                "line",
+                Some('x'),
+                "line-regexp",
+                FlagValue::Switch,
+                "Match whole lines only",
+            ),
+            option(
+                "invert",
+                Some('v'),
+                "invert-match",
+                FlagValue::Switch,
+                "Select lines that do not match",
+            ),
+            option(
+                "line-number",
+                Some('n'),
+                "line-number",
+                FlagValue::Switch,
+                "Prefix each line with its number",
+            ),
+            option(
+                "filename",
+                Some('H'),
+                "with-filename",
+                FlagValue::Set("with"),
+                "Prefix each line with its file",
+            ),
+            option(
+                "filename",
+                Some('h'),
+                "no-filename",
+                FlagValue::Set("without"),
+                "Never prefix lines with their file",
+            ),
+            option(
+                "mode",
+                Some('c'),
+                "count",
+                FlagValue::Set("count"),
+                "Print only the number of matching lines",
+            ),
+            option(
+                "mode",
+                Some('q'),
+                "quiet",
+                FlagValue::Set("quiet"),
+                "Print nothing; only the exit status tells",
+            ),
+            option(
+                "mode",
+                Some('l'),
+                "files-with-matches",
+                FlagValue::Set("matching"),
+                "Print only the names of files that match",
+            ),
+            option(
+                "mode",
+                Some('L'),
+                "files-without-match",
+                FlagValue::Set("unmatched"),
+                "Print only the names of files that do not match",
+            ),
+            option(
+                "max-count",
+                Some('m'),
+                "max-count",
+                value("N", ValueKind::Count),
+                "Stop after N matching lines",
+            ),
+            option(
+                "after",
+                Some('A'),
+                "after-context",
+                value("N", ValueKind::Count),
+                "Print N lines after each match",
+            ),
+            option(
+                "before",
+                Some('B'),
+                "before-context",
+                value("N", ValueKind::Count),
+                "Print N lines before each match",
+            ),
+            option(
+                "context",
+                Some('C'),
+                "context",
+                value("N", ValueKind::Count),
+                "Print N lines around each match",
+            ),
+            option(
+                "recursive",
+                Some('r'),
+                "recursive",
+                FlagValue::Switch,
+                "Search directories",
+            ),
+            option(
+                "dereference-recursive",
+                Some('R'),
+                "dereference-recursive",
+                FlagValue::Switch,
+                "Search directories, following symbolic links",
+            ),
+            option(
+                "text",
+                Some('a'),
+                "text",
+                FlagValue::Switch,
+                "Search binary files as text",
+            ),
+            option(
+                "hidden",
+                None,
+                "hidden",
+                FlagValue::Switch,
+                "Search hidden files too",
+            ),
+            option(
+                "no-ignore",
+                None,
+                "no-ignore",
+                FlagValue::Switch,
+                "Search what .gitignore excludes too",
+            ),
+            option(
+                "sort",
+                None,
+                "sort",
+                FlagValue::Switch,
+                "Report files in path order",
+            ),
+            option(
+                "threads",
+                Some('j'),
+                "threads",
+                value(
+                    "N",
+                    ValueKind::Custom {
+                        expected: "a positive integer",
+                        convert: positive,
+                    },
+                ),
+                "Search with N workers",
+            ),
+            option(
+                "encoding",
+                None,
+                "encoding",
+                value("NAME", ValueKind::Text),
+                "Decode files from this encoding",
+            ),
+            option(
+                "stdin",
+                None,
+                "stdin",
+                FlagValue::Switch,
+                "Search standard input even at a terminal",
+            ),
+            option(
+                "structured",
+                None,
+                "structured",
+                FlagValue::Switch,
+                "Emit records even as the last stage",
+            ),
+            option(
+                "text-output",
+                None,
+                "text-output",
+                FlagValue::Switch,
+                "Emit text even into a pipeline",
+            ),
+        ],
+        positionals: &[Positional {
+            name: "PATTERN",
+            kind: ValueKind::Text,
+            description: "What to search for, when -e does not give it",
+            required: false,
+        }],
+        rest: Some(Positional {
+            name: "FILE",
+            kind: ValueKind::Text,
+            description: "",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "grep -rn TODO src",
+            explanation: "Every TODO under src, with its line number.",
+        },
+        Example {
+            input: "ps | grep -i fsh",
+            explanation: "Search records as they arrive.",
+        },
+    ],
+    related: &["ff", "files"],
+    contract: Contract {
+        input: fshell_engine::InputPreference::Bytes,
+        query: true,
+        shadows: Some(Shadowing::NONE),
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};

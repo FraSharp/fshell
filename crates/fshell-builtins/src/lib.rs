@@ -71,8 +71,6 @@ pub fn init(env: &Env) {
         ("starship_init".to_string(), Arc::new(starship_init_builtin)),
         ("bind".to_string(), Arc::new(builtin_bind)),
         ("bindkey".to_string(), Arc::new(builtin_bind)),
-        ("ls".to_string(), Arc::new(ls_builtin)),
-        ("files".to_string(), Arc::new(files::files_builtin)),
         ("watch".to_string(), Arc::new(watch_builtin)),
         ("kill".to_string(), Arc::new(kill_builtin)),
         ("help".to_string(), Arc::new(help::help_builtin)),
@@ -195,36 +193,18 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::theme::THEME, cmd::theme::theme_builtin);
     env.register_command(&cmd::misc::PROMPT, prompt_builtin);
     env.register_command(&cmd::session::SESSION, cmd::session::session_builtin);
+    env.register_command(&cmd::fs::LS, ls_builtin);
+    env.register_command(&files::FILES, files::files_builtin);
+    env.register_command(&grep::GREP, grep::grep_builtin);
+    env.register_command(&ff::FF, ff::ff_builtin);
     env.register_builtin_with_contract(
-        "grep",
-        Arc::new(grep::grep_builtin),
+        "echo",
+        Arc::new(echo_builtin),
         fshell_engine::BuiltinContract {
-            input: fshell_engine::InputPreference::Bytes,
             query: true,
-            word_arguments: true,
             ..Default::default()
         },
     );
-    for (name, handler) in [
-        (
-            "ff",
-            Arc::new(ff::ff_builtin) as fshell_engine::BuiltinHandler,
-        ),
-        ("ls", Arc::new(ls_builtin) as fshell_engine::BuiltinHandler),
-        (
-            "echo",
-            Arc::new(echo_builtin) as fshell_engine::BuiltinHandler,
-        ),
-    ] {
-        env.register_builtin_with_contract(
-            name,
-            handler,
-            fshell_engine::BuiltinContract {
-                query: true,
-                ..Default::default()
-            },
-        );
-    }
     env.register_async_command(&ps::PS, ps::ps_builtin);
     env.register_async_command(&cmd::du::DU, cmd::du::du_builtin);
     env.register_async_command(&cmd::df::DF, cmd::df::df_builtin);
@@ -363,12 +343,11 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        ls_builtin(
-            None,
-            vec![Val::String("-v".into()), Val::String(".".into())],
+        call(
             &env,
+            "ls",
+            vec![Val::String("-v".into()), Val::String(".".into())],
             tx,
-            None,
         )
         .unwrap();
 
@@ -398,25 +377,24 @@ mod tests {
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = ls_builtin(
-            None,
-            vec![Val::String("/fshell_test_nonexistent_dir_abc".into())],
+        let err = call(
             &env,
+            "ls",
+            vec![Val::String("/fshell_test_nonexistent_dir_abc".into())],
             tx,
-            None,
         )
         .unwrap_err();
         assert!(err.message.contains("No such file"), "got: {err}");
     }
 
     #[tokio::test]
-    async fn test_ls_non_string_argument_returns_error() {
+    async fn test_ls_rejects_a_value_that_is_not_a_path() {
         let _lock = CD_LOCK.lock();
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = ls_builtin(None, vec![Val::Int(99)], &env, tx, None).unwrap_err();
-        assert!(err.message.contains("string"), "got: {err}");
+        let err = call(&env, "ls", vec![Val::List(vec![])], tx).unwrap_err();
+        assert!(err.message.contains("for DIRECTORY"), "got: {err}");
     }
 
     #[tokio::test]
@@ -436,7 +414,7 @@ mod tests {
         }
 
         let (tx, _rx) = mpsc::channel(100);
-        let err = ls_builtin(None, vec![Val::String(".".into())], &env, tx, None).unwrap_err();
+        let err = call(&env, "ls", vec![Val::String(".".into())], tx).unwrap_err();
         assert!(
             err.message.contains("Permission denied") || err.message.contains("Capability denied"),
             "got: {err}"
@@ -449,7 +427,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        ls_builtin(None, vec![], &env, tx, None).unwrap();
+        call(&env, "ls", vec![], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries from default cwd");
@@ -467,7 +445,7 @@ mod tests {
             .grant(ResourceHandle::ReadDir(PathBuf::from(&home)));
 
         let (tx, mut rx) = mpsc::channel(100);
-        ls_builtin(None, vec![Val::String("~".into())], &env, tx, None).unwrap();
+        call(&env, "ls", vec![Val::String("~".into())], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries from ~");
@@ -484,7 +462,7 @@ mod tests {
             .grant(ResourceHandle::ReadDir(PathBuf::from(&home)));
 
         let (tx, mut rx) = mpsc::channel(100);
-        ls_builtin(None, vec![Val::String("~/".into())], &env, tx, None).unwrap();
+        call(&env, "ls", vec![Val::String("~/".into())], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries from ~/");
@@ -496,7 +474,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        ls_builtin(None, vec![Val::String("-v".into())], &env, tx, None).unwrap();
+        call(&env, "ls", vec![Val::String("-v".into())], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries with -v flag");
@@ -508,12 +486,11 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        ls_builtin(
-            None,
-            vec![Val::String("-v".into()), Val::String(".".into())],
+        call(
             &env,
+            "ls",
+            vec![Val::String("-v".into()), Val::String(".".into())],
             tx,
-            None,
         )
         .unwrap();
 
@@ -542,7 +519,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        ls_builtin(None, vec![Val::String("-a".into())], &env, tx, None).unwrap();
+        call(&env, "ls", vec![Val::String("-a".into())], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries with -a flag");
@@ -554,7 +531,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        ls_builtin(None, vec![Val::String("-va".into())], &env, tx, None).unwrap();
+        call(&env, "ls", vec![Val::String("-va".into())], tx).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries with -va flags");
@@ -567,12 +544,11 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(100);
 
         // `ls -- .` should treat `.` as a path, not a flag
-        ls_builtin(
-            None,
-            vec![Val::String("--".into()), Val::String(".".into())],
+        call(
             &env,
+            "ls",
+            vec![Val::String("--".into()), Val::String(".".into())],
             tx,
-            None,
         )
         .unwrap();
 
@@ -587,12 +563,11 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(100);
 
         // `ls -v .` should list the current directory with verbose info
-        ls_builtin(
-            None,
-            vec![Val::String("-v".into()), Val::String(".".into())],
+        call(
             &env,
+            "ls",
+            vec![Val::String("-v".into()), Val::String(".".into())],
             tx,
-            None,
         )
         .unwrap();
 
@@ -616,15 +591,14 @@ mod tests {
 
         // 1. Direct listing with --ignore=*.tmp
         let (tx1, mut rx1) = mpsc::channel(100);
-        ls_builtin(
-            None,
+        call(
+            &env,
+            "ls",
             vec![
                 Val::String("--ignore=*.tmp".into()),
                 Val::String(temp_dir.to_str().unwrap().into()),
             ],
-            &env,
             tx1,
-            None,
         )
         .unwrap();
 
@@ -641,16 +615,15 @@ mod tests {
 
         // 2. Direct listing with -I *.tmp
         let (tx2, mut rx2) = mpsc::channel(100);
-        ls_builtin(
-            None,
+        call(
+            &env,
+            "ls",
             vec![
                 Val::String("-I".into()),
                 Val::String("*.tmp".into()),
                 Val::String(temp_dir.to_str().unwrap().into()),
             ],
-            &env,
             tx2,
-            None,
         )
         .unwrap();
 
@@ -667,16 +640,15 @@ mod tests {
 
         // 3. Recursive listing with -R --ignore=.git
         let (tx3, mut rx3) = mpsc::channel(100);
-        ls_builtin(
-            None,
+        call(
+            &env,
+            "ls",
             vec![
                 Val::String("-R".into()),
                 Val::String("--ignore=.git".into()),
                 Val::String(temp_dir.to_str().unwrap().into()),
             ],
-            &env,
             tx3,
-            None,
         )
         .unwrap();
 

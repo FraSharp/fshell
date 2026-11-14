@@ -3,7 +3,8 @@
 
 //! Directory listing builtins as pipeline sources: `ls --tree` renders one
 //! line per entry, `ls -R --ignore` prunes a whole subtree from its records,
-//! and `watch` lists a directory once as records when run on its own.
+//! `files` and `ff` walk a tree, and `watch` lists a directory once as
+//! records when run on its own.
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;
@@ -75,5 +76,55 @@ fn watch_alone_lists_visible_entries_once_as_typed_records() -> io::Result<()> {
         )?,
         "{\"size\":4}\n",
     );
+    fixture.close()
+}
+
+fn listing_fixture() -> io::Result<ShellFixture> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("src/main.rs", b"fn main() {}")?;
+    fixture.create_file("src/.cache/old.rs", b"")?;
+    fixture.create_file("notes.txt", b"notes")?;
+    Ok(fixture)
+}
+
+#[test]
+fn ls_options_select_and_order_the_entries() -> io::Result<()> {
+    let fixture = listing_fixture()?;
+    assert_stdout(&run(&fixture, "ls -1")?, "notes.txt\nsrc\n");
+    assert_stdout(&run(&fixture, "ls -1 -r --exclude '*.txt'")?, "src\n");
+    assert_stdout(
+        &run(&fixture, "ls -1aI notes.txt src")?,
+        ".cache\nmain.rs\n",
+    );
+    fixture.close()
+}
+
+#[test]
+fn files_walks_the_visible_tree_as_records() -> io::Result<()> {
+    let fixture = listing_fixture()?;
+    assert_stdout(&run(&fixture, "files | count")?, "3\n");
+    assert_stdout(
+        &run(&fixture, "files src | filter extension == \"rs\" | count")?,
+        "1\n",
+    );
+    fixture.close()
+}
+
+#[test]
+fn ff_reads_predicates_and_paths_from_its_operands() -> io::Result<()> {
+    let fixture = listing_fixture()?;
+    let main = std::fs::canonicalize(fixture.workspace().join("src/main.rs"))?;
+    assert_stdout(
+        &run(
+            &fixture,
+            "ff --sort --paths name = \"*.rs\" and type = file",
+        )?,
+        &format!("{}\n", main.display()),
+    );
+    assert_stdout(
+        &run(&fixture, "ff --count --hidden name = \"*.rs\"")?,
+        "2\n",
+    );
+    assert_stdout(&run(&fixture, "ff --count -- src")?, "1\n");
     fixture.close()
 }

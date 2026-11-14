@@ -43,7 +43,7 @@ const DF: &[&str] = &[
     "read_only",
 ];
 const DOCTOR: &[&str] = &["check", "status", "detail", "hint"];
-const FILES: &[&str] = &["name", "path", "type", "size", "last_modified"];
+const FILES: &[&str] = &["name", "path", "extension", "type", "size", "last_modified"];
 const GIT_STATUS: &[&str] = &["path", "status", "staged", "worktree"];
 const GIT_BRANCH: &[&str] = &["name", "current", "ahead", "behind", "oid", "short"];
 const GIT_HEAD: &[&str] = &["branch", "label", "oid", "short", "detached"];
@@ -51,7 +51,7 @@ const GIT_LOG: &[&str] = &[
     "oid", "short", "author", "email", "time", "subject", "message", "parents",
 ];
 
-fn ls_schema(_args: &[Val]) -> &'static [&'static str] {
+pub(crate) fn ls_schema(_args: &[Val]) -> &'static [&'static str] {
     LS
 }
 
@@ -71,7 +71,7 @@ fn doctor_schema(_args: &[Val]) -> &'static [&'static str] {
     DOCTOR
 }
 
-fn files_schema(_args: &[Val]) -> &'static [&'static str] {
+pub(crate) fn files_schema(_args: &[Val]) -> &'static [&'static str] {
     FILES
 }
 
@@ -88,11 +88,7 @@ pub(crate) fn git_schema(args: &[Val]) -> &'static [&'static str] {
     }
 }
 
-const SCHEMAS: &[(&str, Schema)] = &[
-    ("ls", ls_schema),
-    ("doctor", doctor_schema),
-    ("files", files_schema),
-];
+const SCHEMAS: &[(&str, Schema)] = &[("doctor", doctor_schema), ("files", files_schema)];
 
 /// Declare the fields of each registered query builtin without a specification;
 /// a specified one declares them in its contract.

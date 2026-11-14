@@ -18,7 +18,7 @@ this document is the definitive reference for all built-in commands in fshell (`
   - [sandbox & capabilities (`feature = "sandbox"`)](#sandbox--capabilities-feature--sandbox)
   - [secrets vault (`feature = "vault"`)](#secrets-vault-feature--vault)
   - [ai assistant (`feature = "ai"`)](#ai-assistant-feature--ai)
-  - [fuzzy filter & replace](#fuzzy-filter--replace)
+  - [replace](#replace)
 - [posix standard builtins](#posix-standard-builtins)
 
 ---
@@ -142,6 +142,11 @@ In tree mode, repeat `--exclude <glob>` to omit matching directory names and
 skip opening or reading those directories. Patterns match each directory's
 basename at every depth; `--exclude=<glob>` is also accepted.
 
+`ls --help` lists every option. An option `ls` does not implement, such as
+`-F` or `--sort=extension`, is handed to the `ls` on PATH with the whole
+command line. Feeding a pipeline, `ls` emits `permissions` only with `-l` or
+`-v`.
+
 ### `git`
 answers `status`, `branch`, `head` and `log` from the repository directly, without starting git, as records for the shell to consume: a pipeline, a capture such as `$(git log)`, or an assignment. read as they are, with nothing consuming them, `git status`, `git branch` and `git log` are git's own, full messages, colours and pager included; `git head`, which git has no counterpart for, prints its record, and `git log 5`, a count git does not accept, prints what `git log -n 5` would. every other subcommand and every flag it does not implement belongs to the `git` on PATH, so `git commit`, `git push` and `git status --porcelain` keep the utility's own output.
 
@@ -214,10 +219,27 @@ df | filter use_percent > 90
 records always carry every field, so `-h`/`-i`/`-T` never change what a pipeline sees. filesystems that report no size are omitted unless `-a`. on macOS `statvfs` reports one container-wide total shared by every APFS volume, so `used` is the container's, not the sealed system volume's.
 
 ### `files`
-recursively scans directory trees and yields structured file metadata records.
+walks a directory tree, the current directory by default, and emits a record per entry: `name`, `path`, `extension`, `type` (`file`, `dir` or `other`), `size` and `last_modified` (a `DateTime`). it descends up to 20 levels and leaves out entries whose names begin with `.` and everything beneath them.
 
 ```fsh
-files src | filter name ~ r"\.rs$" | map name size
+files src | filter extension == "rs" | map path size
+```
+
+### `ff`
+finds files by predicates on their name, size, type and age, walking each path given (the current directory by default) in parallel. it emits records with `path`, `abs_path`, `name`, `type`, `size` and `modified`; `--paths` emits only paths, `--count` only the total, and `-0`/`--print0` NUL-terminated paths. predicates are `name = GLOB` (or `!=`), `size OP N[kb|mb|gb|kib|mib|gib]`, `modified OP AGE[s|min|h|d|w]` and `type = file|dir|symlink|other`, joined by `and`, with OP one of `<`, `<=`, `=`, `==`, `!=`, `>=`, `>`. other words are paths, and so is everything after `--`. hidden entries and what `.ignore`/`.gitignore` exclude are left out unless `-H`/`--hidden` or `--no-ignore` ask for them; `--sort` orders the output.
+
+```fsh
+ff name = "*.rs" and size > 1mb src
+ff type = dir and modified < 7d
+ff --paths name = "*.log" | xargs rm
+```
+
+### `grep`
+searches files, directories with `-r`, or its input: the records or bytes a pipeline feeds it, and otherwise standard input. run alone at a terminal with no file, it searches the current directory recursively. recursive searches skip hidden files and what `.gitignore` excludes unless `--hidden` or `--no-ignore` say otherwise. feeding a pipeline, a file search emits a record per line with `file`, `line`, `offset`, `text` and whether it `matched`; a record piped in is matched by its values and passed on whole. the exit status is 1 when nothing matched. `grep --help` lists the options it implements (`-e -E -F -i -w -x -v -n -H -h -c -q -l -L -m -A -B -C -r -R -a -j`, `--hidden`, `--no-ignore`, `--sort`, `--encoding`, `--stdin`, `--structured`, `--text-output`); any other option, such as `-o` or `-P`, is handed to the `grep` on PATH.
+
+```fsh
+grep -rn TODO src
+ps | grep -i fsh
 ```
 
 ### `mkdir` / `touch` / `cat`
@@ -579,9 +601,8 @@ ai --explain "ls | filter size > 1000 | sort size desc"
 ai chat
 ```
 
-### fuzzy filter & replace
+### replace
 
-- `ff`: interactive fuzzy filter for incoming stream records.
 - `replace <search> <replace>`: stream search and replace across map values,
   compiled only with `feature = "replace"`.
 
