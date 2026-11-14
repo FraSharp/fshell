@@ -7,6 +7,7 @@ use fshell_core::{ErrorCode, ShellError};
 const fn spec(name: &'static str, signature: Signature) -> CommandSpec {
     CommandSpec {
         name,
+        aliases: &[],
         summary: "",
         description: "",
         signature,
@@ -550,7 +551,13 @@ fn specification_mistakes_are_reported() {
             ],
             positionals: &[FILE, OLD],
             number_flag: Some("a"),
-            subcommands: &[spec("x", Signature::NONE), spec("x", Signature::NONE)],
+            subcommands: &[
+                spec("x", Signature::NONE),
+                CommandSpec {
+                    aliases: &["x"],
+                    ..spec("y", Signature::NONE)
+                },
+            ],
             ..Signature::NONE
         },
     );
@@ -646,6 +653,60 @@ fn registration_parses_before_the_handler_and_owns_the_contract() -> Result<(), 
     env.register_builtin("head", std::sync::Arc::new(|_, _, _, _, _| Ok(())));
     assert!(env.command_spec("head").is_none());
     Ok(())
+}
+
+static THEME: CommandSpec = CommandSpec {
+    aliases: &["colors"],
+    ..spec(
+        "theme",
+        Signature {
+            subcommands: &[CommandSpec {
+                aliases: &["ls"],
+                ..spec("list", Signature::NONE)
+            }],
+            subcommand_optional: true,
+            ..Signature::NONE
+        },
+    )
+};
+
+#[test]
+fn an_alias_selects_the_subcommand_it_names() -> Result<(), ArgumentError> {
+    let parsed = run(&THEME, &words(&["ls"]))?;
+    assert_eq!(parsed.subcommand().map(|sub| sub.spec().name), Some("list"));
+    assert_eq!(
+        kind(&THEME, &words(&["lz"])),
+        Some(ArgumentErrorKind::UnknownSubcommand {
+            name: "lz".into(),
+            suggestion: Some("ls".into()),
+        })
+    );
+    assert!(THEME.help_text().contains("  list, ls"));
+    assert!(run(&THEME, &[])?.subcommand().is_none());
+    assert_eq!(THEME.synopsis(), "theme [COMMAND]");
+    assert_eq!(kind(&GIT, &[]), Some(ArgumentErrorKind::MissingSubcommand));
+    static LONELY: CommandSpec = spec(
+        "lonely",
+        Signature {
+            subcommand_optional: true,
+            ..Signature::NONE
+        },
+    );
+    assert_eq!(
+        LONELY.problems(),
+        ["lonely: an optional subcommand is declared without subcommands"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_command_is_registered_under_each_of_its_names() {
+    let env = crate::Env::for_command();
+    env.register_command(&THEME, |_, _, _, _, _| Ok(()));
+    for name in ["theme", "colors"] {
+        assert!(env.get_builtin(name).is_some(), "{name} has no handler");
+        assert!(env.command_spec(name).is_some(), "{name} has no spec");
+    }
 }
 
 #[tokio::test]

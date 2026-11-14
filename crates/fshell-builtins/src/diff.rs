@@ -29,6 +29,7 @@ fn names_stdin(args: &Arguments) -> bool {
 
 pub static DIFF: CommandSpec = CommandSpec {
     name: "diff",
+    aliases: &[],
     summary: "Compare two files line by line",
     description: "Compares the files line by line, position against position, and \
         emits a record for each line that differs: `type` is `removed` for the \

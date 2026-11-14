@@ -20,6 +20,8 @@ use fshell_core::Val;
 #[derive(Debug)]
 pub struct CommandSpec {
     pub name: &'static str,
+    /// Other names the command, or subcommand, answers to (`ls` for `list`).
+    pub aliases: &'static [&'static str],
     /// One line, shown in listings and completion.
     pub summary: &'static str,
     /// Markdown prose for help and the reference documentation.
@@ -98,9 +100,12 @@ pub struct Signature {
     /// Any number of further operands after `positionals`.
     pub rest: Option<Positional>,
     /// When present, the first operand names one of these and the remaining
-    /// arguments are parsed by its signature. It may be omitted only when this
-    /// signature also takes operands.
+    /// arguments are parsed by its signature. It may be omitted when this
+    /// signature also takes operands or `subcommand_optional` says so.
     pub subcommands: &'static [CommandSpec],
+    /// The command also does something of its own when no subcommand is
+    /// named, as `theme` names the active theme.
+    pub subcommand_optional: bool,
     pub options: OptionSyntax,
     /// The id of the flag that the obsolescent `-N` form sets, as in `head -5`
     /// for `head -n 5`. That flag takes an integer value.
@@ -114,6 +119,7 @@ impl Signature {
         positionals: &[],
         rest: None,
         subcommands: &[],
+        subcommand_optional: false,
         options: OptionSyntax::Anywhere,
         number_flag: None,
     };
@@ -238,6 +244,11 @@ pub struct Example {
 }
 
 impl CommandSpec {
+    /// The command's name followed by its aliases.
+    pub fn names(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.name).chain(self.aliases.iter().copied())
+    }
+
     /// Mistakes in the specification itself, each described in a sentence.
     /// A registered command has none; a test holds every one of them to that.
     pub fn problems(&self) -> Vec<String> {
@@ -310,6 +321,11 @@ impl CommandSpec {
                 "{path}: a required operand follows an optional one"
             ));
         }
+        if signature.subcommand_optional && signature.subcommands.is_empty() {
+            problems.push(format!(
+                "{path}: an optional subcommand is declared without subcommands"
+            ));
+        }
         if !signature.subcommands.is_empty() && signature.options == OptionSyntax::Verbatim {
             problems.push(format!(
                 "{path}: verbatim arguments cannot select a subcommand"
@@ -317,13 +333,12 @@ impl CommandSpec {
         }
         let mut names = Vec::new();
         for sub in signature.subcommands {
-            if names.contains(&sub.name) {
-                problems.push(format!(
-                    "{path}: subcommand `{}` is declared twice",
-                    sub.name
-                ));
+            for name in sub.names() {
+                if names.contains(&name) {
+                    problems.push(format!("{path}: subcommand `{name}` is declared twice"));
+                }
+                names.push(name);
             }
-            names.push(sub.name);
             sub.collect_problems(&format!("{path} {}", sub.name), problems);
         }
     }

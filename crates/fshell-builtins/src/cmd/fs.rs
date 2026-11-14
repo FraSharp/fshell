@@ -800,6 +800,7 @@ const DIRECTORY: Positional = Positional {
 
 pub static CD: CommandSpec = CommandSpec {
     name: "cd",
+    aliases: &[],
     summary: "Change the working directory",
     description: "Changes to DIRECTORY, or to your home directory without one; `-` \
         changes back to `$OLDPWD` and prints it. With `cdable_vars` set, a \
@@ -879,6 +880,7 @@ pub fn cd_builtin(
 
 pub static PUSHD: CommandSpec = CommandSpec {
     name: "pushd",
+    aliases: &[],
     summary: "Change directory, remembering the current one",
     description: "Pushes the working directory onto the directory stack and changes \
         to DIRECTORY. Without one it swaps the working directory with the top of \
@@ -956,6 +958,7 @@ pub fn pushd_builtin(
 
 pub static POPD: CommandSpec = CommandSpec {
     name: "popd",
+    aliases: &[],
     summary: "Return to the directory on top of the stack",
     description: "Removes the top of the directory stack and changes to it, then \
         prints the stack, the working directory first.",
@@ -1012,6 +1015,7 @@ pub fn popd_builtin(
 
 pub static DIRS: CommandSpec = CommandSpec {
     name: "dirs",
+    aliases: &[],
     summary: "Print the directory stack",
     description: "Prints the working directory followed by the directory stack on \
         one line, or with `-v` one numbered entry per line.",
@@ -1164,6 +1168,7 @@ fn files_read_stdin(args: &Arguments) -> bool {
 
 pub static HEAD: CommandSpec = CommandSpec {
     name: "head",
+    aliases: &[],
     summary: "Return the first N lines of a file or items of a pipeline",
     description: "Reads a file line by line, or a pipeline item by item, and stops \
         as soon as it has N of them, so the upstream stages are cancelled rather \
@@ -1192,6 +1197,7 @@ pub static HEAD: CommandSpec = CommandSpec {
 
 pub static TAIL: CommandSpec = CommandSpec {
     name: "tail",
+    aliases: &[],
     summary: "Return the last N lines of a file or items of a pipeline",
     description: "Keeps the last N lines of a file, or items of a pipeline, and \
         returns them once the input ends. Counting from the start (`tail +N`, \
@@ -1510,6 +1516,7 @@ fn uniq_reads_stdin(args: &Arguments) -> bool {
 
 pub static UNIQ: CommandSpec = CommandSpec {
     name: "uniq",
+    aliases: &[],
     summary: "Collapse adjacent duplicate lines or items",
     description: "Compares each line of a file, or item of a pipeline, with the \
         one before it and keeps one of each run of equal neighbours. Sort first \
@@ -2037,6 +2044,7 @@ pub fn echo_builtin(
 
 pub static CLEAR: CommandSpec = CommandSpec {
     name: "clear",
+    aliases: &[],
     summary: "Clear the terminal",
     description: "Clears the screen and the scrollback, and moves the cursor home.",
     signature: Signature::NONE,
@@ -2059,6 +2067,7 @@ pub fn clear_builtin(
 
 pub static WRAP: CommandSpec = CommandSpec {
     name: "wrap",
+    aliases: &[],
     summary: "Scroll the screen clear, keeping the scrollback",
     description: "Prints a screenful of blank lines and moves the cursor home, so \
         the screen is empty but what was on it stays in the scrollback.",
@@ -2084,6 +2093,7 @@ pub fn wrap_builtin(
 
 pub static TYPE: CommandSpec = CommandSpec {
     name: "type",
+    aliases: &[],
     summary: "Tell what a command name runs",
     description: "Emits a record per NAME with its `type`, resolved in the order \
         dispatch resolves a command: `user-function`, `builtin`, `alias` (with its \
@@ -2214,6 +2224,7 @@ fn is_pipeline_keyword(name: &str) -> bool {
 
 pub static PWD: CommandSpec = CommandSpec {
     name: "pwd",
+    aliases: &[],
     summary: "Print the working directory",
     description: "Emits the absolute path of the working directory.",
     signature: Signature::NONE,
@@ -2350,6 +2361,7 @@ pub fn watch_builtin(
 
 pub static MKDIR: CommandSpec = CommandSpec {
     name: "mkdir",
+    aliases: &[],
     summary: "Create directories",
     description: "Creates each directory named, under the write capabilities in \
         force. Without `-p` the parent must exist and the directory must not.",
@@ -2427,6 +2439,7 @@ fn touch_existing_file(_path: &std::path::Path) -> std::io::Result<()> {
 
 pub static TOUCH: CommandSpec = CommandSpec {
     name: "touch",
+    aliases: &[],
     summary: "Create files or update their timestamps",
     description: "Creates each file that does not exist, empty, and sets the access \
         and modification times of each one that does to now, under the write \
@@ -2482,6 +2495,7 @@ pub fn touch_builtin(
 
 pub static CAT: CommandSpec = CommandSpec {
     name: "cat",
+    aliases: &[],
     summary: "Print files, or pass a pipeline through",
     description: "Prints each file in turn, with `-` standing for the input. A stage \
         that takes records receives one record per line; the terminal and byte \

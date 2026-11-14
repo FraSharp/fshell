@@ -71,3 +71,38 @@ fn type_resolves_a_name_the_way_dispatch_does() -> io::Result<()> {
     );
     fixture.close()
 }
+
+/// Arguments outside a command's signature are usage errors that name the
+/// argument, whichever subcommand they belong to.
+#[test]
+fn session_commands_reject_arguments_outside_their_signature() -> io::Result<()> {
+    for (program, message) in [
+        (
+            "history --limit -1",
+            "history: invalid value '-1' for --limit: expected a non-negative integer",
+        ),
+        ("profile report", "profile: unknown subcommand 'report'"),
+        ("theme diff nord", "theme diff: missing operand OTHER"),
+        (
+            "prompt add clock",
+            "prompt add: invalid value 'clock' for TYPE",
+        ),
+        (
+            "prompt add time middle",
+            "prompt add: invalid value 'middle' for SIDE",
+        ),
+        (
+            "session rename work",
+            "session rename: missing operand NAME",
+        ),
+    ] {
+        let (fixture, output) = native(program)?;
+        assert_eq!(output.status.code(), Some(2), "{program}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.capture.stderr).contains(message),
+            "{program}: {output:?}"
+        );
+        fixture.close()?;
+    }
+    Ok(())
+}

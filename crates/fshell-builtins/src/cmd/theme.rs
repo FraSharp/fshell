@@ -3,8 +3,10 @@
 
 use fshell_core::ShellError;
 use fshell_core::Val;
-use fshell_core::diagnostic::ErrorCode;
 use fshell_core::theme::Theme;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
@@ -13,149 +15,141 @@ fn theme_config_dir() -> std::path::PathBuf {
     fshell_engine::config_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+const NAME: Positional = Positional {
+    name: "NAME",
+    kind: ValueKind::Text,
+    description: "A built-in theme or a TOML file in the themes directory",
+    required: true,
+};
+
+const fn subcommand(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    summary: &'static str,
+    positionals: &'static [Positional],
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        aliases,
+        summary,
+        description: "",
+        signature: Signature {
+            positionals,
+            ..Signature::NONE
+        },
+        examples: &[],
+        related: &[],
+        contract: Contract::NONE,
+    }
+}
+
+pub static THEME: CommandSpec = CommandSpec {
+    name: "theme",
+    aliases: &[],
+    summary: "Show, list and switch colour themes",
+    description: "Themes colour the syntax highlighting, prompt status and widgets. \
+        They are the built-in ones and the TOML files in the `themes` directory \
+        of the configuration directory. Without a subcommand `theme` names the \
+        active one.",
+    signature: Signature {
+        subcommands: &[
+            subcommand("show", &["current"], "The active theme's name", &[]),
+            subcommand("list", &["ls"], "Every available theme", &[]),
+            subcommand(
+                "set",
+                &[],
+                "Switch to a theme and save it as the default",
+                &[NAME],
+            ),
+            subcommand(
+                "preview",
+                &[],
+                "Use a theme until the next command",
+                &[NAME],
+            ),
+            subcommand(
+                "export",
+                &[],
+                "A theme, the active one by default, as TOML",
+                &[Positional {
+                    required: false,
+                    ..NAME
+                }],
+            ),
+            subcommand(
+                "diff",
+                &[],
+                "The colours two themes set differently",
+                &[
+                    NAME,
+                    Positional {
+                        name: "OTHER",
+                        ..NAME
+                    },
+                ],
+            ),
+        ],
+        subcommand_optional: true,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "theme set nord",
+            explanation: "Switch to nord, in this and every new shell.",
+        },
+        Example {
+            input: "theme export nord",
+            explanation: "Nord's colours as TOML, a start for a theme of your own.",
+        },
+    ],
+    related: &["prompt", "config"],
+    contract: Contract::NONE,
+};
+
 pub fn theme_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
+    let Some(sub) = args.subcommand() else {
         let theme = env.active_theme();
-        send_string(tx, &format!("Active theme: {}", theme.name))?;
-        return Ok(());
-    }
-
-    let subcmd = match &args[0] {
-        Val::String(s) => s.as_str(),
-        _ => {
-            return Err(ShellError::new(
-                ErrorCode::InvalidArgument,
-                "theme: subcommand must be a string",
-            )
-            .maybe_with_span(span));
-        }
+        return send_string(tx, &format!("Active theme: {}", theme.name));
     };
-
-    match subcmd {
-        "show" | "current" => {
-            let theme = env.active_theme();
-            send_string(tx, &theme.name)
-        }
-        "ls" | "list" => {
-            let config_dir = theme_config_dir();
-            let names = Theme::available(&config_dir);
-            send_string(tx, &names.join("\n"))
-        }
-        "set" => {
-            if args.len() < 2 {
-                return Err(ShellError::new(
-                    ErrorCode::MissingArgument,
-                    "theme set: missing theme name",
-                )
-                .maybe_with_span(span));
-            }
-            let name = match &args[1] {
-                Val::String(s) => s.as_str(),
-                _ => {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "theme set: name must be a string",
-                    )
-                    .maybe_with_span(span));
+    let names: Vec<String> = sub.operands().iter().map(Val::to_text).collect();
+    let load = |name: &str| Theme::load(name, &theme_config_dir()).map_err(|e| e.to_string());
+    match (sub.spec().name, names.as_slice()) {
+        ("show", _) => send_string(tx, &env.active_theme().name),
+        ("list", _) => {
+            let names = Theme::available(&theme_config_dir());
+            tokio::spawn(async move {
+                for name in names {
+                    let theme = PipelinePayload::Data(Arc::new(Val::String(name)));
+                    if tx.send(theme).await.is_err() {
+                        break;
+                    }
                 }
-            };
-            let config_dir = theme_config_dir();
-            let theme = Theme::load(name, &config_dir).map_err(|e| e.to_string())?;
-            env.set_theme(Arc::new(theme));
-            {
-                let mut opts = env.options.write();
-                opts.theme = name.to_string();
-            }
+            });
+            Ok(())
+        }
+        ("set", [name]) => {
+            env.set_theme(Arc::new(load(name)?));
+            env.options.write().theme = name.clone();
             crate::cmd::config::persist_settings(env)?;
-            send_string(tx, &format!("Theme set to: {}", name))
+            send_string(tx, &format!("Theme set to: {name}"))
         }
-        "preview" => {
-            if args.len() < 2 {
-                return Err(ShellError::new(
-                    ErrorCode::MissingArgument,
-                    "theme preview: missing theme name",
-                )
-                .maybe_with_span(span));
-            }
-            let name = match &args[1] {
-                Val::String(s) => s.as_str(),
-                _ => {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "theme preview: name must be a string",
-                    )
-                    .maybe_with_span(span));
-                }
-            };
-            let config_dir = theme_config_dir();
-            let theme = Theme::load(name, &config_dir).map_err(|e| e.to_string())?;
-            env.preview_theme(Arc::new(theme));
+        ("preview", [name]) => {
+            env.preview_theme(Arc::new(load(name)?));
             send_string(
                 tx,
-                &format!("Previewing theme: {} (reverts on next command)", name),
+                &format!("Previewing theme: {name} (reverts on next command)"),
             )
         }
-        "export" => {
-            let theme = if args.len() > 1 {
-                let name = match &args[1] {
-                    Val::String(s) => s.as_str(),
-                    _ => {
-                        return Err(ShellError::new(
-                            ErrorCode::InvalidArgument,
-                            "theme export: name must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                let config_dir = theme_config_dir();
-                Theme::load(name, &config_dir).map_err(|e| e.to_string())?
-            } else {
-                env.active_theme().as_ref().clone()
-            };
-            let toml = theme_to_toml(&theme);
-            send_string(tx, &toml)
-        }
-        "diff" => {
-            if args.len() < 3 {
-                return Err("theme diff: requires two theme names".to_string().into());
-            }
-            let name1 = match &args[1] {
-                Val::String(s) => s.as_str(),
-                _ => {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "theme diff: names must be strings",
-                    )
-                    .maybe_with_span(span));
-                }
-            };
-            let name2 = match &args[2] {
-                Val::String(s) => s.as_str(),
-                _ => {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "theme diff: names must be strings",
-                    )
-                    .maybe_with_span(span));
-                }
-            };
-            let config_dir = theme_config_dir();
-            let theme1 = Theme::load(name1, &config_dir).map_err(|e| e.to_string())?;
-            let theme2 = Theme::load(name2, &config_dir).map_err(|e| e.to_string())?;
-            let diff = diff_themes(&theme1, &theme2);
-            send_string(tx, &diff)
-        }
-        _ => Err(format!(
-            "theme: unknown subcommand '{}'. Use show/ls/set/preview/export/diff",
-            subcmd
-        )
-        .into()),
+        ("export", [name]) => send_string(tx, &theme_to_toml(&load(name)?)),
+        ("export", _) => send_string(tx, &theme_to_toml(&env.active_theme())),
+        ("diff", [first, second]) => send_string(tx, &diff_themes(&load(first)?, &load(second)?)),
+        (name, _) => Err(format!("theme: `{name}` is declared but not handled").into()),
     }
 }
 

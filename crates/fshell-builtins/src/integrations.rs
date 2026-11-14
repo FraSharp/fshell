@@ -16,6 +16,7 @@ use miette::SourceSpan;
 
 pub static DIRENV_INIT: CommandSpec = CommandSpec {
     name: "direnv_init",
+    aliases: &[],
     summary: "Apply direnv on every directory change",
     description: "Hooks `eval_direnv` to `chpwd` and `precmd`, so the environment direnv \
         allows for a directory is applied whenever the shell enters it.",
@@ -64,6 +65,7 @@ pub fn starship_init_builtin(
 
 pub static FZF_INIT: CommandSpec = CommandSpec {
     name: "fzf_init",
+    aliases: &[],
     summary: "Bind the fzf key shortcuts",
     description: "Binds, in the emacs keymap, Ctrl-T to pick a file with fzf, Alt-C to pick a \
         directory to change to, and Ctrl-R to search the history interactively.",

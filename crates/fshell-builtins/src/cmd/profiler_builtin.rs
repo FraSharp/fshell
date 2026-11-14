@@ -3,64 +3,81 @@
 
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Flag, Signature};
 use fshell_engine::profiler::{ProfilerCategory, ProfilerEdge, ProfilerEntry};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
 use std::time::Duration;
 
+const fn switch(name: &'static str, summary: &'static str) -> CommandSpec {
+    CommandSpec {
+        name,
+        aliases: &[],
+        summary,
+        description: "",
+        signature: Signature::NONE,
+        examples: &[],
+        related: &[],
+        contract: Contract::NONE,
+    }
+}
+
+pub static PROFILE: CommandSpec = CommandSpec {
+    name: "profile",
+    aliases: &[],
+    summary: "Measure where the shell spends its time",
+    description: "While profiling is on, the shell times each command, function and \
+        subsystem it runs. `profile` alone turns it on, or once it is on reports \
+        the calls, self and total time and share of load of everything measured, \
+        heaviest first.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "tree",
+            Some('t'),
+            Some("tree"),
+            "Report the measurements as a call tree",
+        )],
+        subcommands: &[
+            switch("on", "Start profiling"),
+            switch("off", "Stop profiling, keeping what was measured"),
+            switch("reset", "Discard what was measured"),
+        ],
+        subcommand_optional: true,
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "profile on; reload; profile --tree",
+        explanation: "Where the time loading init.fsh goes.",
+    }],
+    related: &[],
+    contract: Contract::NONE,
+};
+
 pub fn profile_builtin(
     _input: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let strings: Vec<String> = args
-        .iter()
-        .filter_map(|v| {
-            if let Val::String(s) = v {
-                Some(s.clone())
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    let show_tree = strings.iter().any(|s| s == "--tree" || s == "-t");
-    let subcommands: Vec<&str> = strings
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|s| *s != "--tree" && *s != "-t")
-        .collect();
-
-    if let Some(cmd) = subcommands.first() {
-        match *cmd {
-            "on" => {
-                env.profiler.write().set_enabled(true);
-                send_msg(&tx, "Profiling enabled.");
-            }
-            "off" => {
-                env.profiler.write().set_enabled(false);
-                send_msg(&tx, "Profiling disabled.");
-            }
-            "reset" => {
-                env.profiler.write().reset();
-                send_msg(&tx, "Profiling data reset.");
-            }
-            other => {
-                let msg = format!("profile: unknown subcommand '{other}'. Use: on, off, reset");
-                return Err(ShellError::from(msg));
-            }
+    match args.subcommand().map(|sub| sub.spec().name) {
+        Some("on") => {
+            env.profiler.write().set_enabled(true);
+            send_msg(&tx, "Profiling enabled.");
         }
-        return Ok(());
+        Some("off") => {
+            env.profiler.write().set_enabled(false);
+            send_msg(&tx, "Profiling disabled.");
+        }
+        Some("reset") => {
+            env.profiler.write().reset();
+            send_msg(&tx, "Profiling data reset.");
+        }
+        _ if args.flag("tree") => return print_tree_report(env, &tx),
+        _ => return print_flat_report(env, &tx),
     }
-
-    if show_tree {
-        print_tree_report(env, &tx)
-    } else {
-        print_flat_report(env, &tx)
-    }
+    Ok(())
 }
 
 fn send_msg(tx: &PipeSender, msg: &str) {

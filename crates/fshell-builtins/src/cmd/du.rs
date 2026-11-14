@@ -99,6 +99,7 @@ const fn units(
 
 pub static DU: CommandSpec = CommandSpec {
     name: "du",
+    aliases: &[],
     summary: "Measure the disk space paths use",
     description: "Walks each PATH, the current directory by default, and reports \
         the space each directory and the files under it occupy. Read directly it \

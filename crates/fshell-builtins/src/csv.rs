@@ -11,6 +11,7 @@ use ustr::ustr;
 
 pub static CSV: CommandSpec = CommandSpec {
     name: "csv",
+    aliases: &[],
     summary: "Parse CSV text into records",
     description: "Reads each text input as CSV: the first line names the fields and \
         every later non-empty line becomes a record of them.",

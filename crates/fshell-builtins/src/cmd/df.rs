@@ -46,6 +46,7 @@ impl DfArgs {
 
 pub static DF: CommandSpec = CommandSpec {
     name: "df",
+    aliases: &[],
     summary: "Report file system space",
     description: "Reports the size, use and free space of the file system each PATH \
         is on, or of every mounted one. Read directly it prints a table; in a \

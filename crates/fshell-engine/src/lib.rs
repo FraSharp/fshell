@@ -2535,7 +2535,9 @@ impl Env {
                     Err(error) => Err(ShellError::from(error).maybe_with_span(span)),
                 },
             );
-        self.register_builtin(spec.name, parsed);
+        for name in spec.names() {
+            self.register_builtin(name, parsed.clone());
+        }
         self.record_spec(spec);
     }
 
@@ -2558,36 +2560,41 @@ impl Env {
         Fut: Future<Output = Result<(), ShellError>> + Send + 'static,
     {
         use crate::command::Invocation;
-        self.register_async_builtin(spec.name, move |input, args, env, output, span| {
-            let ready = |result| -> Pin<Box<dyn Future<Output = Result<(), ShellError>> + Send>> {
-                Box::pin(std::future::ready(result))
-            };
-            match spec.parse(&args) {
-                Ok(Invocation::Run(arguments)) => {
-                    Box::pin(handler(input, arguments, env, output, span))
+        let handler = Arc::new(handler);
+        for name in spec.names() {
+            let handler = handler.clone();
+            self.register_async_builtin(name, move |input, args, env, output, span| {
+                let ready =
+                    |result| -> Pin<Box<dyn Future<Output = Result<(), ShellError>> + Send>> {
+                        Box::pin(std::future::ready(result))
+                    };
+                match spec.parse(&args) {
+                    Ok(Invocation::Run(arguments)) => {
+                        Box::pin(handler(input, arguments, env, output, span))
+                    }
+                    Ok(Invocation::Help(spec)) => ready(env.emit_help(spec, output)),
+                    Err(error) => ready(Err(ShellError::from(error).maybe_with_span(span))),
                 }
-                Ok(Invocation::Help(spec)) => ready(env.emit_help(spec, output)),
-                Err(error) => ready(Err(ShellError::from(error).maybe_with_span(span))),
-            }
-        });
+            });
+        }
         self.record_spec(spec);
     }
 
     /// Make `spec` the registered command's contract and specification.
     fn record_spec(&self, spec: &'static crate::command::CommandSpec) {
         let contract = &spec.contract;
-        self.set_builtin_contract(
-            spec.name,
-            BuiltinContract {
-                input: contract.input,
-                query: contract.query,
-                word_arguments: contract.word_arguments,
-                schema: contract.schema,
-            },
-        );
-        self.command_specs
-            .write()
-            .insert(spec.name.to_string(), spec);
+        for name in spec.names() {
+            self.set_builtin_contract(
+                name,
+                BuiltinContract {
+                    input: contract.input,
+                    query: contract.query,
+                    word_arguments: contract.word_arguments,
+                    schema: contract.schema,
+                },
+            );
+            self.command_specs.write().insert(name.to_string(), spec);
+        }
     }
 
     /// Print a command's help, or pass it downstream as one text record.

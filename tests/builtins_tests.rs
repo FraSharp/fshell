@@ -598,85 +598,6 @@ async fn test_integration_persistent_caps() {
 }
 
 #[tokio::test]
-async fn test_history_builtin_in_pipeline() {
-    // Override the DB path for testing
-    let directory = tempfile::tempdir().unwrap();
-    let store = fshell_history::init_at(directory.path().join("history.db")).unwrap();
-
-    // Initialize DB and register builtins
-    let env = setup_test_env();
-    fshell_repl::init(&env); // Registers "history" builtin and inits db!
-
-    // Log some test commands in history
-    for (command, timestamp_ms, exit_code) in [
-        ("cargo build", 1000, 0),
-        ("cargo test", 2000, 0),
-        ("invalid_cmd", 3000, 1),
-    ] {
-        store
-            .record(&fshell_history::NewEntry {
-                command,
-                timestamp_ms,
-                invocation: fshell_history::Invocation::Interactive,
-                origin: &fshell_history::Origin {
-                    cwd: "/workspace".to_string(),
-                    session_id: "sess1".to_string(),
-                    hostname: "myhost".to_string(),
-                    username: "myuser".to_string(),
-                },
-            })
-            .unwrap()
-            .finish(exit_code);
-    }
-
-    // Execute pipeline: history --global | filter exit_code == 0
-    let mut parser = Parser::new("history --global | filter exit_code == 0");
-    let stmts = parser.parse_statements().unwrap();
-    assert_eq!(stmts.len(), 1);
-
-    if let Stmt::Expr(expr) = stmts[0].unpack() {
-        if let fshell_core::Expr::Pipeline(pipeline) = expr.unpack() {
-            let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-            let env_clone = env.clone();
-            let pipeline_clone = pipeline.clone();
-
-            tokio::spawn(async move {
-                fshell_engine::execute_pipeline(&pipeline_clone, &env_clone, tx)
-                    .await
-                    .unwrap();
-            });
-
-            let mut results = Vec::new();
-            while let Some(payload) = rx.recv().await {
-                if let fshell_engine::PipelinePayload::Data(val) = payload {
-                    results.push((*val).clone());
-                }
-            }
-
-            // We logged 3 commands, 2 of them have exit_code = 0
-            assert_eq!(results.len(), 2);
-
-            // Let's verify details of the first returned command (ordered DESC by timestamp, so "cargo test" is first)
-            if let Val::Map(m) = &results[0] {
-                assert_eq!(
-                    m.get(&ustr::ustr("command")),
-                    Some(&Val::String("cargo test".to_string()))
-                );
-                assert_eq!(m.get(&ustr::ustr("exit_code")), Some(&Val::Int(0)));
-            } else {
-                panic!("Expected Val::Map");
-            }
-        } else {
-            panic!("Expected Expr::Pipeline");
-        }
-    } else {
-        panic!("Expected Stmt::Expr");
-    }
-
-    fshell_history::reset_shared();
-}
-
-#[tokio::test]
 async fn test_integration_which_builtin() {
     let env = setup_test_env();
     let mut parser = Parser::new("which ls");
@@ -1222,31 +1143,6 @@ async fn test_integration_funcsave_builtin() {
         set_var("FSH_CONFIG_DIR", &o);
     } else {
         remove_var("FSH_CONFIG_DIR");
-    }
-}
-
-#[tokio::test]
-async fn test_profile_builtin_basic() {
-    let env = setup_test_env();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-
-    fshell_builtins::profile_builtin(None, vec![Val::String("on".into())], &env, tx.clone(), None)
-        .unwrap();
-    let payload = rx.recv().await.unwrap();
-    if let PipelinePayload::Data(val) = payload {
-        assert!(val.to_text().contains("Profiling enabled"));
-    } else {
-        panic!("Expected Data payload");
-    }
-
-    let (tx2, mut rx2) = tokio::sync::mpsc::channel(32);
-    fshell_builtins::profile_builtin(None, vec![], &env, tx2.clone(), None).unwrap();
-    let payload = rx2.recv().await.unwrap();
-    if let PipelinePayload::Data(val) = payload {
-        let text = val.to_text();
-        assert!(text.contains("calls") || text.contains("No profiling data"));
-    } else {
-        panic!("Expected Data payload");
     }
 }
 

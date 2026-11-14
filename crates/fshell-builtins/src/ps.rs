@@ -20,6 +20,7 @@ const fn all_users(short: char) -> Flag {
 
 pub static PS: CommandSpec = CommandSpec {
     name: "ps",
+    aliases: &[],
     summary: "List processes as records",
     description: "Emits a record per process: `pid`, `ppid`, `user`, `cpu`, `rss`, \
         `vsize`, `state`, `command`, `args`, `comm` and `nice`. By default it lists \

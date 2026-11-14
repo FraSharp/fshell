@@ -47,7 +47,7 @@ builtins are registered into the environment at startup via `fshell_builtins::in
 
 ### command specifications
 
-a builtin registered with `env.register_command(&SPEC, handler)`, or `env.register_async_command` for a handler that is a future, is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its summary, description, examples, signature (flags, operands, subcommands) and runtime contract (input preference, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `Env::command_specs` lists the ones that have one.
+a builtin registered with `env.register_command(&SPEC, handler)`, or `env.register_async_command` for a handler that is a future, is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its name and aliases, summary, description, examples, signature (flags, operands, subcommands, and whether a subcommand may be left out) and runtime contract (input preference, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `Env::command_specs` lists the ones that have one.
 
 ---
 
@@ -396,18 +396,52 @@ doctor | filter status == "fail"        # in a startup script or health check
 a terminal prints aligned lines and a summary; a pipeline receives records. the exit status is 1 when at least one check fails, 0 otherwise — a warning alone is not a failure.
 
 ### `profile`
-controls execution profiling:
+times the commands, functions and subsystems the shell runs while profiling is on. `profile` alone turns it on, or once it is on reports the calls, self and total time and share of load of everything measured, heaviest first; `-t`/`--tree` reports a call tree instead.
 
 ```fsh
-profile report          # prints latency breakdown across subsystems
+profile on              # start measuring
+profile --tree          # the call tree so far
+profile off             # stop, keeping the measurements
+profile reset           # discard them
 ```
 
-### `prompt` / `theme`
-- `prompt [cmd]`: manages segment prompt rendering.
-- `theme [name]`: switches the active color theme.
+### `prompt`
+arranges the segments of the left and right prompt. `prompt` alone, or `prompt tui`, opens the interactive customizer, which saves to `prompt.toml` in the configuration directory.
+
+```fsh
+prompt show                     # each side's segments and their style
+prompt list                     # separators and every segment's settings
+prompt export                   # the configuration as TOML
+prompt add time right           # append a segment (side: left/l or right/r, left by default)
+prompt remove 2                 # remove by position from 1, or by type: prompt remove git_status
+prompt reset                    # the default segments
+prompt reload                   # read prompt.toml again
+```
+
+### `theme`
+shows and switches colour themes: the built-in ones and the TOML files in the `themes` directory of the configuration directory.
+
+```fsh
+theme                   # "Active theme: <name>"
+theme show              # the active theme's name (also: theme current)
+theme list              # one record per available theme (also: theme ls)
+theme set nord          # switch, and save it as the default
+theme preview nord      # use until the next command
+theme export [nord]     # a theme, the active one by default, as TOML
+theme diff nord dracula # the colours they set differently
+```
 
 ### `session`
-saves or restores interactive session workspaces.
+an interactive shell saves its state as a session when it exits: variables, functions, capabilities, hooks, options and the directory. resuming one starts a nested `fsh` in that state, and leaving it returns to the shell that resumed it.
+
+```fsh
+session                 # choose a saved session and resume it (also: session resume)
+session resume ID       # resume that session
+session list            # the saved sessions
+session save work       # name this shell's session in the list
+session rename ID NAME
+session delete ID
+```
 
 ### `history`
 queries the command ledger: every command the shell ran, with its duration, exit
@@ -423,7 +457,7 @@ history --limit 20                   # as records, for a pipeline
 history --stats                      # totals, success rate, most used
 history --cwd                        # this directory
 history --session --limit 50         # this shell session
-history --host --global              # this machine, every directory and session
+history --host --global              # this machine; --global overrides --cwd and --session
 history --exit 1 --limit 10          # the last ten failures
 history foo                          # commands containing "foo"
 ```

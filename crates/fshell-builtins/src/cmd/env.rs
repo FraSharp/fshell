@@ -63,6 +63,7 @@ fn val_to_text(value: &Val) -> String {
 
 pub static EXPORT: CommandSpec = CommandSpec {
     name: "export",
+    aliases: &[],
     summary: "Export variables to the environment of commands",
     description: "Sets and exports each `NAME=VALUE` (also written `NAME = VALUE` or \
         `NAME= VALUE`), or marks a bare NAME for export so that its value, now or \
@@ -190,6 +191,7 @@ fn set_exported(env: &Env, key: &str, value: Val, universal: bool) -> Result<(),
 
 pub static ENV: CommandSpec = CommandSpec {
     name: "env",
+    aliases: &[],
     summary: "List the exported environment",
     description: "Emits one record per exported variable, with its `key` and \
         `value`. Running a command in a modified environment \

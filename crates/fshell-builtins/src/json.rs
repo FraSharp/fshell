@@ -119,6 +119,7 @@ impl Query {
 
 pub static JSON: CommandSpec = CommandSpec {
     name: "json",
+    aliases: &[],
     summary: "Parse JSON input and select values from it",
     description: "Parses its input, a whole document, line-delimited values or typed \
         pipeline values, and emits the values QUERY selects, or every value \

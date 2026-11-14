@@ -32,6 +32,7 @@ const fn option_names(required: bool) -> Positional {
 
 pub static SETOPT: CommandSpec = CommandSpec {
     name: "setopt",
+    aliases: &[],
     summary: "Turn shell options on",
     description: "Turns on each OPTION. Without one it prints the main options and \
         their values. `set -o` lists every boolean option.",
@@ -49,6 +50,7 @@ pub static SETOPT: CommandSpec = CommandSpec {
 
 pub static UNSETOPT: CommandSpec = CommandSpec {
     name: "unsetopt",
+    aliases: &[],
     summary: "Turn shell options off",
     description: "Turns off each OPTION.",
     signature: Signature {
@@ -138,6 +140,7 @@ const fn unset_kind(short: char, kind: &'static str, description: &'static str) 
 
 pub static UNSET: CommandSpec = CommandSpec {
     name: "unset",
+    aliases: &[],
     summary: "Remove variables and functions",
     description: "Removes each NAME as a variable and as a function, or with `-f` \
         only the function.",
@@ -879,6 +882,7 @@ pub fn config_builtin(
 
 pub static ALIAS: CommandSpec = CommandSpec {
     name: "alias",
+    aliases: &[],
     summary: "Define, show or remove aliases",
     description: "Defines NAME to expand to the words that follow, written `NAME=WORDS`, \
         `NAME = WORDS` or `NAME WORDS`, and saves the definition to `init.fsh`. A \
@@ -1112,6 +1116,7 @@ fn hook_event(val: &Val) -> Option<Val> {
 
 pub static HOOK: CommandSpec = CommandSpec {
     name: "hook",
+    aliases: &[],
     summary: "Run a function on a shell event",
     description: "Registers FUNCTION to run on EVENT and saves it to `init.fsh`: \
         `precmd` before each prompt, `preexec` before each command line, `chpwd` \
@@ -1229,6 +1234,7 @@ const FUNCTION_NAME: Signature = Signature {
 
 pub static FUNCED: CommandSpec = CommandSpec {
     name: "funced",
+    aliases: &[],
     summary: "Edit a function in your editor",
     description: "Writes FUNCTION's source to a temporary file, opens it in `$EDITOR` (or `$VISUAL`, or nano), and defines the function again from what you save.",
     signature: FUNCTION_NAME,
@@ -1420,6 +1426,7 @@ pub fn funced_builtin(
 
 pub static FUNCSAVE: CommandSpec = CommandSpec {
     name: "funcsave",
+    aliases: &[],
     summary: "Save a function to init.fsh",
     description: "Writes FUNCTION's source to `init.fsh`, replacing an earlier definition, so every new shell has it.",
     signature: FUNCTION_NAME,

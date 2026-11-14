@@ -166,6 +166,16 @@ pub enum SegmentType {
 }
 
 impl SegmentType {
+    /// The segment type [`SegmentType::name`] gives this name, or that `crun`
+    /// and `fsh_crun`, the older names of `cargo_run`, give.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = match name {
+            "crun" | "fsh_crun" => "cargo_run",
+            other => other,
+        };
+        serde_json::from_value(serde_json::Value::String(name.to_string())).ok()
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::CargoRun => "cargo_run",
@@ -371,6 +381,15 @@ impl ColorSpec {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn a_segment_type_is_found_by_the_name_it_reports() {
+        for (name, _, _) in SegmentType::all() {
+            assert_eq!(SegmentType::from_name(name).map(|t| t.name()), Some(name));
+        }
+        assert_eq!(SegmentType::from_name("crun"), Some(SegmentType::CargoRun));
+        assert_eq!(SegmentType::from_name("Pwd"), None);
+    }
 
     #[test]
     fn test_color_spec_resolution() {

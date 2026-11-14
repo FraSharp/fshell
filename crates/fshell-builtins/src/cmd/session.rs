@@ -4,48 +4,121 @@
 use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
+};
 use fshell_engine::handoff::HandoffState;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
 use std::sync::Arc;
 
 const CMD: &str = "session";
-// Public entry point
+
+const fn operand(name: &'static str, description: &'static str, required: bool) -> Positional {
+    Positional {
+        name,
+        kind: ValueKind::Text,
+        description,
+        required,
+    }
+}
+
+const fn session_subcommand(
+    name: &'static str,
+    summary: &'static str,
+    positionals: &'static [Positional],
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        aliases: &[],
+        summary,
+        description: "",
+        signature: Signature {
+            positionals,
+            ..Signature::NONE
+        },
+        examples: &[],
+        related: &[],
+        contract: Contract::NONE,
+    }
+}
+
+pub static SESSION: CommandSpec = CommandSpec {
+    name: "session",
+    aliases: &[],
+    summary: "Save and resume shell sessions",
+    description: "An interactive shell saves its state as a session when it exits: \
+        variables, functions, capabilities, hooks, options and the directory. \
+        Resuming one starts a nested `fsh` in that state, and leaving it returns \
+        here. Without a subcommand `session` is `session resume`.",
+    signature: Signature {
+        subcommands: &[
+            session_subcommand(
+                "resume",
+                "Start a shell in a saved session",
+                &[operand(
+                    "ID",
+                    "The session; without it, choose from a list",
+                    false,
+                )],
+            ),
+            session_subcommand("list", "The saved sessions", &[]),
+            session_subcommand(
+                "save",
+                "Name this shell's session",
+                &[operand("NAME", "The name `session list` shows", true)],
+            ),
+            session_subcommand(
+                "delete",
+                "Forget a saved session",
+                &[operand("ID", "The session", true)],
+            ),
+            session_subcommand(
+                "rename",
+                "Rename a saved session",
+                &[
+                    operand("ID", "The session", true),
+                    operand("NAME", "Its new name", true),
+                ],
+            ),
+        ],
+        subcommand_optional: true,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "session save deploy",
+            explanation: "List this session as `deploy` once the shell exits.",
+        },
+        Example {
+            input: "session",
+            explanation: "Choose a saved session and continue in it.",
+        },
+    ],
+    related: &["reload"],
+    contract: Contract::NONE,
+};
+
 pub fn session_builtin(
     _input: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let subcmd = args.first().map(|v| v.to_text()).unwrap_or_default();
-
-    match subcmd.as_str() {
-        "" => cmd_resume(None, env, tx),
-        "resume" => {
-            let id = args.get(1).map(|v| v.to_text());
-            cmd_resume(id.as_deref(), env, tx)
-        }
+    let Some(sub) = args.subcommand() else {
+        return cmd_resume(None, env, tx);
+    };
+    let operand = |name| sub.operand(name).map(Val::to_text);
+    let id = operand("ID").unwrap_or_default();
+    let name = operand("NAME").unwrap_or_default();
+    match sub.spec().name {
+        "resume" => cmd_resume(operand("ID").as_deref(), env, tx),
         "list" => cmd_list(tx),
-        "save" => {
-            let name = args.get(1).map(|v| v.to_text());
-            cmd_save(name.as_deref(), env)
-        }
-        "delete" => {
-            let id = args.get(1).map(|v| v.to_text());
-            cmd_delete(id.as_deref())
-        }
-        "rename" => {
-            let id = args.get(1).map(|v| v.to_text());
-            let name = args.get(2).map(|v| v.to_text());
-            cmd_rename(id.as_deref(), name.as_deref())
-        }
-        other => Err(BuiltinError::InvalidArgument {
-            cmd: CMD.into(),
-            arg: other.into(),
-            span,
-        }
-        .into()),
+        "save" => cmd_save(&name, env),
+        "delete" => cmd_delete(&id),
+        "rename" => cmd_rename(&id, &name),
+        other => Err(format!("{CMD}: `{other}` is declared but not handled").into()),
     }
 }
 // resume — spawn a nested fsh process
@@ -184,13 +257,7 @@ fn cmd_list(tx: PipeSender) -> Result<(), ShellError> {
     Ok(())
 }
 // save — tag current session with a display name
-fn cmd_save(name: Option<&str>, env: &Env) -> Result<(), ShellError> {
-    let name = name.ok_or_else(|| BuiltinError::MissingArgument {
-        cmd: CMD.into(),
-        description: "session name".into(),
-        span: None,
-    })?;
-
+fn cmd_save(name: &str, env: &Env) -> Result<(), ShellError> {
     if name.is_empty() {
         return Err(BuiltinError::InvalidArgument {
             cmd: CMD.into(),
@@ -205,13 +272,7 @@ fn cmd_save(name: Option<&str>, env: &Env) -> Result<(), ShellError> {
     Ok(())
 }
 // delete — remove session files
-fn cmd_delete(id: Option<&str>) -> Result<(), ShellError> {
-    let id = id.ok_or_else(|| BuiltinError::MissingArgument {
-        cmd: CMD.into(),
-        description: "session id".into(),
-        span: None,
-    })?;
-
+fn cmd_delete(id: &str) -> Result<(), ShellError> {
     let dir = sessions_dir().ok_or_else(|| BuiltinError::InternalError {
         cmd: CMD.into(),
         message: "Cannot determine config directory".into(),
@@ -248,19 +309,7 @@ fn cmd_delete(id: Option<&str>) -> Result<(), ShellError> {
     Ok(())
 }
 // rename — change display name in a saved session
-fn cmd_rename(id: Option<&str>, name: Option<&str>) -> Result<(), ShellError> {
-    let id = id.ok_or_else(|| BuiltinError::MissingArgument {
-        cmd: CMD.into(),
-        description: "session id".into(),
-        span: None,
-    })?;
-
-    let name = name.ok_or_else(|| BuiltinError::MissingArgument {
-        cmd: CMD.into(),
-        description: "new session name".into(),
-        span: None,
-    })?;
-
+fn cmd_rename(id: &str, name: &str) -> Result<(), ShellError> {
     let dir = sessions_dir().ok_or_else(|| BuiltinError::InternalError {
         cmd: CMD.into(),
         message: "Cannot determine config directory".into(),
@@ -471,7 +520,7 @@ mod tests {
     #[tokio::test]
     async fn test_session_save() {
         let env = init_env();
-        cmd_save(Some("my-project"), &env).unwrap();
+        cmd_save("my-project", &env).unwrap();
         let vars = env.vars.read();
         assert_eq!(
             vars.get("FSH_SESSION_NAME"),
@@ -482,15 +531,8 @@ mod tests {
     #[tokio::test]
     async fn test_session_save_empty_name() {
         let env = init_env();
-        let err = cmd_save(Some(""), &env).unwrap_err();
+        let err = cmd_save("", &env).unwrap_err();
         assert!(err.message.contains("cannot be empty"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn test_session_save_missing_name() {
-        let env = init_env();
-        let err = cmd_save(None, &env).unwrap_err();
-        assert!(err.message.contains("missing argument"), "got: {err}");
     }
 
     #[tokio::test]
@@ -501,21 +543,15 @@ mod tests {
         let sessions_dir = cfg.join("sessions");
         assert!(sessions_dir.join("xyz789.json").exists());
 
-        cmd_delete(Some("xyz789")).unwrap();
+        cmd_delete("xyz789").unwrap();
         assert!(!sessions_dir.join("xyz789.json").exists());
     }
 
     #[tokio::test]
     async fn test_session_delete_not_found() {
         let _sd = setup();
-        let err = cmd_delete(Some("nonexistent")).unwrap_err();
+        let err = cmd_delete("nonexistent").unwrap_err();
         assert!(err.message.contains("not found"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn test_session_delete_missing_id() {
-        let err = cmd_delete(None).unwrap_err();
-        assert!(err.message.contains("missing argument"), "got: {err}");
     }
 
     #[tokio::test]
@@ -523,7 +559,7 @@ mod tests {
         let _sd = setup();
         write_test_session("abc", None, None);
 
-        cmd_rename(Some("abc"), Some("newname")).unwrap();
+        cmd_rename("abc", "newname").unwrap();
 
         let cfg = fshell_engine::config_dir().unwrap();
         let sessions_dir = cfg.join("sessions");
@@ -536,32 +572,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_session_rename_missing_id() {
-        let err = cmd_rename(None, Some("x")).unwrap_err();
-        assert!(err.message.contains("missing argument"), "got: {err}");
-    }
-
-    #[tokio::test]
-    async fn test_session_rename_missing_name() {
-        let err = cmd_rename(Some("x"), None).unwrap_err();
-        assert!(err.message.contains("missing argument"), "got: {err}");
-    }
-
-    #[tokio::test]
     async fn test_session_rename_not_found() {
         let _sd = setup();
-        let err = cmd_rename(Some("nonexistent"), Some("x")).unwrap_err();
+        let err = cmd_rename("nonexistent", "x").unwrap_err();
         assert!(err.message.contains("not found"), "got: {err}");
     }
 
     #[tokio::test]
     async fn test_session_unknown_subcommand() {
         let env = init_env();
+        crate::init(&env);
         let (tx, _rx) = mpsc::channel(100);
-        let err =
-            session_builtin(None, vec![Val::String("blargh".into())], &env, tx, None).unwrap_err();
-        assert!(err.message.contains("invalid argument"), "got: {err}");
-        assert!(err.message.contains("blargh"), "got: {err}");
+        let session = env.get_builtin("session").unwrap();
+        let err = session(None, vec![Val::String("blargh".into())], &env, tx, None).unwrap_err();
+        assert_eq!(err.message, "session: unknown subcommand 'blargh'");
     }
 
     #[test]

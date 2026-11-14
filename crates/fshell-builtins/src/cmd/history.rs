@@ -9,11 +9,110 @@
 //! delegates the rest here.
 
 use fshell_core::{FxIndexMap, ShellError, Val};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
+    ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_history as history;
 use miette::SourceSpan;
 use std::sync::Arc;
 use ustr::ustr;
+
+pub static HISTORY: CommandSpec = CommandSpec {
+    name: "history",
+    aliases: &[],
+    summary: "Query the command ledger",
+    description: "The ledger records every command the shell ran, from the prompt, \
+        `-c`, scripts and POSIX programs, with its directory, duration, exit status \
+        and origin. `history` emits one record per entry, newest first; QUERY keeps \
+        the commands containing it. Run alone at an interactive terminal it opens a \
+        full-screen explorer instead.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "interactive",
+                Some('i'),
+                Some("interactive"),
+                "Open the full-screen explorer",
+            ),
+            Flag::switch(
+                "stats",
+                None,
+                Some("stats"),
+                "One record of totals, success rate and the most used commands",
+            ),
+            Flag::switch(
+                "cwd",
+                None,
+                Some("cwd"),
+                "Only commands run in this directory",
+            ),
+            Flag::switch(
+                "session",
+                None,
+                Some("session"),
+                "Only commands of this shell session",
+            ),
+            Flag::switch(
+                "global",
+                None,
+                Some("global"),
+                "Every directory and session, overriding --cwd and --session",
+            ),
+            Flag::switch(
+                "host",
+                None,
+                Some("host"),
+                "Only commands run on this machine",
+            ),
+            Flag {
+                id: "exit",
+                short: None,
+                long: Some("exit"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "STATUS",
+                    kind: ValueKind::Int,
+                }),
+                description: "Only commands that exited with STATUS",
+            },
+            Flag {
+                id: "limit",
+                short: None,
+                long: Some("limit"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "N",
+                    kind: ValueKind::Count,
+                }),
+                description: "At most N entries",
+            },
+        ],
+        positionals: &[Positional {
+            name: "QUERY",
+            kind: ValueKind::Text,
+            description: "Only commands containing this text",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "history --exit 1 --limit 10",
+            explanation: "The last ten failures.",
+        },
+        Example {
+            input: "history --global | filter invocation == \"command\" | sort duration_ms desc | limit 5",
+            explanation: "The five slowest `-c` invocations.",
+        },
+    ],
+    related: &[],
+    contract: Contract {
+        query: true,
+        ..Contract::NONE
+    },
+};
 
 #[derive(Default, Debug)]
 pub struct HistoryOptions {
@@ -27,64 +126,25 @@ pub struct HistoryOptions {
     pub search_query: Option<String>,
 }
 
-pub fn parse_history_options(
-    args: &[Val],
-    env: &Env,
-) -> Result<HistoryOptions, fshell_core::ShellError> {
-    let mut options = HistoryOptions::default();
-    let mut i = 0;
-    while i < args.len() {
-        if let Val::String(s) = &args[i] {
-            if s == "-i" || s == "--interactive" {
-                options.interactive = true;
-            } else if s == "--stats" {
-                options.stats = true;
-            } else if s == "--cwd" {
-                options.filter_cwd = Some(env.cwd().to_string_lossy().into_owned());
-            } else if s == "--session" {
-                let vars = env.vars.read();
-                if let Some(Val::String(sess)) = vars.get("FSH_SESSION_ID") {
-                    options.filter_session = Some(sess.clone());
-                }
-            } else if s == "--global" {
-                options.filter_cwd = None;
-                options.filter_session = None;
-            } else if s == "--host" {
-                options.filter_host = Some(history::hostname());
-            } else if s == "--exit" && i + 1 < args.len() {
-                i += 1;
-                if let Val::Int(code) = args[i] {
-                    options.filter_exit = Some(code);
-                } else if let Val::String(code_str) = &args[i]
-                    && let Ok(code) = code_str.parse::<i64>()
-                {
-                    options.filter_exit = Some(code);
-                }
-            } else if s == "--limit" && i + 1 < args.len() {
-                i += 1;
-                if let Val::Int(limit) = args[i] {
-                    if limit < 0 {
-                        return Err(format!(
-                            "--limit requires a non-negative integer, got {}",
-                            limit
-                        )
-                        .into());
-                    }
-                    options.limit = Some(limit as usize);
-                } else if let Val::String(limit) = &args[i]
-                    && let Ok(limit) = limit.parse::<usize>()
-                {
-                    options.limit = Some(limit);
-                }
-            } else if s.starts_with('-') {
-                return Err(format!("Unknown option: {}", s).into());
-            } else {
-                options.search_query = Some(s.clone());
-            }
+impl HistoryOptions {
+    pub fn from_arguments(args: &Arguments, env: &Env) -> Self {
+        let global = args.flag("global");
+        let session = || match env.vars.read().get("FSH_SESSION_ID") {
+            Some(Val::String(session)) => Some(session.clone()),
+            _ => None,
+        };
+        HistoryOptions {
+            interactive: args.flag("interactive"),
+            stats: args.flag("stats"),
+            filter_exit: args.int("exit"),
+            filter_cwd: (args.flag("cwd") && !global)
+                .then(|| env.cwd().to_string_lossy().into_owned()),
+            filter_session: (args.flag("session") && !global).then(session).flatten(),
+            filter_host: args.flag("host").then(history::hostname),
+            limit: args.int("limit").and_then(|n| usize::try_from(n).ok()),
+            search_query: args.operand("QUERY").map(Val::to_text),
         }
-        i += 1;
     }
-    Ok(options)
 }
 
 pub fn stats_value(stats: history::HistoryStats) -> Val {
@@ -141,12 +201,12 @@ pub fn history_stats() -> Result<history::HistoryStats, String> {
 
 pub fn history_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let options = parse_history_options(&args, env)?;
+    let options = HistoryOptions::from_arguments(&args, env);
 
     if options.stats {
         let stats = history_stats()?;

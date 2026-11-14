@@ -7,7 +7,7 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_engine::command::{
-    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
     Shadowing, Signature, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
@@ -99,6 +99,7 @@ const fn build_profile(short: char, long: &'static str, profile: &'static str) -
 
 pub static RELOAD: CommandSpec = CommandSpec {
     name: "reload",
+    aliases: &[],
     summary: "Re-read the configuration, or restart the shell",
     description: "Runs `init.fsh` again. `--full` instead replaces the shell process \
         with a fresh `fsh` that keeps the variables, functions, capabilities, \
@@ -289,6 +290,7 @@ pub fn reload_builtin(
 
 pub static WHICH: CommandSpec = CommandSpec {
     name: "which",
+    aliases: &[],
     summary: "Locate executables on PATH",
     description: "Emits the path of the first executable file named NAME in each \
         PATH directory, in order, and fails at the first name it cannot find.",
@@ -828,6 +830,7 @@ const IGNORED: Signature = Signature {
 
 pub static TRUE: CommandSpec = CommandSpec {
     name: "true",
+    aliases: &[],
     summary: "Succeed",
     description: "Does nothing and succeeds, whatever its arguments.",
     signature: IGNORED,
@@ -841,6 +844,7 @@ pub static TRUE: CommandSpec = CommandSpec {
 
 pub static FALSE: CommandSpec = CommandSpec {
     name: "false",
+    aliases: &[],
     summary: "Fail",
     description: "Does nothing and fails with status 1, whatever its arguments.",
     signature: IGNORED,
@@ -894,6 +898,7 @@ fn seconds(val: &Val) -> Option<Val> {
 
 pub static SLEEP: CommandSpec = CommandSpec {
     name: "sleep",
+    aliases: &[],
     summary: "Wait for a duration",
     description: "Waits for DURATION, a non-negative number of seconds or of the \
         unit its suffix names (`ms`, `s`, `m`, `h`). An interrupt ends the wait \
@@ -1030,19 +1035,129 @@ fn spec_display_short(spec: &fshell_core::ColorSpec) -> String {
     }
 }
 
+const SIDE: Positional = Positional {
+    name: "SIDE",
+    kind: ValueKind::Choice(&[
+        Choice {
+            value: "left",
+            aliases: &["l"],
+            description: "The left prompt",
+        },
+        Choice {
+            value: "right",
+            aliases: &["r"],
+            description: "The right prompt",
+        },
+    ]),
+    description: "Which prompt, left by default",
+    required: false,
+};
+
+const fn prompt_subcommand(
+    name: &'static str,
+    summary: &'static str,
+    positionals: &'static [Positional],
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        aliases: &[],
+        summary,
+        description: "",
+        signature: Signature {
+            positionals,
+            ..Signature::NONE
+        },
+        examples: &[],
+        related: &[],
+        contract: Contract::NONE,
+    }
+}
+
+fn segment_type(value: &Val) -> Option<Val> {
+    match value {
+        Val::String(name) => fshell_core::SegmentType::from_name(name)
+            .map(|segment| Val::String(segment.name().to_string())),
+        _ => None,
+    }
+}
+
+pub static PROMPT: CommandSpec = CommandSpec {
+    name: "prompt",
+    aliases: &[],
+    summary: "Arrange the segments of the prompt",
+    description: "The prompt is a row of segments on the left and another on the \
+        right: the directory, git branch, exit status, duration and so on, each \
+        with its colours and style. Without a subcommand `prompt` opens the \
+        interactive customizer. Changes last for the session; the customizer \
+        saves to `prompt.toml` in the configuration directory, which `reload` \
+        reads back.",
+    signature: Signature {
+        subcommands: &[
+            prompt_subcommand("tui", "Open the interactive customizer", &[]),
+            prompt_subcommand("show", "The segments of each side, with their style", &[]),
+            prompt_subcommand("list", "The separators and every segment's settings", &[]),
+            prompt_subcommand("export", "The configuration as TOML", &[]),
+            prompt_subcommand(
+                "add",
+                "Append a segment",
+                &[
+                    Positional {
+                        name: "TYPE",
+                        kind: ValueKind::Custom {
+                            expected: "a segment type such as pwd, git_branch or exit_code",
+                            convert: segment_type,
+                        },
+                        description: "The segment to add",
+                        required: true,
+                    },
+                    SIDE,
+                ],
+            ),
+            prompt_subcommand(
+                "remove",
+                "Remove a segment",
+                &[
+                    Positional {
+                        name: "SEGMENT",
+                        kind: ValueKind::Text,
+                        description: "Its position, from 1, or its type",
+                        required: true,
+                    },
+                    SIDE,
+                ],
+            ),
+            prompt_subcommand("reset", "Restore the default segments", &[]),
+            prompt_subcommand("reload", "Read prompt.toml again", &[]),
+        ],
+        subcommand_optional: true,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "prompt add time right",
+            explanation: "Show the time on the right.",
+        },
+        Example {
+            input: "prompt remove git_status",
+            explanation: "Drop the git status from the left.",
+        },
+    ],
+    related: &["theme", "config"],
+    contract: Contract::NONE,
+};
+
 pub fn prompt_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let cmd = args.first().and_then(|v| match v {
-        Val::String(s) if !s.is_empty() => Some(s.as_str()),
-        _ => None,
-    });
+    let sub = args.subcommand();
+    let operand = |name| sub.and_then(|sub| sub.operand(name)).map(Val::to_text);
+    let side = operand("SIDE").unwrap_or_else(|| "left".to_string());
 
-    match cmd {
+    match sub.map(|sub| sub.spec().name) {
         None | Some("tui") => {
             env.request_prompt_customizer();
             let msg = "Opening prompt customizer...".to_string();
@@ -1115,16 +1230,40 @@ pub fn prompt_builtin(
                 lines.push("  (empty)".to_string());
             }
             for (i, seg) in config.left.iter().enumerate() {
-                let fg = seg.fg.as_ref().map(spec_display_short).unwrap_or_else(|| "-".into());
-                let bg = seg.bg.as_ref().map(spec_display_short).unwrap_or_else(|| "-".into());
+                let fg = seg
+                    .fg
+                    .as_ref()
+                    .map(spec_display_short)
+                    .unwrap_or_else(|| "-".into());
+                let bg = seg
+                    .bg
+                    .as_ref()
+                    .map(spec_display_short)
+                    .unwrap_or_else(|| "-".into());
                 let mut attrs = vec![];
-                if seg.bold { attrs.push("bold"); }
-                if seg.italic { attrs.push("italic"); }
-                if seg.shorten { attrs.push("shorten"); }
-                if seg.hide_on_zero { attrs.push("hide_on_zero"); }
-                if seg.hide_when_clean { attrs.push("hide_when_clean"); }
-                if seg.show_only_in_repo { attrs.push("repo_only"); }
-                let attr_str = if attrs.is_empty() { String::new() } else { format!(" [{}]", attrs.join(",")) };
+                if seg.bold {
+                    attrs.push("bold");
+                }
+                if seg.italic {
+                    attrs.push("italic");
+                }
+                if seg.shorten {
+                    attrs.push("shorten");
+                }
+                if seg.hide_on_zero {
+                    attrs.push("hide_on_zero");
+                }
+                if seg.hide_when_clean {
+                    attrs.push("hide_when_clean");
+                }
+                if seg.show_only_in_repo {
+                    attrs.push("repo_only");
+                }
+                let attr_str = if attrs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", attrs.join(","))
+                };
                 lines.push(format!(
                     "  {}. {} fg={} bg={}{}",
                     i + 1,
@@ -1140,12 +1279,28 @@ pub fn prompt_builtin(
                 lines.push("  (empty)".to_string());
             }
             for (i, seg) in config.right.iter().enumerate() {
-                let fg = seg.fg.as_ref().map(spec_display_short).unwrap_or_else(|| "-".into());
-                let bg = seg.bg.as_ref().map(spec_display_short).unwrap_or_else(|| "-".into());
+                let fg = seg
+                    .fg
+                    .as_ref()
+                    .map(spec_display_short)
+                    .unwrap_or_else(|| "-".into());
+                let bg = seg
+                    .bg
+                    .as_ref()
+                    .map(spec_display_short)
+                    .unwrap_or_else(|| "-".into());
                 let mut attrs = vec![];
-                if seg.bold { attrs.push("bold"); }
-                if seg.hide_on_zero { attrs.push("hide_on_zero"); }
-                let attr_str = if attrs.is_empty() { String::new() } else { format!(" [{}]", attrs.join(",")) };
+                if seg.bold {
+                    attrs.push("bold");
+                }
+                if seg.hide_on_zero {
+                    attrs.push("hide_on_zero");
+                }
+                let attr_str = if attrs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", attrs.join(","))
+                };
                 lines.push(format!(
                     "  {}. {} fg={} bg={}{}",
                     i + 1,
@@ -1164,49 +1319,14 @@ pub fn prompt_builtin(
             Ok(())
         }
         Some("add") => {
-            let type_name = args.get(1).and_then(|v| match v {
-                Val::String(s) => Some(s.as_str()),
-                _ => None,
-            }).ok_or_else(|| ShellError::from("prompt add: usage: prompt add <segment_type>"))?;
-
-            let st = match type_name {
-                "cargo_run" | "crun" | "fsh_crun" => fshell_core::SegmentType::CargoRun,
-                "user" => fshell_core::SegmentType::User,
-                "host" => fshell_core::SegmentType::Host,
-                "pwd" => fshell_core::SegmentType::Pwd,
-                "git_branch" => fshell_core::SegmentType::GitBranch,
-                "git_status" => fshell_core::SegmentType::GitStatus,
-                "exit_code" => fshell_core::SegmentType::ExitCode,
-                "duration" => fshell_core::SegmentType::Duration,
-                "jobs" => fshell_core::SegmentType::Jobs,
-                "char" => fshell_core::SegmentType::Char,
-                "time" => fshell_core::SegmentType::Time,
-                "date" => fshell_core::SegmentType::Date,
-                "timestamp" => fshell_core::SegmentType::Timestamp,
-                "shlvl" => fshell_core::SegmentType::Shlvl,
-                "shell" => fshell_core::SegmentType::Shell,
-                "line" => fshell_core::SegmentType::Line,
-                "aws" => fshell_core::SegmentType::Aws,
-                "kube" => fshell_core::SegmentType::Kube,
-                "venv" => fshell_core::SegmentType::Venv,
-                "ssh" => fshell_core::SegmentType::Ssh,
-                "text" => fshell_core::SegmentType::Text,
-                "separator" => fshell_core::SegmentType::Separator,
-                "newline" => fshell_core::SegmentType::Newline,
-                "custom" => fshell_core::SegmentType::Custom,
-                _ => return Err(ShellError::invalid_argument("prompt add", type_name, span)
-                    .with_help("Run 'prompt show' to list configured segments and their types.")),
-            };
-
-            let side = args.get(2).and_then(|v| match v {
-                Val::String(s) => Some(s.as_str()),
-                _ => None,
-            }).unwrap_or("left");
+            let type_name = operand("TYPE").unwrap_or_default();
+            let st = fshell_core::SegmentType::from_name(&type_name)
+                .ok_or_else(|| ShellError::invalid_argument("prompt add", &type_name, span))?;
 
             let mut config = env.prompt_config.write();
             let new_seg = fshell_core::SegmentConfig::new(st, None, false);
-            match side {
-                "right" | "r" => config.right.push(new_seg),
+            match side.as_str() {
+                "right" => config.right.push(new_seg),
                 _ => config.left.push(new_seg),
             }
             let msg = format!("Added {} to {} side", type_name, side);
@@ -1218,19 +1338,12 @@ pub fn prompt_builtin(
             Ok(())
         }
         Some("remove") => {
-            let target = args.get(1).and_then(|v| match v {
-                Val::String(s) => Some(s.as_str()),
-                _ => None,
-            }).ok_or_else(|| ShellError::from("prompt remove: usage: prompt remove <index|type> [left|right]"))?;
-
-            let side = args.get(2).and_then(|v| match v {
-                Val::String(s) => Some(s.as_str()),
-                _ => None,
-            }).unwrap_or("left");
+            let target = operand("SEGMENT").unwrap_or_default();
+            let target = target.as_str();
 
             let mut config = env.prompt_config.write();
-            let segs = match side {
-                "right" | "r" => &mut config.right,
+            let segs = match side.as_str() {
+                "right" => &mut config.right,
                 _ => &mut config.left,
             };
 
@@ -1238,13 +1351,26 @@ pub fn prompt_builtin(
                 if idx == 0 || idx > segs.len() {
                     return Err(ShellError::new(
                         ErrorCode::InvalidArgument,
-                        format!("prompt remove: index {} out of range (1-{})", idx, segs.len()),
-                    ).with_help("Check the segment index with 'prompt show'").maybe_with_span(span));
+                        format!(
+                            "prompt remove: index {} out of range (1-{})",
+                            idx,
+                            segs.len()
+                        ),
+                    )
+                    .with_help("Check the segment index with 'prompt show'")
+                    .maybe_with_span(span));
                 }
                 let removed = segs.remove(idx - 1);
-                let msg = format!("Removed {} (index {}) from {} side", removed.r#type.display_name(), idx, side);
+                let msg = format!(
+                    "Removed {} (index {}) from {} side",
+                    removed.r#type.display_name(),
+                    idx,
+                    side
+                );
                 tokio::spawn(async move {
-                    let _ = tx.send(PipelinePayload::Data(Arc::new(Val::String(msg)))).await;
+                    let _ = tx
+                        .send(PipelinePayload::Data(Arc::new(Val::String(msg))))
+                        .await;
                 });
                 return Ok(());
             }
@@ -1253,16 +1379,27 @@ pub fn prompt_builtin(
             match pos {
                 Some(i) => {
                     let removed = segs.remove(i);
-                    let msg = format!("Removed {} from {} side", removed.r#type.display_name(), side);
+                    let msg = format!(
+                        "Removed {} from {} side",
+                        removed.r#type.display_name(),
+                        side
+                    );
                     tokio::spawn(async move {
-                        let _ = tx.send(PipelinePayload::Data(Arc::new(Val::String(msg)))).await;
+                        let _ = tx
+                            .send(PipelinePayload::Data(Arc::new(Val::String(msg))))
+                            .await;
                     });
                     Ok(())
                 }
                 None => Err(ShellError::new(
                     ErrorCode::NotFound,
-                    format!("prompt remove: no segment named '{}' found on {} side", target, side),
-                ).with_help("Run 'prompt show' to list available segments").maybe_with_span(span)),
+                    format!(
+                        "prompt remove: no segment named '{}' found on {} side",
+                        target, side
+                    ),
+                )
+                .with_help("Run 'prompt show' to list available segments")
+                .maybe_with_span(span)),
             }
         }
         Some("reset") => {
@@ -1292,11 +1429,7 @@ pub fn prompt_builtin(
             });
             Ok(())
         }
-        Some(other) => Err(format!(
-            "prompt: unknown subcommand '{}'. Available: tui, list, export, reset, reload, show, add, remove",
-            other
-        )
-        .into()),
+        Some(other) => Err(format!("prompt: `{other}` is declared but not handled").into()),
     }
 }
 

@@ -282,6 +282,7 @@ fn match_terms(args: &Arguments) -> (Vec<String>, bool) {
 
 pub static Z: CommandSpec = CommandSpec {
     name: "z",
+    aliases: &[],
     summary: "Jump to a frequently used directory",
     description: "Changes to the highest-ranked directory whose path contains every \
         KEYWORD, case-insensitively, ranking by how often and how recently `cd` \
@@ -410,6 +411,7 @@ pub fn z_builtin(
 
 pub static ZI: CommandSpec = CommandSpec {
     name: "zi",
+    aliases: &[],
     summary: "Pick a frequently used directory interactively",
     description: "Lists the directories `z` would match for the KEYWORDs, best-ranked \
         first, and changes to the one you pick: through `fzf` when it is installed \

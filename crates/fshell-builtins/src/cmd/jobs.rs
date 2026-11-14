@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 pub static JOBS: CommandSpec = CommandSpec {
     name: "jobs",
+    aliases: &[],
     summary: "List background and suspended jobs",
     description: "Prints each job this shell started and has not disowned: its \
         number, whether it is running or suspended, and its command.",
@@ -91,6 +92,7 @@ const fn job_command(
 ) -> CommandSpec {
     CommandSpec {
         name,
+        aliases: &[],
         summary,
         description,
         signature: Signature {
@@ -497,6 +499,7 @@ pub fn kill_builtin(
 /// not know). It prints nothing.
 pub static WAIT: CommandSpec = CommandSpec {
     name: "wait",
+    aliases: &[],
     summary: "Wait for background jobs to finish",
     description: "Waits for every background job, or for each TARGET (a process ID \
         or `%N` job), and leaves the last one's exit status: 127 for a target \

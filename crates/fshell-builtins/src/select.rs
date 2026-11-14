@@ -630,6 +630,7 @@ impl<'a> ShellTuiApp for SelectApp<'a> {
 
 pub static SELECT: CommandSpec = CommandSpec {
     name: "select",
+    aliases: &[],
     summary: "Choose items interactively",
     description: "Shows the ITEMs, and the items arriving from the pipeline, in a \
         list to move through and filter by typing, and emits the one chosen with \

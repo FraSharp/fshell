@@ -44,7 +44,12 @@ impl CommandSpec {
         let commands: Vec<(String, String)> = signature
             .subcommands
             .iter()
-            .map(|sub| (sub.name.to_string(), sub.summary.to_string()))
+            .map(|sub| {
+                (
+                    sub.names().collect::<Vec<_>>().join(", "),
+                    sub.summary.to_string(),
+                )
+            })
             .collect();
         section(&mut text, "Commands", &commands);
         if !self.examples.is_empty() {
@@ -66,7 +71,9 @@ impl CommandSpec {
             line.push_str(" [OPTION]...");
         }
         if !signature.subcommands.is_empty() {
-            let optional = !signature.positionals.is_empty() || signature.rest.is_some();
+            let optional = signature.subcommand_optional
+                || !signature.positionals.is_empty()
+                || signature.rest.is_some();
             line.push_str(if optional { " [COMMAND]" } else { " COMMAND" });
         }
         for positional in signature.positionals {

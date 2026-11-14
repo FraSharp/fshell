@@ -18,6 +18,7 @@ use ustr::ustr;
 
 pub static EXPLAIN: CommandSpec = CommandSpec {
     name: "explain",
+    aliases: &[],
     summary: "Explain errors and error codes",
     description: "Describes the most recent error in this session, the error CODE \
         given, or with `--list` every registered code and its category.",

@@ -10,6 +10,7 @@ use miette::SourceSpan;
 
 pub static EVAL_DIRENV: CommandSpec = CommandSpec {
     name: "eval_direnv",
+    aliases: &[],
     summary: "Load the directory's environment",
     description: "When the working directory has a `.envrc` or `.env`, runs `direnv export json` \
         and applies the variables it sets and unsets. Without direnv, or when it \
@@ -105,6 +106,7 @@ pub fn eval_direnv_builtin(
 
 pub static LOAD_ENV_FILE: CommandSpec = CommandSpec {
     name: "load_env_file",
+    aliases: &[],
     summary: "Load variables from .env",
     description: "Sets each `KEY=VALUE` line of the working directory's `.env` as a shell \
         variable, under the read capability for the file. Without a `.env` it \

@@ -85,7 +85,7 @@ pub use autocomplete::*;
 
 use crate::format::*;
 use fshell_builtins::cmd::history::{
-    history_entries, history_stats, parse_history_options, stats_value,
+    HISTORY, HistoryOptions, history_entries, history_stats, stats_value,
 };
 
 /// Record a prompt line before it runs. Returns the run `finish_prompt_line`
@@ -132,12 +132,12 @@ fn record_prompt_line<'a>(
 
 async fn history_async_builtin(
     _in_rx: Option<fshell_engine::PipeStream>,
-    args: Vec<Val>,
+    args: fshell_engine::command::Arguments,
     env: Env,
     tx: fshell_engine::PipeSender,
     _span: Option<miette::SourceSpan>,
 ) -> Result<(), fshell_core::ShellError> {
-    let options = parse_history_options(&args, &env)?;
+    let options = HistoryOptions::from_arguments(&args, &env);
     if options.stats {
         let stats = tokio::task::spawn_blocking(history_stats)
             .await
@@ -2134,7 +2134,7 @@ pub fn init(env: &Env) {
     if let Err(error) = fshell_history::init() {
         eprintln!("warning: command history disabled: {error}");
     }
-    env.register_async_builtin("history", history_async_builtin);
+    env.register_async_command(&HISTORY, history_async_builtin);
     env.register_builtin("explore", std::sync::Arc::new(explore_builtin));
     env.register_async_builtin("explore", explore_async_builtin);
     env.register_builtin("inspect", std::sync::Arc::new(explore_builtin));

@@ -31,6 +31,11 @@ impl Arguments {
         self.spec
     }
 
+    /// Whether the command line gave no flag, operand or subcommand.
+    pub fn is_empty(&self) -> bool {
+        self.flags.is_empty() && self.operands.is_empty() && self.subcommand.is_none()
+    }
+
     /// Whether any flag with this id was given.
     pub fn flag(&self, id: &str) -> bool {
         self.flags.contains_key(id)
@@ -254,7 +259,10 @@ impl CommandSpec {
 
             if parsed.operands.is_empty() && !signature.subcommands.is_empty() {
                 let sub = match arg {
-                    Val::String(word) => signature.subcommands.iter().find(|s| s.name == word),
+                    Val::String(word) => signature
+                        .subcommands
+                        .iter()
+                        .find(|s| s.names().any(|name| name == word)),
                     _ => None,
                 };
                 if let Some(sub) = sub {
@@ -269,7 +277,8 @@ impl CommandSpec {
                 }
                 if signature.positionals.is_empty() && signature.rest.is_none() {
                     let name = arg.to_text();
-                    let suggestion = closest(&name, signature.subcommands.iter().map(|s| s.name));
+                    let suggestion =
+                        closest(&name, signature.subcommands.iter().flat_map(|s| s.names()));
                     return Err(error(ArgumentErrorKind::UnknownSubcommand {
                         name,
                         suggestion,
@@ -300,6 +309,7 @@ impl CommandSpec {
         }
 
         if !signature.subcommands.is_empty()
+            && !signature.subcommand_optional
             && signature.positionals.is_empty()
             && signature.rest.is_none()
         {

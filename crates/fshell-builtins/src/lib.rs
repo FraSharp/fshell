@@ -83,21 +83,10 @@ pub fn init(env: &Env) {
         ("test".to_string(), Arc::new(test_builtin)),
         ("[".to_string(), Arc::new(bracket_builtin)),
         ("printf".to_string(), Arc::new(printf_builtin)),
-        ("prompt".to_string(), Arc::new(prompt_builtin)),
         ("complete".to_string(), Arc::new(complete::complete_builtin)),
         ("compgen".to_string(), Arc::new(complete::compgen_builtin)),
         ("hash".to_string(), Arc::new(cmd::hash::hash_builtin)),
-        ("theme".to_string(), Arc::new(cmd::theme::theme_builtin)),
-        (
-            "session".to_string(),
-            Arc::new(cmd::session::session_builtin),
-        ),
         ("trap".to_string(), Arc::new(trap::trap_builtin)),
-        (
-            "history".to_string(),
-            Arc::new(cmd::history::history_builtin),
-        ),
-        ("profile".to_string(), Arc::new(profile_builtin)),
         ("self".to_string(), Arc::new(cmd::self_cmd::self_builtin)),
         ("intent".to_string(), Arc::new(intent::intent_builtin)),
         ("chart".to_string(), Arc::new(cmd::chart::chart_builtin)),
@@ -201,6 +190,11 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::config::FUNCED, funced_builtin);
     env.register_command(&cmd::config::FUNCSAVE, funcsave_builtin);
     env.register_command(&cmd::misc::RELOAD, reload_builtin);
+    env.register_command(&cmd::history::HISTORY, cmd::history::history_builtin);
+    env.register_command(&cmd::profiler_builtin::PROFILE, profile_builtin);
+    env.register_command(&cmd::theme::THEME, cmd::theme::theme_builtin);
+    env.register_command(&cmd::misc::PROMPT, prompt_builtin);
+    env.register_command(&cmd::session::SESSION, cmd::session::session_builtin);
     env.register_builtin_with_contract(
         "grep",
         Arc::new(grep::grep_builtin),

@@ -39,6 +39,7 @@ const fn subcommand(
 ) -> CommandSpec {
     CommandSpec {
         name,
+        aliases: &[],
         summary,
         description,
         signature,
@@ -55,6 +56,7 @@ const COUNT: Value = Value {
 
 pub static GIT: CommandSpec = CommandSpec {
     name: "git",
+    aliases: &[],
     summary: "Read repository state as records",
     description: "Answers `status`, `branch`, `head` and `log` from the repository \
         directly, without starting git, as records for the shell to consume. Read \

@@ -29,6 +29,7 @@ fn sorts_input(args: &Arguments) -> bool {
 
 pub static SORT: CommandSpec = CommandSpec {
     name: "sort",
+    aliases: &[],
     summary: "Sort pipeline items, or a list, by value or by a field",
     description: "Collects every item of the pipeline, or of the list given, and \
         returns them in ascending order. Records are compared by the field `-k` \
