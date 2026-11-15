@@ -150,10 +150,7 @@ pub fn hash_builtin(
                     }
                 }
                 let digest = hasher.finalize();
-                let mut hash_hex = String::with_capacity(digest.len() * 2);
-                for b in digest {
-                    hash_hex.push_str(&format!("{:02x}", b));
-                }
+                let hash_hex = fshell_hash::hex::encode(&digest);
                 let _ = tx
                     .send(PipelinePayload::Data(Arc::new(Val::String(hash_hex))))
                     .await;
@@ -201,10 +198,7 @@ pub fn hash_builtin(
                         }
                         if !read_err {
                             let digest = hasher.finalize();
-                            let mut hash_hex = String::with_capacity(digest.len() * 2);
-                            for b in digest {
-                                hash_hex.push_str(&format!("{:02x}", b));
-                            }
+                            let hash_hex = fshell_hash::hex::encode(&digest);
                             let out_line = format!("{}  {}", hash_hex, file);
                             if tx
                                 .send(PipelinePayload::Data(Arc::new(Val::String(out_line))))
@@ -287,10 +281,7 @@ mod tests {
             .unwrap();
         drop(input_tx);
 
-        let expected = fshell_hash::fhash256(b"raw\0bytes")
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let expected = fshell_hash::hex::encode(&fshell_hash::fhash256(b"raw\0bytes"));
         match output_rx.recv().await.unwrap() {
             PipelinePayload::Data(value) => {
                 assert_eq!(value.as_ref(), &Val::String(expected));

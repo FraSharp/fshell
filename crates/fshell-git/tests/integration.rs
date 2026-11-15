@@ -391,7 +391,7 @@ fn packed_objects_and_packed_refs_are_read_by_gitoxide() {
 
     let repo =
         Repository::discover(directory.path()).expect("test fixture operation should succeed");
-    let oid = hex::decode(oid)
+    let oid = fshell_hash::hex::decode(&oid)
         .expect("test fixture operation should succeed")
         .try_into()
         .expect("test fixture operation should succeed");
@@ -556,11 +556,13 @@ fn configured_fetch_refspec_controls_upstream_and_ahead_behind_counts() {
         .find_upstream("main")
         .expect("test fixture operation should succeed")
         .expect("test fixture operation should succeed");
-    let expected_upstream: [u8; 20] =
-        hex::decode(git_text(&local, &["rev-parse", "refs/remotes/custom/main"]))
-            .expect("test fixture operation should succeed")
-            .try_into()
-            .expect("test fixture operation should succeed");
+    let expected_upstream: [u8; 20] = fshell_hash::hex::decode(&git_text(
+        &local,
+        &["rev-parse", "refs/remotes/custom/main"],
+    ))
+    .expect("test fixture operation should succeed")
+    .try_into()
+    .expect("test fixture operation should succeed");
     assert_eq!(upstream.0, "origin");
     assert_eq!(upstream.1, expected_upstream);
     assert_eq!(
@@ -672,7 +674,7 @@ fn malformed_pack_data_returns_an_error_without_panicking() {
 
     let repo =
         Repository::discover(directory.path()).expect("test fixture operation should succeed");
-    let oid = hex::decode(oid)
+    let oid = fshell_hash::hex::decode(&oid)
         .expect("test fixture operation should succeed")
         .try_into()
         .expect("test fixture operation should succeed");

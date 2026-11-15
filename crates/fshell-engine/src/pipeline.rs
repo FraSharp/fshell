@@ -2534,10 +2534,7 @@ async fn execute_pipeline_inner(
                                             }
                                         }
                                         let digest = hasher.finalize();
-                                        let mut hash_hex = String::with_capacity(digest.len() * 2);
-                                        for b in digest {
-                                            hash_hex.push_str(&format!("{:02x}", b));
-                                        }
+                                        let hash_hex = fshell_hash::hex::encode(&digest);
 
                                         let val = Arc::make_mut(&mut val_arc);
                                         match val {
@@ -2573,10 +2570,7 @@ async fn execute_pipeline_inner(
                                         let mut hasher = fshell_hash::Hasher::new(mode.into());
                                         hasher.update(&b);
                                         let digest = hasher.finalize();
-                                        let hash_hex = digest
-                                            .iter()
-                                            .map(|x| format!("{:02x}", x))
-                                            .collect::<String>();
+                                        let hash_hex = fshell_hash::hex::encode(&digest);
                                         let mut m = fshell_core::FxIndexMap::with_hasher(
                                             fshell_hash::FxBuildHasher::default(),
                                         );
@@ -2626,10 +2620,7 @@ async fn execute_pipeline_inner(
                             }
 
                             let digest = hasher.finalize();
-                            let mut hash_hex = String::with_capacity(digest.len() * 2);
-                            for b in digest {
-                                hash_hex.push_str(&format!("{:02x}", b));
-                            }
+                            let hash_hex = fshell_hash::hex::encode(&digest);
 
                             let mut m = fshell_core::FxIndexMap::with_hasher(
                                 fshell_hash::FxBuildHasher::default(),

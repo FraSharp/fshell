@@ -839,7 +839,7 @@ pub fn run_unified_picker(current_pwd: &str) -> Option<String> {
                         break;
                     }
                     if let Ok(commit) = repo.read_commit(&oid) {
-                        let oid_hex = hex::encode(oid);
+                        let oid_hex = fshell_hash::hex::encode(oid.as_slice());
                         let short = &oid_hex[..7];
                         let first_line = commit.message.lines().next().unwrap_or("");
                         let display = format!("{} {}", short, first_line);

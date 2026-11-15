@@ -97,37 +97,6 @@ impl Drop for SessionKeys {
 
 static SESSION_KEYS: RwLock<Option<SessionKeys>> = RwLock::new(None);
 
-// CUSTOM HEX ENCODING / DECODING
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push_str(&format!("{:02x}", b));
-    }
-    s
-}
-
-fn hex_decode(s: &str) -> Result<Vec<u8>, ShellError> {
-    if s.len() % 2 != 0 {
-        return Err("Odd hex string length".to_string().into());
-    }
-    let mut bytes = Vec::with_capacity(s.len() / 2);
-    for i in (0..s.len()).step_by(2) {
-        let digit_bytes = s.get(i..i + 2).ok_or_else(|| {
-            ShellError::invalid_argument("vault", "Invalid hex character index", None)
-        })?;
-        let b = u8::from_str_radix(digit_bytes, 16).map_err(|_| {
-            ShellError::invalid_argument(
-                "vault",
-                &format!("Invalid hex byte: {}", digit_bytes),
-                None,
-            )
-        })?;
-        bytes.push(b);
-    }
-    Ok(bytes)
-}
-
 // CRYPTOGRAPHY SCHEME (fshell-hash based)
 
 pub fn get_random_bytes(buf: &mut [u8]) -> Result<(), ShellError> {
@@ -601,10 +570,11 @@ fn load_vault_file(path: &Path, password: &str) -> Result<Vec<VaultEntry>, Shell
     let enc_vault: EncryptedVault =
         serde_json::from_reader(&mut f).map_err(|e| format!("Corrupt vault structure: {}", e))?;
 
-    let salt = hex_decode(&enc_vault.salt).map_err(|_| "Invalid salt hex")?;
-    let iv = hex_decode(&enc_vault.iv).map_err(|_| "Invalid iv hex")?;
-    let ciphertext = hex_decode(&enc_vault.ciphertext).map_err(|_| "Invalid ciphertext hex")?;
-    let stored_mac = hex_decode(&enc_vault.mac).map_err(|_| "Invalid mac hex")?;
+    let salt = fshell_hash::hex::decode(&enc_vault.salt).ok_or("Invalid salt hex")?;
+    let iv = fshell_hash::hex::decode(&enc_vault.iv).ok_or("Invalid iv hex")?;
+    let ciphertext =
+        fshell_hash::hex::decode(&enc_vault.ciphertext).ok_or("Invalid ciphertext hex")?;
+    let stored_mac = fshell_hash::hex::decode(&enc_vault.mac).ok_or("Invalid mac hex")?;
 
     let mut salt_arr = [0u8; 16];
     salt_arr.copy_from_slice(&salt);
@@ -643,10 +613,10 @@ fn save_vault_file(path: &Path, entries: &[VaultEntry], password: &str) -> Resul
     let mac = compute_mac(&mac_key, &ciphertext, &iv, &salt);
 
     let enc_vault = EncryptedVault {
-        salt: hex_encode(&salt),
-        iv: hex_encode(&iv),
-        ciphertext: hex_encode(&ciphertext),
-        mac: hex_encode(&mac),
+        salt: fshell_hash::hex::encode(&salt),
+        iv: fshell_hash::hex::encode(&iv),
+        ciphertext: fshell_hash::hex::encode(&ciphertext),
+        mac: fshell_hash::hex::encode(&mac),
     };
 
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -702,7 +672,7 @@ fn save_vault_file(path: &Path, entries: &[VaultEntry], password: &str) -> Resul
 fn generate_id() -> String {
     let mut bytes = [0u8; 4];
     get_random_bytes(&mut bytes).expect("secure random generation failed");
-    hex_encode(&bytes)
+    fshell_hash::hex::encode(&bytes)
 }
 
 // SESSION LOCK MANAGER
@@ -727,10 +697,11 @@ fn load_vault_with_session(path: &Path, _env: &Env) -> Result<Vec<VaultEntry>, S
         let enc_vault: EncryptedVault = serde_json::from_reader(&mut f)
             .map_err(|e| format!("Corrupt vault structure: {}", e))?;
 
-        let salt = hex_decode(&enc_vault.salt).map_err(|_| "Invalid salt hex")?;
-        let iv = hex_decode(&enc_vault.iv).map_err(|_| "Invalid iv hex")?;
-        let ciphertext = hex_decode(&enc_vault.ciphertext).map_err(|_| "Invalid ciphertext hex")?;
-        let stored_mac = hex_decode(&enc_vault.mac).map_err(|_| "Invalid mac hex")?;
+        let salt = fshell_hash::hex::decode(&enc_vault.salt).ok_or("Invalid salt hex")?;
+        let iv = fshell_hash::hex::decode(&enc_vault.iv).ok_or("Invalid iv hex")?;
+        let ciphertext =
+            fshell_hash::hex::decode(&enc_vault.ciphertext).ok_or("Invalid ciphertext hex")?;
+        let stored_mac = fshell_hash::hex::decode(&enc_vault.mac).ok_or("Invalid mac hex")?;
 
         let mut salt_arr = [0u8; 16];
         salt_arr.copy_from_slice(&salt);
@@ -770,10 +741,10 @@ fn save_vault_with_session(
         let mac = compute_mac(&mac_key, &ciphertext, &iv, &salt);
 
         let enc_vault = EncryptedVault {
-            salt: hex_encode(&salt),
-            iv: hex_encode(&iv),
-            ciphertext: hex_encode(&ciphertext),
-            mac: hex_encode(&mac),
+            salt: fshell_hash::hex::encode(&salt),
+            iv: fshell_hash::hex::encode(&iv),
+            ciphertext: fshell_hash::hex::encode(&ciphertext),
+            mac: fshell_hash::hex::encode(&mac),
         };
 
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -1629,7 +1600,7 @@ pub fn vault_builtin(
             let mut f = std::fs::File::open(&path).map_err(|e| format!("Failed to open: {}", e))?;
             let enc_vault: EncryptedVault =
                 serde_json::from_reader(&mut f).map_err(|e| format!("Corrupt: {}", e))?;
-            let salt_vec = hex_decode(&enc_vault.salt).map_err(|_| "Invalid salt")?;
+            let salt_vec = fshell_hash::hex::decode(&enc_vault.salt).ok_or("Invalid salt")?;
             salt.copy_from_slice(&salt_vec);
 
             let (enc_key, mac_key) = derive_keys(&pwd, &salt);
@@ -2162,14 +2133,6 @@ Standalone Generators:
 )]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_hex_roundtrip() {
-        let original = b"hello world 123 !@#";
-        let hex_str = hex_encode(original);
-        let decoded = hex_decode(&hex_str).unwrap();
-        assert_eq!(original.to_vec(), decoded);
-    }
 
     #[test]
     fn test_padding_roundtrip() {

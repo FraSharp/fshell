@@ -27,15 +27,7 @@ fn hash_reader<R: Read>(mut reader: R, mode: Mode) -> io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex_encode(&hasher.finalize()))
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{:02x}", b));
-    }
-    s
+    Ok(fshell_hash::hex::encode(&hasher.finalize()))
 }
 
 fn hash_stdin(mode: Mode) -> io::Result<()> {

@@ -87,7 +87,7 @@ fn bench_object_read(c: &mut Criterion) {
             .expect("benchmark object should be written");
         commit_all(tmp.path(), "benchmark object");
         let oid = git_text(tmp.path(), &["rev-parse", "HEAD:payload.bin"]);
-        let oid: [u8; 20] = hex::decode(oid)
+        let oid: [u8; 20] = fshell_hash::hex::decode(&oid)
             .expect("Git should return a hexadecimal object id")
             .try_into()
             .expect("SHA-1 object id should contain 20 bytes");

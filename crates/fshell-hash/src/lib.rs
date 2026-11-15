@@ -22,6 +22,7 @@ use alloc::vec::Vec;
 
 mod constants;
 mod fast_hash;
+pub mod hex;
 mod permutation;
 mod sponge;
 

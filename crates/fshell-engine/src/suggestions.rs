@@ -264,10 +264,7 @@ pub fn is_script_trusted(path: impl AsRef<std::path::Path>, content: &str) -> bo
         }
         if let Ok(data) = serde_json::from_str::<TrustData>(&file_content) {
             let digest = fshell_hash::fhash256(content.as_bytes());
-            let mut hash_hex = String::with_capacity(64);
-            for b in digest {
-                hash_hex.push_str(&format!("{:02x}", b));
-            }
+            let hash_hex = fshell_hash::hex::encode(&digest);
 
             let path = path.as_ref();
             let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());

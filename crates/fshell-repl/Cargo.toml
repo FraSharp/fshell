@@ -35,7 +35,6 @@ unicode-segmentation = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
 toml_edit = { workspace = true }
-hex = { workspace = true }
 lscolors = { workspace = true }
 base64 = { workspace = true }
 strip-ansi-escapes = { workspace = true }

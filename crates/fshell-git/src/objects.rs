@@ -195,8 +195,8 @@ impl Repository {
 fn parse_hex_oid(raw: &[u8]) -> Result<[u8; 20], Error> {
     let text = std::str::from_utf8(raw)
         .map_err(|_| Error::InvalidObject("object id is not ASCII".into()))?;
-    let bytes = hex::decode(text)
-        .map_err(|_| Error::InvalidObject("object id is not hexadecimal".into()))?;
+    let bytes = fshell_hash::hex::decode(text)
+        .ok_or_else(|| Error::InvalidObject("object id is not hexadecimal".into()))?;
     oid_to_array(&bytes)
 }
 

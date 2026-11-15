@@ -49,7 +49,6 @@ ratatui = { workspace = true }
 nucleo-matcher = { workspace = true }
 unicode-width = { workspace = true }
 getrandom = { workspace = true }
-hex = { workspace = true }
 
 # gated deps
 fshell-sandbox = { workspace = true, optional = true }

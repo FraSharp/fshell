@@ -374,10 +374,7 @@ mod tests {
 
         // Calculate fhash256
         let digest = fshell_hash::fhash256(script_content.as_bytes());
-        let mut hash_hex = String::with_capacity(64);
-        for b in digest {
-            hash_hex.push_str(&format!("{:02x}", b));
-        }
+        let hash_hex = fshell_hash::hex::encode(&digest);
 
         // Canonical path
         let canonical_path_str = script_file
