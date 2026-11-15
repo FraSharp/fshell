@@ -2673,7 +2673,15 @@ async fn eval_stmt_inner(
             }
             let mut scoped = env.caps.caps.read().clone();
             for handle in granted {
-                scoped.grant(handle);
+                if !scoped.grant(handle.clone()) {
+                    return Err(EngineError::CapabilityDenied {
+                        cmd_name: "with caps".to_string(),
+                        action: format!(
+                            "{handle}, which the script's approved manifest does not include"
+                        ),
+                        span: None,
+                    });
+                }
             }
             let mut scoped_env = env.clone();
             scoped_env.caps = crate::caps::Caps {

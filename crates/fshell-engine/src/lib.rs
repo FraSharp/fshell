@@ -1775,7 +1775,7 @@ impl Env {
 
     pub fn enforce_capability(&self, cmd_name: &str, action: CapAction) -> Result<(), EngineError> {
         let mut action = action;
-        let (allowed, strict_mode) = {
+        let (allowed, strict_mode, sealed) = {
             let caps = lock_caps!(self.caps.caps.read());
 
             match &mut action {
@@ -1802,7 +1802,7 @@ impl Env {
                     .strict_mode_temp_count
                     .load(std::sync::atomic::Ordering::SeqCst)
                     > 0;
-            (allowed, strict_mode)
+            (allowed, strict_mode, caps.sealed)
         };
 
         fshell_core::debug_log!(
@@ -1827,7 +1827,9 @@ impl Env {
 
         let is_trusted = IS_TRUSTED_CONTEXT.try_with(|t| *t).unwrap_or(false);
 
-        if is_trusted || !strict_mode {
+        // A sealed registry admits only what it holds: neither trust nor an
+        // answer at a prompt extends it.
+        if (is_trusted && !sealed) || !strict_mode {
             // Non-strict mode or trusted context: auto-grant silently, audit trail only
             // But check deny list first — never auto-grant a denied capability
             {
@@ -1844,7 +1846,7 @@ impl Env {
         }
 
         // Strict mode: prompt interactively, otherwise deny
-        if is_interactive {
+        if is_interactive && !sealed {
             let is_tui = std::env::var("FSH_TUI_MODE").unwrap_or_default() == "true";
             if is_tui {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -1946,6 +1948,11 @@ impl Env {
             }
             CapAction::WriteFile(p) => format!("No write permission granted for path {:?}", p),
             _ => format!("No permission granted for {}", audit_msg),
+        };
+        let err_desc = if sealed {
+            format!("{err_desc}, and the script's approved manifest does not include it")
+        } else {
+            err_desc
         };
 
         Err(EngineError::CapabilityDenied {

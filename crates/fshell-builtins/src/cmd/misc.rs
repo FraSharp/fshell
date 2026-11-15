@@ -489,7 +489,12 @@ pub fn caps_profile_builtin(
     {
         let mut caps = env.caps.caps.write();
         for handle in profile_handles {
-            caps.grant(handle);
+            if !caps.grant(handle.clone()) {
+                return Err(ShellError::new(
+                    ErrorCode::CapabilityDenied,
+                    format!("caps-profile: {handle} is beyond the script's approved manifest"),
+                ));
+            }
         }
     }
 

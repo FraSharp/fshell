@@ -163,6 +163,13 @@ pub fn caps_audit_builtin(
 
     if action == "clean" {
         let mut caps = env.caps.caps.write();
+        if caps.sealed {
+            return Err(ShellError::new(
+                ErrorCode::CapabilityDenied,
+                "caps-audit: a script running under an approved manifest cannot replace its grants",
+            )
+            .maybe_with_span(span));
+        }
         let pwd = env.cwd();
         caps.held.clear();
         caps.grant(ResourceHandle::ReadDir(pwd.clone()));
@@ -220,6 +227,13 @@ pub async fn strict_builtin(
     }
     if action == "off" {
         let mut caps = env.caps.caps.write();
+        if caps.sealed {
+            return Err(ShellError::new(
+                ErrorCode::CapabilityDenied,
+                "strict: a script running under an approved manifest cannot leave strict mode",
+            )
+            .maybe_with_span(span));
+        }
         caps.strict_mode = false;
         return Ok(());
     }

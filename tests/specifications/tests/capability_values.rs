@@ -207,3 +207,63 @@ async fn with_caps_rejects_an_argument_that_names_no_capability() {
         }
     }
 }
+
+/// A registry sealed to what an approved manifest lists, as a script under
+/// one runs.
+fn sealed_environment(held: Vec<ResourceHandle>) -> Env {
+    let env = Env::for_command();
+    fshell_builtins::init(&env);
+    *env.caps.caps.write() = fshell_capabilities::CapsRegistry::sealed(held);
+    env
+}
+
+#[tokio::test]
+async fn a_sealed_session_grants_nothing_beyond_its_manifest() {
+    let env = sealed_environment(vec![ResourceHandle::WriteEnv("SPEC_*".into())]);
+    run(
+        "with caps(\"env.write:SPEC_IN\") { export SPEC_IN=yes }",
+        &env,
+    )
+    .await
+    .expect("a grant the manifest covers");
+    assert_eq!(exported(&env, "SPEC_IN"), Some(Val::String("yes".into())));
+    assert!(matches!(
+        run("with caps(\"env.write:OTHER\") { export OTHER=no }", &env).await,
+        Err(EngineError::CapabilityDenied { cmd_name, .. }) if cmd_name == "with caps"
+    ));
+    assert_eq!(exported(&env, "OTHER"), None);
+}
+
+#[tokio::test]
+async fn a_sealed_session_cannot_leave_strict_mode() {
+    let env = sealed_environment(Vec::new());
+    run("strict off", &env)
+        .await
+        .expect_err("strict mode is fixed under a manifest");
+    let caps = env.caps.caps.read();
+    assert!(caps.strict_mode && caps.sealed);
+}
+
+#[tokio::test]
+async fn trust_does_not_extend_a_sealed_session() {
+    let env = sealed_environment(Vec::new());
+    let denied = fshell_engine::IS_TRUSTED_CONTEXT
+        .scope(true, async {
+            env.enforce_capability("export", fshell_engine::CapAction::WriteEnv("X".into()))
+        })
+        .await;
+    assert!(matches!(denied, Err(EngineError::CapabilityDenied { .. })));
+}
+
+#[test]
+fn a_sealed_session_keeps_the_destructive_command_guard() {
+    let env = sealed_environment(vec![ResourceHandle::ProcessSpawn]);
+    env.options.write().confirm_destructive = false;
+    let words = ["-rf", "/"].map(|word| Val::String(word.into()));
+    let refused = fshell_bridge::check_destructive_command("rm", &words, &env, None)
+        .expect_err("the guard holds without a terminal to confirm at");
+    assert_eq!(
+        refused.code,
+        fshell_core::diagnostic::ErrorCode::PermissionDenied
+    );
+}

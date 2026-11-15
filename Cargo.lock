@@ -1702,7 +1702,9 @@ dependencies = [
 name = "fshell-specifications"
 version = "0.0.0"
 dependencies = [
+ "fshell-bridge",
  "fshell-builtins",
+ "fshell-capabilities",
  "fshell-core",
  "fshell-engine",
  "fshell-hash",

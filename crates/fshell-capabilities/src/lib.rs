@@ -20,6 +20,11 @@ pub struct CapsRegistry {
     #[serde(default)]
     pub denied: HashSet<ResourceHandle>,
     pub strict_mode: bool,
+    /// What `held` allows is all the session may ever hold, as when a script
+    /// runs under an approved manifest: nothing beyond it is granted, and
+    /// strict mode cannot be left.
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 impl CapsRegistry {
@@ -28,6 +33,7 @@ impl CapsRegistry {
             held: HashSet::new(),
             denied: HashSet::new(),
             strict_mode: false,
+            sealed: false,
         }
     }
 
@@ -52,10 +58,41 @@ impl CapsRegistry {
         registry
     }
 
-    /// Enforce strictly: hold only what the user granted "always".
+    /// Enforce strictly: hold only what the user granted "always". A sealed
+    /// registry is already strict and keeps what it holds.
     pub fn enter_strict_mode(&mut self) {
+        if self.sealed {
+            return;
+        }
         self.strict_mode = true;
         self.held = persisted::load();
+    }
+
+    /// A strict registry holding exactly `held`, which nothing can extend.
+    pub fn sealed(held: impl IntoIterator<Item = ResourceHandle>) -> Self {
+        CapsRegistry {
+            held: held.into_iter().collect(),
+            denied: HashSet::new(),
+            strict_mode: true,
+            sealed: true,
+        }
+    }
+
+    /// Whether what `handle` names is already allowed.
+    pub fn allows(&self, handle: &ResourceHandle) -> bool {
+        match handle {
+            ResourceHandle::ReadDir(path) => self.check_read_dir(path),
+            ResourceHandle::ReadFile(path) => self.check_read_file(path),
+            ResourceHandle::WriteDir(path) => self.check_write_dir(path),
+            ResourceHandle::WriteFile(path) => self.check_write_file(path),
+            ResourceHandle::NetworkSocket(host) => self.check_network(host),
+            ResourceHandle::NetworkAll | ResourceHandle::ProcessSpawn => {
+                self.held.contains(handle) && !self.denied.contains(handle)
+            }
+            ResourceHandle::ReadEnv(glob) => self.check_env_read(glob),
+            ResourceHandle::WriteEnv(glob) => self.check_env_write(glob),
+            ResourceHandle::ProcessSpawnPath(glob) => self.check_process_spawn(glob),
+        }
     }
 
     /// Parse and extract a list of capabilities from a local profile in YAML format.
@@ -95,9 +132,14 @@ impl CapsRegistry {
         Ok(handles)
     }
 
-    /// Explicitly grant a capability token.
-    pub fn grant(&mut self, handle: ResourceHandle) {
+    /// Grant a capability token. A sealed registry refuses one it does not
+    /// already allow, and says so by returning `false`.
+    pub fn grant(&mut self, handle: ResourceHandle) -> bool {
+        if self.sealed && !self.allows(&handle) {
+            return false;
+        }
         self.held.insert(handle);
+        true
     }
 
     /// Explicitly deny a capability token (takes priority over grants).
@@ -1261,6 +1303,18 @@ fn home_dir() -> Option<PathBuf> {
 mod parse_tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_sealed_registry_grants_only_what_it_already_allows() {
+        let mut reg = CapsRegistry::sealed([ResourceHandle::WriteDir(PathBuf::from("/work"))]);
+        assert!(reg.grant(ResourceHandle::WriteFile(PathBuf::from("/work/a"))));
+        assert!(!reg.grant(ResourceHandle::WriteDir(PathBuf::from("/elsewhere"))));
+        assert!(!reg.grant(ResourceHandle::NetworkAll));
+        assert!(!reg.check_write_dir(Path::new("/elsewhere")));
+        reg.enter_strict_mode();
+        assert!(reg.check_write_file(Path::new("/work/b")));
+        assert!(reg.strict_mode && reg.sealed);
+    }
 
     #[test]
     fn a_profile_lists_capabilities_in_the_tag_grammar() {

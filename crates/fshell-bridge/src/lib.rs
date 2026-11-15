@@ -370,7 +370,8 @@ pub fn check_destructive_command(
     env: &Env,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let confirm_destructive = env.options.read().confirm_destructive;
+    // Under an approved manifest the guard cannot be switched off.
+    let confirm_destructive = env.options.read().confirm_destructive || env.caps.caps.read().sealed;
 
     if !confirm_destructive {
         return Ok(());
