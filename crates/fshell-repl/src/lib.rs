@@ -1170,6 +1170,7 @@ fn save_session_state(env: &Env, session_id: &str) {
             hooks: env.hooks.registry.read().clone(),
             last_exit_code: *env.prompt.last_exit_code.read(),
             last_duration_secs: env.prompt.last_duration.read().as_secs_f64(),
+            undo_step: None,
         };
 
         if let Ok(content) = serde_json::to_string_pretty(&state) {
@@ -1295,7 +1296,11 @@ pub(crate) async fn handle_line_generic(
         env.clone()
     };
     let invocation = command_env.begin_invocation();
+    fshell_engine::undo::begin_step(line);
     let result = handle_line_generic_inner(&invocation, line, pwd, session_id).await;
+    if let Err(error) = fshell_engine::undo::finish_step() {
+        eprintln!("fsh: undo journal: {error}");
+    }
     env.finish_invocation(&invocation);
     if let Some(span) = command_span.take() {
         span.finish(if result.is_err() {

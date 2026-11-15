@@ -932,6 +932,10 @@ sends stdout to `file` and leaves stderr on the original stdout route. A
 redirection before a pipe belongs to the segment on its left; a redirection
 after a pipe belongs to the segment on its right.
 
+A redirection that writes to a file first records what the file held, for
+`undo` to put back (see `docs/BUILTINS.md`). Lines typed at the prompt and `-c`
+commands are recorded; scripts are not.
+
 ### boundary serialization operators
 
 when passing structured `Val` streams to external unix tools or formatting output for users, append a boundary serialization operator:

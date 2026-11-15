@@ -3856,6 +3856,7 @@ pub mod suggestions;
 pub mod table;
 #[cfg(test)]
 pub mod tests;
+pub mod undo;
 pub mod word;
 
 pub use eval::{

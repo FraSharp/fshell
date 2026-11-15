@@ -24,4 +24,5 @@ pub mod self_cmd;
 pub mod session;
 pub mod sort;
 pub mod theme;
+pub mod undo;
 pub mod vault;

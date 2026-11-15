@@ -247,6 +247,11 @@ ps | grep -i fsh
 - `touch <path>`: updates access/modification timestamps or creates empty file.
 - `cat [files...]`: streams file contents or standard input.
 
+### `undo`
+- `undo`: puts back the files the most recent command line wrote through a `>`, `>>`, `>|` or `<>` redirection, removes the ones it created, and prints `restored`, `truncated` or `removed` with each path. Each `undo` reaches one line further back.
+- The journal is `<config dir>/undo`, one step per line typed at the prompt or `-c` command, and keeps the last 50 steps. Scripts are not journaled. The redirections of child shells (POSIX subshells and background lists) join their parent's step.
+- If any of a step's files has changed since the command finished, `undo` fails and changes none of them.
+
 ### `head` / `tail` / `uniq`
 - `head [-n N]`: yields the first `N` records or lines.
 - `tail [-n N]`: yields the last `N` records or lines.

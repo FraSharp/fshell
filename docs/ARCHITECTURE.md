@@ -307,6 +307,8 @@ when executing a command stage in a pipeline, resolution follows this order:
 
 before a pipeline that produces its own input starts, `shape::check` (`crates/fshell-engine/src/shape.rs`) follows the fields the producer's contract schema declares through the stages and rejects a stage naming a field none of its records carry (`FSH-PIPE-004`). completion reads the same inference (`shape::output_fields`).
 
+a redirection that writes to a file calls `undo::preserve` (`crates/fshell-engine/src/undo.rs`) before opening it, in both engines. the REPL and `-c` bracket each command line with `undo::begin_step`/`finish_step`; a child shell joins its parent's step through the handoff's `undo_step`, and the shell that began the step seals it with each file's state at the end, which `undo` checks before restoring.
+
 pipeline keywords (`filter`, `map`, `sort`, `grep`, `mark`, `count`, `limit`, `traverse`, `hash`) run as native streaming transformers inside the engine.
 
 when a keyword is followed by a command-line flag (`sort -u`), the parser escapes keyword handling and delegates the call to external binary execution.

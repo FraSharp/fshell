@@ -34,6 +34,7 @@ fshell resolves its configuration directory in the following order of precedence
 ├── prompt.toml     # segment-based prompt layout & colors
 ├── history.db      # sqlite command ledger: what ran, where, and how it ended
 ├── frecency.db     # sqlite directory frecency database (z / zi)
+├── undo/           # what redirections overwrote, for `undo`: the last 50 command lines
 └── caps.json       # persistent capability tokens
 ```
 

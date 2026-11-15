@@ -476,6 +476,7 @@ mod tests {
             hooks: fshell_hash::FxHashMap::default(),
             last_exit_code: 0,
             last_duration_secs: 0.0,
+            undo_step: None,
         };
 
         let content = serde_json::to_string_pretty(&state).unwrap();

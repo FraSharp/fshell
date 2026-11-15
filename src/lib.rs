@@ -300,6 +300,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             );
             let mut timing = trace_span(&trace, "command.posix_execute", TraceMode::Posix);
             record_invocation(&env, fshell_history::Invocation::Posix, cmd);
+            fshell_engine::undo::begin_step(cmd);
             let parsed = fshell_posix::parser::parse_posix_script(cmd).unwrap_or_else(|e| {
                 eprintln!("POSIX parse error: {e}");
                 exit_with_trace(&trace, 2, TraceMode::Posix, SpanOutcome::Error);
@@ -315,6 +316,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                 exit_with_trace(&trace, 1, TraceMode::Posix, SpanOutcome::Error);
             });
             finish_span(&mut timing, SpanOutcome::Ok);
+            finish_undo_step();
             fshell_history::end_invocation(Some(code as i64));
             exit_with_trace(&trace, code, TraceMode::Posix, SpanOutcome::Exit);
         }
@@ -331,6 +333,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             env.clone()
         };
         record_invocation(&env, fshell_history::Invocation::Command, cmd);
+        fshell_engine::undo::begin_step(cmd);
         let (code, outcome) = match fshell_engine::run_script(cmd, &command_env).await {
             Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
             Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
@@ -344,6 +347,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             }
         };
         finish_span(&mut timing, outcome);
+        finish_undo_step();
         fshell_history::end_invocation(Some(code as i64));
         let code = fshell_engine::run_exit_hooks(&env, code).await;
         exit_with_trace(&trace, code, TraceMode::Command, SpanOutcome::Exit);
@@ -574,6 +578,13 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
     }
 }
 
+/// Seal the undo step of a `-c` command once it has run.
+fn finish_undo_step() {
+    if let Err(error) = fshell_engine::undo::finish_step() {
+        eprintln!("fsh: undo journal: {error}");
+    }
+}
+
 /// Record a one-shot invocation — `-c`, a script, or a POSIX program — as it
 /// starts; [`fshell_history::end_invocation`] completes it once its exit status
 /// is known.
@@ -640,6 +651,9 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
             return (2, TraceMode::Posix);
         }
     };
+    if let Some(step) = handoff.state.undo_step.clone() {
+        fshell_engine::undo::join_step(step);
+    }
     restore_handoff_state(env, handoff.state);
     match handoff.payload {
         ChildPayload::PosixProgram(program) => {
@@ -1025,6 +1039,7 @@ mod tests {
                 hooks,
                 last_exit_code: 37,
                 last_duration_secs: 0.25,
+                undo_step: None,
             },
         );
 

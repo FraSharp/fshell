@@ -199,6 +199,14 @@ impl<'a> Redirected<'a> {
                 options.write(true).create(true).truncate(true);
             }
         }
+        if writes {
+            let write = match kind {
+                IoFileRedirectKind::Append => fshell_engine::undo::Write::Append,
+                _ => fshell_engine::undo::Write::Overwrite,
+            };
+            fshell_engine::undo::preserve(&path, write)
+                .map_err(|error| failure(format!("{name}: cannot keep an undo copy: {error}")))?;
+        }
         options
             .open(&path)
             .map_err(|error| failure(format!("{name}: {}", os_message(&error))))

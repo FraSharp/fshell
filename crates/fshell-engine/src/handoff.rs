@@ -22,6 +22,9 @@ pub struct HandoffState {
     pub hooks: FxHashMap<String, Vec<String>>,
     pub last_exit_code: i64,
     pub last_duration_secs: f64,
+    /// The undo step a child shell's redirections are journaled into.
+    #[serde(default)]
+    pub undo_step: Option<std::path::PathBuf>,
 }
 
 impl HandoffState {
@@ -52,6 +55,7 @@ impl HandoffState {
             hooks: hooks.clone(),
             last_exit_code: env.exit_code(),
             last_duration_secs: duration.as_secs_f64(),
+            undo_step: crate::undo::current_step(),
         }
     }
 }

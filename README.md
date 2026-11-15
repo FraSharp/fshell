@@ -95,6 +95,17 @@ du -s * | sort size desc
 $_ | limit 5 | map path size
 ```
 
+### `undo`
+
+before a redirection writes to a file, the shell keeps what the file held. `undo` puts back the files the last command line wrote that way, and running it again reaches the line before:
+
+```fsh
+sort names.txt > names.txt            # `>` empties the file before sort reads it
+undo                                  # restored names.txt
+```
+
+it covers lines typed at the prompt and `fsh -c` commands, in both engines, but not scripts or files a program writes by itself. if anything has changed one of those files since, `undo` touches none of them.
+
 ### json and csv
 
 `@json` and `@csv` parse text into records and write records back out as text. a JSON array, or a stream of one JSON object per line, becomes one record per item:

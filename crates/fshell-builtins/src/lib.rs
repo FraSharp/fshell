@@ -178,6 +178,7 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::misc::FALSE, false_builtin);
     env.register_command(&json::JSON, json::json_builtin);
     env.register_command(&csv::CSV, csv::csv_builtin);
+    env.register_command(&cmd::undo::UNDO, cmd::undo::undo_builtin);
     env.register_command(&select::SELECT, select::select_builtin);
     env.register_command(&integrations::DIRENV_INIT, direnv_init_builtin);
     env.register_command(&integrations::FZF_INIT, fzf_init_builtin);

@@ -58,6 +58,7 @@ fn test_handoff_state_json_roundtrip_all_val_types() {
         hooks,
         last_exit_code: 0,
         last_duration_secs: 0.123,
+        undo_step: None,
     };
 
     // Serialize to JSON string
@@ -102,6 +103,7 @@ fn test_save_and_load_handoff_file_lifecycle() {
         hooks: FxHashMap::default(),
         last_exit_code: 42,
         last_duration_secs: 1.5,
+        undo_step: None,
     };
 
     // Write state to file
@@ -209,6 +211,7 @@ async fn test_handoff_cwd_synchronization() {
         hooks: FxHashMap::default(),
         last_exit_code: 0,
         last_duration_secs: 0.0,
+        undo_step: None,
     };
 
     // Restore state

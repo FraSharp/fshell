@@ -602,6 +602,18 @@ enum PlanError {
     Engine(String),
 }
 
+fn undo_write(append: bool) -> crate::undo::Write {
+    if append {
+        crate::undo::Write::Append
+    } else {
+        crate::undo::Write::Overwrite
+    }
+}
+
+fn undo_failure(path: &str, error: &std::io::Error) -> String {
+    format!("cannot keep an undo copy of '{path}': {error}")
+}
+
 async fn open_output_redirect(
     path: &fshell_core::Expr,
     append: bool,
@@ -639,6 +651,8 @@ async fn open_output_redirect(
     } else {
         options.truncate(true);
     }
+    crate::undo::preserve(&path_buf, undo_write(append))
+        .map_err(|e| PlanError::Redirection(undo_failure(&path_val, &e)))?;
     let file = options.open(&path_buf).await.map_err(|e| {
         if noclobber && !append && !is_dev_null && path_buf.exists() {
             PlanError::Redirection(format!("noclobber: file '{}' already exists", path_val))
@@ -3173,6 +3187,15 @@ async fn execute_pipeline_inner(
                     let _ = out_tx
                         .send(PipelinePayload::Structured(
                             format!("noclobber: file '{}' already exists", path_val).into(),
+                        ))
+                        .await;
+                    continue;
+                }
+                if let Err(e) = crate::undo::preserve(&path_buf, undo_write(append)) {
+                    env_clone.report_stage_error();
+                    let _ = out_tx
+                        .send(PipelinePayload::Structured(
+                            undo_failure(&path_val, &e).into(),
                         ))
                         .await;
                     continue;
