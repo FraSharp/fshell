@@ -59,6 +59,107 @@ pub const RESTORE_POSITION: &str = "\x1b8";
 /// Kitty keyboard enhancement reset written by the emergency restore path.
 pub const RESET_KEYBOARD_ENHANCEMENTS: &str = "\x1b[=0u";
 
+/// A piece of terminal output: text, or one escape sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Segment<'a> {
+    Text(&'a str),
+    Escape(&'a str),
+}
+
+/// Split terminal output into its text and its escape sequences: control
+/// sequences (CSI), the string commands (OSC, DCS, SOS, PM, APC) up to their
+/// BEL or ST terminator, and the two-character escapes. A sequence cut short
+/// by the end of the output runs to its end.
+pub fn segments(output: &str) -> Segments<'_> {
+    Segments { rest: output }
+}
+
+/// The text of terminal output without its escape sequences.
+pub fn strip(output: &str) -> String {
+    segments(output)
+        .filter_map(|segment| match segment {
+            Segment::Text(text) => Some(text),
+            Segment::Escape(_) => None,
+        })
+        .collect()
+}
+
+/// The iterator [`segments`] returns.
+pub struct Segments<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Iterator for Segments<'a> {
+    type Item = Segment<'a>;
+
+    fn next(&mut self) -> Option<Segment<'a>> {
+        if self.rest.is_empty() {
+            return None;
+        }
+        // Every length below ends on an ASCII byte or before a non-ASCII
+        // lead byte, so it is a character boundary.
+        let (segment, rest) = match self.rest.find('\x1b') {
+            Some(0) => {
+                let (escape, rest) = self.rest.split_at(escape_length(self.rest.as_bytes()));
+                (Segment::Escape(escape), rest)
+            }
+            Some(start) => {
+                let (text, rest) = self.rest.split_at(start);
+                (Segment::Text(text), rest)
+            }
+            None => (Segment::Text(self.rest), ""),
+        };
+        self.rest = rest;
+        Some(segment)
+    }
+}
+
+/// The length of the escape sequence `bytes` starts with, ESC included.
+fn escape_length(bytes: &[u8]) -> usize {
+    match bytes.get(1) {
+        Some(b'[') => sequence_end(bytes, 0x20..=0x3f, 0x40..=0x7e),
+        Some(b']' | b'P' | b'X' | b'^' | b'_') => string_end(bytes),
+        Some(0x20..=0x2f) => sequence_end(bytes, 0x20..=0x2f, 0x30..=0x7e),
+        Some(0x30..=0x7e) => 2,
+        _ => 1,
+    }
+}
+
+/// The end of a sequence of `body` bytes closed by one `last` byte. A byte in
+/// neither range is not part of the sequence, which ends before it.
+fn sequence_end(
+    bytes: &[u8],
+    body: std::ops::RangeInclusive<u8>,
+    last: std::ops::RangeInclusive<u8>,
+) -> usize {
+    let mut end = 2;
+    while let Some(byte) = bytes.get(end) {
+        if last.contains(byte) {
+            return end + 1;
+        }
+        if !body.contains(byte) {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
+/// The end of a string command: after BEL or ST (`ESC \`), or before an ESC
+/// that starts another sequence.
+fn string_end(bytes: &[u8]) -> usize {
+    let mut end = 2;
+    while let Some(&byte) = bytes.get(end) {
+        match byte {
+            0x07 => return end + 1,
+            0x1b if bytes.get(end + 1) == Some(&b'\\') => return end + 2,
+            0x1b => break,
+            _ => end += 1,
+        }
+    }
+    end
+}
+
 fn write_all(out: &mut impl Write, bytes: &str) -> io::Result<()> {
     out.write_all(bytes.as_bytes())
 }

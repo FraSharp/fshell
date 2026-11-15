@@ -240,8 +240,13 @@ impl Drop for CaptureGuard {
     }
 }
 
+/// A captured line as plain text: no escape sequences and no control
+/// characters, which would move the cursor wherever the line is drawn.
 fn strip_ansi_escapes(s: &str) -> String {
-    String::from_utf8_lossy(&strip_ansi_escapes::strip(s.as_bytes())).into_owned()
+    fshell_tty::ansi::strip(s)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
 }
 
 #[cfg(test)]

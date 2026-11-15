@@ -11,6 +11,7 @@
 //! - `nu_ansi_term::Style` → `ratatui::style::Style` (`convert_ansi_style`)
 //! - Full ANSI SGR string → `Vec<Span<'static>>` (`ansi_to_spans`)
 
+use fshell_tty::ansi::Segment;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
@@ -64,43 +65,25 @@ fn convert_ansi_color(nc: nu_ansi_term::Color) -> Option<Color> {
 ///
 /// Handles standard 3/4-bit (30-37, 40-47, 90-97, 100-107), 256-color
 /// (`38;5;n`/`48;5;n`), 24-bit (`38;2;r;g;b`/`48;2;r;g;b`), bold/italic/
-/// underline/reverse and reset. Non-SGR CSI (cursor, clear, etc.) stripped.
+/// underline/reverse and reset. Every other escape sequence is dropped.
 pub fn ansi_to_spans(s: &str) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut current_style = Style::default();
     let mut text_buf = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            if !text_buf.is_empty() {
-                spans.push(Span::styled(std::mem::take(&mut text_buf), current_style));
-            }
-            chars.next(); // '['
-            let mut params = String::new();
-            let mut command = None;
-            while let Some(&c) = chars.peek() {
-                match c {
-                    '0'..='9' | ';' | '?' | '>' | '<' | '=' | ' ' | '$' | '"' | '\'' | '!' => {
-                        params.push(c);
-                        chars.next();
+    for segment in fshell_tty::ansi::segments(s) {
+        match segment {
+            Segment::Text(text) => text_buf.push_str(text),
+            Segment::Escape(escape) => {
+                if let Some(params) = escape
+                    .strip_prefix("\x1b[")
+                    .and_then(|sequence| sequence.strip_suffix('m'))
+                {
+                    if !text_buf.is_empty() {
+                        spans.push(Span::styled(std::mem::take(&mut text_buf), current_style));
                     }
-                    ' '..='/' => {
-                        params.push(c);
-                        chars.next();
-                    }
-                    '@'..='~' => {
-                        command = Some(c);
-                        chars.next();
-                        break;
-                    }
-                    _ => break,
+                    apply_sgr_codes(params, &mut current_style);
                 }
             }
-            if command == Some('m') {
-                apply_sgr_codes(&params, &mut current_style);
-            }
-        } else {
-            text_buf.push(ch);
         }
     }
     if !text_buf.is_empty() {
@@ -214,27 +197,6 @@ fn apply_sgr_codes(params: &str, current_style: &mut Style) {
     }
 }
 
-/// Strip ANSI escape sequences from a string.
-pub fn strip_ansi_codes(s: &str) -> String {
-    let mut result = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b'
-            && let Some('[') = chars.peek()
-        {
-            let _ = chars.next(); // consume '['
-            for nc in chars.by_ref() {
-                if nc.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        result.push(c);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,10 +214,10 @@ mod tests {
         assert_eq!(s[1].content, "normal");
     }
     #[test]
-    fn skips_non_sgr() {
-        let s = ansi_to_spans("before\x1b[2Kafter");
-        assert_eq!(s.len(), 2);
-        assert_eq!(s[0].content, "before");
-        assert_eq!(s[1].content, "after");
+    fn drops_every_sequence_but_sgr() {
+        let s = ansi_to_spans(
+            "before\x1b[2K\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x07\x1b(Bafter",
+        );
+        assert_eq!(s, vec![Span::styled("beforelinkafter", Style::default())]);
     }
 }

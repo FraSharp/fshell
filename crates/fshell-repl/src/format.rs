@@ -255,11 +255,7 @@ pub fn show_text_pager_with_theme(text: &str, theme: &fshell_core::theme::Theme)
                         matches = raw_lines
                             .iter()
                             .enumerate()
-                            .filter(|(_, l)| {
-                                crate::ftui::ansi::strip_ansi_codes(l)
-                                    .to_lowercase()
-                                    .contains(&q)
-                            })
+                            .filter(|(_, l)| fshell_tty::ansi::strip(l).to_lowercase().contains(&q))
                             .map(|(i, _)| i)
                             .collect();
                         if !matches.is_empty() {
@@ -390,7 +386,7 @@ pub fn print_compact_names(list: &[Val], theme: &fshell_core::theme::Theme) {
     let (term_width, term_height) = fshell_terminal::size().unwrap_or((80, 24));
     let max_len = entries
         .iter()
-        .map(|e| UnicodeWidthStr::width(crate::ftui::ansi::strip_ansi_codes(e.name).as_str()))
+        .map(|e| UnicodeWidthStr::width(fshell_tty::ansi::strip(e.name).as_str()))
         .max()
         .unwrap_or(10);
     let col_width = max_len + 2;
@@ -737,7 +733,7 @@ fn highlight_match(line: &str, query: &str) -> String {
         return line.to_string();
     }
 
-    let plain = crate::ftui::ansi::strip_ansi_codes(line);
+    let plain = fshell_tty::ansi::strip(line);
     let q_lower = query.to_lowercase();
     let p_lower = plain.to_lowercase();
 
@@ -757,38 +753,31 @@ fn highlight_match(line: &str, query: &str) -> String {
     let mut result = String::new();
     let mut plain_byte = 0;
     let mut in_hl = false;
-    let mut chars = line.chars().peekable();
 
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            result.push(c);
-            if let Some(&'[') = chars.peek() {
-                result.push(chars.next().expect("peek confirmed '[' present"));
-                for nc in chars.by_ref() {
-                    result.push(nc);
-                    if nc.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
+    for segment in fshell_tty::ansi::segments(line) {
+        let text = match segment {
+            fshell_tty::ansi::Segment::Escape(escape) => {
+                result.push_str(escape);
+                continue;
             }
-            continue;
+            fshell_tty::ansi::Segment::Text(text) => text,
+        };
+        for c in text.chars() {
+            let is_match = ranges
+                .iter()
+                .any(|r| r.start <= plain_byte && plain_byte < r.end);
+
+            if is_match && !in_hl {
+                result.push_str("\x1b[7m");
+                in_hl = true;
+            } else if !is_match && in_hl {
+                result.push_str("\x1b[27m");
+                in_hl = false;
+            }
+
+            result.push(c);
+            plain_byte += c.len_utf8();
         }
-
-        let c_len = c.len_utf8();
-        let is_match = ranges
-            .iter()
-            .any(|r| r.start <= plain_byte && plain_byte < r.end);
-
-        if is_match && !in_hl {
-            result.push_str("\x1b[7m");
-            in_hl = true;
-        } else if !is_match && in_hl {
-            result.push_str("\x1b[27m");
-            in_hl = false;
-        }
-
-        result.push(c);
-        plain_byte += c_len;
     }
 
     if in_hl {
@@ -802,6 +791,15 @@ fn highlight_match(line: &str, query: &str) -> String {
 mod tests {
     use super::*;
     use fshell_core::FxIndexMap;
+
+    #[test]
+    fn a_match_is_found_in_the_text_around_any_escape_sequence() {
+        let line = "\x1b]8;;file:///b\x1b\\ab\x1b]8;;\x1b\\c";
+        assert_eq!(
+            highlight_match(line, "B"),
+            "\x1b]8;;file:///b\x1b\\a\x1b[7mb\x1b]8;;\x1b\\\x1b[27mc"
+        );
+    }
 
     fn commit(subject: &str, message: &str) -> Val {
         let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
@@ -834,7 +832,7 @@ mod tests {
             &mut out,
             &fshell_core::theme::Theme::default_theme(),
         );
-        let plain = crate::ftui::ansi::strip_ansi_codes(&out);
+        let plain = fshell_tty::ansi::strip(&out);
         let (width, _) = fshell_terminal::size().map_or((80, 0), |(w, h)| (w as usize, h));
         assert_eq!(plain.lines().count(), 1 + records.len());
         for line in plain.lines() {

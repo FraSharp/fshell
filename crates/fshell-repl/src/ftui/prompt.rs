@@ -588,16 +588,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ansi_to_spans_skips_non_sgr_csi() {
-        // Cursor movement sequences should be silently stripped.
-        // The text is split into spans at CSI boundaries but all have default style.
-        let spans = ansi_to_spans("before\x1b[2Kafter");
-        assert_eq!(spans.len(), 2, "got {} spans: {:#?}", spans.len(), spans);
-        assert_eq!(spans[0].content, "before");
-        assert_eq!(spans[1].content, "after");
-    }
-
-    #[test]
     fn test_ansi_to_spans_consecutive_sgr() {
         let spans = ansi_to_spans("\x1b[31m\x1b[32mtext");
         // "text" in green + empty reset span
@@ -668,24 +658,6 @@ mod tests {
         assert!(clock >= Duration::from_millis(50) && clock <= Duration::from_millis(1000));
     }
 
-    /// Strip SGR escape sequences for visible-text comparison.
-    fn strip_sgr(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' && chars.peek() == Some(&'[') {
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
-
     #[test]
     fn test_live_line_and_ansi_transcript_agree() {
         // Pipeline unity: the live `Line` and the committed ANSI transcript
@@ -705,7 +677,7 @@ mod tests {
             .iter()
             .map(|s| s.content.as_ref())
             .collect();
-        let ansi_text = strip_sgr(&mgr.render_prompt_left_ansi());
+        let ansi_text = fshell_tty::ansi::strip(&mgr.render_prompt_left_ansi());
         assert_eq!(line_text, ansi_text);
 
         {
@@ -718,7 +690,7 @@ mod tests {
             .iter()
             .map(|s| s.content.as_ref())
             .collect();
-        let ansi_text = strip_sgr(&mgr.render_prompt_left_ansi());
+        let ansi_text = fshell_tty::ansi::strip(&mgr.render_prompt_left_ansi());
         assert_eq!(line_text, ansi_text);
     }
 }

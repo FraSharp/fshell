@@ -42,6 +42,7 @@ fshell-capabilities.workspace = true
 fshell-hash.workspace = true
 fshell-search.workspace = true
 fshell-semantic.workspace = true
+fshell-tty.workspace = true
 ustr.workspace = true
 miette.workspace = true
 tokio.workspace = true

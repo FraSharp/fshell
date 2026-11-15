@@ -168,6 +168,9 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
 /// The line editor's own models: what a keystroke does to a list whose rows the
 /// widget windows, and how a scroll offset is clamped.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
+    "format::tests::",
+    "ftui::ansi::tests::",
+    "ftui::capture::tests::",
     "ftui::history_explorer::tests::",
     "tui::components::scrollable_pane::tests::",
 ];

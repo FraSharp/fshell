@@ -25,6 +25,7 @@ mod search_streams;
 mod semantic_lowering;
 mod shell_integrations;
 mod shell_options;
+mod terminal_output;
 
 /// `autotests = false` means Cargo no longer discovers `tests/*.rs` itself.
 /// Every file must be a module of exactly one suite binary, or it would compile
