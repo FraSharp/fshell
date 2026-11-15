@@ -100,3 +100,40 @@ fn without_strict_mode_reads_outside_the_working_directory_are_allowed() -> io::
     assert_eq!(output.capture.stdout, b"secret\n", "{output:?}");
     fixture.close()
 }
+
+#[test]
+fn a_strict_spawn_grant_runs_a_program_with_the_exported_environment() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "-s",
+            "--native",
+            "-c",
+            "with caps(process.spawn, \"env.write:SPEC_PROBE\") { export SPEC_PROBE=passed; /usr/bin/printenv SPEC_PROBE }",
+        ])
+        .run()
+        .expect("strict command");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"passed\n");
+    assert_eq!(output.capture.stderr, b"");
+    fixture.close()
+}
+
+#[test]
+fn a_strict_write_tag_admits_writes_only_inside_its_block() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_directory("out")?;
+    let output = command(&fixture)?
+        .args([
+            "-s",
+            "--native",
+            "-c",
+            "with caps(\"fs.write:out\") { echo inside > out/a.txt }; echo outside > out/b.txt",
+        ])
+        .run()
+        .expect("strict command");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(fixture.read_file("out/a.txt")?, b"inside\n");
+    assert!(!fixture.root().join("out/b.txt").exists());
+    fixture.close()
+}

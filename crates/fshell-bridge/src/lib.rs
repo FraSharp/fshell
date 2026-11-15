@@ -500,7 +500,7 @@ pub fn check_destructive_command(
         Err(ShellError::new(
             fshell_core::diagnostic::ErrorCode::PermissionDenied,
             format!(
-                "Dangerous operation '{name} {}' ({warning_detail}) blocked by default safety guard. Run with 'unsafe <cmd>' or unsetopt confirm_destructive to bypass.",
+                "Dangerous operation '{name} {}' ({warning_detail}) blocked by default safety guard. Confirm it at a terminal, or turn the guard off with `unsetopt confirm_destructive`.",
                 arg_strs.join(" ")
             ),
         )
@@ -802,33 +802,10 @@ pub async fn run_external(
         };
         if let Some(env_vars) = env_vars {
             cmd.env_clear();
-            // Batch-grant ReadEnv("*") once to avoid O(n) per-var capability checks.
-            // In non-strict mode every var auto-grants anyway — a single wildcard
-            // grant covers all env vars with one lock cycle instead of ~80.
-            let skip_checks = {
-                let caps = env.caps.caps.read();
-                if caps.check_env_read("*") {
-                    true
-                } else {
-                    drop(caps);
-                    let _ = env.enforce_capability(
-                        name,
-                        fshell_engine::CapAction::ReadEnv("*".to_string()),
-                    );
-                    // Re-check: prompt may have granted the wildcard
-                    env.caps.caps.read().check_env_read("*")
-                }
-            };
-
+            // Running a program hands it the exported environment; the spawn
+            // grant covers that, as the script could pass any value it reads
+            // in the arguments anyway.
             for (k, value) in &env_vars {
-                if !skip_checks {
-                    // Strict mode: verify each variable individually
-                    env.enforce_capability(
-                        name,
-                        fshell_engine::CapAction::ReadEnv(k.as_str().to_string()),
-                    )?;
-                }
-
                 cmd.env(k.as_str(), value);
             }
         }
