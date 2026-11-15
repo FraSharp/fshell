@@ -21,6 +21,7 @@ mod posix_evaluation;
 mod posix_expansion;
 mod posix_io_control;
 mod search_streams;
+mod semantic_lowering;
 mod shell_integrations;
 mod shell_options;
 

@@ -22,6 +22,18 @@ fn span() -> SourceSpan {
     SourceSpan::new(0.into(), 0)
 }
 
+/// A regex matching `text` itself, for the `~` operator.
+fn regex_literal(text: &str) -> String {
+    let mut pattern = String::with_capacity(text.len());
+    for c in text.chars() {
+        if r"\.+*?()|[]{}^$#&-~".contains(c) {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
+}
+
 /// An operand as data: quoted, so it is never a pattern or split into words.
 fn lit(value: impl Into<String>) -> Expr {
     Expr::String(vec![StringPart::Lit {
@@ -118,7 +130,7 @@ fn list_processes(query: &ListProcesses) -> Vec<PipelineStage> {
         if let Some(name) = &filter.name_contains {
             condition = Some(combine(
                 condition,
-                compare(BinOp::ReMatch, col("command"), lit(regex::escape(name))),
+                compare(BinOp::ReMatch, col("command"), lit(regex_literal(name))),
             ));
         }
         if let Some(user) = &filter.user {

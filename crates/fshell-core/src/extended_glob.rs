@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-fn alts_escaped(alts: &[String]) -> Vec<String> {
-    alts.iter().map(|a| regex::escape(a)).collect()
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExtendedGlob {
     /// *(foo|bar) — zero or more repetitions
@@ -50,38 +46,6 @@ impl ExtendedGlob {
         }
         // split() naturally yields an empty trailing element for "a|b|"
         s.split('|').map(|p| p.to_string()).collect()
-    }
-
-    /// Compile this extended glob to a regex pattern (escaped, safe).
-    /// Caller is responsible for `Regex::new` compilation; this returns only
-    /// the pattern string. Alternates are escaped so `a.b` is literal.
-    pub fn to_regex(&self) -> String {
-        // Keep patterns bounded — huge alternates are a ReDoS / memory hazard.
-        const MAX_ALTS: usize = 128;
-        const MAX_TOTAL_LEN: usize = 2000;
-        let escaped: Vec<String> = alts_escaped(self.alternatives())
-            .into_iter()
-            .take(MAX_ALTS)
-            .collect();
-        let total_len: usize = escaped.iter().map(|s| s.len()).sum();
-        // Truncate silently would change semantics — instead degrade to a
-        // pattern that can never be compiled, caller will fallback.
-        if total_len > MAX_TOTAL_LEN {
-            return "[invalid-extended-glob-too-large".to_string(); // unclosed class — Regex::new will error
-        }
-        let alts_str = escaped.join("|");
-        match self {
-            Self::Group(_) => format!("^({})*$", alts_str),
-            Self::Negated(_) => format!("^(?!({})$).*$", alts_str),
-            Self::ZeroOrOne(_) => format!("^({})?$", alts_str),
-            Self::OneOrMore(_) => format!("^({})+$", alts_str),
-        }
-    }
-
-    fn alternatives(&self) -> &[String] {
-        match self {
-            Self::Group(v) | Self::Negated(v) | Self::ZeroOrOne(v) | Self::OneOrMore(v) => v,
-        }
     }
 
     /// Check if a string matches this extended glob.

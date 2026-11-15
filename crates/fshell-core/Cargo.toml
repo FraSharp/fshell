@@ -19,7 +19,6 @@ fshell-hash = { workspace = true, features = ["std"] }
 miette = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
-regex = { workspace = true }
 toml_edit = { workspace = true }
 stacker = { workspace = true }
 
