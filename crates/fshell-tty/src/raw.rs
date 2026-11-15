@@ -113,6 +113,26 @@ pub fn size() -> io::Result<(u16, u16)> {
     Err(io::Error::other("Unix-only terminal support"))
 }
 
+/// The size of the terminal on standard output, standard error or standard
+/// input, the first of them that is one. Unlike [`size`] it never consults
+/// the controlling terminal or `tput`, so output that is not going to a
+/// terminal is not laid out for one.
+#[cfg(unix)]
+pub fn standard_stream_size() -> Option<(u16, u16)> {
+    [libc::STDOUT_FILENO, libc::STDERR_FILENO, libc::STDIN_FILENO]
+        .into_iter()
+        .find_map(|fd| {
+            window_size_fd(fd)
+                .ok()
+                .filter(|&(columns, rows)| columns > 0 && rows > 0)
+        })
+}
+
+#[cfg(not(unix))]
+pub fn standard_stream_size() -> Option<(u16, u16)> {
+    None
+}
+
 /// Full window size as `(columns, rows, width_pixels, height_pixels)`,
 /// preferring the controlling terminal with stdout fallback. Pixel fields
 /// stay zero on terminals that do not report them.

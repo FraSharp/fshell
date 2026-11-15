@@ -12,7 +12,6 @@ use fshell_hash::FxHashMap;
 use libc::{S_IFLNK, S_IFMT, S_IXUSR};
 use std::env;
 use std::io::{self, BufWriter, Write};
-use terminal_size::{Width, terminal_size};
 use unicode_width::UnicodeWidthStr;
 
 const SPACES: &str = "                                                                                                                                                                                                                                                                                                                        ";
@@ -106,8 +105,8 @@ pub fn num_digits(n: u64) -> usize {
 /// to the `COLUMNS` environment variable, or 80 as a final default.
 #[inline]
 pub fn get_terminal_width() -> usize {
-    if let Some((Width(w), _)) = terminal_size() {
-        w as usize
+    if let Some((columns, _)) = fshell_tty::standard_stream_size() {
+        usize::from(columns)
     } else {
         env::var("COLUMNS")
             .ok()

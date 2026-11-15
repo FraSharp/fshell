@@ -9,7 +9,7 @@ description = "Git-aware ls library for fshell"
 repository.workspace = true
 
 [dependencies]
-terminal_size = { workspace = true }
+fshell-tty = { workspace = true }
 libc = { workspace = true }
 unicode-width = { workspace = true }
 fshell-git = { workspace = true }

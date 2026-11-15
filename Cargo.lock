@@ -1497,7 +1497,6 @@ dependencies = [
  "serde_json",
  "stacker",
  "tempfile",
- "terminal_size",
  "thiserror 2.0.21",
  "tokio",
  "toml_edit",
@@ -1569,12 +1568,12 @@ dependencies = [
  "fshell-disk",
  "fshell-git",
  "fshell-hash",
+ "fshell-tty",
  "globset",
  "libc",
  "parking_lot 0.13.0",
  "rayon",
  "tempfile",
- "terminal_size",
  "unicode-width 0.2.3",
 ]
 

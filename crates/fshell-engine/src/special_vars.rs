@@ -42,12 +42,12 @@ impl SpecialVars {
             )),
             "FSHPID" => Some(Val::Int(std::process::id() as i64)),
             "COLUMNS" => {
-                let (width, _) = terminal_size::terminal_size()?;
-                Some(Val::Int(width.0 as i64))
+                let (columns, _) = fshell_tty::standard_stream_size()?;
+                Some(Val::Int(i64::from(columns)))
             }
             "LINES" => {
-                let (_, height) = terminal_size::terminal_size()?;
-                Some(Val::Int(height.0 as i64))
+                let (_, rows) = fshell_tty::standard_stream_size()?;
+                Some(Val::Int(i64::from(rows)))
             }
             "HOSTNAME" => hostname().map(Val::String),
             "OSTYPE" => {

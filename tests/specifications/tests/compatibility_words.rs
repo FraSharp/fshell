@@ -37,6 +37,9 @@ compatibility_cases! {
     no_match_glob_passes_through: Case::posix_only("argvdump nomatch-*.zz");
     // Bracket expressions include POSIX character classes, and a pattern
     // ending in `/` names directories and keeps the separator.
+    // With no terminal on a standard stream, `COLUMNS` and `LINES` stay unset.
+    window_size_is_unset_without_a_terminal:
+        Case::posix("echo \"[${COLUMNS-unset}][${LINES-unset}]\"").expect_engine(Engine::Posix);
     character_class_glob: Case::posix("echo [[:alpha:]].txt")
         .tree(&[("a.txt", ""), ("b.txt", ""), ("1.txt", "")])
         .expect_engine(Engine::Posix);

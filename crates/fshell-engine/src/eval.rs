@@ -3470,14 +3470,11 @@ pub(crate) fn render_table(items: &[Val]) -> String {
 
     // Prefer the terminal's own size (works in raw + kitty); 120 when there is
     // no terminal to measure.
-    let term_width = fshell_tty::size().map(|(w, _)| w as usize).unwrap_or(0);
-    let term_width = if term_width < 20 {
-        terminal_size::terminal_size()
-            .map(|(w, _)| w.0 as usize)
-            .unwrap_or(0)
-    } else {
-        term_width
-    };
+    let term_width = fshell_tty::size()
+        .ok()
+        .filter(|&(columns, _)| columns >= 20)
+        .or_else(fshell_tty::standard_stream_size)
+        .map_or(0, |(columns, _)| usize::from(columns));
     let term_width = if term_width < 20 { 120 } else { term_width };
 
     let headers: Vec<usize> = columns.iter().map(|c| table::width(c)).collect();
@@ -3573,9 +3570,8 @@ pub(crate) fn render_bar_chart(items: &[Val]) -> String {
 
     data.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-    let term_width = terminal_size::terminal_size()
-        .map(|(w, _)| w.0 as usize)
-        .unwrap_or(80);
+    let term_width =
+        fshell_tty::standard_stream_size().map_or(80, |(columns, _)| usize::from(columns));
 
     let max_label = data.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
     let max_value = data.iter().map(|(_, v)| v).cloned().fold(0_f64, f64::max);
