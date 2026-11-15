@@ -124,7 +124,7 @@ pub fn hash_builtin(
     tokio::spawn(async move {
         if files.is_empty() {
             if let Some(mut rx) = in_rx {
-                let (mut hasher, output_len) = match make_hasher(&algo, xof_len) {
+                let mut hasher = match make_hasher(&algo, xof_len) {
                     Ok(res) => res,
                     Err(e) => {
                         let _ = tx.send(PipelinePayload::Structured(e.into())).await;
@@ -149,7 +149,7 @@ pub fn hash_builtin(
                         PipelinePayload::Structured(_) => {}
                     }
                 }
-                let digest = hasher.finalize(output_len);
+                let digest = hasher.finalize();
                 let mut hash_hex = String::with_capacity(digest.len() * 2);
                 for b in digest {
                     hash_hex.push_str(&format!("{:02x}", b));
@@ -175,7 +175,7 @@ pub fn hash_builtin(
                 }
                 match std::fs::File::open(&path) {
                     Ok(mut f) => {
-                        let (mut hasher, output_len) = match make_hasher(&algo, xof_len) {
+                        let mut hasher = match make_hasher(&algo, xof_len) {
                             Ok(res) => res,
                             Err(e) => {
                                 let _ = tx.send(PipelinePayload::Structured(e.into())).await;
@@ -200,7 +200,7 @@ pub fn hash_builtin(
                             }
                         }
                         if !read_err {
-                            let digest = hasher.finalize(output_len);
+                            let digest = hasher.finalize();
                             let mut hash_hex = String::with_capacity(digest.len() * 2);
                             for b in digest {
                                 hash_hex.push_str(&format!("{:02x}", b));
@@ -231,20 +231,20 @@ pub fn hash_builtin(
     Ok(())
 }
 
-fn make_hasher(algo: &str, xof_len: usize) -> Result<(fshell_hash::Hasher, usize), BuiltinError> {
-    match algo {
-        "256" => Ok((fshell_hash::Hasher::new(0x00, 16), 32)),
-        "512" => Ok((fshell_hash::Hasher::new(0x04, 16), 64)),
-        "xof" => Ok((
-            fshell_hash::Hasher::new(0x02, 16),
-            validate_xof_len(xof_len, None)?,
-        )),
-        _ => Err(BuiltinError::InvalidArgument {
-            cmd: "hash".into(),
-            arg: format!("unknown algorithm '{}'", algo),
-            span: None,
-        }),
-    }
+fn make_hasher(algo: &str, xof_len: usize) -> Result<fshell_hash::Hasher, BuiltinError> {
+    let mode = match algo {
+        "256" => fshell_hash::Mode::Fhash256,
+        "512" => fshell_hash::Mode::Fhash512,
+        "xof" => fshell_hash::Mode::Xof(validate_xof_len(xof_len, None)?),
+        _ => {
+            return Err(BuiltinError::InvalidArgument {
+                cmd: "hash".into(),
+                arg: format!("unknown algorithm '{}'", algo),
+                span: None,
+            });
+        }
+    };
+    Ok(fshell_hash::Hasher::new(mode))
 }
 
 fn validate_xof_len(len: usize, span: Option<SourceSpan>) -> Result<usize, BuiltinError> {

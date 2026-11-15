@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 // Nothing-up-my-sleeve constants from fractional hex digits of π
-pub const IV: [u64; 16] = [
+pub(crate) const IV: [u64; 16] = [
     0x243F6A8885A308D3,
     0x13198A2E03707344,
     0xA4093822299F31D0,
@@ -21,9 +21,8 @@ pub const IV: [u64; 16] = [
     0x636920D871574E69,
 ];
 
-// Round constants: next 64 successive 64-bit chunks of π beyond IV
-// Distinct from IV — ensures iota doesn't cancel initial state entropy
-pub const ROUND_CONSTANTS: [u64; 64] = [
+// Round constants: the next 64 64-bit chunks of π after the IV, four per round
+pub(crate) const ROUND_CONSTANTS: [u64; 64] = [
     0xA458FEA3F4933D7E,
     0x0D95748F728EB658,
     0x718BCD5882154AEE,
@@ -89,6 +88,3 @@ pub const ROUND_CONSTANTS: [u64; 64] = [
     0xD6A100C6402C7279,
     0x679F25FEFB1FA3CC,
 ];
-
-// Fixed rotation constants for ARX layer (BLAKE2b-inspired for 64-bit words)
-pub const ROTATIONS: [u32; 8] = [32, 24, 16, 63, 32, 24, 16, 63];

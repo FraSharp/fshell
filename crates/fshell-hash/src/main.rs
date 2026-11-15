@@ -5,6 +5,8 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+use fshell_hash::Mode;
+
 fn print_usage(program: &str) {
     eprintln!("Usage: {program} [OPTIONS] [FILE...]");
     eprintln!("Compute fhash digests.");
@@ -15,19 +17,8 @@ fn print_usage(program: &str) {
     eprintln!("  -h, --help         Show this help");
 }
 
-enum Mode {
-    Sum256,
-    Sum512,
-    Xof(usize),
-}
-
-fn hash_reader<R: Read>(mut reader: R, mode: &Mode) -> io::Result<String> {
-    let mut hasher = match mode {
-        Mode::Sum256 => fshell_hash::Hasher::new(0x00, 16),
-        Mode::Sum512 => fshell_hash::Hasher::new(0x04, 16),
-        Mode::Xof(_) => fshell_hash::Hasher::new(0x02, 16),
-    };
-
+fn hash_reader<R: Read>(mut reader: R, mode: Mode) -> io::Result<String> {
+    let mut hasher = fshell_hash::Hasher::new(mode);
     let mut buf = [0u8; 4096];
     loop {
         let n = reader.read(&mut buf)?;
@@ -36,15 +27,7 @@ fn hash_reader<R: Read>(mut reader: R, mode: &Mode) -> io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-
-    let output_len = match mode {
-        Mode::Sum256 => 32,
-        Mode::Sum512 => 64,
-        Mode::Xof(len) => *len,
-    };
-
-    let digest = hasher.finalize(output_len);
-    Ok(hex_encode(&digest))
+    Ok(hex_encode(&hasher.finalize()))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -55,13 +38,13 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn hash_stdin(mode: &Mode) -> io::Result<()> {
+fn hash_stdin(mode: Mode) -> io::Result<()> {
     let hash = hash_reader(io::stdin(), mode)?;
     println!("{hash}");
     Ok(())
 }
 
-fn hash_file(path: &Path, mode: &Mode) -> io::Result<()> {
+fn hash_file(path: &Path, mode: Mode) -> io::Result<()> {
     let file = fs::File::open(path)?;
     let hash = hash_reader(file, mode)?;
     println!("{hash}  {}", path.display());
@@ -119,20 +102,20 @@ fn main() {
     }
 
     let mode = match algo.as_str() {
-        "256" => Mode::Sum256,
-        "512" => Mode::Sum512,
+        "256" => Mode::Fhash256,
+        "512" => Mode::Fhash512,
         "xof" => Mode::Xof(xof_len),
         _ => unreachable!(),
     };
 
     if files.is_empty() {
-        if let Err(e) = hash_stdin(&mode) {
+        if let Err(e) = hash_stdin(mode) {
             eprintln!("error: {e}");
             std::process::exit(1);
         }
     } else {
         for file in files {
-            if let Err(e) = hash_file(Path::new(file), &mode) {
+            if let Err(e) = hash_file(Path::new(file), mode) {
                 eprintln!("{file}: {e}");
             }
         }

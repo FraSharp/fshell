@@ -379,7 +379,7 @@ contains no dependencies on other workspace crates. defines the AST grammar (`Ex
 maintains capability tokens, tracks permission grants, and verifies file path prefixes and socket rules before operations run.
 
 ### fshell-hash
-provides the custom fhash sponge digest, XOF, KDF, and MAC APIs, plus a deterministic non-cryptographic hasher. The workspace's historical `Fx*` map aliases use Rust's randomly seeded `RandomState` to reduce hash-flooding risk; callers can still select the deterministic hasher explicitly for trusted keys.
+provides the custom fhash sponge digest, XOF, KDF, and MAC APIs (a 1024-bit permutation built from BLAKE2b's G and a χ layer, not third-party analysed), plus a deterministic non-cryptographic hasher. The workspace's historical `Fx*` map aliases use foldhash's randomly seeded `RandomState` to reduce hash-flooding risk; callers can still select the deterministic hasher explicitly for trusted keys.
 
 ### fshell-engine
 the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, ShellError>` where `Flow { Normal, ConditionFalse, Break, Continue, Return(Val), Exit(i32) }` separates control flow from errors, pipeline orchestration via `PipelineFailure { ConditionFalse, Hard(FshDiag) }`, reactive watch cells, session handoffs, AST caching, and execution profiling.

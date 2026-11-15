@@ -1,118 +1,65 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-/// ARX layer with round-dependent pairings.
-/// Statically unrolled for compiler-driven SIMD auto-vectorization.
-pub fn arx_layer(state: &mut [u64; 16], round: usize) {
-    #[inline(always)]
-    fn mix(state: &mut [u64; 16], idx: usize, partner: usize, rot: u32) {
-        let mut a = state[idx];
-        let mut b = state[partner];
-        a = a.wrapping_add(b);
-        b ^= a;
-        b = b.rotate_left(rot);
-        state[idx] = b;
-        state[partner] = a;
-    }
+//! The fhash permutation on a 4×4 matrix of 64-bit words (row-major).
+//!
+//! One round is: round constants into row 0, BLAKE2b's G on the four columns,
+//! G on the four diagonals, then a bit-sliced χ between the top and bottom
+//! halves. G gives carry-based nonlinearity and fast diffusion; χ adds a
+//! degree-2 Boolean nonlinearity that is not linear on the most significant
+//! bit, where modular addition is. The constants break the column symmetry
+//! the bare G network preserves.
 
-    match round % 4 {
-        0 => {
-            mix(state, 0, 1, crate::constants::ROTATIONS[0]);
-            mix(state, 2, 3, crate::constants::ROTATIONS[1]);
-            mix(state, 4, 5, crate::constants::ROTATIONS[2]);
-            mix(state, 6, 7, crate::constants::ROTATIONS[3]);
-            mix(state, 8, 9, crate::constants::ROTATIONS[4]);
-            mix(state, 10, 11, crate::constants::ROTATIONS[5]);
-            mix(state, 12, 13, crate::constants::ROTATIONS[6]);
-            mix(state, 14, 15, crate::constants::ROTATIONS[7]);
-        }
-        1 => {
-            mix(state, 0, 2, crate::constants::ROTATIONS[0]);
-            mix(state, 1, 3, crate::constants::ROTATIONS[1]);
-            mix(state, 4, 6, crate::constants::ROTATIONS[2]);
-            mix(state, 5, 7, crate::constants::ROTATIONS[3]);
-            mix(state, 8, 10, crate::constants::ROTATIONS[4]);
-            mix(state, 9, 11, crate::constants::ROTATIONS[5]);
-            mix(state, 12, 14, crate::constants::ROTATIONS[6]);
-            mix(state, 13, 15, crate::constants::ROTATIONS[7]);
-        }
-        2 => {
-            mix(state, 0, 4, crate::constants::ROTATIONS[0]);
-            mix(state, 1, 5, crate::constants::ROTATIONS[1]);
-            mix(state, 2, 6, crate::constants::ROTATIONS[2]);
-            mix(state, 3, 7, crate::constants::ROTATIONS[3]);
-            mix(state, 8, 12, crate::constants::ROTATIONS[4]);
-            mix(state, 9, 13, crate::constants::ROTATIONS[5]);
-            mix(state, 10, 14, crate::constants::ROTATIONS[6]);
-            mix(state, 11, 15, crate::constants::ROTATIONS[7]);
-        }
-        3 => {
-            mix(state, 0, 8, crate::constants::ROTATIONS[0]);
-            mix(state, 1, 9, crate::constants::ROTATIONS[1]);
-            mix(state, 2, 10, crate::constants::ROTATIONS[2]);
-            mix(state, 3, 11, crate::constants::ROTATIONS[3]);
-            mix(state, 4, 12, crate::constants::ROTATIONS[4]);
-            mix(state, 5, 13, crate::constants::ROTATIONS[5]);
-            mix(state, 6, 14, crate::constants::ROTATIONS[6]);
-            mix(state, 7, 15, crate::constants::ROTATIONS[7]);
-        }
-        _ => unreachable!(),
-    }
-}
+use crate::constants::ROUND_CONSTANTS;
 
-/// Bit-sliced bijective Feistel-like χ transform across all 16 words.
-/// Splitting the state into Left half (words 0..8) and Right half (words 8..16).
-/// We update Left using a nonlinear combination of Right, then Right using Left.
-/// This guarantees that the transformation is a bijection (no collisions).
-/// Applied once for optimal performance and security balance.
-pub fn chi_layer(state: &mut [u64; 16]) {
-    // Step 1: Left half ^= !Right half & Right half shifted
-    for i in 0..8 {
-        state[i] ^= !state[i + 8] & state[((i + 1) % 8) + 8];
-    }
-    // Step 2: Right half ^= !Left half & Left half shifted
-    for i in 8..16 {
-        state[i] ^= !state[i - 8] & state[(i - 8 + 1) % 8];
-    }
-}
+pub(crate) const ROUNDS: usize = 16;
 
-// Fixed permutation mapping for constant-time, data-independent mixing.
-// Using a step size of 5 (coprime to 16) to ensure optimal diffusion of adjacent words.
-const PERMUTATION: [usize; 16] = [3, 8, 13, 2, 7, 12, 1, 6, 11, 0, 5, 10, 15, 4, 9, 14];
+const _: () = assert!(ROUND_CONSTANTS.len() == ROUNDS * 4);
 
-/// Constant-time fixed word permutation.
-pub fn shuffle_layer(state: &mut [u64; 16]) {
-    let original = *state;
-    for i in 0..16 {
-        state[i] = original[PERMUTATION[i]];
-    }
-}
-
-/// XOR round constant into state[0].
-pub fn iota_layer(state: &mut [u64; 16], round: usize) {
-    let rc = crate::constants::ROUND_CONSTANTS[round % crate::constants::ROUND_CONSTANTS.len()];
-    state[0] ^= rc;
-}
-
-/// Apply all 4 layers for `rounds` iterations.
-pub fn permute(state: &mut [u64; 16], rounds: usize) {
-    for round in 0..rounds {
-        arx_layer(state, round);
-        chi_layer(state);
-        shuffle_layer(state);
-        iota_layer(state, round);
-    }
-}
-
-/// Const-generic permutation — allows full loop unrolling at compile time.
-/// Uses the same ARX/chi/shuffle/iota layers as the non-const version.
 #[inline(always)]
-pub fn permute_const<const ROUNDS: usize>(state: &mut [u64; 16]) {
-    for round in 0..ROUNDS {
-        arx_layer(state, round);
-        chi_layer(state);
-        shuffle_layer(state);
-        iota_layer(state, round);
+fn g(s: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize) {
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_right(32);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_right(24);
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_right(16);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_right(63);
+}
+
+/// Each half updates from the other, so the layer is an involution per step
+/// and therefore a bijection.
+#[inline(always)]
+fn chi(s: &mut [u64; 16]) {
+    for i in 0..8 {
+        s[i] ^= !s[i + 8] & s[(i + 1) % 8 + 8];
+    }
+    for i in 8..16 {
+        s[i] ^= !s[i - 8] & s[(i - 7) % 8];
+    }
+}
+
+#[inline(always)]
+fn round(s: &mut [u64; 16], constants: &[u64; 4]) {
+    for (word, c) in s[..4].iter_mut().zip(constants) {
+        *word ^= c;
+    }
+    g(s, 0, 4, 8, 12);
+    g(s, 1, 5, 9, 13);
+    g(s, 2, 6, 10, 14);
+    g(s, 3, 7, 11, 15);
+    g(s, 0, 5, 10, 15);
+    g(s, 1, 6, 11, 12);
+    g(s, 2, 7, 8, 13);
+    g(s, 3, 4, 9, 14);
+    chi(s);
+}
+
+/// Applies the first `rounds` rounds (at most [`ROUNDS`]).
+pub(crate) fn permute(s: &mut [u64; 16], rounds: usize) {
+    for constants in ROUND_CONSTANTS.as_chunks::<4>().0.iter().take(rounds) {
+        round(s, constants);
     }
 }
 
@@ -120,122 +67,72 @@ pub fn permute_const<const ROUNDS: usize>(state: &mut [u64; 16]) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_arx_layer_basic() {
-        let mut state = [1u64; 16];
-        arx_layer(&mut state, 0);
-        assert_ne!(state, [1u64; 16]);
+    fn g_inverse(s: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize) {
+        s[b] = s[b].rotate_left(63) ^ s[c];
+        s[c] = s[c].wrapping_sub(s[d]);
+        s[d] = s[d].rotate_left(16) ^ s[a];
+        s[a] = s[a].wrapping_sub(s[b]);
+        s[b] = s[b].rotate_left(24) ^ s[c];
+        s[c] = s[c].wrapping_sub(s[d]);
+        s[d] = s[d].rotate_left(32) ^ s[a];
+        s[a] = s[a].wrapping_sub(s[b]);
+    }
+
+    fn chi_inverse(s: &mut [u64; 16]) {
+        for i in 8..16 {
+            s[i] ^= !s[i - 8] & s[(i - 7) % 8];
+        }
+        for i in 0..8 {
+            s[i] ^= !s[i + 8] & s[(i + 1) % 8 + 8];
+        }
+    }
+
+    fn permute_inverse(s: &mut [u64; 16]) {
+        for constants in ROUND_CONSTANTS.as_chunks::<4>().0.iter().rev() {
+            chi_inverse(s);
+            g_inverse(s, 3, 4, 9, 14);
+            g_inverse(s, 2, 7, 8, 13);
+            g_inverse(s, 1, 6, 11, 12);
+            g_inverse(s, 0, 5, 10, 15);
+            g_inverse(s, 3, 7, 11, 15);
+            g_inverse(s, 2, 6, 10, 14);
+            g_inverse(s, 1, 5, 9, 13);
+            g_inverse(s, 0, 4, 8, 12);
+            for (word, c) in s[..4].iter_mut().zip(constants) {
+                *word ^= c;
+            }
+        }
     }
 
     #[test]
-    fn test_arx_layer_deterministic() {
-        let mut s1 = [0xDEADBEEF_CAFEBABEu64; 16];
-        let mut s2 = s1;
-        arx_layer(&mut s1, 0);
-        arx_layer(&mut s2, 0);
-        assert_eq!(s1, s2);
+    fn permutation_is_invertible() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..64 {
+            let original: [u64; 16] = core::array::from_fn(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x
+            });
+            let mut s = original;
+            permute(&mut s, ROUNDS);
+            assert_ne!(s, original);
+            permute_inverse(&mut s);
+            assert_eq!(s, original);
+        }
     }
 
     #[test]
-    fn test_arx_layer_different_rounds() {
-        let mut s1 = [0x0123456789ABCDEFu64; 16];
-        let mut s2 = [0x0123456789ABCDEFu64; 16];
-        arx_layer(&mut s1, 0);
-        arx_layer(&mut s2, 1);
-        assert_ne!(s1, s2, "different rounds should produce different mixing");
+    fn equal_columns_do_not_stay_equal() {
+        let mut s: [u64; 16] = core::array::from_fn(|i| [1, 2, 3, 4][i / 4]);
+        permute(&mut s, 1);
+        assert!((1..4).any(|col| (0..4).any(|row| s[row * 4 + col] != s[row * 4])));
     }
 
     #[test]
-    fn test_arx_layer_non_zero_output() {
-        let mut state = [0x0123456789ABCDEFu64; 16];
-        arx_layer(&mut state, 0);
-        assert_ne!(state, [0x0123456789ABCDEFu64; 16]);
-    }
-
-    #[test]
-    fn test_chi_layer_basic() {
-        let mut state = core::array::from_fn(|i| i as u64);
-        let original = state;
-        chi_layer(&mut state);
-        assert_ne!(state, original);
-    }
-
-    #[test]
-    fn test_chi_layer_deterministic() {
-        let mut s1 = [0xDEADBEEF_CAFEBABEu64; 16];
-        let mut s2 = s1;
-        chi_layer(&mut s1);
-        chi_layer(&mut s2);
-        assert_eq!(s1, s2);
-    }
-
-    #[test]
-    fn test_permute_deterministic() {
-        let mut s1 = [0x0123456789ABCDEFu64; 16];
-        let mut s2 = s1;
-        permute(&mut s1, 12);
-        permute(&mut s2, 12);
-        assert_eq!(s1, s2);
-    }
-
-    #[test]
-    fn test_permute_changes_state() {
-        let mut state = [0u64; 16];
-        permute(&mut state, 1);
-        assert_ne!(state, [0u64; 16]);
-    }
-
-    #[test]
-    fn test_permute_zero_rounds() {
-        let mut state = [0xDEADBEEF_CAFEBABEu64; 16];
-        let original = state;
-        permute(&mut state, 0);
-        assert_eq!(state, original);
-    }
-
-    #[test]
-    fn test_iota_layer_basic() {
-        let mut state = [0u64; 16];
-        iota_layer(&mut state, 0);
-        assert_eq!(state[0], crate::constants::ROUND_CONSTANTS[0]);
-        assert_eq!(state[1..], [0u64; 15]);
-    }
-
-    #[test]
-    fn test_iota_different_rounds() {
-        let mut s1 = [0u64; 16];
-        let mut s2 = [0u64; 16];
-        iota_layer(&mut s1, 0);
-        iota_layer(&mut s2, 1);
-        assert_ne!(s1, s2);
-    }
-
-    #[test]
-    fn test_shuffle_basic() {
-        let mut state = core::array::from_fn(|i| i as u64);
-        let original = state;
-        shuffle_layer(&mut state);
-        let mut sorted = state;
-        sorted.sort();
-        let mut orig_sorted = original;
-        orig_sorted.sort();
-        assert_eq!(sorted, orig_sorted);
-    }
-
-    #[test]
-    fn test_shuffle_deterministic() {
-        let mut s1 = [0x0123456789ABCDEFu64; 16];
-        let mut s2 = s1;
-        shuffle_layer(&mut s1);
-        shuffle_layer(&mut s2);
-        assert_eq!(s1, s2);
-    }
-
-    #[test]
-    fn test_chi_layer_all_ones() {
-        let mut state = [!0u64; 16];
-        chi_layer(&mut state);
-        // χ: 1 ^= (~1) & 1 = 1 ^ (0) = 1, so all 1s stays all 1s
-        assert_eq!(state, [!0u64; 16]);
+    fn zero_rounds_is_identity() {
+        let mut s = [0xDEAD_BEEF_CAFE_BABEu64; 16];
+        permute(&mut s, 0);
+        assert_eq!(s, [0xDEAD_BEEF_CAFE_BABEu64; 16]);
     }
 }

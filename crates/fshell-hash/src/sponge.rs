@@ -1,271 +1,259 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::permutation::permute;
-use crate::state::State;
+use crate::constants::IV;
+use crate::permutation::{ROUNDS, permute};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cmp::min;
 
 const RATE_BYTES: usize = 64;
-const DEFAULT_ROUNDS: usize = 16;
+const RATE_WORDS: usize = RATE_BYTES / 8;
 
-/// A streaming hasher for the fhash algorithm.
-#[derive(Clone)]
-pub struct Hasher {
-    state: State,
-    buffer: [u8; 64],
-    buf_len: usize,
-    pub(crate) domain: u8,
-    pub(crate) rounds: usize,
-    finished: bool,
+/// Domain byte appended before padding, so every function is a distinct sponge.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Domain {
+    Fhash256 = 0x00,
+    Xof = 0x02,
+    Fhash512 = 0x04,
+    #[cfg(feature = "fast")]
+    Fast = 0x06,
+    Mac = 0x08,
+    Kdf = 0x10,
 }
 
-impl Hasher {
-    /// Create a new Hasher with specific domain separation and round count.
-    pub fn new(domain: u8, rounds: usize) -> Self {
+/// A sponge with a 512-bit rate (words 0..8) and a 512-bit capacity.
+#[derive(Clone)]
+pub(crate) struct Sponge {
+    state: [u64; 16],
+    buffer: [u8; RATE_BYTES],
+    buf_len: usize,
+    domain: Domain,
+    rounds: usize,
+}
+
+impl Sponge {
+    pub(crate) fn new(domain: Domain) -> Self {
+        Self::with_rounds(domain, ROUNDS)
+    }
+
+    pub(crate) fn with_rounds(domain: Domain, rounds: usize) -> Self {
         Self {
-            state: State::init_with_iv(),
-            buffer: [0u8; 64],
+            state: IV,
+            buffer: [0; RATE_BYTES],
             buf_len: 0,
             domain,
             rounds,
-            finished: false,
         }
     }
 
-    /// Update the hasher state with more input data.
-    pub fn update(&mut self, mut data: &[u8]) {
-        assert!(!self.finished, "Cannot update a finalized Hasher");
-
+    pub(crate) fn absorb(&mut self, mut data: &[u8]) {
         while !data.is_empty() {
-            let space = RATE_BYTES - self.buf_len;
-            let to_write = min(space, data.len());
-            self.buffer[self.buf_len..self.buf_len + to_write].copy_from_slice(&data[..to_write]);
-            self.buf_len += to_write;
-            data = &data[to_write..];
-
+            let take = (RATE_BYTES - self.buf_len).min(data.len());
+            self.buffer[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
             if self.buf_len == RATE_BYTES {
-                for i in 0..8 {
-                    let word = u64::from_le_bytes([
-                        self.buffer[i * 8],
-                        self.buffer[i * 8 + 1],
-                        self.buffer[i * 8 + 2],
-                        self.buffer[i * 8 + 3],
-                        self.buffer[i * 8 + 4],
-                        self.buffer[i * 8 + 5],
-                        self.buffer[i * 8 + 6],
-                        self.buffer[i * 8 + 7],
-                    ]);
-                    self.state.0[i] ^= word;
-                }
-                permute(&mut self.state.0, self.rounds);
-                self.buf_len = 0;
+                self.absorb_block();
             }
         }
     }
 
-    /// Finalize the hashing process and return the squeezed output.
-    pub fn finalize(mut self, output_len: usize) -> Vec<u8> {
-        self.finished = true;
+    /// Absorbs `len_le64(field) || field`, zero-filled to the next block, so a
+    /// sequence of fields encodes injectively and each starts on a fresh block.
+    pub(crate) fn absorb_field(&mut self, field: &[u8]) {
+        self.absorb(&(field.len() as u64).to_le_bytes());
+        self.absorb(field);
+        if self.buf_len != 0 {
+            self.buffer[self.buf_len..].fill(0);
+            self.absorb_block();
+        }
+    }
 
-        // Pad: append domain byte, then 0x01, then zeros, then 0x80
-        let mut padding = Vec::new();
-        padding.push(self.domain);
-        padding.push(0x01);
+    fn absorb_block(&mut self) {
+        for (word, chunk) in self.state[..RATE_WORDS]
+            .iter_mut()
+            .zip(self.buffer.as_chunks::<8>().0)
+        {
+            *word ^= u64::from_le_bytes(*chunk);
+        }
+        permute(&mut self.state, self.rounds);
+        self.buf_len = 0;
+    }
 
-        let current_total = self.buf_len + padding.len() + 1; // message + domain + 0x01 + 0x80
-        let remainder = current_total % RATE_BYTES;
-        let zeros = if remainder == 0 {
-            0
-        } else {
-            RATE_BYTES - remainder
+    /// Pads with `domain || 0x01 || 0x00* || 0x80` and fills `out` from the rate.
+    pub(crate) fn squeeze(mut self, out: &mut [u8]) {
+        self.absorb(&[self.domain as u8, 0x01]);
+        self.buffer[self.buf_len..].fill(0);
+        self.buffer[RATE_BYTES - 1] = 0x80;
+        self.absorb_block();
+
+        let mut blocks = out.chunks_mut(RATE_BYTES).peekable();
+        while let Some(block) = blocks.next() {
+            for (chunk, word) in block.chunks_mut(8).zip(&self.state[..RATE_WORDS]) {
+                chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
+            }
+            if blocks.peek().is_some() {
+                permute(&mut self.state, self.rounds);
+            }
+        }
+    }
+}
+
+/// What a [`Hasher`] computes; the variant fixes both domain and output length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// [`crate::fhash256`].
+    Fhash256,
+    /// [`crate::fhash512`].
+    Fhash512,
+    /// [`crate::fhash_xof`] with this many output bytes.
+    Xof(usize),
+}
+
+/// Streaming form of [`crate::fhash256`], [`crate::fhash512`] and [`crate::fhash_xof`].
+#[derive(Clone)]
+pub struct Hasher {
+    sponge: Sponge,
+    output_len: usize,
+}
+
+impl Hasher {
+    pub fn new(mode: Mode) -> Self {
+        let (domain, output_len) = match mode {
+            Mode::Fhash256 => (Domain::Fhash256, 32),
+            Mode::Fhash512 => (Domain::Fhash512, 64),
+            Mode::Xof(len) => (Domain::Xof, len),
         };
-
-        padding.resize(padding.len() + zeros, 0x00);
-        padding.push(0x80);
-
-        // Feed padding in (temporarily unsetting finished flag)
-        self.finished = false;
-        self.update(&padding);
-        self.finished = true;
-
-        // Squeeze output bytes
-        let mut output = vec![0u8; output_len];
-        let mut filled = 0;
-        while filled < output_len {
-            let all_bytes = self.state.to_bytes();
-            let take = core::cmp::min(64, output_len - filled);
-            output[filled..filled + take].copy_from_slice(&all_bytes[..take]);
-            filled += take;
-            if filled < output_len {
-                permute(&mut self.state.0, self.rounds);
-            }
+        Self {
+            sponge: Sponge::new(domain),
+            output_len,
         }
-        output
     }
 
-    /// Finalize from a clone of this hasher, leaving `self` unchanged.
-    pub fn finalize_clone(&self, output_len: usize) -> Vec<u8> {
-        self.clone().finalize(output_len)
+    pub fn update(&mut self, data: &[u8]) {
+        self.sponge.absorb(data);
     }
 
-    /// Finalize with a compile-time-known round count for full unrolling.
-    /// Same cryptographic operations as finalize(), but with const-generic permutation.
-    pub fn finalize_const<const ROUNDS: usize>(mut self, output_len: usize) -> Vec<u8> {
-        self.finished = true;
-
-        let mut padding = Vec::new();
-        padding.push(self.domain);
-        padding.push(0x01);
-
-        let current_total = self.buf_len + padding.len() + 1;
-        let remainder = current_total % RATE_BYTES;
-        let zeros = if remainder == 0 {
-            0
-        } else {
-            RATE_BYTES - remainder
-        };
-
-        padding.resize(padding.len() + zeros, 0x00);
-        padding.push(0x80);
-
-        self.finished = false;
-        self.update(&padding);
-        self.finished = true;
-
-        let mut output = vec![0u8; output_len];
-        let mut filled = 0;
-        while filled < output_len {
-            let all_bytes = self.state.to_bytes();
-            let take = core::cmp::min(64, output_len - filled);
-            output[filled..filled + take].copy_from_slice(&all_bytes[..take]);
-            filled += take;
-            if filled < output_len {
-                crate::permutation::permute_const::<ROUNDS>(&mut self.state.0);
-            }
-        }
-        output
+    pub fn finalize(self) -> Vec<u8> {
+        let mut out = vec![0; self.output_len];
+        self.sponge.squeeze(&mut out);
+        out
     }
 }
 
-/// Hash `message` to `output_len` bytes using fhash sponge with variable rounds.
-#[doc(hidden)]
-pub fn fhash_with_rounds(message: &[u8], output_len: usize, domain: u8, rounds: usize) -> Vec<u8> {
-    let mut hasher = Hasher::new(domain, rounds);
-    hasher.update(message);
-    hasher.finalize(output_len)
-}
-
-/// Hash `message` to `output_len` bytes using fhash sponge with domain separation.
-pub fn fhash(message: &[u8], output_len: usize, domain: u8) -> Vec<u8> {
-    fhash_with_rounds(message, output_len, domain, DEFAULT_ROUNDS)
-}
-
-/// Compute a Message Authentication Code (MAC) using the fhash sponge.
+/// Keyed MAC: `field(key) || field(customization) || message || len_le64(output_len)`.
 ///
-/// Under the sponge construction, the key and customization strings are absorbed
-/// prefixed with their length and block-aligned, preventing prefix-collision and
-/// domain-confusion attacks. Domain separation byte `0x08` is used.
+/// Binding the output length makes tags of different lengths unrelated.
 pub fn fhash_kmac(key: &[u8], message: &[u8], output_len: usize, customization: &[u8]) -> Vec<u8> {
-    let mut hasher = Hasher::new(0x08, DEFAULT_ROUNDS);
-
-    // Key absorption with length-prefixing and rate-block alignment (64 bytes)
-    let len_bytes = (key.len() as u64).to_le_bytes();
-    hasher.update(&len_bytes);
-    hasher.update(key);
-    let remainder = (8 + key.len()) % 64;
-    if remainder != 0 {
-        let padding = [0u8; 64];
-        hasher.update(&padding[..64 - remainder]);
-    }
-
-    // Customization string absorption with length-prefixing and rate-block alignment
-    let cust_len_bytes = (customization.len() as u64).to_le_bytes();
-    hasher.update(&cust_len_bytes);
-    hasher.update(customization);
-    let cust_remainder = (8 + customization.len()) % 64;
-    if cust_remainder != 0 {
-        let padding = [0u8; 64];
-        hasher.update(&padding[..64 - cust_remainder]);
-    }
-
-    // Absorb the message
-    hasher.update(message);
-    hasher.finalize(output_len)
+    let mut sponge = Sponge::new(Domain::Mac);
+    sponge.absorb_field(key);
+    sponge.absorb_field(customization);
+    sponge.absorb(message);
+    sponge.absorb(&(output_len as u64).to_le_bytes());
+    let mut out = vec![0; output_len];
+    sponge.squeeze(&mut out);
+    out
 }
 
-/// Derives keys from input keying material (IKM), salt, and info context using the fhash sponge.
+/// Key derivation: `field(salt) || field(ikm) || field(info) || len_le64(output_len)`.
 ///
-/// Under the sponge construction, salt, IKM, and info are absorbed prefixed with
-/// their length and block-aligned. Domain separation byte `0x10` is used.
+/// Binding the output length makes keys of different lengths unrelated.
 pub fn fhash_kdf(ikm: &[u8], salt: &[u8], info: &[u8], output_len: usize) -> Vec<u8> {
-    let mut hasher = Hasher::new(0x10, DEFAULT_ROUNDS);
-
-    // Absorb salt prefixed with length and aligned
-    let salt_len_bytes = (salt.len() as u64).to_le_bytes();
-    hasher.update(&salt_len_bytes);
-    hasher.update(salt);
-    let salt_remainder = (8 + salt.len()) % 64;
-    if salt_remainder != 0 {
-        let padding = [0u8; 64];
-        hasher.update(&padding[..64 - salt_remainder]);
-    }
-
-    // Absorb IKM prefixed with length and aligned
-    let ikm_len_bytes = (ikm.len() as u64).to_le_bytes();
-    hasher.update(&ikm_len_bytes);
-    hasher.update(ikm);
-    let ikm_remainder = (8 + ikm.len()) % 64;
-    if ikm_remainder != 0 {
-        let padding = [0u8; 64];
-        hasher.update(&padding[..64 - ikm_remainder]);
-    }
-
-    // Absorb info prefixed with length and aligned
-    let info_len_bytes = (info.len() as u64).to_le_bytes();
-    hasher.update(&info_len_bytes);
-    hasher.update(info);
-    let info_remainder = (8 + info.len()) % 64;
-    if info_remainder != 0 {
-        let padding = [0u8; 64];
-        hasher.update(&padding[..64 - info_remainder]);
-    }
-
-    hasher.finalize(output_len)
+    let mut sponge = Sponge::new(Domain::Kdf);
+    sponge.absorb_field(salt);
+    sponge.absorb_field(ikm);
+    sponge.absorb_field(info);
+    sponge.absorb(&(output_len as u64).to_le_bytes());
+    let mut out = vec![0; output_len];
+    sponge.squeeze(&mut out);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_absorb_squeeze_roundtrip() {
-        let input = b"hello world";
-        let output = fhash(input, 32, 0x00);
-        assert_eq!(output.len(), 32);
+    fn digest(domain: Domain, message: &[u8], len: usize) -> Vec<u8> {
+        let mut sponge = Sponge::new(domain);
+        sponge.absorb(message);
+        let mut out = vec![0; len];
+        sponge.squeeze(&mut out);
+        out
     }
 
     #[test]
-    fn test_deterministic() {
-        let a = fhash(b"test", 32, 0x00);
-        let b = fhash(b"test", 32, 0x00);
-        assert_eq!(a, b);
+    fn streaming_matches_one_shot_at_every_split() {
+        let message: Vec<u8> = (0..200u8).collect();
+        let whole = digest(Domain::Fhash256, &message, 32);
+        for split in 0..=message.len() {
+            let mut hasher = Hasher::new(Mode::Fhash256);
+            hasher.update(&message[..split]);
+            hasher.update(&message[split..]);
+            assert_eq!(hasher.finalize(), whole, "split at {split}");
+        }
     }
 
     #[test]
-    fn test_different_inputs() {
-        let a = fhash(b"abc", 32, 0x00);
-        let b = fhash(b"xyz", 32, 0x00);
-        assert_ne!(a, b);
+    fn padding_distinguishes_every_length_around_a_block() {
+        let outputs: Vec<Vec<u8>> = (60..=130)
+            .map(|len| digest(Domain::Fhash256, &vec![0; len], 32))
+            .collect();
+        for (i, a) in outputs.iter().enumerate() {
+            for b in &outputs[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
     }
 
     #[test]
-    fn test_xof_variable_length() {
-        let h32 = fhash(b"hello", 32, 0x02);
-        let h64 = fhash(b"hello", 64, 0x02);
-        assert_eq!(h32.len(), 32);
-        assert_eq!(h64.len(), 64);
-        assert_eq!(&h64[..32], &h32[..]);
+    fn xof_squeezes_across_blocks_with_prefix_property() {
+        let long = digest(Domain::Xof, b"hello", 200);
+        assert_eq!(&long[..64], &digest(Domain::Xof, b"hello", 64)[..]);
+        assert_eq!(&long[..65], &digest(Domain::Xof, b"hello", 65)[..]);
+        assert_ne!(&long[..64], &long[64..128]);
+    }
+
+    #[test]
+    fn domains_separate_identical_input() {
+        let domains = [
+            Domain::Fhash256,
+            Domain::Xof,
+            Domain::Fhash512,
+            Domain::Mac,
+            Domain::Kdf,
+        ];
+        for (i, a) in domains.iter().enumerate() {
+            for b in &domains[i + 1..] {
+                assert_ne!(digest(*a, b"x", 32), digest(*b, b"x", 32));
+            }
+        }
+    }
+
+    #[test]
+    fn mac_and_kdf_bind_the_output_length() {
+        let short = fhash_kmac(b"key", b"msg", 32, b"");
+        let long = fhash_kmac(b"key", b"msg", 64, b"");
+        assert_ne!(&long[..32], &short[..]);
+
+        let short = fhash_kdf(b"ikm", b"salt", b"info", 32);
+        let long = fhash_kdf(b"ikm", b"salt", b"info", 64);
+        assert_ne!(&long[..32], &short[..]);
+    }
+
+    #[test]
+    fn mac_fields_do_not_shift_into_each_other() {
+        assert_ne!(
+            fhash_kmac(b"ab", b"c", 32, b""),
+            fhash_kmac(b"a", b"bc", 32, b"")
+        );
+        assert_ne!(
+            fhash_kmac(b"k", b"m", 32, b"ab"),
+            fhash_kmac(b"k", b"abm", 32, b"")
+        );
+        assert_ne!(
+            fhash_kdf(b"ikm", b"s", b"", 32),
+            fhash_kdf(b"", b"s", b"ikm", 32)
+        );
     }
 }

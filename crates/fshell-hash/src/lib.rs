@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+//! fhash: a sponge hash family over a 1024-bit permutation.
+//!
+//! The sponge has a 512-bit rate and a 512-bit capacity, so every function
+//! targets a 256-bit generic security level: 128-bit collision and 256-bit
+//! preimage resistance for [`fhash256`], 256-bit for both with [`fhash512`]
+//! and [`fhash_xof`]. Each function is a separate domain, and the keyed modes
+//! ([`fhash_kmac`], [`fhash_kdf`]) frame their inputs and bind the output
+//! length. The permutation combines BLAKE2b's G with a χ layer; see
+//! `permutation.rs`.
+//!
+//! The permutation is not third-party analysed. Use a standard primitive where
+//! a vetted algorithm is required.
+
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
@@ -11,68 +24,57 @@ mod constants;
 mod fast_hash;
 mod permutation;
 mod sponge;
-mod state;
 
-pub use sponge::Hasher;
-use sponge::fhash;
-pub use sponge::{fhash_kdf, fhash_kmac};
+use sponge::{Domain, Sponge};
+pub use sponge::{Hasher, Mode, fhash_kdf, fhash_kmac};
 
-#[doc(hidden)]
-pub use sponge::fhash_with_rounds;
-
-#[doc(hidden)]
-pub fn fhash_permute(state: &mut [u64; 16], rounds: usize) {
-    permutation::permute(state, rounds);
+fn digest<const N: usize>(domain: Domain, message: &[u8]) -> [u8; N] {
+    let mut sponge = Sponge::new(domain);
+    sponge.absorb(message);
+    let mut out = [0; N];
+    sponge.squeeze(&mut out);
+    out
 }
 
 /// Compute a 256-bit (32-byte) fhash digest.
 pub fn fhash256(message: &[u8]) -> [u8; 32] {
-    let result = fhash(message, 32, 0x00);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&result);
-    out
+    digest(Domain::Fhash256, message)
 }
 
-/// Compute a 512-bit (64-byte) fhash digest.
+/// Compute a 512-bit (64-byte) fhash digest (256-bit security level).
 pub fn fhash512(message: &[u8]) -> [u8; 64] {
-    let result = fhash(message, 64, 0x04);
-    let mut out = [0u8; 64];
-    out.copy_from_slice(&result);
-    out
+    digest(Domain::Fhash512, message)
 }
 
-/// Compute a variable-length fhash XOF digest.
+/// Compute a variable-length fhash XOF digest; shorter outputs are prefixes of longer ones.
 pub fn fhash_xof(message: &[u8], output_len: usize) -> Vec<u8> {
-    fhash(message, output_len, 0x02)
-}
-
-impl Default for Hasher {
-    fn default() -> Self {
-        Self::new(0x00, 16)
-    }
+    let mut hasher = Hasher::new(Mode::Xof(output_len));
+    hasher.update(message);
+    hasher.finalize()
 }
 
 #[cfg(feature = "fast")]
+const FAST_ROUNDS: usize = 4;
+
+/// Reduced-round, non-cryptographic 64-bit hash.
+#[cfg(feature = "fast")]
 pub fn fhash_fast64(message: &[u8]) -> u64 {
-    let mut hasher = sponge::Hasher::new(0x06, 4);
-    hasher.update(message);
-    let res = hasher.finalize_const::<4>(8);
-    let mut out = [0u8; 8];
-    out.copy_from_slice(&res);
-    u64::from_le_bytes(out)
+    let mut hasher = FhashHasher::new();
+    core::hash::Hasher::write(&mut hasher, message);
+    core::hash::Hasher::finish(&hasher)
 }
 
 #[cfg(feature = "fast")]
 #[derive(Clone)]
 pub struct FhashHasher {
-    hasher: Hasher,
+    sponge: Sponge,
 }
 
 #[cfg(feature = "fast")]
 impl FhashHasher {
     pub fn new() -> Self {
         Self {
-            hasher: Hasher::new(0x06, 4),
+            sponge: Sponge::with_rounds(Domain::Fast, FAST_ROUNDS),
         }
     }
 }
@@ -87,13 +89,12 @@ impl Default for FhashHasher {
 #[cfg(feature = "fast")]
 impl core::hash::Hasher for FhashHasher {
     fn write(&mut self, bytes: &[u8]) {
-        self.hasher.update(bytes);
+        self.sponge.absorb(bytes);
     }
 
     fn finish(&self) -> u64 {
-        let res = self.hasher.clone().finalize_const::<4>(8);
-        let mut out = [0u8; 8];
-        out.copy_from_slice(&res);
+        let mut out = [0; 8];
+        self.sponge.clone().squeeze(&mut out);
         u64::from_le_bytes(out)
     }
 }
@@ -146,98 +147,106 @@ pub type FxHashMap<K, V> = RandomHashMap<K, V>;
 pub type FxHashSet<V> = RandomHashSet<V>;
 
 #[cfg(feature = "digest")]
-impl digest::OutputSizeUser for Hasher {
-    type OutputSize = digest::consts::U32;
+macro_rules! digest_type {
+    ($name:ident, $mode:expr, $size:ty, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone)]
+        pub struct $name(Hasher);
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self(Hasher::new($mode))
+            }
+        }
+
+        impl digest::OutputSizeUser for $name {
+            type OutputSize = $size;
+        }
+
+        impl digest::Update for $name {
+            fn update(&mut self, data: &[u8]) {
+                self.0.update(data);
+            }
+        }
+
+        impl digest::FixedOutput for $name {
+            fn finalize_into(self, out: &mut digest::Output<Self>) {
+                out.copy_from_slice(&self.0.finalize());
+            }
+        }
+
+        impl digest::HashMarker for $name {}
+
+        impl digest::Reset for $name {
+            fn reset(&mut self) {
+                *self = Self::default();
+            }
+        }
+    };
 }
 
 #[cfg(feature = "digest")]
-impl digest::Update for Hasher {
-    fn update(&mut self, data: &[u8]) {
-        self.update(data);
-    }
-}
+digest_type!(
+    Fhash256,
+    Mode::Fhash256,
+    digest::consts::U32,
+    "[`fhash256`] as a [`digest::Digest`]."
+);
 
 #[cfg(feature = "digest")]
-impl digest::FixedOutput for Hasher {
-    fn finalize_into(self, out: &mut digest::Output<Self>) {
-        let res = self.finalize(32);
-        out.copy_from_slice(&res);
-    }
-}
-
-#[cfg(feature = "digest")]
-impl digest::HashMarker for Hasher {}
-
-#[cfg(feature = "digest")]
-impl digest::Reset for Hasher {
-    fn reset(&mut self) {
-        *self = Hasher::new(self.domain, self.rounds);
-    }
-}
+digest_type!(
+    Fhash512,
+    Mode::Fhash512,
+    digest::consts::U64,
+    "[`fhash512`] as a [`digest::Digest`]."
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_fhash256_length() {
-        let h = fhash256(b"hello");
-        assert_eq!(h.len(), 32);
+    fn streaming_modes_match_one_shot_functions() {
+        for (mode, expected) in [
+            (Mode::Fhash256, fhash256(b"hello").to_vec()),
+            (Mode::Fhash512, fhash512(b"hello").to_vec()),
+            (Mode::Xof(100), fhash_xof(b"hello", 100)),
+        ] {
+            let mut hasher = Hasher::new(mode);
+            hasher.update(b"hel");
+            hasher.update(b"lo");
+            assert_eq!(hasher.finalize(), expected);
+        }
     }
 
     #[test]
-    fn test_fhash512_length() {
-        let h = fhash512(b"hello");
-        assert_eq!(h.len(), 64);
-    }
-
-    #[test]
-    fn test_xof_length() {
-        let h = fhash_xof(b"hello", 100);
-        assert_eq!(h.len(), 100);
-    }
-
-    #[test]
-    fn test_xof_domain_separated_from_fixed() {
-        // fhash256 (domain 0x00) and fhash_xof (domain 0x02) must differ
-        let h256 = fhash256(b"test");
-        let hxof = fhash_xof(b"test", 32);
-        assert_ne!(&h256[..], &hxof[..]);
-    }
-
-    #[test]
-    fn test_xof_has_prefix_property() {
-        let h32 = fhash_xof(b"hello", 32);
-        let h64 = fhash_xof(b"hello", 64);
-        assert_eq!(&h64[..32], &h32[..]);
+    fn fixed_digests_are_not_xof_prefixes() {
+        assert_ne!(&fhash_xof(b"test", 32)[..], &fhash256(b"test")[..]);
+        assert_ne!(&fhash_xof(b"test", 64)[..], &fhash512(b"test")[..]);
+        assert_ne!(&fhash512(b"test")[..32], &fhash256(b"test")[..]);
     }
 
     #[test]
     #[cfg(feature = "fast")]
-    fn test_fast_hash() {
+    fn fast_hasher_matches_one_shot() {
         use core::hash::Hasher;
-        let h1 = fhash_fast64(b"hello");
-        let h2 = fhash_fast64(b"hello");
-        let h3 = fhash_fast64(b"world");
-        assert_eq!(h1, h2);
-        assert_ne!(h1, h3);
-
         let mut hasher = FhashHasher::new();
         hasher.write(b"hello");
-        let hash_val = hasher.finish();
-        assert_eq!(hash_val, h1);
+        assert_eq!(hasher.finish(), fhash_fast64(b"hello"));
+        assert_ne!(fhash_fast64(b"hello"), fhash_fast64(b"world"));
     }
 
     #[test]
     #[cfg(feature = "digest")]
-    fn test_digest_trait() {
+    fn digest_types_match_one_shot_functions() {
         use digest::Digest;
-        let mut hasher = Hasher::new(0x00, 16);
-        Digest::update(&mut hasher, b"hello");
-        let res = Digest::finalize(hasher);
-        assert_eq!(res.len(), 32);
-
-        let expected = fhash256(b"hello");
-        assert_eq!(res.as_slice(), &expected[..]);
+        assert_eq!(
+            Fhash256::digest(b"hello").as_slice(),
+            &fhash256(b"hello")[..]
+        );
+        assert_eq!(
+            Fhash512::digest(b"hello").as_slice(),
+            &fhash512(b"hello")[..]
+        );
     }
 }

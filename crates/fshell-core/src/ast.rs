@@ -302,6 +302,16 @@ pub enum HashMode {
     Xof(usize),
 }
 
+impl From<HashMode> for fshell_hash::Mode {
+    fn from(mode: HashMode) -> Self {
+        match mode {
+            HashMode::Hash256 => Self::Fhash256,
+            HashMode::Hash512 => Self::Fhash512,
+            HashMode::Xof(len) => Self::Xof(len),
+        }
+    }
+}
+
 /// Maximum XOF output accepted by shell hash commands and pipeline stages.
 ///
 /// The library API remains unbounded for callers that manage allocation limits

@@ -2506,22 +2506,7 @@ async fn execute_pipeline_inner(
                                 }
                                 match payload {
                                     PipelinePayload::Data(mut val_arc) => {
-                                        let mut hasher = match mode {
-                                            fshell_core::HashMode::Hash256 => {
-                                                fshell_hash::Hasher::new(0x00, 16)
-                                            }
-                                            fshell_core::HashMode::Hash512 => {
-                                                fshell_hash::Hasher::new(0x04, 16)
-                                            }
-                                            fshell_core::HashMode::Xof(_) => {
-                                                fshell_hash::Hasher::new(0x02, 16)
-                                            }
-                                        };
-                                        let output_len = match mode {
-                                            fshell_core::HashMode::Hash256 => 32,
-                                            fshell_core::HashMode::Hash512 => 64,
-                                            fshell_core::HashMode::Xof(len) => len,
-                                        };
+                                        let mut hasher = fshell_hash::Hasher::new(mode.into());
                                         match val_arc.as_ref() {
                                             Val::Blob(bytes) => hasher.update(bytes),
                                             value => {
@@ -2530,7 +2515,7 @@ async fn execute_pipeline_inner(
                                                 }
                                             }
                                         }
-                                        let digest = hasher.finalize(output_len);
+                                        let digest = hasher.finalize();
                                         let mut hash_hex = String::with_capacity(digest.len() * 2);
                                         for b in digest {
                                             hash_hex.push_str(&format!("{:02x}", b));
@@ -2567,24 +2552,9 @@ async fn execute_pipeline_inner(
                                         }
                                     }
                                     PipelinePayload::Bytes(b) => {
-                                        let mut hasher = match mode {
-                                            fshell_core::HashMode::Hash256 => {
-                                                fshell_hash::Hasher::new(0x00, 16)
-                                            }
-                                            fshell_core::HashMode::Hash512 => {
-                                                fshell_hash::Hasher::new(0x04, 16)
-                                            }
-                                            fshell_core::HashMode::Xof(_) => {
-                                                fshell_hash::Hasher::new(0x02, 16)
-                                            }
-                                        };
-                                        let output_len = match mode {
-                                            fshell_core::HashMode::Hash256 => 32,
-                                            fshell_core::HashMode::Hash512 => 64,
-                                            fshell_core::HashMode::Xof(len) => len,
-                                        };
+                                        let mut hasher = fshell_hash::Hasher::new(mode.into());
                                         hasher.update(&b);
-                                        let digest = hasher.finalize(output_len);
+                                        let digest = hasher.finalize();
                                         let hash_hex = digest
                                             .iter()
                                             .map(|x| format!("{:02x}", x))
@@ -2608,20 +2578,7 @@ async fn execute_pipeline_inner(
                             }
                         } else {
                             let mut count = 0;
-                            let mut hasher = match mode {
-                                fshell_core::HashMode::Hash256 => {
-                                    fshell_hash::Hasher::new(0x00, 16)
-                                }
-                                fshell_core::HashMode::Hash512 => {
-                                    fshell_hash::Hasher::new(0x04, 16)
-                                }
-                                fshell_core::HashMode::Xof(_) => fshell_hash::Hasher::new(0x02, 16),
-                            };
-                            let output_len = match mode {
-                                fshell_core::HashMode::Hash256 => 32,
-                                fshell_core::HashMode::Hash512 => 64,
-                                fshell_core::HashMode::Xof(len) => len,
-                            };
+                            let mut hasher = fshell_hash::Hasher::new(mode.into());
 
                             while let Some(payload) = rx.recv().await {
                                 if env_clone.pipeline_cancelled() {
@@ -2650,7 +2607,7 @@ async fn execute_pipeline_inner(
                                 }
                             }
 
-                            let digest = hasher.finalize(output_len);
+                            let digest = hasher.finalize();
                             let mut hash_hex = String::with_capacity(digest.len() * 2);
                             for b in digest {
                                 hash_hex.push_str(&format!("{:02x}", b));
