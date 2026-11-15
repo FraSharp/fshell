@@ -100,7 +100,6 @@ fshell-hash = { workspace = true }
 fshell-history = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
-clap = { workspace = true }
 indexmap = { workspace = true }
 ustr = { workspace = true }
 fshell-terminal = { workspace = true }

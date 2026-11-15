@@ -1127,3 +1127,96 @@ fn hostname_prefers_the_environment_and_falls_back_to_the_system_name() -> io::R
     }
     fixture.close()
 }
+
+/// `-h` and `--help` print the same help, which opens with the summary and
+/// the usage line, and succeed without starting a shell.
+#[test]
+fn help_describes_the_command_line() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let long = command(&fixture)?.args(["--help"]).run().expect("--help");
+    let short = command(&fixture)?.args(["-h"]).run().expect("-h");
+    assert_eq!(long.status.code(), Some(0), "{long:?}");
+    assert_eq!(long.capture.stderr, b"", "{long:?}");
+    assert_eq!(short.capture.stdout, long.capture.stdout);
+    let help = String::from_utf8_lossy(&long.capture.stdout);
+    assert_eq!(
+        help.lines().take(3).collect::<Vec<_>>(),
+        [
+            "fsh - A structured data shell with typed pipelines and capability-based security",
+            "",
+            "Usage: fsh [OPTION]... [SCRIPT] [ARG]...",
+        ]
+    );
+    fixture.close()
+}
+
+#[test]
+fn version_is_one_line_naming_the_shell() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let long = command(&fixture)?
+        .args(["--version"])
+        .run()
+        .expect("--version");
+    let short = command(&fixture)?.args(["-V"]).run().expect("-V");
+    assert_eq!(long.status.code(), Some(0), "{long:?}");
+    assert_eq!(short.capture.stdout, long.capture.stdout);
+    let version = String::from_utf8_lossy(&long.capture.stdout);
+    assert!(
+        version.starts_with("fsh ") && version.ends_with('\n') && version.lines().count() == 1,
+        "{version:?}"
+    );
+    fixture.close()
+}
+
+/// A command line fsh cannot read is a usage error: status 2, the problem,
+/// a correction when one is close, and the usage line.
+#[test]
+fn a_malformed_command_line_is_a_usage_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let usage =
+        "usage: fsh [OPTION]... [SCRIPT] [ARG]...\nTry 'fsh --help' for more information.\n";
+    for (arguments, problem) in [
+        (
+            &["--natve", "-c", "1"][..],
+            "fsh: unknown option '--natve'\ndid you mean '--native'?\n",
+        ),
+        (
+            &["--error-format", "fancy", "-c", "1"][..],
+            "fsh: invalid value 'fancy' for --error-format: expected one of 'graphical', 'compact', 'json'\n",
+        ),
+        (&["-c"][..], "fsh: option '-c' requires a value (COMMAND)\n"),
+    ] {
+        let output = fixture
+            .command(shell_executable()?)
+            .args(arguments)
+            .run()
+            .expect("malformed command line");
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        assert_eq!(output.capture.stdout, b"", "{arguments:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stderr),
+            format!("{problem}{usage}"),
+            "{arguments:?}"
+        );
+    }
+    fixture.close()
+}
+
+/// Everything after SCRIPT is the script's, however much it looks like an
+/// option of fsh's own; with `-c`, the first operand names the command.
+#[test]
+fn the_arguments_after_the_script_are_the_scripts() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("args.sh", b"echo \"$0|$*\"\n")?;
+    let script = command(&fixture)?
+        .args(["--posix", "args.sh", "--native", "-c", "x"])
+        .run()
+        .expect("script with option-like arguments");
+    assert_output(&script, 0, b"args.sh|--native -c x\n", b"");
+    let inline = command(&fixture)?
+        .args(["--posix", "-c", "echo \"$0|$*\"", "name", "--strict", "-x"])
+        .run()
+        .expect("command with option-like arguments");
+    assert_output(&inline, 0, b"name|--strict -x\n", b"");
+    fixture.close()
+}

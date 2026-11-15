@@ -45,20 +45,26 @@ fshell resolves its configuration directory in the following order of precedence
 
 ## cli flags & startup options
 
-| flag | short | value type | description |
+`fsh --help` lists the same options; `src/cli.rs` declares them. options come before SCRIPT: everything after it is the script's arguments (`$1`, `$2`, `$@`), and with `-c` the first operand names the command (`$0`). a command line fsh cannot read exits with status 2.
+
+| option | short | value | description |
 |---|---|---|---|
-| `script` | (pos) | `Option<String>` | path to `.fsh` or POSIX script to execute non-interactively |
-| `--command` | `-c` | `Option<String>` | run inline command string and exit |
-| `--strict` | `-s` | `bool` | strict capability mode — deny all access unless explicitly granted |
-| `--posix` | | `bool` | run in POSIX compatibility mode via `fshell-posix` |
-| `--login` | `-l` | `bool` | run as login shell (sources the login profiles; see [startup files](#startup-files)) |
-| `--interactive` | `-i` | `bool` | run as an interactive shell: `-c` or a script also runs the interactive startup files |
-| `--resume` | `-r` | `Option<String>` | resume saved session by ID or show interactive picker |
-| `--error-format` | | `String` | error format: `graphical`, `compact`, or `json` |
-| `--no-color` | | `bool` | disable colored terminal output |
-| `--no-dym` | | `bool` | disable "did you mean" typo suggestions |
-| `--suggestion-mode`| | `String` | suggestion mode: `blocking` or `deferred` |
-| `--handoff` | | `String` | internal: restore state from JSON handoff file during `reload --full` |
+| `SCRIPT` | (operand) | path | the `.fsh` or POSIX script to run non-interactively |
+| `--command` | `-c` | `COMMAND` | run the command and exit |
+| `--strict` | `-s` | | strict capability mode — deny all access unless explicitly granted |
+| `--posix` | | | run every program with the POSIX engine (`fshell-posix`) |
+| `--native` | | | run every program with the native engine, never the POSIX one |
+| `--login` | `-l` | | run as login shell (sources the login profiles; see [startup files](#startup-files)) |
+| `--interactive` | `-i` | | run as an interactive shell: `-c` or a script also runs the interactive startup files |
+| `--resume[=ID]` | `-r` | `ID`, attached | resume the saved session ID; alone, show the session picker |
+| `--error-format` | | `graphical`, `compact` or `json` | how errors are written |
+| `--no-color` | | | write errors without colour |
+| `--no-dym` | | | disable "did you mean" typo suggestions |
+| `--suggestion-mode` | | `blocking` or `deferred` | when a typo suggestion is shown |
+| `--help` | `-h` | | show the options |
+| `--version` | `-V` | | show the version |
+
+two whole command lines are internal, written by one fsh for another and never combined with options: `fsh --handoff PATH`, which `reload --full` uses to restore a session from a JSON handoff file, and `fsh --child PATH`, which runs a POSIX subshell or background job from its parent's handoff.
 
 ---
 

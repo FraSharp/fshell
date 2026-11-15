@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use clap::Parser;
 use fshell_core::Val;
 use fshell_core::diagnostic::FshDiag;
 use fshell_engine::command::Invocation;
@@ -10,96 +9,15 @@ use fshell_engine::trace::{SpanOutcome, TraceMode, TraceSink};
 use fshell_engine::{EngineError, Flow, PipelinePayload};
 use std::sync::Arc;
 
-#[derive(Parser)]
-#[command(
-    name = "fsh",
-    version = env!("FSH_FULL_VERSION"),
-    about = "A structured data shell with typed pipelines and capability-based security",
-    long_about = "fsh is a next-generation shell that replaces fragile text pipelines \
-                  with structured data flows. Every value carries its type through the \
-                  pipeline — integers, maps, dates, and object graphs.\n\n\
-                  Capability-based security means commands only access what you \
-                  explicitly grant. Run with --strict to start with no default permissions.",
-    after_help = "DOCUMENTATION:\n\
-                  * For builtins: try `help <name>` or `fsh help <name>`\n\
-                  * For language reference: `man fsh` or read docs/LANGUAGE.md\n\
-                  * For migration from bash/zsh/fish: see docs/MIGRATION.md"
-)]
-struct Cli {
-    /// Path to an fsh script file to execute non-interactively
-    script: Option<String>,
-
-    /// Arguments passed to the script ($1, $2, $@)
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    args: Vec<String>,
-
-    /// Run an inline fsh command and exit
-    #[arg(short = 'c', long = "command", value_name = "COMMAND")]
-    command: Option<String>,
-
-    /// Enable strict capability mode — deny all access unless explicitly granted via with caps(...)
-    #[arg(short = 's', long = "strict")]
-    strict: bool,
-
-    /// Restore session state from a handoff file (internal, used by reload --full)
-    #[arg(long = "handoff", value_name = "PATH", hide = true)]
-    handoff: Option<String>,
-
-    /// Run as a subshell or background job of the shell that wrote the
-    /// handoff at PATH: its state and already-parsed program (internal)
-    #[arg(long = "child", value_name = "PATH", hide = true)]
-    child: Option<String>,
-
-    /// Error output format: graphical, compact, or json
-    #[arg(long = "error-format", value_name = "FORMAT")]
-    error_format: Option<String>,
-
-    /// Disable colored error output
-    #[arg(long = "no-color")]
-    no_color: bool,
-
-    /// Disable "did you mean" command suggestions
-    #[arg(long = "no-dym")]
-    no_dym: bool,
-
-    /// DYM mode: "blocking" or "deferred"
-    #[arg(long = "suggestion-mode", value_name = "MODE")]
-    suggestion_mode: Option<String>,
-
-    /// Resume a saved session by ID, or show picker if "ask"
-    #[arg(short = 'r', long = "resume", num_args = 0..=1, default_missing_value = "ask")]
-    resume: Option<String>,
-
-    /// Run as a login shell
-    #[arg(short = 'l', long = "login")]
-    login: bool,
-
-    /// Run as an interactive shell: source the interactive startup files even
-    /// for `-c` or a script (`fsh -l -i -c '...'` behaves like a terminal shell)
-    #[arg(short = 'i', long = "interactive")]
-    interactive: bool,
-
-    /// Run in POSIX compatibility mode (sh/bash execution via fshell-posix)
-    #[arg(long = "posix")]
-    posix: bool,
-
-    /// Disable the POSIX fallback — interpret input as fsh-native only
-    #[arg(long = "native")]
-    native: bool,
-}
+mod cli;
+use cli::Cli;
 
 /// Apply the CLI's error-rendering and suggestion flags to shell options.
 /// Shared by the `-c` path and the script/REPL path.
 fn apply_cli_render_options(env: &fshell_engine::Env, cli: &Cli) {
-    let error_format = cli.error_format.as_deref().and_then(|s| match s {
-        "graphical" => Some(fshell_render::RenderFormat::Graphical),
-        "compact" => Some(fshell_render::RenderFormat::Compact),
-        "json" => Some(fshell_render::RenderFormat::Json),
-        _ => None,
-    });
     let mut opts = env.options.write();
-    if let Some(fmt) = error_format {
-        opts.error_format = fmt;
+    if let Some(format) = cli.error_format {
+        opts.error_format = format;
     }
     if cli.no_color {
         opts.error_color = false;
@@ -107,16 +25,8 @@ fn apply_cli_render_options(env: &fshell_engine::Env, cli: &Cli) {
     if cli.no_dym {
         opts.did_you_mean = false;
     }
-    if let Some(ref mode) = cli.suggestion_mode {
-        match mode.as_str() {
-            "blocking" => opts.suggestion_mode = fshell_engine::SuggestionMode::Blocking,
-            "deferred" => opts.suggestion_mode = fshell_engine::SuggestionMode::Deferred,
-            _ => {
-                eprintln!(
-                    "\x1b[1;33mWarning: Unknown suggestion-mode '{mode}', expected 'blocking' or 'deferred'\x1b[0m"
-                );
-            }
-        }
+    if let Some(mode) = cli.suggestion_mode {
+        opts.suggestion_mode = mode;
     }
     if cli.posix {
         opts.interp_mode = fshell_engine::frontend::InterpMode::Posix;
@@ -202,12 +112,15 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
     }
 
     let mut cli_parse = trace_span(&trace, "cli.parse", TraceMode::Startup);
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::parse(std::env::args_os().skip(1)) {
         Ok(cli) => cli,
-        Err(error) => {
-            let code = error.exit_code();
-            let _ = error.print();
-            exit_with_trace(&trace, code, TraceMode::Startup, SpanOutcome::Exit);
+        Err(cli::Exit::Print(text)) => {
+            print!("{text}");
+            exit_with_trace(&trace, 0, TraceMode::Startup, SpanOutcome::Exit);
+        }
+        Err(cli::Exit::Usage(message)) => {
+            eprintln!("{message}");
+            exit_with_trace(&trace, 2, TraceMode::Startup, SpanOutcome::Exit);
         }
     };
     finish_span(&mut cli_parse, SpanOutcome::Ok);
@@ -903,61 +816,10 @@ fn init_posix_handler() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
+    use fshell_engine::Env;
     use fshell_engine::handoff::HandoffState;
-    use fshell_engine::{Env, SuggestionMode};
     use fshell_hash::FxHashMap;
     use std::collections::HashSet;
-
-    #[test]
-    fn test_cli_help_includes_hints() {
-        let mut cmd = Cli::command();
-        let mut buf = Vec::new();
-        cmd.write_help(&mut buf).unwrap();
-        let help_text = String::from_utf8(buf).unwrap();
-        assert!(
-            help_text.contains("For builtins: try `help <name>`"),
-            "Help text should contain builtin hint"
-        );
-        assert!(
-            help_text.contains("For language reference: `man fsh`"),
-            "Help text should contain language reference hint"
-        );
-        assert!(
-            help_text.contains("For migration from bash/zsh/fish: see docs/MIGRATION.md"),
-            "Help text should contain migration guide hint"
-        );
-    }
-
-    #[test]
-    fn cli_render_flags_map_to_shell_options() {
-        for (format, expected) in [
-            ("graphical", fshell_render::RenderFormat::Graphical),
-            ("compact", fshell_render::RenderFormat::Compact),
-            ("json", fshell_render::RenderFormat::Json),
-        ] {
-            let cli = Cli::try_parse_from(["fsh", "-c", "true", "--error-format", format])
-                .expect("valid error format should parse");
-            let env = Env::for_command();
-            apply_cli_render_options(&env, &cli);
-            assert_eq!(env.options.read().error_format, expected);
-        }
-
-        for (mode, expected) in [
-            ("blocking", SuggestionMode::Blocking),
-            ("deferred", SuggestionMode::Deferred),
-        ] {
-            let cli = Cli::try_parse_from(["fsh", "-c", "true", "--suggestion-mode", mode])
-                .expect("valid suggestion mode should parse");
-            let env = Env::for_command();
-            env.options.write().suggestion_mode = match expected {
-                SuggestionMode::Blocking => SuggestionMode::Deferred,
-                SuggestionMode::Deferred => SuggestionMode::Blocking,
-            };
-            apply_cli_render_options(&env, &cli);
-            assert_eq!(env.options.read().suggestion_mode, expected);
-        }
-    }
 
     #[test]
     fn login_flag_records_the_supplied_invocation_mode() {
