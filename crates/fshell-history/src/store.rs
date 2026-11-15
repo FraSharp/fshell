@@ -142,9 +142,7 @@ impl HistoryStore {
 
     fn create_schema(&self) -> Result<(), HistoryError> {
         let mut conn = self.connection.lock();
-        // Write-ahead logging is a property of the file, not the connection:
-        // readers in another process keep working while this one writes.
-        let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        enable_wal(&conn)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if table_exists(&conn, "history")? && version >= SCHEMA_VERSION {
             return Ok(());
@@ -512,6 +510,30 @@ fn select_entries(
         })
     })?;
     rows.collect()
+}
+
+/// Put the file in write-ahead logging, a property of the file rather than the
+/// connection, so readers in another process keep working while one writes.
+///
+/// Switching takes an exclusive lock without SQLite's busy handler, so a shell
+/// that opens a new ledger while another switches it would fail at once; it
+/// waits here instead, as long as the busy timeout lets any other statement.
+fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result.map(drop),
+        }
+    }
 }
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {

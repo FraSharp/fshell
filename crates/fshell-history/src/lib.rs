@@ -64,8 +64,10 @@ static SHARED: Mutex<Option<Arc<HistoryStore>>> = Mutex::new(None);
 /// Open the ledger at its default path and install it for this process.
 ///
 /// Every entry point calls this once; a second call returns the handle the
-/// first one installed.
+/// first one installed. A one-shot invocation's own row is in the ledger
+/// before this returns, so what the invocation reads includes itself.
 pub fn init() -> Result<Arc<HistoryStore>, HistoryError> {
+    invocation::wait_for_invocation();
     if let Some(store) = shared() {
         return Ok(store);
     }
