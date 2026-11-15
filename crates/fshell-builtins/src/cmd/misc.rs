@@ -101,7 +101,9 @@ pub static RELOAD: CommandSpec = CommandSpec {
     name: "reload",
     aliases: &[],
     summary: "Re-read the configuration, or restart the shell",
-    description: "Runs `init.fsh` again. `--full` instead replaces the shell process \
+    description: "Applies the configuration again, as `config reload`: the options \
+        that can be saved return to their defaults, then `settings.toml`, the saved \
+        functions and `init.fsh` are applied. `--full` instead replaces the shell process \
         with a fresh `fsh` that keeps the variables, functions, capabilities, \
         hooks, options and directory. The build options first rebuild fshell \
         from its source tree with cargo (`-b` in the profile of the running \
@@ -129,7 +131,7 @@ pub static RELOAD: CommandSpec = CommandSpec {
     examples: &[
         Example {
             input: "reload",
-            explanation: "Apply edits to init.fsh.",
+            explanation: "Apply edits to settings.toml and init.fsh.",
         },
         Example {
             input: "reload -br",
@@ -153,19 +155,7 @@ pub fn reload_builtin(
     let is_full = is_build || args.flag("full");
 
     if !is_full {
-        let env_clone = env.clone();
-        tokio::spawn(async move {
-            match fshell_engine::load_config_script(&env_clone).await {
-                Ok(()) => {
-                    println!("  {}  configuration re-sourced", Color::Green.paint("[ok]"));
-                }
-                Err(e) => {
-                    eprintln!("\x1b[1;31mreload error:\x1b[0m {e}");
-                    println!("  {}  config load failed", Color::Red.paint("[!]"));
-                }
-            }
-        });
-        return Ok(());
+        return crate::cmd::config::reload_configuration(env);
     }
 
     if is_build {

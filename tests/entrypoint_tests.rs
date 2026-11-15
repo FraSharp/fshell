@@ -46,20 +46,6 @@ fn command_like_script_arguments_do_not_replace_the_script() {
 }
 
 #[test]
-fn non_login_script_sees_fsh_login_false() {
-    let cmd = FshCmd::new();
-    let script = cmd
-        .create_file("login-state.fsh", "echo $FSH_LOGIN\n")
-        .expect("script fixture should be written");
-    let output = cmd
-        .arg(script)
-        .run()
-        .expect("script invocation should start");
-
-    output.assert_success().assert_stdout_trimmed_eq("false");
-}
-
-#[test]
 fn fshell_multicall_name_runs_the_shell() {
     let (cmd, _symlink) = FshCmd::multicall("fshell");
     let output = cmd

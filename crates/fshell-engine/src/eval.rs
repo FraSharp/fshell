@@ -917,15 +917,18 @@ async fn every_tick(body: &[Stmt], env: &Env) -> Result<Vec<Val>, EngineError> {
     Ok(results)
 }
 
-/// `env` is the shell's environment map: a value bound to it would be
-/// replaced by the environment the next time it is read.
+/// `env` and `options` are read from the shell itself: a value bound to
+/// either would never be seen.
 fn check_assignable(name: &str) -> Result<(), EngineError> {
-    if name == "env" {
-        return Err(EngineError::from(
+    match name {
+        "env" => Err(EngineError::from(
             "`env` is the shell's environment and cannot be assigned; use `export NAME=value` to change one of its variables",
-        ));
+        )),
+        "options" => Err(EngineError::from(
+            "`options` is the shell's options and cannot be assigned; use `setopt`, `unsetopt` or `config set` to change one",
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 pub(crate) fn resolve_ident_value(name: &str, env: &Env) -> Val {
@@ -966,6 +969,9 @@ fn lookup_variable_fallback(name: &str, env: &Env) -> Result<Val, EngineError> {
     }
     if name == "env" {
         env.ensure_env_populated();
+    }
+    if name == "options" {
+        return Ok(env.options_record());
     }
     if let Some(val) = env.special_vars.resolve(name) {
         return Ok(val);

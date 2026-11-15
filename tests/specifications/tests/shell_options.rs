@@ -1,0 +1,154 @@
+//! Every shell option is read, set and checked by name through `Env`, and
+//! `$options` always shows their current values.
+
+use fshell_core::diagnostic::{DiagnosticExt, ErrorCode};
+use fshell_core::{FxIndexMap, Val};
+use fshell_engine::{Env, ShellOptions};
+use ustr::ustr;
+
+fn text(value: &str) -> Val {
+    Val::String(value.to_string())
+}
+
+fn texts(values: &[&str]) -> Val {
+    Val::List(values.iter().map(|value| text(value)).collect())
+}
+
+fn record(entries: &[(&str, &str)]) -> Val {
+    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    for (key, value) in entries {
+        map.insert(ustr(key), text(value));
+    }
+    Val::Map(map)
+}
+
+#[test]
+fn every_kind_of_option_reads_back_what_it_was_set_to() {
+    let env = Env::for_command();
+    for (key, value) in [
+        ("pipefail", Val::Bool(true)),
+        ("autocd", Val::Bool(false)),
+        ("sort_max_items", Val::Int(500_000)),
+        ("sandbox_mode", text("deny-all")),
+        ("error_format", text("compact")),
+        ("suggestion_mode", text("blocking")),
+        ("clear_on_reload", text("never")),
+        ("session_restore", text("auto")),
+        ("disabled_builtins", texts(&["ls", "grep"])),
+        ("host_rc", texts(&["~/.bashrc", "/etc/bash.bashrc"])),
+        ("command_binaries", record(&[("grep", "/opt/bin/rg")])),
+        ("prompt", text("> ")),
+        ("prompt_right", text("{cwd}")),
+        ("keybinding", text("vi")),
+    ] {
+        env.set_option(key, &value).expect(key);
+        assert_eq!(env.option_value(key).expect(key), value, "{key}");
+    }
+}
+
+#[test]
+fn words_and_numbers_given_as_text_are_converted() {
+    let env = Env::for_command();
+    env.set_option("notify", &text("on")).expect("on");
+    env.set_option("sort_max_items", &text("200"))
+        .expect("an integer as text");
+    env.set_option("disabled_builtins", &text("ls, grep"))
+        .expect("comma-separated words");
+    assert_eq!(env.option_value("notify").expect("notify"), Val::Bool(true));
+    assert_eq!(
+        env.option_value("options.sort_max_items")
+            .expect("prefixed key"),
+        Val::Int(200)
+    );
+    assert_eq!(
+        env.option_value("disabled_builtins").expect("list"),
+        texts(&["ls", "grep"])
+    );
+}
+
+#[test]
+fn an_invalid_value_is_refused_and_changes_nothing() {
+    let env = Env::for_command();
+    for (key, value, message) in [
+        (
+            "pipefail",
+            text("maybe"),
+            "pipefail takes on or off, not 'maybe'",
+        ),
+        (
+            "sort_max_items",
+            Val::Int(1),
+            "sort_max_items must be between 100 and 10000000",
+        ),
+        (
+            "sandbox_mode",
+            text("loose"),
+            "sandbox_mode must be one of prompt, deny-all, monitor, off, not 'loose'",
+        ),
+        (
+            "host_rc",
+            text(".bashrc"),
+            "host_rc files are absolute or start with ~/, not '.bashrc'",
+        ),
+        (
+            "keybinding",
+            text("ed"),
+            "keybinding must be one of emacs, vi, not 'ed'",
+        ),
+        (
+            "no_such_option",
+            Val::Bool(true),
+            "unknown option 'no_such_option'",
+        ),
+    ] {
+        let before = env.options_record();
+        let error = env.set_option(key, &value).expect_err(key);
+        assert_eq!(error.code_enum(), Some(ErrorCode::InvalidArgument), "{key}");
+        assert_eq!(error.to_string(), message, "{key}");
+        assert_eq!(env.options_record(), before, "{key}");
+    }
+}
+
+#[test]
+fn the_options_record_holds_every_option_at_its_current_value() {
+    let env = Env::for_command();
+    env.set_option("pipefail", &Val::Bool(true))
+        .expect("pipefail");
+    let Val::Map(options) = env.options_record() else {
+        unreachable!("the options record is a record");
+    };
+    let keys: Vec<&str> = options.keys().map(|key| key.as_str()).collect();
+    assert_eq!(keys, ShellOptions::keys().collect::<Vec<_>>());
+    assert_eq!(options.get(&ustr("pipefail")), Some(&Val::Bool(true)));
+    for key in ShellOptions::keys().filter(|key| *key != "pipefail") {
+        assert_eq!(
+            options.get(&ustr(key)),
+            ShellOptions::default_value(key).as_ref(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn only_the_options_describing_one_session_are_session_only() {
+    let session_only: Vec<&str> = ShellOptions::keys()
+        .filter(|key| ShellOptions::is_session_only(key))
+        .collect();
+    assert_eq!(session_only, ["errexit", "noexec", "xtrace", "verbose"]);
+}
+
+#[test]
+fn resetting_saveable_options_keeps_the_session_only_ones() {
+    let env = Env::for_command();
+    env.set_option("pipefail", &Val::Bool(true))
+        .expect("pipefail");
+    env.set_option("prompt", &text("> ")).expect("prompt");
+    env.set_option("xtrace", &Val::Bool(true)).expect("xtrace");
+    env.reset_saveable_options().expect("reset");
+    assert_eq!(
+        env.option_value("pipefail").expect("pipefail"),
+        Val::Bool(false)
+    );
+    assert_eq!(env.option_value("prompt").expect("prompt"), text(""));
+    assert_eq!(env.option_value("xtrace").expect("xtrace"), Val::Bool(true));
+}

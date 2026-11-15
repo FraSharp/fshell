@@ -101,7 +101,7 @@ lists the exported environment as one record per variable, with its `key` and `v
 - `unset <name>`: removes the variable and the function `<name>`; `unset -f <name>` removes only the function.
 
 ### `setopt` / `unsetopt`
-toggles fshell runtime options (`crates/fshell-engine/src/options.rs`):
+turns boolean options on or off in this shell (`crates/fshell-engine/src/options.rs`); `--save` also keeps the change for later interactive shells (see [configuration](CONFIGURATION.md#saving-settings-settingstoml)):
 
 ```fsh
 setopt errexit          # exit on error (set -e)
@@ -109,15 +109,23 @@ setopt pipefail         # non-zero exit if any pipeline stage fails
 setopt noexec           # parse syntax without executing
 setopt quiet_aliases    # silence shadow warnings
 unsetopt did_you_mean   # disable "did you mean" suggestions
+setopt --save pipefail  # and in every later interactive shell
 ```
 
+`errexit`, `noexec`, `xtrace` and `verbose` apply to one session and cannot be saved.
+
 ### `config`
-inspects and edits shell configuration files (`config.toml`):
+shows, changes and saves options. a change applies to this shell only unless it is saved to `settings.toml`:
 
 ```fsh
-config get prompt.theme
-config set prompt.transient true
-config edit
+config                              # every option, as settings.toml writes it (also: config list)
+config get sort_max_items
+config set keybinding vi            # this shell only
+config set --save sort_max_items 500000
+config save theme prompt            # save options' current values
+config forget sort_max_items        # later shells use the default again
+config reload                       # apply settings.toml and init.fsh again
+config tui                          # browse and change options interactively
 ```
 
 ### `load_env_file` / `eval_direnv`
@@ -388,23 +396,26 @@ for a plain-language explanation of a pipeline, use the assistant:
 `ai --explain "ps | filter cpu > 50.0 | map pid command"`.
 
 ### `reload`
-re-runs `init.fsh`, or with `--full` replaces the shell process with a fresh `fsh` that keeps its variables, functions, capabilities, hooks, options and directory. `-b`/`--build` (with `-d`/`--build-debug` or `-r`/`--build-release` to choose the profile, as in `-br`) first rebuilds fshell from its source tree with cargo.
+returns the saveable options to their defaults and applies `settings.toml`, `functions/` and `init.fsh` again (as `config reload`), or with `--full` replaces the shell process with a fresh `fsh` that keeps its variables, functions, capabilities, hooks, options and directory. `-b`/`--build` (with `-d`/`--build-debug` or `-r`/`--build-release` to choose the profile, as in `-br`) first rebuilds fshell from its source tree with cargo.
 
 ### `alias`
-defines or lists command aliases:
+defines or lists command aliases in this shell; `--save` also keeps the definition for later interactive shells:
 
 ```fsh
 alias g="git"
 alias ll="ls -l"
+alias --save ll         # save the alias ll as defined now
+alias -d ll --save      # remove it here and from later shells
 ```
 
 a command-position alias also expands in the line editor when you type the space after it, so you can see the real command before running it (see `expand_aliases` to turn it off).
 
 ### `hook`
-runs a function on a shell event: `precmd`, `preexec`, `chpwd`, `exit`, or a signal such as `INT` or `SIGWINCH` (case-insensitive, with or without `SIG`). `hook` lists every hook and `hook -d EVENT FUNCTION` removes one:
+runs a function on a shell event: `precmd`, `preexec`, `chpwd`, `exit`, or a signal such as `INT` or `SIGWINCH` (case-insensitive, with or without `SIG`). `hook` lists every hook and `hook -d EVENT FUNCTION` removes one. `--save` keeps the registration (or the removal) for later interactive shells, whose startup needs the function from `funcsave` or `init.fsh`:
 
 ```fsh
 hook chpwd update_status_bar
+funcsave update_status_bar; hook --save chpwd update_status_bar
 ```
 
 ### `doctor`
@@ -456,7 +467,7 @@ shows and switches colour themes: the built-in ones and the TOML files in the `t
 theme                   # "Active theme: <name>"
 theme show              # the active theme's name (also: theme current)
 theme list              # one record per available theme (also: theme ls)
-theme set nord          # switch, and save it as the default
+theme set nord          # switch; with --save also for later shells
 theme preview nord      # use until the next command
 theme export [nord]     # a theme, the active one by default, as TOML
 theme diff nord dracula # the colours they set differently
@@ -625,4 +636,4 @@ built-in commands for POSIX compatibility:
 - `echo [-n] [-e] [args...]`: standard string output.
 - `true` / `false`: exit with status 0 or 1.
 - `trap [handler] [signals...]`: signal trap management.
-- `funced <name>` / `funcsave <name>`: interactive function editing and persistence.
+- `funced <name>`: edits a function in `$EDITOR`. `funcsave <name>` saves it to `functions/<name>.fsh` in the configuration directory, replacing an earlier one, for later interactive shells; `funcsave --delete <name>` removes the saved file.

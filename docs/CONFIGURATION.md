@@ -8,9 +8,11 @@ this document describes fshell (`fsh`) configuration files, shell options, promp
 
 - [configuration directory & file layout](#configuration-directory--file-layout)
 - [cli flags & startup options](#cli-flags--startup-options)
-- [shell options (`config.toml`)](#shell-options-configtoml)
+- [startup files](#startup-files)
+- [shell options](#shell-options)
   - [boolean options (`setopt` / `unsetopt`)](#boolean-options-setopt--unsetopt)
   - [value options (`config set`)](#value-options-config-set)
+  - [saving settings (`settings.toml`)](#saving-settings-settingstoml)
 - [prompt customization (`prompt.toml`)](#prompt-customization-prompttoml)
   - [segment types](#segment-types)
   - [separators & styling](#separators--styling)
@@ -29,8 +31,9 @@ fshell resolves its configuration directory in the following order of precedence
 
 ```
 ~/.config/fsh/
-├── init.fsh        # startup script: aliases, custom functions, hooks
-├── config.toml     # persistent shell options & limits
+├── init.fsh        # your startup script; the shell only reads it
+├── settings.toml   # options, aliases and hooks saved with --save
+├── functions/      # functions saved with funcsave, one NAME.fsh each
 ├── prompt.toml     # segment-based prompt layout & colors
 ├── history.db      # sqlite command ledger: what ran, where, and how it ended
 ├── frecency.db     # sqlite directory frecency database (z / zi)
@@ -48,8 +51,8 @@ fshell resolves its configuration directory in the following order of precedence
 | `--command` | `-c` | `Option<String>` | run inline command string and exit |
 | `--strict` | `-s` | `bool` | strict capability mode — deny all access unless explicitly granted |
 | `--posix` | | `bool` | run in POSIX compatibility mode via `fshell-posix` |
-| `--login` | `-l` | `bool` | run as login shell (sources host login profiles) |
-| `--interactive` | `-i` | `bool` | run as an interactive shell: also sources the interactive rc files for `-c` or a script |
+| `--login` | `-l` | `bool` | run as login shell (sources the login profiles; see [startup files](#startup-files)) |
+| `--interactive` | `-i` | `bool` | run as an interactive shell: `-c` or a script also runs the interactive startup files |
 | `--resume` | `-r` | `Option<String>` | resume saved session by ID or show interactive picker |
 | `--error-format` | | `String` | error format: `graphical`, `compact`, or `json` |
 | `--no-color` | | `bool` | disable colored terminal output |
@@ -59,9 +62,35 @@ fshell resolves its configuration directory in the following order of precedence
 
 ---
 
-## shell options (`config.toml`)
+## startup files
 
-options are persisted in `config.toml` and can be inspected or toggled at runtime using `setopt`, `unsetopt`, or `config`.
+a shell started with neither `--login` nor an interactive session (`fsh -c`, `fsh script.fsh`) runs no startup file, so a script behaves the same for every user. otherwise, in this order:
+
+1. an interactive shell applies the options saved in `settings.toml`;
+2. a login shell (`-l`, or a program name starting with `-`) sources, with the POSIX engine, `/etc/profile`, then the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, then `~/.zprofile`;
+3. an interactive shell (a terminal, or `-i`) then sources the host rc files the `host_rc` option names, the functions in `functions/`, defines the saved aliases, sources `init.fsh`, and registers the saved hooks.
+
+`init.fsh` runs last, so what it sets wins over `settings.toml`. a file that fails, or an entry of `settings.toml` that cannot be applied, is reported on stderr as `fsh: PATH: problem`, and startup goes on. `doctor` reports the same problems without starting a shell.
+
+fsh does not source `~/.bashrc` or `~/.zshrc` on its own: they are usually written for that shell (`setopt`, `autoload`, `shopt`) and fail or misbehave elsewhere. to source one anyway:
+
+```fsh
+config set --save host_rc "~/.bashrc"
+```
+
+`host_rc` takes absolute paths or paths starting with `~/`, as a list or as one comma-separated text.
+
+`config reload` (or `reload`) returns the saveable options to their defaults, applies `settings.toml` again and sources `functions/` and `init.fsh` again. the login profiles and host rc files are not sourced again, since they typically extend variables such as `PATH` each time they run.
+
+---
+
+## shell options
+
+an option changed with `setopt`, `unsetopt`, `set` or `config set` applies to the current shell only. it is kept for later interactive shells only when you save it (see [saving settings](#saving-settings-settingstoml)). `$options` holds every option and its current value, in every kind of shell:
+
+```fsh
+if $options.pipefail { echo "pipelines fail on any stage" }
+```
 
 ### boolean options (`setopt` / `unsetopt`)
 
@@ -102,6 +131,8 @@ unsetopt pipefail   # disable option
 ```fsh
 config set pipeline_channel_size 200
 config set sort_max_items 50000
+config get sort_max_items
+config list          # every option, in the form settings.toml takes
 ```
 
 | option | default | range | description |
@@ -111,10 +142,49 @@ config set sort_max_items 50000
 | `stderr_max_bytes` | `1048576` | 1,024–104,857,600 | max bytes retained from subprocess stderr |
 | `notify_threshold` | `10` | 1–3,600 | execution duration threshold (seconds) for task notifications |
 | `sandbox_mode` | `"prompt"` | `String` | sandbox enforcement mode (`prompt`, `deny-all`, `monitor`, `off`)|
-| `error_format` | `"graphical"`| `String` | error display style (`graphical`, `compact`, `json`) |
+| `error_format` | `"auto"`| `String` | error display style (`auto`, `graphical`, `compact`, `explain`, `json`) |
 | `suggestion_mode` | `"deferred"` | `String` | suggestion engine behavior (`blocking`, `deferred`) |
 | `clear_on_reload` | `"ask"` | `String` | clear screen on reload (`ask`, `always`, `never`) |
+| `session_restore` | `"none"` | `String` | resume a saved session at startup (`none`, `auto`, `picker`, `ask`) |
 | `theme` | `"default"` | `String` | active syntax highlighting and terminal UI theme |
+| `prompt` / `prompt_right` | `""` | `String` | the left and right prompt templates; empty is the default prompt |
+| `keybinding` | `"emacs"` | `String` | line editor keymap (`emacs`, `vi`) |
+| `disabled_builtins` | `[]` | list | builtins to turn off, so a command of the same name runs instead |
+| `command_binaries` | `{}` | record | the program a command name runs |
+| `host_rc` | `[]` | list | host shell rc files an interactive shell sources at startup |
+
+### saving settings (`settings.toml`)
+
+nothing you type changes a later shell until you save it. `--save` applies a change here and saves it for every later interactive shell:
+
+```fsh
+setopt --save pipefail                 # also: unsetopt --save
+config set --save sort_max_items 500000
+config save theme prompt               # save the current values of options
+config forget sort_max_items           # later shells use the default again
+alias --save ll = ls -la
+alias --delete ll --save               # remove it here and from later shells
+hook --save precmd stamp
+funcsave stamp                         # functions/stamp.fsh; funcsave --delete stamp
+theme set --save nord
+```
+
+saved options, aliases and hooks live in `settings.toml`:
+
+```toml
+[options]
+pipefail = true
+sort_max_items = 500000
+
+[aliases]
+ll = "ls -la"
+
+[hooks]
+precmd = ["stamp"]
+```
+
+an option saved at its default value is removed from the file, so it follows the default from then on. `errexit`, `noexec`, `xtrace` and `verbose` describe one session and cannot be saved. each save rewrites only the entries it names, under a lock and by atomic replacement, so shells saving at once all keep their change and comments you add to the file survive. a `settings.toml` that does not parse is reported at startup and never overwritten: saving fails until it is fixed or removed. `config tui` saves what you change on its screen the same way.
+
 
 ---
 
@@ -188,7 +258,7 @@ hide_on_zero = true
 
 ## event hooks (`precmd`, `preexec`, `chpwd`)
 
-hooks execute custom functions on specific lifecycle events:
+hooks execute custom functions on specific lifecycle events. a hook registered with `hook` lasts for the session; `hook --save` keeps it for later interactive shells, whose startup needs the function defined by `funcsave` or in `init.fsh`:
 
 ```fsh
 # ~/.config/fsh/init.fsh
@@ -232,6 +302,5 @@ on exit {
 | `FSH_PROMPT` | overrides prompt theme path or inline specification |
 | `FSH_KEYBINDING_MODE` | sets editor keymap (`emacs` or `vi`) |
 | `FSH_STATUS_BAR` | enables/disables the inline status panel (`1` or `0`) |
-| `FSH_PIPELINE_CHANNEL_SIZE` | default channel capacity for pipeline stages |
 | `FSH_CNF_DEBUG` | enables verbose debug logging for "did you mean" resolution |
 | `FSH_TRACE_FILE` | appends opt-in startup and command timing spans as versioned JSONL; see [Timing traces](TRACE.md) |

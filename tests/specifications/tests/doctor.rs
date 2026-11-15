@@ -112,8 +112,50 @@ fn a_configuration_script_that_does_not_parse_fails_the_check() -> io::Result<()
     assert!(
         records[0]["hint"]
             .as_str()
-            .is_some_and(|hint| hint.contains("config edit")),
+            .is_some_and(|hint| hint == "Fix the reported line in init.fsh"),
         "{records:?}"
+    );
+    fixture.close()
+}
+
+#[test]
+fn a_settings_file_that_does_not_parse_fails_the_check() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let settings = fixture.config().join("settings.toml");
+    std::fs::write(&settings, b"[options\n")?;
+    let output = run(&fixture, "doctor | filter check == \"config\"")?;
+    let records = records(&output);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["status"], "fail");
+    let detail = records[0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with(&format!("{} does not parse: ", settings.display())),
+        "{detail}"
+    );
+    assert_eq!(
+        records[0]["hint"],
+        "Fix the reported line, or remove the file to start from the defaults"
+    );
+    assert_eq!(std::fs::read(&settings)?, b"[options\n");
+    fixture.close()
+}
+
+#[test]
+fn a_saved_entry_startup_would_skip_is_a_warning() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let settings = fixture.config().join("settings.toml");
+    std::fs::write(&settings, b"[options]\nfrobnicate = 1\n")?;
+    let output = run(&fixture, "doctor | filter check == \"config\"")?;
+    let records = records(&output);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["status"], "warn");
+    assert_eq!(
+        records[0]["detail"],
+        format!("{}: options.frobnicate: unknown option", settings.display())
+    );
+    assert_eq!(
+        records[0]["hint"],
+        "Startup skips this entry; fix or remove it"
     );
     fixture.close()
 }

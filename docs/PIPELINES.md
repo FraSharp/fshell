@@ -82,7 +82,7 @@ each pipeline stage runs in its own spawned `tokio` task connected by bounded `t
   tokio::spawn                      tokio::spawn                      tokio::spawn
 ```
 
-- **bounded buffer**: default buffer capacity is 100 items (configurable via `FSH_PIPELINE_CHANNEL_SIZE` or `setopt pipeline_channel_size <N>`).
+- **bounded buffer**: default buffer capacity is 100 items (configurable with `config set pipeline_channel_size <N>`).
 - **backpressure**: if a downstream consumer (e.g. `limit 10` or a slow disk writer) stops reading, upstream stages automatically pause on `.send().await`, preventing memory exhaustion.
 
 ### payload representation (`PipelinePayload`)

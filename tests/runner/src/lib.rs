@@ -159,6 +159,11 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     // The POSIX `read` builtin's line splitting moved into the shared
     // descriptor helpers, and its tests moved with it.
     "read_input::tests::",
+    // Login detection, the settings file's entries and atomic replacement,
+    // and which login profiles a login shell sources.
+    "login::tests::",
+    "settings::tests::",
+    "startup::tests::",
 ];
 /// The line editor's own models: what a keystroke does to a list whose rows the
 /// widget windows, and how a scroll offset is clamped.

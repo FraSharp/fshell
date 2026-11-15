@@ -664,7 +664,23 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
 
     let mut restored_state = None;
 
-    // Read config session_restore setting
+    // The saved options decide startup itself (`session_restore`), so they
+    // apply before anything else reads the options.
+    let stdin_is_tty = fshell_terminal::is_stdin_tty();
+    let stdout_is_tty = fshell_engine::is_stdout_a_tty();
+    let is_interactive = !fshell_engine::is_test_mode() && stdin_is_tty && stdout_is_tty;
+    let is_login_shell = matches!(env.vars.read().get("FSH_LOGIN"), Some(Val::Bool(true)));
+    let forced_interactive = env.options.read().interactive;
+    let invocation = fshell_engine::startup::Invocation {
+        login: is_login_shell,
+        interactive: is_interactive || forced_interactive,
+    };
+    let saved_settings = if invocation.interactive {
+        fshell_engine::startup::apply_saved_options(&env)
+    } else {
+        fshell_engine::startup::SavedSettings::default()
+    };
+
     let config_mode = env.options.read().session_restore.clone();
 
     // Determine restore target
@@ -879,43 +895,16 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         .flatten()
         .unwrap_or(false);
 
-    // Login vs non-login startup contract.
-    //
-    // For a login shell (`fsh --login` or argv[0] == "-fsh"), the host
-    // login profiles (PATH, etc.) must be visible at first prompt —
-    // macOS Terminal / `chsh` / `ssh` all start login shells.  That
-    // means login env loading is NOT deferred: we await it here on the
-    // main task so every subsequent command sees a correct `$PATH`.
-    //
-    // For a non-login interactive shell, defer everything except the
-    // minimal amount needed to render the prompt.  The login env shim
-    // is still mode-aware: it knows not to source `/etc/profile` when
-    // `is_login == false`.
-    //
-    // See `crates/fshell-engine/src/login.rs` for the file precedence.
     // Always register default core aliases synchronously
     env.register_alias("l", "ls -l");
     env.register_alias("ll", "ls -la");
 
     // Non-interactive batch mode: if stdin or stdout is not a TTY (e.g. piped or redirected)
-    let stdin_is_tty = fshell_terminal::is_stdin_tty();
-    let stdout_is_tty = fshell_engine::is_stdout_a_tty();
-    let is_interactive = !fshell_engine::is_test_mode() && stdin_is_tty && stdout_is_tty;
-    let is_login_shell = matches!(env.vars.read().get("FSH_LOGIN"), Some(Val::Bool(true)));
-    let forced_interactive = env.options.read().interactive;
-
     if !is_interactive {
         // A login shell, and a shell forced interactive with `fsh -i`, still
-        // sources its startup files before commands arrive on stdin — only
-        // the prompt is impossible without a TTY.
-        if is_login_shell || forced_interactive {
-            let _ = fshell_engine::login::load_login_environment(
-                &env,
-                is_login_shell,
-                forced_interactive,
-            )
-            .await;
-        }
+        // runs its startup files before commands arrive on stdin — only the
+        // prompt is impossible without a TTY.
+        let _ = fshell_engine::startup::run_after_options(&env, invocation, &saved_settings).await;
         // Redirecting only stdout is the one case where the user is sitting at
         // a terminal but no prompt can be drawn. Say so instead of appearing
         // to hang until Ctrl-D.
@@ -975,50 +964,31 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
     } else {
         // Run init synchronously so $PATH, aliases, prompt, and config are immediately
         // available without background task races or terminal conflicts with FTUI.
-        fshell_core::debug_log!("interactive init: synchronous (is_login={is_login_shell})");
-        let mut login_span = env.trace.span(
+        let mut startup_span = env.trace.span(
             env.trace_context,
-            "startup.login_environment",
+            "startup.startup_files",
             env.trace_mode,
             serde_json::Map::new(),
         );
-        let (shell_ok, shell_msg) =
-            match fshell_engine::login::load_login_environment(&env, is_login_shell, true).await {
-                Ok(()) => (true, "environment loaded".to_string()),
-                Err(e) => (false, e.to_string()),
-            };
-        if let Some(span) = login_span.take() {
-            span.finish(if shell_ok {
+        let report =
+            fshell_engine::startup::run_after_options(&env, invocation, &saved_settings).await;
+        if let Some(span) = startup_span.take() {
+            span.finish(if report.clean() {
                 fshell_engine::trace::SpanOutcome::Ok
             } else {
                 fshell_engine::trace::SpanOutcome::Error
             });
         }
-        let mut config_span = env.trace.span(
-            env.trace_context,
-            "startup.config_load",
-            env.trace_mode,
-            serde_json::Map::new(),
-        );
-        let (config_ok, config_msg) = match fshell_engine::load_config_script(&env).await {
-            Ok(()) => {
-                let has_file =
-                    fshell_engine::config_dir().is_some_and(|d| d.join("init.fsh").exists());
-                if has_file {
-                    (true, "~/.config/fsh/init.fsh".to_string())
-                } else {
-                    (true, "no init.fsh found".to_string())
-                }
-            }
-            Err(e) => (false, e),
+        let (shell_ok, shell_msg) = if report.host_files.clean {
+            (true, "environment loaded".to_string())
+        } else {
+            (false, "a host startup file failed".to_string())
         };
-        if let Some(span) = config_span.take() {
-            span.finish(if config_ok {
-                fshell_engine::trace::SpanOutcome::Ok
-            } else {
-                fshell_engine::trace::SpanOutcome::Error
-            });
-        }
+        let (config_ok, config_msg) = if report.configuration.clean {
+            (true, "configuration loaded".to_string())
+        } else {
+            (false, "settings.toml or init.fsh failed".to_string())
+        };
         let mut path_span = env.trace.span(
             env.trace_context,
             "startup.path_warmup",
@@ -1092,7 +1062,9 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
 fn restore_session_state(env: &Env, state: fshell_engine::handoff::HandoffState) {
     {
         let mut vars = env.vars.write();
-        for (k, v) in state.vars {
+        // `$options` is computed from the options; sessions saved by older
+        // shells hold a stale copy of it as a variable.
+        for (k, v) in state.vars.into_iter().filter(|(k, _)| k != "options") {
             vars.insert(k, v);
         }
         vars.insert("FSH_SESSION_ID".to_string(), Val::String(state.session_id));

@@ -293,11 +293,13 @@ fshell supports the standard parameter expansion modifiers from bash/zsh:
 | purpose | bash | zsh | fish | fshell (`fsh`) |
 |---|---|---|---|---|
 | interactive startup | `~/.bashrc` | `~/.zshrc` | `~/.config/fish/config.fish` | `~/.config/fsh/init.fsh` |
-| persistent shell options | inside rc script | inside rc script | inside config.fish | `~/.config/fsh/config.toml` |
+| persistent shell options | inside rc script | inside rc script | universal variables | `setopt --save`, kept in `~/.config/fsh/settings.toml` |
 | prompt customization | `$PS1` in `.bashrc` | `$PROMPT` in `.zshrc` | `fish_prompt` function | `~/.config/fsh/prompt.toml` |
-| command aliases | `alias ll='ls -l'` | `alias ll='ls -l'` | `alias ll='ls -l'` | `alias ll="ls -l"` in `init.fsh` |
+| command aliases | `alias ll='ls -l'` | `alias ll='ls -l'` | `alias ll='ls -l'` | `alias ll="ls -l"` in `init.fsh`, or `alias --save` |
 | directory jump database | autojump / z / zoxide | z / zoxide | zoxide | built-in `z` / `zi` (`frecency.db`) |
 | command history | `~/.bash_history` | `~/.zsh_history` | `~/.local/share/fish/fish_history` | SQLite `~/.config/fsh/history.db` |
+
+a login fsh sources `/etc/profile`, the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, then `~/.zprofile`, so the `PATH` your old shell's login files set carries over. an interactive fsh does not source `~/.bashrc` or `~/.zshrc`, which are written for that shell; move what you need into `init.fsh`, or name a file to source with `config set --save host_rc "~/.bashrc"`. see [startup files](CONFIGURATION.md#startup-files).
 
 ---
 

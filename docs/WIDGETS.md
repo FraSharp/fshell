@@ -130,8 +130,9 @@ whole entry. CRLF clipboard line endings are normalized to LF.
 switch between editing modes:
 
 ```fsh
-setopt keymap vi       # switch to Vi modal editing
-setopt keymap emacs    # switch to Emacs modeless editing (default)
+config set keybinding vi       # switch to Vi modal editing
+config set keybinding emacs    # switch to Emacs modeless editing (default)
+config set --save keybinding vi  # and keep Vi for later shells
 ```
 
 ### mode transitions
@@ -191,15 +192,15 @@ The regular inline prompt does not capture mouse input because its origin is
 stream-relative and has no absolute screen row for hit testing. Full-screen
 interfaces manage mouse reporting within their own known screen coordinates.
 
-### interactive config tui (`config edit`)
+### interactive config tui (`config tui`)
 
-built-in Ratatui interface for inspecting and toggling settings in `config.toml`:
+built-in Ratatui interface for inspecting and changing the shell's options, theme, aliases, hooks, environment variables and prompt:
 
 ```fsh
-config edit
+config tui
 ```
 
-allows interactive navigation across option categories (General, Prompt, Capabilities, Colors, Aliases), with real-time documentation and immediate persistence.
+a change applies to the session at once, with documentation for each option; saving (or answering yes when leaving with unsaved changes) writes the changed entries to `settings.toml`. `errexit`, `noexec`, `xtrace` and `verbose` apply to the session only and are not saved.
 
 ---
 

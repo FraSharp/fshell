@@ -26,7 +26,7 @@ pub use syntax::{pipeline_tree, statements_tree};
 
 pub use fshell_core::{FxIndexMap, Parser, Stmt, Val, remove_var, set_var};
 pub use fshell_engine::{
-    EngineError, Env, PipelinePayload, eval_expr, eval_stmt, execute_pipeline, load_config_script,
+    EngineError, Env, PipelinePayload, eval_expr, eval_stmt, execute_pipeline,
 };
 pub use indexmap::IndexMap;
 pub use ustr::ustr;

@@ -5,7 +5,7 @@ use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::theme::Theme;
 use fshell_engine::command::{
-    Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
+    Arguments, CommandSpec, Contract, Example, Flag, Positional, Signature, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use miette::SourceSpan;
@@ -55,12 +55,19 @@ pub static THEME: CommandSpec = CommandSpec {
         subcommands: &[
             subcommand("show", &["current"], "The active theme's name", &[]),
             subcommand("list", &["ls"], "Every available theme", &[]),
-            subcommand(
-                "set",
-                &[],
-                "Switch to a theme and save it as the default",
-                &[NAME],
-            ),
+            CommandSpec {
+                signature: Signature {
+                    flags: &[Flag::switch(
+                        "save",
+                        Some('s'),
+                        Some("save"),
+                        "Also save it as the theme of later interactive shells",
+                    )],
+                    positionals: &[NAME],
+                    ..Signature::NONE
+                },
+                ..subcommand("set", &[], "Switch to a theme", &[NAME])
+            },
             subcommand(
                 "preview",
                 &[],
@@ -134,9 +141,10 @@ pub fn theme_builtin(
             Ok(())
         }
         ("set", [name]) => {
-            env.set_theme(Arc::new(load(name)?));
-            env.options.write().theme = name.clone();
-            crate::cmd::config::persist_settings(env)?;
+            env.set_option("theme", &Val::String(name.clone()))?;
+            if sub.flag("save") {
+                crate::cmd::config::save_options(env, &["theme".to_string()])?;
+            }
             send_string(tx, &format!("Theme set to: {name}"))
         }
         ("preview", [name]) => {

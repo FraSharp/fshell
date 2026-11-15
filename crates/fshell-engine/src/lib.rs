@@ -5,7 +5,7 @@
 #![allow(clippy::result_large_err)]
 use fshell_capabilities::CapsRegistry;
 use fshell_core::diagnostic::{DiagnosticExt, ErrorCode};
-use fshell_core::{Expr, FshDiag, FxIndexMap, PromptConfig, ShellError, Stmt, StringPart, Val};
+use fshell_core::{FshDiag, PromptConfig, ShellError, Stmt, Val};
 use fshell_hash::FxHashMap;
 use miette::SourceSpan;
 pub mod ast_cache;
@@ -83,9 +83,11 @@ pub mod arithmetic;
 pub mod background;
 pub mod caps;
 pub mod completions;
-pub mod config;
 pub mod frontend;
 pub mod login;
+pub mod options;
+pub mod settings;
+pub mod startup;
 pub use completions::{load_completions, save_completions};
 pub mod descriptors;
 pub mod dispatch;
@@ -128,7 +130,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::sync::watch;
-use ustr::ustr;
 
 tokio::task_local! {
     pub static IS_TRUSTED_CONTEXT: bool;
@@ -778,8 +779,9 @@ pub struct PendingSuggestion {
     pub args: Vec<String>,
 }
 
-/// Named shell options that control fshell behavior.
-/// Read from `config.toml` and toggled at runtime via `setopt`/`unsetopt`.
+/// Named shell options that control fshell behavior. They are set with
+/// `setopt`, `unsetopt` and `config set`, and an interactive shell starts from
+/// the ones saved in `settings.toml` ([`settings`]).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ShellOptions {
     pub autocd: bool,
@@ -825,6 +827,9 @@ pub struct ShellOptions {
     pub theme: String,
     pub disabled_builtins: Vec<String>,
     pub command_binaries: std::collections::HashMap<String, String>,
+    /// Host shell rc files an interactive shell sources at startup.
+    #[serde(default)]
+    pub host_rc: Vec<String>,
     pub confirm_destructive: bool,
     pub sandbox_all: bool,
     /// How to choose between the native and POSIX engines.
@@ -879,6 +884,7 @@ impl Default for ShellOptions {
             theme: "default".into(),
             disabled_builtins: Vec::new(),
             command_binaries: std::collections::HashMap::new(),
+            host_rc: Vec::new(),
             confirm_destructive: true,
             sandbox_all: false,
             interp_mode: frontend::InterpMode::default(),
@@ -2953,127 +2959,6 @@ pub fn cache_dir() -> Option<PathBuf> {
     let dir = PathBuf::from(home).join(".cache").join("fsh");
     let _ = std::fs::create_dir_all(&dir);
     Some(dir)
-}
-
-pub async fn load_config_script(env: &Env) -> Result<(), String> {
-    let _ = load_completions(env);
-
-    let Some(cfg_dir) = resolve_config_dir() else {
-        fshell_core::debug_log!("load_config_script: no config_dir found");
-        return Ok(());
-    };
-
-    let init_path = cfg_dir.join("init.fsh");
-
-    // Auto-recovery: if init.fsh is empty or fails to read, restore from backup chain.
-    if init_path.exists() {
-        let should_recover = match std::fs::read_to_string(&init_path) {
-            Ok(c) if c.trim().is_empty() => true,
-            Err(_) => true,
-            _ => false,
-        };
-        if should_recover {
-            let recovered = crate::config::read_with_backup_chain(&init_path);
-            if !recovered.is_empty() {
-                fshell_core::debug_log!(
-                    "load_config_script: init.fsh is empty/corrupt — restoring from backup"
-                );
-                let _ = std::fs::write(&init_path, &recovered);
-            }
-        }
-    }
-
-    // Sync $options var from ShellOptions BEFORE sourcing init.fsh
-    // so user scripts can reference $options.autocd etc.
-    sync_options_map(env)?;
-
-    // Source init.fsh under the loading gate (prevents re-persistence)
-    if init_path.exists() {
-        fshell_core::debug_log!(
-            "load_config_script: sourcing init.fsh (is_loading_init_script=true)"
-        );
-        let path_str = init_path.to_string_lossy().to_string();
-        let source_stmt = Stmt::Source {
-            path: Expr::String(vec![StringPart::unquoted(path_str)]),
-            bash: false,
-        };
-        env.is_loading_init_script
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let result = {
-            let _g = crate::profiler::ProfilerState::guard(
-                &env.profiler,
-                "source init.fsh",
-                crate::profiler::ProfilerCategory::Source,
-            );
-            eval_stmt(&source_stmt, env, false).await
-        };
-        env.is_loading_init_script
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        fshell_core::debug_log!(
-            "load_config_script: init.fsh sourced (is_loading_init_script=false)"
-        );
-        result.map_err(|e| format!("Failed to source init.fsh: {e}"))?;
-
-        // Re-sync after sourcing (user code may have mutated ShellOptions)
-        sync_options_map(env)?;
-    }
-    Ok(())
-}
-
-impl Env {
-    /// Populate `$options` map in `env.vars` from `ShellOptions` so fsh scripts can read `$options.autocd` etc.
-    pub fn sync_options_map(&self) -> Result<(), String> {
-        let snapshot = {
-            let opts = self.options.read();
-            opts.clone()
-        };
-        let mut vars = self.vars.write();
-        let mut options_map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-        snapshot.for_each_bool(|name, val| {
-            options_map.insert(ustr(name), Val::Bool(*val));
-        });
-        options_map.insert(
-            ustr("sandbox_mode"),
-            Val::String(snapshot.sandbox_mode.clone()),
-        );
-        let mode_str = match snapshot.suggestion_mode {
-            SuggestionMode::Blocking => "blocking",
-            SuggestionMode::Deferred => "deferred",
-        };
-        options_map.insert(ustr("suggestion_mode"), Val::String(mode_str.into()));
-        snapshot.for_each_count(|name, val| {
-            options_map.insert(ustr(name), Val::Int(val as i64));
-        });
-        options_map.insert(
-            ustr("clear_on_reload"),
-            Val::String(snapshot.clear_on_reload.clone()),
-        );
-        options_map.insert(
-            ustr("session_restore"),
-            Val::String(snapshot.session_restore.clone()),
-        );
-        options_map.insert(ustr("theme"), Val::String(snapshot.theme.clone()));
-        let disabled_list: Vec<Val> = snapshot
-            .disabled_builtins
-            .iter()
-            .map(|b| Val::String(b.clone()))
-            .collect();
-        options_map.insert(ustr("disabled_builtins"), Val::List(disabled_list));
-
-        let mut binaries_map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-        for (k, v) in &snapshot.command_binaries {
-            binaries_map.insert(ustr(k), Val::String(v.clone()));
-        }
-        options_map.insert(ustr("command_binaries"), Val::Map(binaries_map));
-
-        vars.insert("options".into(), Val::Map(options_map));
-        Ok(())
-    }
-}
-
-/// Populate $options map from ShellOptions so fsh scripts can read $options.autocd etc.
-fn sync_options_map(env: &Env) -> Result<(), String> {
-    env.sync_options_map()
 }
 
 /// Wait for a foreground external command until it stops or exits; see

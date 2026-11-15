@@ -191,6 +191,24 @@ fn config() -> Finding {
             "Check ownership and permissions on the configuration directory",
         );
     }
+    let settings_path = directory.join(fshell_engine::settings::FILE_NAME);
+    let settings = match fshell_engine::settings::Settings::read(&settings_path) {
+        Ok(settings) => settings,
+        Err(error) => {
+            return Finding::fail(
+                "config",
+                format!("{} does not parse: {error}", settings_path.display()),
+                "Fix the reported line, or remove the file to start from the defaults",
+            );
+        }
+    };
+    if let Some(problem) = settings.problems().first() {
+        return Finding::warn(
+            "config",
+            format!("{}: {problem}", settings_path.display()),
+            "Startup skips this entry; fix or remove it",
+        );
+    }
     let init = directory.join("init.fsh");
     if !init.exists() {
         return Finding::ok("config", format!("{} (no init.fsh)", directory.display()));
@@ -205,18 +223,11 @@ fn config() -> Finding {
             );
         }
     };
-    if text.trim().is_empty() {
-        return Finding::warn(
-            "config",
-            format!("{} is empty", init.display()),
-            "Startup restores it from a backup; check the file if settings are missing",
-        );
-    }
     if let Err(error) = fshell_core::Parser::new(&text).parse_statements() {
         return Finding::fail(
             "config",
             format!("{} does not parse: {error}", init.display()),
-            "Fix the reported line, or run `config edit`",
+            "Fix the reported line in init.fsh",
         );
     }
     Finding::ok(

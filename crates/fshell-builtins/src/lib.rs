@@ -76,7 +76,6 @@ pub fn init(env: &Env) {
         ("help".to_string(), Arc::new(help::help_builtin)),
         ("read".to_string(), Arc::new(read::read_builtin)),
         ("echo".to_string(), Arc::new(echo_builtin)),
-        ("config".to_string(), Arc::new(config_builtin)),
         ("set".to_string(), Arc::new(set_builtin)),
         ("test".to_string(), Arc::new(test_builtin)),
         ("[".to_string(), Arc::new(bracket_builtin)),
@@ -167,6 +166,7 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::config::UNSET, unset_builtin);
     env.register_command(&cmd::config::ALIAS, alias_builtin);
     env.register_command(&cmd::config::HOOK, hook_builtin);
+    env.register_command(&cmd::config::CONFIG, config_builtin);
     env.register_command(&cmd::jobs::JOBS, jobs_builtin);
     env.register_command(&cmd::jobs::FG, fg_builtin);
     env.register_command(&cmd::jobs::BG, bg_builtin);
@@ -1617,85 +1617,6 @@ mod tests {
     }
     // config builtin
     #[tokio::test]
-    async fn test_config_set_and_get() {
-        let _lock = CD_LOCK.lock();
-        let original_config = std::env::var("FSH_CONFIG_DIR").ok();
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg_dir = tmp.path().join(".config/fsh");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        set_var("FSH_CONFIG_DIR", &cfg_dir.to_string_lossy());
-
-        let env = fshell_engine::Env::new();
-        let (tx, _rx) = tokio::sync::mpsc::channel(100);
-
-        config_builtin(
-            None,
-            vec![Val::String("get".into()), Val::String("autocd".into())],
-            &env,
-            tx,
-            None,
-        )
-        .unwrap();
-
-        config_set(&env, "autocd", &Val::Bool(false)).unwrap();
-        {
-            let opts = env.options.read();
-            assert!(!opts.autocd, "autocd should be false after config set");
-        }
-
-        if let Some(cfg) = original_config {
-            set_var("FSH_CONFIG_DIR", &cfg);
-        } else {
-            remove_var("FSH_CONFIG_DIR");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_config_list() {
-        let env = fshell_engine::Env::new();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-
-        config_builtin(None, vec![], &env, tx, None).unwrap();
-        let payload = rx.try_recv().unwrap();
-        if let PipelinePayload::Data(val) = payload {
-            match val.as_ref() {
-                Val::String(s) => {
-                    assert!(s.contains("autocd"), "config list should contain autocd");
-                }
-                other => panic!("expected Val::String, got {other:?}"),
-            }
-        } else {
-            panic!("expected PipelinePayload::Data");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_config_set_persists_to_init_fsh() {
-        let _lock = CD_LOCK.lock();
-        let original_config = std::env::var("FSH_CONFIG_DIR").ok();
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg_dir = tmp.path().join(".config/fsh");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        set_var("FSH_CONFIG_DIR", &cfg_dir.to_string_lossy());
-
-        let env = fshell_engine::Env::new();
-
-        config_set(&env, "notify", &Val::Bool(true)).unwrap();
-
-        let content = std::fs::read_to_string(cfg_dir.join("init.fsh")).unwrap();
-        assert!(
-            content.contains("setopt notify"),
-            "init.fsh should contain setopt notify, got: {content}"
-        );
-
-        if let Some(cfg) = original_config {
-            set_var("FSH_CONFIG_DIR", &cfg);
-        } else {
-            remove_var("FSH_CONFIG_DIR");
-        }
-    }
-
-    #[tokio::test]
     async fn test_load_env_file() {
         let env = init_test_env();
         let (tx, _rx) = tokio::sync::mpsc::channel(100);
@@ -1725,99 +1646,6 @@ mod tests {
                 Some(&Val::String("secret_token".into()))
             );
             assert_eq!(vars.get("PORT"), Some(&Val::String("8080".into())));
-        }
-    }
-
-    #[tokio::test]
-    async fn test_setopt_persists_to_init_fsh() {
-        let _lock = CD_LOCK.lock();
-        let original_config = std::env::var("FSH_CONFIG_DIR").ok();
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg_dir = tmp.path().join(".config/fsh");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        set_var("FSH_CONFIG_DIR", &cfg_dir.to_string_lossy());
-
-        let env = fshell_engine::Env::new();
-        init(&env);
-        let (tx, _rx) = tokio::sync::mpsc::channel(100);
-
-        // Gate is open (false) by default, so setopt should persist
-        call(
-            &env,
-            "setopt",
-            vec![Val::String("pipefail".into()), Val::String("notify".into())],
-            tx.clone(),
-        )
-        .unwrap();
-
-        {
-            let opts = env.options.read();
-            assert!(opts.pipefail, "pipefail should be true");
-            assert!(opts.notify, "notify should be true");
-        }
-
-        let init_content = std::fs::read_to_string(cfg_dir.join("init.fsh")).unwrap();
-        assert!(
-            init_content.contains("setopt pipefail"),
-            "init.fsh should contain setopt pipefail, got: {init_content}"
-        );
-        assert!(
-            init_content.contains("setopt notify"),
-            "init.fsh should contain setopt notify, got: {init_content}"
-        );
-
-        // Now test unsetopt persistence
-        call(&env, "unsetopt", vec![Val::String("pipefail".into())], tx).unwrap();
-
-        {
-            let opts = env.options.read();
-            assert!(!opts.pipefail, "pipefail should be false after unsetopt");
-        }
-
-        let init_content = std::fs::read_to_string(cfg_dir.join("init.fsh")).unwrap();
-        assert!(
-            !init_content.contains("setopt pipefail"),
-            "init.fsh should not contain setopt pipefail after unsetopt, got: {init_content}"
-        );
-        assert!(
-            init_content.contains("setopt notify"),
-            "init.fsh should still contain setopt notify, got: {init_content}"
-        );
-
-        if let Some(cfg) = original_config {
-            set_var("FSH_CONFIG_DIR", &cfg);
-        } else {
-            remove_var("FSH_CONFIG_DIR");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_setopt_skips_persist_during_init() {
-        let _lock = CD_LOCK.lock();
-        let original_config = std::env::var("FSH_CONFIG_DIR").ok();
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg_dir = tmp.path().join(".config/fsh");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        set_var("FSH_CONFIG_DIR", &cfg_dir.to_string_lossy());
-
-        let env = init_test_env();
-        // Simulate startup — gate closed
-        env.is_loading_init_script
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-
-        let (tx, _rx) = tokio::sync::mpsc::channel(100);
-        call(&env, "setopt", vec![Val::String("pipefail".into())], tx).unwrap();
-
-        // Should NOT have created init.fsh
-        assert!(
-            !cfg_dir.join("init.fsh").exists(),
-            "init.fsh should not be created during init"
-        );
-
-        if let Some(cfg) = original_config {
-            set_var("FSH_CONFIG_DIR", &cfg);
-        } else {
-            remove_var("FSH_CONFIG_DIR");
         }
     }
 

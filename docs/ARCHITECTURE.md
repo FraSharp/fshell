@@ -141,7 +141,7 @@ every session initializes components in strict bottom-up dependency order:
 4. **`fshell_builtins::init(&env)`**: registers all active builtin command handlers.
 5. **`fshell_bridge::init(&env)`**: registers external command fallback dispatch and glob expansion.
 6. **`init_posix_handler()`**: registers the `fshell-posix` execution callback into `fshell-engine`.
-7. **login & profile loading**: loads host login environment and evaluates startup profiles (`init.fsh` / `config.toml`).
+7. **startup files**: `fshell_engine::startup` applies the options saved in `settings.toml`, sources the login profiles for a login shell, and for an interactive one the `host_rc` files, saved functions and aliases, `init.fsh` and saved hooks (see [startup files](CONFIGURATION.md#startup-files)).
 8. **path cache warmup** (interactive only): the REPL runs `warmup_path_cache()` to start the PATH watcher and prefetches the binary lookup index in the background. One-shot `-c` and script processes skip it: exact lookups probe `$PATH` directly.
 9. **REPL or execution**:
    - `fsh -c <cmd>`: executes the inline command and exits.

@@ -22,6 +22,7 @@ mod posix_expansion;
 mod posix_io_control;
 mod search_streams;
 mod shell_integrations;
+mod shell_options;
 
 /// `autotests = false` means Cargo no longer discovers `tests/*.rs` itself.
 /// Every file must be a module of exactly one suite binary, or it would compile

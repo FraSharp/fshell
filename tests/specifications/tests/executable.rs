@@ -37,5 +37,6 @@ mod process_signals;
 mod readme_examples;
 mod sandbox_confinement;
 mod session_commands;
+mod startup_configuration;
 mod text_replacement;
 mod undo_journal;

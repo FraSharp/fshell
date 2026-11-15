@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 #![allow(clippy::result_large_err)]
-use crate::{EngineError, Env};
+use crate::Env;
 use fshell_core::Val;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 // Login shell detection
 /// Detect whether this invocation is a login shell.
 ///
@@ -16,9 +16,6 @@ pub fn detect_login(argv0: &str, cli_login: bool) -> bool {
 
 /// Returns true when the session is interactive (connected to a TTY).
 pub fn is_interactive() -> bool {
-    if crate::is_test_mode() {
-        return false;
-    }
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && crate::is_stdout_a_tty()
 }
@@ -46,7 +43,7 @@ pub fn bump_shlvl(env: &Env) {
 /// error under `nounset`.  For non-interactive shells (`fsh -c`,
 /// `fsh script.fsh`) we do not bump the host `SHLVL` — we just expose
 /// the inherited value.  Interactive shells must use `bump_shlvl` instead.
-fn ensure_shlvl(env: &Env) {
+pub fn ensure_shlvl(env: &Env) {
     if env.vars.read().contains_key("SHLVL") {
         return;
     }
@@ -61,127 +58,6 @@ fn ensure_shlvl(env: &Env) {
         vars.entry("SHLVL".to_string())
             .or_insert(Val::String(normalised));
     }
-}
-// Profile / RC file resolution — long-term Unix-correct precedence
-fn home_dir() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(PathBuf::from)
-}
-
-/// System-wide profile files sourced by login shells.
-///
-/// `/etc/profile` is the POSIX standard; `/etc/zprofile` is the zsh
-/// equivalent. Both are best-effort (`2>/dev/null` in the shim) so the
-/// absence of either file is not an error.
-fn system_login_profiles() -> Vec<PathBuf> {
-    vec![
-        PathBuf::from("/etc/profile"),
-        PathBuf::from("/etc/zprofile"),
-    ]
-}
-
-/// User login profiles in POSIX / bash precedence order.
-///
-/// bash(1) tries `~/.bash_profile` → `~/.bash_login` → `~/.profile` and
-/// stops at the first that exists.  zsh tries `~/.zprofile`.  We model
-/// that precedence: prefer `.bash_profile` over `.bash_login` over
-/// `.profile`, but also include `.zprofile` independently because many
-/// macOS / zsh users keep their login PATH there even after switching
-/// `$SHELL` to fsh.
-pub fn user_login_profiles(home: &Path) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    let bash_profile = home.join(".bash_profile");
-    let bash_login = home.join(".bash_login");
-    let profile = home.join(".profile");
-    let zprofile = home.join(".zprofile");
-
-    // bash precedence: first existing among these three is the "primary"
-    // login file.  We still source the others if they exist because the
-    // user's previous shell may have split configuration across them, but
-    // the primary comes first.
-    if bash_profile.is_file() {
-        candidates.push(bash_profile);
-        if zprofile.is_file() {
-            candidates.push(zprofile);
-        }
-        if profile.is_file() {
-            candidates.push(profile);
-        }
-    } else if bash_login.is_file() {
-        candidates.push(bash_login);
-        if zprofile.is_file() {
-            candidates.push(zprofile);
-        }
-        if profile.is_file() {
-            candidates.push(profile);
-        }
-    } else if profile.is_file() {
-        candidates.push(profile);
-        if zprofile.is_file() {
-            candidates.push(zprofile);
-        }
-    } else if zprofile.is_file() {
-        candidates.push(zprofile);
-    }
-    candidates
-}
-
-/// Interactive (non-login) RC files.
-///
-/// These are sourced for every interactive shell, login or not — a login
-/// shell on macOS (Terminal.app) is also interactive, and the user's
-/// aliases/functions live in `.zshrc`/`.bashrc`.  Non-interactive shells
-/// (`fsh -c`, `fsh script.fsh`) do not source these.
-fn interactive_rc_files(home: &Path) -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    let zshrc = home.join(".zshrc");
-    let bashrc = home.join(".bashrc");
-    // Preserve historical fshell behaviour: source both if they exist,
-    // regardless of `$SHELL`, so a user who migrated from zsh to fsh
-    // doesn't lose aliases.
-    if zshrc.is_file() {
-        v.push(zshrc);
-    }
-    if bashrc.is_file() {
-        v.push(bashrc);
-    }
-    v
-}
-
-/// Resolve the ordered list of shell fragments to source for this
-/// invocation.
-///
-/// * `is_login` — true for `fsh --login` or `argv[0] == "-fsh"`
-/// * `is_interactive` — true when stdin/stdout are TTYs
-///
-/// Returns an ordered, deduplicated list. System profiles come first,
-/// then user login profiles, then interactive RC files (when
-/// `is_interactive`).  Every entry is guaranteed to exist and be a
-/// regular file at call time.
-pub fn resolve_source_files(is_login: bool, is_interactive: bool) -> Vec<PathBuf> {
-    let home = match home_dir() {
-        Some(h) => h,
-        None => return Vec::new(),
-    };
-    let mut files = Vec::new();
-
-    if is_login {
-        for p in system_login_profiles() {
-            if p.is_file() {
-                files.push(p);
-            }
-        }
-        files.extend(user_login_profiles(&home));
-    }
-
-    if is_interactive {
-        for p in interactive_rc_files(&home) {
-            if p.is_file() && !files.contains(&p) {
-                files.push(p);
-            }
-        }
-    }
-
-    files
 }
 // POSIX detection
 #[derive(Debug, PartialEq, Eq)]
@@ -563,81 +439,7 @@ pub fn looks_like_posix(content: &str) -> bool {
     false
 }
 
-// High-level entry point
-/// Load the host shell environment appropriate for this invocation.
-///
-/// * Bumps `SHLVL` for interactive sessions.
-/// * Sources resolved profile files directly in-process via POSIX handler.
-/// * On failure, never aborts shell startup — login profile errors are
-///   warnings, matching bash/zsh behaviour (`$?` is not set, shell
-///   continues).
-pub async fn load_login_environment(
-    env: &Env,
-    is_login: bool,
-    is_interactive: bool,
-) -> Result<(), EngineError> {
-    if is_interactive {
-        bump_shlvl(env);
-    } else {
-        ensure_shlvl(env);
-    }
-
-    // Record whether this is a login shell as a variable for scripts.
-    // Mirrors zsh's `$login_shell` / fish's `status --is-login`.
-    {
-        let mut vars = env.vars.write();
-        vars.insert("FSH_LOGIN".to_string(), Val::Bool(is_login));
-    }
-
-    let files = resolve_source_files(is_login, is_interactive);
-    for file in &files {
-        if let Ok(content) = std::fs::read_to_string(file) {
-            if let Some(handler) = crate::posix_handler() {
-                let _ = handler(content, Vec::new(), env.clone(), false).await;
-            } else {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if let Some(after) = trimmed.strip_prefix("export ")
-                        && let Some((k, v)) = after.split_once('=')
-                    {
-                        let k = k.trim();
-                        let mut val = v.trim();
-                        if ((val.starts_with('"') && val.ends_with('"'))
-                            || (val.starts_with('\'') && val.ends_with('\'')))
-                            && val.len() >= 2
-                        {
-                            val = &val[1..val.len() - 1];
-                        }
-                        {
-                            let mut vars = env.vars.write();
-                            vars.insert(k.to_string(), Val::String(val.to_string()));
-                        }
-                    } else if let Some(after) = trimmed.strip_prefix("alias ")
-                        && let Some((k, v)) = after.split_once('=')
-                    {
-                        let k = k.trim();
-                        let mut val = v.trim();
-                        if ((val.starts_with('"') && val.ends_with('"'))
-                            || (val.starts_with('\'') && val.ends_with('\'')))
-                            && val.len() >= 2
-                        {
-                            val = &val[1..val.len() - 1];
-                        }
-                        env.register_alias(k, val);
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    reason = "Test fixture preconditions are assertions"
-)]
 mod tests {
     use super::*;
 
@@ -724,32 +526,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_user_login_precedence() {
-        let dir = std::env::temp_dir().join("fsh_login_test_prec");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // Simulate .bash_profile present — it should be first
-        std::fs::write(dir.join(".bash_profile"), "bp").unwrap();
-        std::fs::write(dir.join(".profile"), "prof").unwrap();
-        std::fs::write(dir.join(".zprofile"), "zp").unwrap();
-        let files = user_login_profiles(&dir);
-        assert_eq!(files[0], dir.join(".bash_profile"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_resolve_non_login_interactive() {
-        let dir = std::env::temp_dir().join("fsh_login_test_nonlogin");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".zshrc"), "rc").unwrap();
-        // resolve_source_files uses $HOME, so we can't easily test with a temp
-        // dir without mutating HOME. Just sanity-check the interactive helper.
-        let rc = interactive_rc_files(&dir);
-        assert_eq!(rc, vec![dir.join(".zshrc")]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

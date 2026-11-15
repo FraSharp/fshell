@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::error::BuiltinError;
 use fshell_core::ShellError;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
@@ -9,14 +8,36 @@ use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
     Signature, Value, ValueKind,
 };
+use fshell_engine::settings;
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload, ShellOptions};
 use miette::SourceSpan;
 use nu_ansi_term::Color;
 use std::sync::Arc;
 
+const SAVE: Flag = Flag::switch(
+    "save",
+    Some('s'),
+    Some("save"),
+    "Also save the change in settings.toml for later interactive shells",
+);
+
 fn setopt_impl(args: &Arguments, env: &Env, value: bool) -> Result<(), ShellError> {
-    for name in args.rest().iter().map(Val::to_text) {
-        apply_option(env, &name, &Val::Bool(value))?;
+    let names: Vec<String> = args.rest().iter().map(Val::to_text).collect();
+    let save = args.flag("save");
+    if save {
+        if names.is_empty() {
+            return Err(ShellError::new(
+                ErrorCode::MissingArgument,
+                "--save needs the OPTION to save",
+            ));
+        }
+        check_savable(&names)?;
+    }
+    for name in &names {
+        env.set_option(name, &Val::Bool(value))?;
+    }
+    if save {
+        save_options(env, &names)?;
     }
     Ok(())
 }
@@ -34,16 +55,24 @@ pub static SETOPT: CommandSpec = CommandSpec {
     name: "setopt",
     aliases: &[],
     summary: "Turn shell options on",
-    description: "Turns on each OPTION. Without one it prints the main options and \
-        their values. `set -o` lists every boolean option.",
+    description: "Turns on each OPTION in this shell, and with `--save` for later \
+        interactive shells too. Without one it prints the main options and their \
+        values. `set -o` lists every boolean option.",
     signature: Signature {
+        flags: &[SAVE],
         rest: Some(option_names(false)),
         ..Signature::NONE
     },
-    examples: &[Example {
-        input: "setopt pipefail",
-        explanation: "A pipeline fails when any of its stages does.",
-    }],
+    examples: &[
+        Example {
+            input: "setopt pipefail",
+            explanation: "A pipeline fails when any of its stages does.",
+        },
+        Example {
+            input: "setopt --save pipefail",
+            explanation: "The same, here and in every later interactive shell.",
+        },
+    ],
     related: &["unsetopt", "set", "config"],
     contract: Contract::NONE,
 };
@@ -52,16 +81,18 @@ pub static UNSETOPT: CommandSpec = CommandSpec {
     name: "unsetopt",
     aliases: &[],
     summary: "Turn shell options off",
-    description: "Turns off each OPTION.",
+    description: "Turns off each OPTION in this shell, and with `--save` for later \
+        interactive shells too.",
     signature: Signature {
+        flags: &[SAVE],
         rest: Some(option_names(true)),
         ..Signature::NONE
     },
     examples: &[Example {
-        input: "unsetopt did_you_mean",
-        explanation: "Stop suggesting a command for a mistyped one.",
+        input: "unsetopt --save did_you_mean",
+        explanation: "Stop suggesting a command for a mistyped one, from now on.",
     }],
-    related: &["setopt", "set"],
+    related: &["setopt", "set", "config"],
     contract: Contract::NONE,
 };
 
@@ -72,41 +103,21 @@ pub fn setopt_builtin(
     tx: PipeSender,
     _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.rest().is_empty() {
+    if args.rest().is_empty() && !args.flag("save") {
         let opts = env.options.read();
+        let on_off = |on: bool| if on { "on" } else { "off" };
         let mut out = String::new();
-        out.push_str(&format!(
-            "autocd      {}\n",
-            if opts.autocd { "on" } else { "off" }
-        ));
-        out.push_str(&format!(
-            "pipefail    {}\n",
-            if opts.pipefail { "on" } else { "off" }
-        ));
-        out.push_str(&format!(
-            "notify      {}\n",
-            if opts.notify { "on" } else { "off" }
-        ));
-        out.push_str(&format!(
-            "json_auto_parse {}\n",
-            if opts.json_auto_parse { "on" } else { "off" }
-        ));
-        out.push_str(&format!(
-            "did_you_mean {}\n",
-            if opts.did_you_mean { "on" } else { "off" }
-        ));
-        out.push_str(&format!(
-            "confirm_destructive {}\n",
-            if opts.confirm_destructive {
-                "on"
-            } else {
-                "off"
-            }
-        ));
-        out.push_str(&format!(
-            "sandbox_all {}\n",
-            if opts.sandbox_all { "on" } else { "off" }
-        ));
+        for (name, on) in [
+            ("autocd     ", opts.autocd),
+            ("pipefail   ", opts.pipefail),
+            ("notify     ", opts.notify),
+            ("json_auto_parse", opts.json_auto_parse),
+            ("did_you_mean", opts.did_you_mean),
+            ("confirm_destructive", opts.confirm_destructive),
+            ("sandbox_all", opts.sandbox_all),
+        ] {
+            out.push_str(&format!("{name} {}\n", on_off(on)));
+        }
         out.push_str(&format!("sandbox_mode {}", opts.sandbox_mode));
         opts.for_each_count(|name, value| out.push_str(&format!("\n{name} {value}")));
         out.push_str(&format!("\nclear_on_reload {}", opts.clear_on_reload));
@@ -379,505 +390,276 @@ fn set_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
     Ok(())
 }
 
-pub fn get_option_value(env: &Env, key: &str) -> Result<Val, ShellError> {
-    let bare_key = key.strip_prefix("options.").unwrap_or(key);
-    let opts = env.options.read();
-
-    if let Some(b) = opts.get_bool(bare_key) {
-        return Ok(Val::Bool(b));
-    }
-    if let Some(n) = opts.get_count(bare_key) {
-        return Ok(Val::Int(n as i64));
-    }
-
-    match bare_key {
-        "sandbox_mode" => Ok(Val::String(opts.sandbox_mode.clone())),
-        "clear_on_reload" => Ok(Val::String(opts.clear_on_reload.clone())),
-        "session_restore" => Ok(Val::String(opts.session_restore.clone())),
-        "theme" => Ok(Val::String(opts.theme.clone())),
-        "disabled_builtins" => Ok(Val::List(
-            opts.disabled_builtins
-                .iter()
-                .map(|s| Val::String(s.clone()))
-                .collect(),
-        )),
-        "command_binaries" => {
-            let mut m = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-            for (k, v) in &opts.command_binaries {
-                m.insert(ustr::ustr(k), Val::String(v.clone()));
-            }
-            Ok(Val::Map(m))
-        }
-        "prompt" | "prompt_right" | "keybinding" => {
-            drop(opts);
-            let vars = env.vars.read();
-            let var_name = match bare_key {
-                "prompt" => "FSH_PROMPT",
-                "prompt_right" => "FSH_PROMPT_RIGHT",
-                "keybinding" => "FSH_KEYBINDING_MODE",
-                _ => unreachable!(),
-            };
-            Ok(vars.get(var_name).cloned().unwrap_or(match bare_key {
-                "keybinding" => Val::String("emacs".into()),
-                _ => Val::String("(default)".into()),
-            }))
-        }
-        _ => Err(BuiltinError::InvalidArgument {
-            cmd: "config".into(),
-            arg: format!("unknown key '{key}'"),
-            span: None,
-        }
-        .into()),
-    }
-}
-
 fn set_show(key: &str, env: &Env, tx: PipeSender) -> Result<(), ShellError> {
-    let val = get_option_value(env, key)?;
+    let val = env.option_value(key)?;
     let _ = tx.try_send(PipelinePayload::Data(Arc::new(val)));
     Ok(())
 }
 
 fn set_apply(key: &str, vals: &[Val], env: &Env) -> Result<(), ShellError> {
-    if vals.is_empty() {
+    let Some(value) = vals.first() else {
         return Err(ShellError::new(
             ErrorCode::MissingArgument,
             "set: missing value",
         ));
-    }
-    apply_option(env, key, &vals[0])
+    };
+    env.set_option(key, value)
 }
 
-pub fn apply_option(env: &Env, key: &str, val: &Val) -> Result<(), ShellError> {
-    let bare_key = key.strip_prefix("options.").unwrap_or(key);
-    if ShellOptions::bool_keys().contains(&bare_key) {
-        let b = parse_bool(val)?;
-        {
-            let mut opts = env.options.write();
-            opts.set_bool(bare_key, b)
-                .map_err(|e| format!("set: {e}"))?;
-        }
-        if bare_key == "nounset" {
-            // `setopt nounset` is native's spelling of `set -u`. The POSIX
-            // engine keeps its own state, and a setting the user asks for
-            // explicitly applies there too.
-            env.posix_nounset
-                .store(b, std::sync::atomic::Ordering::Relaxed);
-        }
-    } else {
-        match bare_key {
-            "sandbox_mode" => {
-                let s = match val {
-                    Val::String(s) => s.clone(),
-                    _ => return Err("set: sandbox_mode requires a string value".into()),
-                };
-                if !matches!(s.as_str(), "prompt" | "deny-all" | "monitor" | "off") {
-                    return Err(
-                        "set: sandbox_mode must be 'prompt', 'deny-all', 'monitor', or 'off'"
-                            .into(),
-                    );
-                }
-                let mut opts = env.options.write();
-                opts.sandbox_mode = s;
-            }
-            "clear_on_reload" => {
-                let s = match val {
-                    Val::String(s) => s.clone(),
-                    _ => return Err("set: clear_on_reload requires a string value".into()),
-                };
-                if !matches!(s.as_str(), "ask" | "always" | "never") {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "set: clear_on_reload must be 'ask', 'always', or 'never'",
-                    ));
-                }
-                let mut opts = env.options.write();
-                opts.clear_on_reload = s;
-            }
-            "session_restore" => {
-                let s = match val {
-                    Val::String(s) => s.clone(),
-                    _ => return Err("set: session_restore requires a string value".into()),
-                };
-                if !matches!(s.as_str(), "none" | "auto" | "picker" | "ask") {
-                    return Err(
-                        "set: session_restore must be 'none', 'auto', 'picker', or 'ask'".into(),
-                    );
-                }
-                let mut opts = env.options.write();
-                opts.session_restore = s;
-            }
-            "theme" => {
-                let s = match val {
-                    Val::String(s) => s.clone(),
-                    _ => return Err("set: theme requires a string value".into()),
-                };
-                let config_dir =
-                    fshell_engine::config_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-                let theme =
-                    fshell_core::theme::Theme::load(&s, &config_dir).map_err(|e| e.to_string())?;
+fn bare_key(key: &str) -> &str {
+    key.strip_prefix("options.").unwrap_or(key)
+}
 
-                env.set_theme(Arc::new(theme));
+fn settings_error(message: String) -> ShellError {
+    ShellError::io_error(message, None)
+}
 
-                let mut opts = env.options.write();
-                opts.theme = s;
-            }
-            "disabled_builtins" => {
-                let mut list = Vec::new();
-                match val {
-                    Val::List(l) => {
-                        for item in l {
-                            if let Val::String(s) = item {
-                                list.push(s.clone());
-                            } else {
-                                return Err(
-                                    "set: disabled_builtins list items must be strings".into()
-                                );
-                            }
-                        }
-                    }
-                    Val::String(s) => {
-                        for part in s.split(',') {
-                            let trimmed = part.trim();
-                            if !trimmed.is_empty() {
-                                list.push(trimmed.to_string());
-                            }
-                        }
-                    }
-                    _ => {
-                        return Err(
-                            "set: expected a list or comma-separated string for disabled_builtins"
-                                .into(),
-                        );
-                    }
-                }
-                let mut opts = env.options.write();
-                opts.disabled_builtins = list;
-                env.invalidate_builtins_cache();
-            }
-            "command_binaries" => {
-                let mut map = std::collections::HashMap::new();
-                match val {
-                    Val::Map(m) => {
-                        for (k, v) in m {
-                            if let Val::String(val_str) = v {
-                                map.insert(k.to_string(), val_str.clone());
-                            } else {
-                                return Err(
-                                    "set: command_binaries map values must be strings".into()
-                                );
-                            }
-                        }
-                    }
-                    _ => {
-                        return Err(ShellError::new(
-                            ErrorCode::InvalidArgument,
-                            "set: expected a map for command_binaries",
-                        ));
-                    }
-                }
-                let mut opts = env.options.write();
-                opts.command_binaries = map;
-            }
-            count if ShellOptions::count_keys().contains(&count) => {
-                let v = parse_int(val)?;
-                env.options.write().set_count(count, v).map_err(|e| {
-                    ShellError::new(ErrorCode::InvalidArgument, format!("set: {e}"))
-                })?;
-            }
-            "prompt" | "prompt_right" | "keybinding" => {
-                let s = match val {
-                    Val::String(s) => s.clone(),
-                    _ => {
-                        return Err(BuiltinError::InvalidArgument {
-                            cmd: "set".into(),
-                            arg: format!("{bare_key} requires a string value"),
-                            span: None,
-                        }
-                        .into());
-                    }
-                };
-                if bare_key == "keybinding" && !matches!(s.as_str(), "emacs" | "vi") {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "set: keybinding must be 'emacs' or 'vi'",
-                    ));
-                }
-                let var_name = match bare_key {
-                    "prompt" => "FSH_PROMPT",
-                    "prompt_right" => "FSH_PROMPT_RIGHT",
-                    "keybinding" => "FSH_KEYBINDING_MODE",
-                    _ => unreachable!(),
-                };
-                let mut vars = env.vars.write();
-                vars.insert(var_name.into(), Val::String(s));
-            }
-            _ => {
-                return Err(BuiltinError::InvalidArgument {
-                    cmd: "set".into(),
-                    arg: format!("unknown key '{key}'"),
-                    span: None,
-                }
-                .into());
-            }
+/// Refuse, before anything changes, an option that does not exist or applies
+/// to one session only.
+fn check_savable(keys: &[String]) -> Result<(), ShellError> {
+    for key in keys.iter().map(|key| bare_key(key)) {
+        if !ShellOptions::is_key(key) {
+            return Err(ShellError::new(
+                ErrorCode::InvalidArgument,
+                format!("unknown option '{key}'"),
+            ));
+        }
+        if ShellOptions::is_session_only(key) {
+            return Err(ShellError::new(
+                ErrorCode::InvalidArgument,
+                format!("{key} applies to this session only and cannot be saved"),
+            ));
         }
     }
-
-    env.sync_options_map()
-        .map_err(|e| format!("Lock poisoned during option sync: {e}"))?;
-
-    if !env
-        .is_loading_init_script
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        persist_settings(env)?;
-    }
-
     Ok(())
 }
 
-fn parse_bool(v: &Val) -> Result<bool, ShellError> {
-    match v {
-        Val::Bool(b) => Ok(*b),
-        Val::String(s) => match s.as_str() {
-            "true" | "on" | "yes" | "1" => Ok(true),
-            "false" | "off" | "no" | "0" => Ok(false),
-            _ => Err(ShellError::invalid_argument("set", s, None)
-                .with_help("Expected true/false/on/off/yes/no/1/0")),
-        },
-        _ => Err(ShellError::new(
-            ErrorCode::InvalidArgument,
-            "set: expected a boolean or string",
-        )),
+/// Save the current value of each option in `keys` to `settings.toml`. An
+/// option at its default is removed from the file instead, so it follows the
+/// default from then on.
+pub fn save_options(env: &Env, keys: &[String]) -> Result<(), ShellError> {
+    check_savable(keys)?;
+    let mut entries = Vec::with_capacity(keys.len());
+    for key in keys.iter().map(|key| bare_key(key)) {
+        let value = env.option_value(key)?;
+        let is_default = ShellOptions::default_value(key).as_ref() == Some(&value);
+        entries.push((key, value, is_default));
     }
-}
-
-fn parse_int(v: &Val) -> Result<i64, ShellError> {
-    match v {
-        Val::Int(i) => Ok(*i),
-        Val::String(s) => s.parse::<i64>().map_err(|_| {
-            ShellError::invalid_argument("set", s, None).with_help("Expected an integer value")
-        }),
-        _ => Err(ShellError::new(
-            ErrorCode::InvalidArgument,
-            "set: expected an integer or string",
-        )),
-    }
-}
-
-pub(crate) fn persist_settings(env: &Env) -> Result<(), ShellError> {
-    let opts = env.options.read();
-    let vars = env.vars.read();
-
-    let prompt = match vars.get("FSH_PROMPT") {
-        Some(Val::String(s)) => s.clone(),
-        _ => String::new(),
-    };
-    let prompt_right = match vars.get("FSH_PROMPT_RIGHT") {
-        Some(Val::String(s)) => s.clone(),
-        _ => String::new(),
-    };
-    let keybinding = match vars.get("FSH_KEYBINDING_MODE") {
-        Some(Val::String(s)) => s.clone(),
-        _ => String::new(),
-    };
-    drop(vars);
-
-    let snapshot = fshell_engine::config::SettingsSnapshot {
-        autocd: opts.autocd,
-        pipefail: opts.pipefail,
-        notify: opts.notify,
-        json_auto_parse: opts.json_auto_parse,
-        did_you_mean: opts.did_you_mean,
-        expand_aliases: opts.expand_aliases,
-        sandbox_mode: opts.sandbox_mode.clone(),
-        counts: {
-            let mut counts = Vec::new();
-            opts.for_each_count(|name, value| counts.push((name, value)));
-            counts
-        },
-        prompt,
-        prompt_right,
-        keybinding,
-        errexit: opts.errexit,
-        nounset: opts.nounset,
-        nullglob: opts.nullglob,
-        noglob: opts.noglob,
-        nocaseglob: opts.nocaseglob,
-        noclobber: opts.noclobber,
-        noexec: opts.noexec,
-        xtrace: opts.xtrace,
-        verbose: opts.verbose,
-        ignoreeof: opts.ignoreeof,
-        autopushd: opts.autopushd,
-        histignoredups: opts.histignoredups,
-        cdable_vars: opts.cdable_vars,
-        quiet_aliases: opts.quiet_aliases,
-        clear_on_reload: opts.clear_on_reload.clone(),
-        session_restore: opts.session_restore.clone(),
-        theme: opts.theme.clone(),
-        disabled_builtins: opts.disabled_builtins.clone(),
-        command_binaries: opts.command_binaries.clone(),
-        confirm_destructive: opts.confirm_destructive,
-        sandbox_all: opts.sandbox_all,
-    };
-    drop(opts);
-
-    let lines = fshell_engine::config::collect_settings_lines(&snapshot);
-    fshell_engine::config::update_managed_settings(&lines)
-        .map_err(|e| ShellError::io_error(format!("Failed to persist settings: {e}"), None))
-}
-
-fn config_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
-    let vars = env.vars.read();
-    let opts = env.options.read();
-
-    let mut out = String::new();
-    out.push_str("[options]\n");
-    opts.for_each_bool(|name, val| {
-        out.push_str(&format!("{name} = {val}\n"));
-    });
-    out.push_str(&format!("sandbox_mode = {}\n", opts.sandbox_mode));
-    opts.for_each_count(|name, value| out.push_str(&format!("{name} = {value}\n")));
-    out.push_str(&format!("clear_on_reload = {}\n", opts.clear_on_reload));
-    out.push_str(&format!("session_restore = {}\n", opts.session_restore));
-    out.push_str(&format!("theme = {}\n", opts.theme));
-    let disabled_str = opts.disabled_builtins.join(", ");
-    out.push_str(&format!("disabled_builtins = [{}]\n", disabled_str));
-    let binaries_str = opts
-        .command_binaries
-        .iter()
-        .map(|(k, v)| format!("{k} = {v}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    out.push_str(&format!("command_binaries = {{{}}}\n", binaries_str));
-    out.push('\n');
-
-    let prompt_str = match vars.get("FSH_PROMPT") {
-        Some(Val::String(s)) => s.clone(),
-        _ => "(default)".to_string(),
-    };
-    out.push_str(&format!("prompt = {prompt_str}\n"));
-
-    let prompt_right_str = match vars.get("FSH_PROMPT_RIGHT") {
-        Some(Val::String(s)) => s.clone(),
-        _ => "(default)".to_string(),
-    };
-    out.push_str(&format!("prompt_right = {prompt_right_str}\n"));
-
-    let keybinding_str = match vars.get("FSH_KEYBINDING_MODE") {
-        Some(Val::String(s)) => s.clone(),
-        _ => "emacs".to_string(),
-    };
-    out.push_str(&format!("keybinding = {keybinding_str}\n"));
-
-    let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(out))));
-    Ok(())
-}
-
-fn config_get(env: &Env, key: &str, tx: PipeSender) -> Result<(), ShellError> {
-    let val = get_option_value(env, key)?;
-    let _ = tx.try_send(PipelinePayload::Data(Arc::new(val)));
-    Ok(())
-}
-
-pub fn config_set(env: &Env, key: &str, val: &Val) -> Result<(), ShellError> {
-    apply_option(env, key, val)
-}
-
-fn config_reload_sync(env: &Env) -> Result<(), ShellError> {
-    fshell_core::debug_log!("config_reload_sync: resetting to defaults");
-    {
-        let mut opts = env.options.write();
-        *opts = ShellOptions::default();
-    }
-    {
-        let mut vars = env.vars.write();
-        vars.remove("FSH_PROMPT");
-        vars.remove("FSH_PROMPT_RIGHT");
-        vars.remove("FSH_KEYBINDING_MODE");
-    }
-    env.sync_options_map()
-        .map_err(|e| format!("Failed to sync options: {e}"))?;
-
-    fshell_core::debug_log!("config_reload_sync: re-sourcing init.fsh");
-    tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(fshell_engine::load_config_script(env))
+    settings::update(|settings| {
+        for (key, value, is_default) in &entries {
+            if *is_default {
+                settings.remove_option(key);
+            } else {
+                settings.set_option(key, value)?;
+            }
+        }
+        Ok(())
     })
-    .map_err(|e| format!("Failed to reload init.fsh: {e}"))?;
+    .map_err(settings_error)
+}
 
-    fshell_core::debug_log!("config_reload_sync: done");
+fn forget_options(keys: &[String]) -> Result<(), ShellError> {
+    for key in keys.iter().map(|key| bare_key(key)) {
+        if !ShellOptions::is_key(key) {
+            return Err(ShellError::new(
+                ErrorCode::InvalidArgument,
+                format!("unknown option '{key}'"),
+            ));
+        }
+    }
+    settings::update(|settings| {
+        for key in keys {
+            settings.remove_option(bare_key(key));
+        }
+        Ok(())
+    })
+    .map_err(settings_error)
+}
 
+/// Return the saved options to what `settings.toml` says and load the saved
+/// configuration and `init.fsh` again; fails when any of it did not load.
+pub fn reload_configuration(env: &Env) -> Result<(), ShellError> {
+    let outcome = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(fshell_engine::startup::reload(env))
+    });
+    if outcome.clean {
+        Ok(())
+    } else {
+        Err(ShellError::io_error(
+            "the configuration did not load cleanly",
+            None,
+        ))
+    }
+}
+
+/// Every option and its value, in the form `settings.toml` takes.
+fn config_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+    let mut listing = settings::Settings::default();
+    for key in ShellOptions::keys() {
+        listing
+            .set_option(key, &env.option_value(key)?)
+            .map_err(settings_error)?;
+    }
+    let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(
+        listing.to_text(),
+    ))));
     Ok(())
 }
+
+const KEY: Positional = Positional {
+    name: "KEY",
+    kind: ValueKind::Text,
+    description: "An option name, as `config list` shows them",
+    required: true,
+};
+
+const fn config_subcommand(
+    name: &'static str,
+    summary: &'static str,
+    signature: Signature,
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        aliases: &[],
+        summary,
+        description: "",
+        signature,
+        examples: &[],
+        related: &[],
+        contract: Contract::NONE,
+    }
+}
+
+pub static CONFIG: CommandSpec = CommandSpec {
+    name: "config",
+    aliases: &[],
+    summary: "Show, change and save shell options",
+    description: "Without a subcommand lists every option and its value, in the form \
+        `settings.toml` takes. A change applies to this shell only unless it is \
+        saved: saved options live in `settings.toml` in the configuration directory \
+        and apply to every later interactive shell.",
+    signature: Signature {
+        subcommands: &[
+            config_subcommand("list", "Every option and its value", Signature::NONE),
+            config_subcommand(
+                "get",
+                "The value of one option",
+                Signature {
+                    positionals: &[KEY],
+                    ..Signature::NONE
+                },
+            ),
+            config_subcommand(
+                "set",
+                "Set an option in this shell, and with --save in later ones",
+                Signature {
+                    flags: &[SAVE],
+                    positionals: &[
+                        KEY,
+                        Positional {
+                            name: "VALUE",
+                            kind: ValueKind::Any,
+                            description: "Text, a number, a list or a record, as the option takes",
+                            required: true,
+                        },
+                    ],
+                    ..Signature::NONE
+                },
+            ),
+            config_subcommand(
+                "save",
+                "Save the current value of options for later shells",
+                Signature {
+                    rest: Some(KEY),
+                    ..Signature::NONE
+                },
+            ),
+            config_subcommand(
+                "forget",
+                "Remove saved options, so later shells use the default",
+                Signature {
+                    rest: Some(KEY),
+                    ..Signature::NONE
+                },
+            ),
+            config_subcommand(
+                "reload",
+                "Apply settings.toml and init.fsh again",
+                Signature::NONE,
+            ),
+            config_subcommand(
+                "tui",
+                "Browse and change options interactively",
+                Signature::NONE,
+            ),
+        ],
+        subcommand_optional: true,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "config set --save sort_max_items 500000",
+            explanation: "Raise the sort limit here and in every later shell.",
+        },
+        Example {
+            input: "config forget sort_max_items",
+            explanation: "Later shells use the default limit again.",
+        },
+    ],
+    related: &["setopt", "unsetopt", "set", "reload"],
+    contract: Contract::NONE,
+};
 
 pub fn config_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
+    _span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    if args.is_empty() {
+    let Some(sub) = args.subcommand() else {
         return config_list(env, tx);
-    }
-    let cmd = match &args[0] {
-        Val::String(s) => s.as_str(),
-        _ => {
-            return Err("config: subcommand must be a string (list/get/set/reload)"
-                .to_string()
-                .into());
-        }
     };
-    match cmd {
-        "tui" => {
-            env.run_config_tui()?;
+    let key = || sub.operand("KEY").map(Val::to_text).unwrap_or_default();
+    let keys = || sub.rest().iter().map(Val::to_text).collect::<Vec<_>>();
+    match sub.spec().name {
+        "list" => config_list(env, tx),
+        "get" => set_show(&key(), env, tx),
+        "set" => {
+            let key = key();
+            let value = sub.operand("VALUE").cloned().ok_or_else(|| {
+                ShellError::new(ErrorCode::MissingArgument, "config set: missing VALUE")
+            })?;
+            let save = sub.flag("save");
+            if save {
+                check_savable(std::slice::from_ref(&key))?;
+            }
+            env.set_option(&key, &value)?;
+            if save {
+                save_options(env, &[key])?;
+            }
             Ok(())
         }
-        "list" => config_list(env, tx),
-        "get" => {
-            if args.len() < 2 {
-                return Err(
-                    ShellError::new(ErrorCode::MissingArgument, "config get: missing key")
-                        .maybe_with_span(span),
-                );
-            }
-            let key = match &args[1] {
-                Val::String(s) => s.as_str(),
-                _ => {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "config get: key must be a string",
-                    )
-                    .maybe_with_span(span));
-                }
-            };
-            config_get(env, key, tx)
-        }
-        "set" => {
-            if args.len() < 3 {
-                return Err(ShellError::new(
-                    ErrorCode::MissingArgument,
-                    "config set: missing key or value",
-                )
-                .maybe_with_span(span));
-            }
-            let key = match &args[1] {
-                Val::String(s) => s.as_str(),
-                _ => {
-                    return Err(ShellError::new(
-                        ErrorCode::InvalidArgument,
-                        "config set: key must be a string",
-                    )
-                    .maybe_with_span(span));
-                }
-            };
-            let val = &args[2];
-            config_set(env, key, val)
-        }
-        "reload" => config_reload_sync(env),
-        _ => Err(ShellError::invalid_argument("config", cmd, span)
-            .with_help("Expected one of: list/get/set/reload")),
+        "save" => save_options(env, &keys()),
+        "forget" => forget_options(&keys()),
+        "reload" => reload_configuration(env),
+        "tui" => env.run_config_tui(),
+        name => Err(format!("config: `{name}` is declared but not handled").into()),
     }
+}
+
+/// An expansion as a double-quoted fsh string that reads back unchanged.
+fn quote(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        if matches!(c, '\\' | '"' | '$' | '{' | '}') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
 }
 
 pub static ALIAS: CommandSpec = CommandSpec {
@@ -885,21 +667,25 @@ pub static ALIAS: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Define, show or remove aliases",
     description: "Defines NAME to expand to the words that follow, written `NAME=WORDS`, \
-        `NAME = WORDS` or `NAME WORDS`, and saves the definition to `init.fsh`. A \
-        lone NAME shows its expansion; without arguments every alias is listed. An \
-        alias never replaces a builtin or a function of the same name.",
+        `NAME = WORDS` or `NAME WORDS`, in this shell, and with `--save` in later \
+        interactive shells too; `--save NAME` alone saves an alias already defined. \
+        A lone NAME shows its expansion; without arguments every alias is listed. \
+        An alias never replaces a builtin or a function of the same name.",
     signature: Signature {
-        flags: &[Flag {
-            id: "delete",
-            short: Some('d'),
-            long: Some("delete"),
-            aliases: &[],
-            value: FlagValue::Required(Value {
-                name: "NAME",
-                kind: ValueKind::Text,
-            }),
-            description: "Remove the alias NAME, here and from init.fsh",
-        }],
+        flags: &[
+            Flag {
+                id: "delete",
+                short: Some('d'),
+                long: Some("delete"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "NAME",
+                    kind: ValueKind::Text,
+                }),
+                description: "Remove the alias NAME; with --save, from later shells too",
+            },
+            SAVE,
+        ],
         rest: Some(Positional {
             name: "DEFINITION",
             kind: ValueKind::Text,
@@ -912,11 +698,15 @@ pub static ALIAS: CommandSpec = CommandSpec {
     examples: &[
         Example {
             input: "alias ll = ls -la",
-            explanation: "`ll` now runs `ls -la`.",
+            explanation: "`ll` now runs `ls -la` in this shell.",
         },
         Example {
-            input: "alias -d ll",
-            explanation: "Remove it again.",
+            input: "alias --save ll = ls -la",
+            explanation: "The same, here and in every later interactive shell.",
+        },
+        Example {
+            input: "alias -d ll --save",
+            explanation: "Remove it here and from later shells.",
         },
     ],
     related: &["type"],
@@ -930,61 +720,75 @@ pub fn alias_builtin(
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
+    let save = args.flag("save");
     if let Some(name) = args.text("delete") {
-        let removed = env.remove_alias(name);
-        if removed.is_none() {
-            eprintln!("\x1b[1;33mNotice:\x1b[0m alias '{}' was not defined.", name);
-        } else if let Err(e) = fshell_engine::config::remove_alias(name) {
-            eprintln!("\x1b[1;31mWarning:\x1b[0m could not update init.fsh: {}", e);
-        } else {
-            println!("alias '{}' removed.", name);
+        let removed = env.remove_alias(name).is_some();
+        let forgotten = save
+            && settings::update(|settings| Ok(settings.remove_alias(name)))
+                .map_err(settings_error)?;
+        if !removed && !forgotten {
+            return Err(
+                ShellError::new(ErrorCode::NotFound, format!("alias: {name}: not found"))
+                    .maybe_with_span(span),
+            );
         }
         drop(tx);
         return Ok(());
     }
 
     let str_args: Vec<String> = args.rest().iter().map(Val::to_text).collect();
-    if str_args.is_empty() {
-        let all = env.get_all_aliases();
-        if all.is_empty() {
-            println!("No aliases defined.");
-        } else {
-            for (name, expansion) in &all {
-                let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(format!(
-                    "alias {} = {}",
-                    name,
-                    fshell_engine::config::fshell_quote(expansion)
-                )))));
-            }
+    if str_args.is_empty() && !save {
+        for (name, expansion) in env.get_all_aliases() {
+            let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(format!(
+                "alias {name} = {}",
+                quote(&expansion)
+            )))));
         }
         drop(tx);
         return Ok(());
     }
 
-    // Single argument without `=`: query existing alias (e.g. `alias ll`)
-    if str_args.len() == 1 && !str_args[0].contains('=') {
-        let name = &str_args[0];
-        if let Some(exp) = env.get_alias(name) {
-            let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(format!(
-                "alias {} = {}",
-                name,
-                fshell_engine::config::fshell_quote(&exp)
-            )))));
-            drop(tx);
-            return Ok(());
-        } else {
+    // A lone NAME: show its expansion, or with --save save it.
+    if str_args.len() <= 1 && str_args.iter().all(|arg| !arg.contains('=')) {
+        let Some(name) = str_args.first() else {
             return Err(ShellError::new(
-                ErrorCode::NotFound,
-                format!("alias: {}: not found", name),
+                ErrorCode::MissingArgument,
+                "alias: --save needs the NAME to save",
             )
-            .with_help(format!("Define with `alias {name}=\"<expansion>\"`"))
             .maybe_with_span(span));
+        };
+        let Some(expansion) = env.get_alias(name) else {
+            return Err(
+                ShellError::new(ErrorCode::NotFound, format!("alias: {name}: not found"))
+                    .with_help(format!("Define with `alias {name} = <expansion>`"))
+                    .maybe_with_span(span),
+            );
+        };
+        if save {
+            settings::update(|settings| settings.set_alias(name, &expansion))
+                .map_err(settings_error)?;
+        } else {
+            let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(format!(
+                "alias {name} = {}",
+                quote(&expansion)
+            )))));
         }
+        drop(tx);
+        return Ok(());
     }
 
     let definitions = parse_alias_args(&str_args)?;
-    for (name, expansion) in definitions {
-        register_alias_entry(&name, &expansion, env)?;
+    for (name, expansion) in &definitions {
+        register_alias_entry(name, expansion, env)?;
+    }
+    if save {
+        settings::update(|settings| {
+            for (name, expansion) in &definitions {
+                settings.set_alias(name, expansion)?;
+            }
+            Ok(())
+        })
+        .map_err(settings_error)?;
     }
     drop(tx);
     Ok(())
@@ -1077,36 +881,25 @@ fn register_alias_entry(name: &str, expansion: &str, env: &Env) -> Result<(), Sh
     let is_loading_init = env
         .is_loading_init_script
         .load(std::sync::atomic::Ordering::SeqCst);
-    if !is_loading_init {
-        let is_quiet = env.options.read().quiet_aliases;
-
-        if !is_quiet && env.get_builtin(name).is_some() {
+    if !is_loading_init && !env.options.read().quiet_aliases {
+        if env.get_builtin(name).is_some() {
             eprintln!(
                 "  {}  alias '{}' shadows builtin — will be ignored",
                 Color::Yellow.paint("[!]"),
                 name,
             );
         }
-
-        if !is_quiet && let Some(old_expansion) = env.get_alias(name) {
+        if let Some(old_expansion) = env.get_alias(name) {
             eprintln!(
                 "  {}  alias '{}' redefined: {}",
                 Color::Cyan.paint("[i]"),
                 name,
-                fshell_engine::config::fshell_quote(&old_expansion),
+                quote(&old_expansion),
             );
         }
     }
 
     env.register_alias(name, expansion);
-
-    if !is_loading_init && let Err(e) = fshell_engine::config::persist_alias(name, expansion) {
-        eprintln!(
-            "\x1b[1;31mWarning:\x1b[0m could not write to init.fsh: {}",
-            e
-        );
-    }
-
     Ok(())
 }
 
@@ -1118,17 +911,22 @@ pub static HOOK: CommandSpec = CommandSpec {
     name: "hook",
     aliases: &[],
     summary: "Run a function on a shell event",
-    description: "Registers FUNCTION to run on EVENT and saves it to `init.fsh`: \
-        `precmd` before each prompt, `preexec` before each command line, `chpwd` \
-        after the directory changes, `exit` when the shell exits, or a signal such \
-        as `INT` or `SIGWINCH`. Without arguments every hook is listed.",
+    description: "Registers FUNCTION to run on EVENT in this shell, and with `--save` \
+        in later interactive shells too: `precmd` before each prompt, `preexec` \
+        before each command line, `chpwd` after the directory changes, `exit` when \
+        the shell exits, or a signal such as `INT` or `SIGWINCH`. A saved hook \
+        needs its function defined at startup, by `funcsave` or in `init.fsh`. \
+        Without arguments every hook is listed.",
     signature: Signature {
-        flags: &[Flag::switch(
-            "delete",
-            Some('d'),
-            Some("delete"),
-            "Remove the hook instead, here and from init.fsh",
-        )],
+        flags: &[
+            Flag::switch(
+                "delete",
+                Some('d'),
+                Some("delete"),
+                "Remove the hook instead; with --save, from later shells too",
+            ),
+            SAVE,
+        ],
         positionals: &[
             Positional {
                 name: "EVENT",
@@ -1148,10 +946,16 @@ pub static HOOK: CommandSpec = CommandSpec {
         ],
         ..Signature::NONE
     },
-    examples: &[Example {
-        input: "fn stamp() { date }; hook precmd stamp",
-        explanation: "Print the date before each prompt.",
-    }],
+    examples: &[
+        Example {
+            input: "fn stamp() { date }; hook precmd stamp",
+            explanation: "Print the date before each prompt.",
+        },
+        Example {
+            input: "funcsave stamp; hook --save precmd stamp",
+            explanation: "Keep doing so in every later interactive shell.",
+        },
+    ],
     related: &[],
     contract: Contract::NONE,
 };
@@ -1186,21 +990,21 @@ pub fn hook_builtin(
         _ => return list_hooks(env, tx),
     };
 
+    let save = args.flag("save");
     if args.flag("delete") {
         fshell_engine::remove_hook(&event, &function, env)?;
-        let _ = fshell_engine::config::remove_hook(&event, &function);
-        println!("hook {event} {function} removed.");
+        if save {
+            settings::update(|settings| Ok(settings.remove_hook(&event, &function)))
+                .map_err(settings_error)?;
+        }
         drop(tx);
         return Ok(());
     }
 
     fshell_engine::register_hook(&event, &function, env)?;
-    if !env
-        .is_loading_init_script
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        let _ = fshell_engine::config::persist_hook(&event, &function);
-        println!("hook {event} {function} registered.");
+    if save {
+        settings::update(|settings| settings.add_hook(&event, &function))
+            .map_err(settings_error)?;
     }
     drop(tx);
     Ok(())
@@ -1242,7 +1046,7 @@ pub static FUNCED: CommandSpec = CommandSpec {
         input: "funced greet",
         explanation: "Edit greet and reload it.",
     }],
-    related: &["funced", "funcsave"],
+    related: &["funcsave"],
     contract: Contract::NONE,
 };
 
@@ -1427,14 +1231,31 @@ pub fn funced_builtin(
 pub static FUNCSAVE: CommandSpec = CommandSpec {
     name: "funcsave",
     aliases: &[],
-    summary: "Save a function to init.fsh",
-    description: "Writes FUNCTION's source to `init.fsh`, replacing an earlier definition, so every new shell has it.",
-    signature: FUNCTION_NAME,
-    examples: &[Example {
-        input: "funcsave greet",
-        explanation: "Keep greet across sessions.",
-    }],
-    related: &["funced", "funcsave"],
+    summary: "Save a function for later shells",
+    description: "Writes FUNCTION's definition to `functions/FUNCTION.fsh` in the \
+        configuration directory, replacing an earlier one, so every later \
+        interactive shell has it. With `--delete` the saved definition is removed \
+        instead; the function stays defined in this shell.",
+    signature: Signature {
+        flags: &[Flag::switch(
+            "delete",
+            Some('d'),
+            Some("delete"),
+            "Remove the saved definition instead",
+        )],
+        ..FUNCTION_NAME
+    },
+    examples: &[
+        Example {
+            input: "funcsave greet",
+            explanation: "Keep greet across sessions.",
+        },
+        Example {
+            input: "funcsave --delete greet",
+            explanation: "Stop loading it in later shells.",
+        },
+    ],
+    related: &["funced", "hook"],
     contract: Contract::NONE,
 };
 
@@ -1445,24 +1266,29 @@ pub fn funcsave_builtin(
     tx: PipeSender,
     span: Option<SourceSpan>,
 ) -> Result<(), ShellError> {
-    let name = &args
+    let name = args
         .operand("FUNCTION")
         .map(Val::to_text)
         .unwrap_or_default();
 
-    // 1. Retrieve function from memory
-    let Some(def) = env.fns.read().get(name).cloned() else {
-        return Err(ShellError::function_not_found(name, span));
+    if args.flag("delete") {
+        if !settings::forget_function(&name).map_err(settings_error)? {
+            return Err(ShellError::new(
+                ErrorCode::NotFound,
+                format!("funcsave: no saved function '{name}'"),
+            )
+            .maybe_with_span(span));
+        }
+        drop(tx);
+        return Ok(());
+    }
+
+    let Some(def) = env.fns.read().get(&name).cloned() else {
+        return Err(ShellError::function_not_found(&name, span));
     };
-
-    // 2. Format the function to source code
-    let formatted =
-        fshell_core::source::function(name, &def.params, def.ret_type.as_deref(), &def.body);
-
-    // 3. Append/insert it into init.fsh
-    fshell_engine::config::persist_function(&formatted).map_err(|e| format!("funcsave: {e}"))?;
-
-    println!("function '{}' saved to init.fsh.", name);
+    let source =
+        fshell_core::source::function(&name, &def.params, def.ret_type.as_deref(), &def.body);
+    settings::save_function(&name, &source).map_err(settings_error)?;
     drop(tx);
     Ok(())
 }

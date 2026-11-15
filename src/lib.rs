@@ -264,20 +264,21 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         finish_span(&mut timing, SpanOutcome::Ok);
 
         apply_interactive_flag(&env, &cli);
-        // Login / interactive semantics: even `fsh -c` can be run as
-        // `fsh --login -c '...'` (e.g. via `su -` or `ssh host cmd`).
-        // In that case the host login profiles must be visible to the
-        // one-shot command — otherwise `$PATH` from ~/.zprofile is missing.
-        // `-i` widens that to the interactive rc files, which is what
-        // `fsh -l -i -c '...'` means to callers that spawn the user's shell
-        // to read the environment (editors, tmux, direnv).
-        let is_interactive_cmd = cli.interactive;
-        let mut timing = trace_span(&trace, "startup.login_environment", TraceMode::Command);
-        let login_result =
-            fshell_engine::login::load_login_environment(&env, is_login, is_interactive_cmd).await;
+        // `fsh -l -c` (from `su -` or `ssh host cmd`) must see the login
+        // environment, and `fsh -l -i -c`, which editors, tmux and direnv run
+        // to read the user's environment, the interactive startup as well.
+        let mut timing = trace_span(&trace, "startup.startup_files", TraceMode::Command);
+        let report = fshell_engine::startup::run(
+            &env,
+            fshell_engine::startup::Invocation {
+                login: is_login,
+                interactive: cli.interactive,
+            },
+        )
+        .await;
         finish_span(
             &mut timing,
-            if login_result.is_ok() {
+            if report.clean() {
                 SpanOutcome::Ok
             } else {
                 SpanOutcome::Error
@@ -415,41 +416,37 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
 
     apply_strict_mode(&env, &cli);
 
-    // For the REPL path the login environment is loaded by ftui's
-    // login-aware init (see fshell-repl/src/lib.rs).  For the script
-    // path we must still bump $SHLVL and set $FSH_LOGIN now — scripts
-    // may inspect them and `load_config_script` below may need
-    // SHLVL in env.  Startup files are sourced below only for a login
-    // script (`--login`) or an interactive one (`-i`).
-    //
-    // Kept in one place (`login::bump_shlvl` + FSH_LOGIN) so semantics
-    // match the REPL.  The REPL will see the same values because it
-    // runs with the pre-populated env.
+    // The REPL runs its startup files itself (`fshell_repl`), after deciding
+    // on session restore; a script runs them here, before its first line.
     let env = if cli.script.is_some() {
         env.with_trace_mode(TraceMode::Script)
     } else {
         env.with_trace_mode(TraceMode::Interactive)
     };
-    if cli.script.is_some() && fshell_engine::login::is_interactive() {
-        fshell_engine::login::bump_shlvl(&env);
-    }
     set_fsh_login_flag(&env, is_login);
     apply_interactive_flag(&env, &cli);
-    // A login script must see the same startup files a login shell sources,
-    // and `-i` adds the interactive rc files on top. Best-effort: if this
-    // fails the script still runs with the host env.
-    if cli.script.is_some() && (is_login || cli.interactive) {
-        let mut timing = trace_span(&trace, "startup.login_environment", env.trace_mode);
-        let result =
-            fshell_engine::login::load_login_environment(&env, is_login, cli.interactive).await;
-        finish_span(
-            &mut timing,
-            if result.is_ok() {
-                SpanOutcome::Ok
-            } else {
-                SpanOutcome::Error
-            },
-        );
+    if cli.script.is_some() {
+        if is_login || cli.interactive {
+            let mut timing = trace_span(&trace, "startup.startup_files", env.trace_mode);
+            let report = fshell_engine::startup::run(
+                &env,
+                fshell_engine::startup::Invocation {
+                    login: is_login,
+                    interactive: cli.interactive,
+                },
+            )
+            .await;
+            finish_span(
+                &mut timing,
+                if report.clean() {
+                    SpanOutcome::Ok
+                } else {
+                    SpanOutcome::Error
+                },
+            );
+        } else if fshell_engine::login::is_interactive() {
+            fshell_engine::login::bump_shlvl(&env);
+        }
     }
 
     let mut timing = trace_span(&trace, "startup.host_environment", env.trace_mode);

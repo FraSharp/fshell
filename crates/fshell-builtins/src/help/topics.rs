@@ -886,12 +886,12 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         name: "reload",
         category: HelpCategory::Builtin,
         summary: "Reload configuration or perform full state-preserving restart / rebuild",
-        description: "Reloads the user init.fsh configuration file without restarting the shell. All current variables, functions, and capabilities are preserved and the init file is re-sourced on top of the existing state.\n\nWith --full, performs a full process handoff: serializes the entire shell state (variables, functions, capabilities, reactive pipelines) to a handoff file, then execvp's a fresh fshell process that restores the state. This allows upgrades to new binaries without losing the session.\n\nWith --build (or -b), rebuilds the fshell binary from source using cargo build (automatically detecting if release or debug profile should be used based on the running binary) before performing a full process handoff. Use --build-debug (-bd) to force a debug build, or --build-release (-br) to force a release build. If compilation fails, the reload is cancelled, preserving the current session.",
+        description: "Applies the configuration again without restarting the shell, as `config reload`: the options that can be saved return to their defaults, settings.toml is applied, and the saved functions and init.fsh are sourced again on top of the current variables, functions and capabilities.\n\nWith --full, performs a full process handoff: serializes the entire shell state (variables, functions, capabilities, reactive pipelines) to a handoff file, then execvp's a fresh fshell process that restores the state. This allows upgrades to new binaries without losing the session.\n\nWith --build (or -b), rebuilds the fshell binary from source using cargo build (automatically detecting if release or debug profile should be used based on the running binary) before performing a full process handoff. Use --build-debug (-bd) to force a debug build, or --build-release (-br) to force a release build. If compilation fails, the reload is cancelled, preserving the current session.",
         syntax: "reload\nreload --full\nreload --build\nreload -b\nreload -bd\nreload -br",
         examples: &[
             HelpExample {
                 input: "reload",
-                explanation: "Re-source init.fsh configuration in the current session.",
+                explanation: "Apply settings.toml and init.fsh again in the current session.",
             },
             HelpExample {
                 input: "reload --full",
@@ -926,12 +926,12 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         name: "alias",
         category: HelpCategory::Builtin,
         summary: "Define, list, or delete shell aliases",
-        description: "Define short command aliases that expand to longer fshell commands. Aliases are registered for the current session and automatically persisted to ~/.config/fsh/init.fsh so they are available in every future session.\n\nIf you define an alias that already exists, a notice is printed before overriding it. The old entry is removed from init.fsh and replaced with the new one.\n\nAliases are resolved before builtins, user-defined functions, and external commands, so they take highest priority at the command dispatch level. Extra arguments passed after the alias name are appended to the expansion.",
-        syntax: "alias\nalias NAME EXPANSION\nalias --delete NAME\nalias -d NAME",
+        description: "Define short command aliases that expand to longer fshell commands. An alias lasts for the current session; with --save it is also saved to settings.toml for every later interactive shell, and `alias --save NAME` saves one already defined.\n\nIf you define an alias that already exists, a notice is printed before overriding it.\n\nAliases are resolved before builtins, user-defined functions, and external commands, so they take highest priority at the command dispatch level. Extra arguments passed after the alias name are appended to the expansion.",
+        syntax: "alias\nalias [--save] NAME EXPANSION\nalias --save NAME\nalias --delete NAME [--save]",
         examples: &[
             HelpExample {
                 input: "alias ll \"ls -la\"",
-                explanation: "Define 'll' as a shorthand for 'ls -la'. Saved to init.fsh.",
+                explanation: "Define 'll' as a shorthand for 'ls -la' in this session.",
             },
             HelpExample {
                 input: "alias gst \"git status\"",
@@ -943,13 +943,17 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
             },
             HelpExample {
                 input: "alias --delete ll",
-                explanation: "Remove the 'll' alias from the session and from init.fsh.",
+                explanation: "Remove the 'll' alias from the session.",
             },
         ],
         flags: &[
             HelpFlag {
                 flag: "--delete / -d",
-                desc: "Remove an alias from the session and from init.fsh",
+                desc: "Remove an alias; with --save, from later shells too",
+            },
+            HelpFlag {
+                flag: "--save / -s",
+                desc: "Also save the change in settings.toml for later interactive shells",
             },
             HelpFlag {
                 flag: "--force",
@@ -1706,7 +1710,7 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         name: "startup",
         category: HelpCategory::Concepts,
         summary: "Startup files and configuration",
-        description: "On startup, fshell sources ~/.config/fsh/init.fsh. This script can contain setopt/unsetopt commands, set commands, aliases, functions, and hooks. The $options map is populated before sourcing so user scripts can reference $options.autocd etc. A managed settings block between marker comments is auto-preserved by set/setopt/config commands.",
+        description: "A command (`fsh -c`) or script runs no startup file unless started with --login or -i. A login shell sources /etc/profile, the first of ~/.bash_profile, ~/.bash_login and ~/.profile, then ~/.zprofile. An interactive shell first applies the options saved in ~/.config/fsh/settings.toml, then sources the host rc files the host_rc option names, the functions saved with funcsave, defines the saved aliases, sources ~/.config/fsh/init.fsh and registers the saved hooks. init.fsh is yours: the shell only reads it, and saves what you ask with --save to settings.toml. $options holds every option's current value.",
         syntax: "Run automatically on shell start.",
         examples: &[
             HelpExample {
@@ -1714,8 +1718,8 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
                 explanation: "View the startup script to see what runs on shell start.",
             },
             HelpExample {
-                input: "echo $options.prompt",
-                explanation: "Check the configured prompt string.",
+                input: "config set --save host_rc \"~/.bashrc\"",
+                explanation: "Also source ~/.bashrc in every later interactive shell.",
             },
         ],
         flags: &[],
@@ -1997,8 +2001,8 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         name: "setopt",
         category: HelpCategory::Builtin,
         summary: "Enable or list shell options",
-        description: "Toggles shell behavior flags at runtime. With no arguments, setopt lists all options and their current state (on/off). With option names as arguments, it enables each named option. unsetopt is the complement — it disables named options. Changes are persisted to init.fsh automatically.",
-        syntax: "setopt [option ...]      unsetopt <option ...>",
+        description: "Toggles shell behavior flags at runtime. With no arguments, setopt lists the main options and their state (on/off). With option names as arguments, it enables each named option. unsetopt is the complement — it disables named options. A change lasts for the session; with --save it is also saved to settings.toml for later interactive shells. errexit, noexec, xtrace and verbose cannot be saved.",
+        syntax: "setopt [--save] [option ...]      unsetopt [--save] <option ...>",
         examples: &[
             HelpExample {
                 input: "setopt",
@@ -2016,8 +2020,8 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         name: "config",
         category: HelpCategory::Builtin,
         summary: "View and modify shell configuration",
-        description: "Unified interface for viewing and modifying all fshell configuration. List shows all settings (options, prompt, keybinding). Get reads a single value. Set updates a value in memory and persists it to init.fsh. Reload re-sources init.fsh from disk. Changes to keybinding take effect immediately.",
-        syntax: "config                     config get <key>         config set <key> <val>   config reload",
+        description: "Unified interface for viewing, changing and saving every shell option. List shows every option in the form settings.toml takes. Get reads one value. Set changes a value in this shell, and with --save in later interactive shells too. Save keeps options' current values in settings.toml; forget removes them so later shells use the default. Reload applies settings.toml and init.fsh again. Tui opens the interactive options screen.",
+        syntax: "config [list]   config get <key>   config set [--save] <key> <val>   config save <key>...   config forget <key>...   config reload   config tui",
         examples: &[
             HelpExample {
                 input: "config",
@@ -2028,8 +2032,8 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
                 explanation: "Read the autocd option.",
             },
             HelpExample {
-                input: "config set prompt '> '",
-                explanation: "Change the prompt string and persist it.",
+                input: "config set --save prompt '> '",
+                explanation: "Change the prompt string here and in later shells.",
             },
             HelpExample {
                 input: "config set keybinding vi",
@@ -2037,7 +2041,7 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
             },
             HelpExample {
                 input: "config reload",
-                explanation: "Re-source init.fsh from disk.",
+                explanation: "Apply settings.toml and init.fsh again.",
             },
         ],
         flags: &[],

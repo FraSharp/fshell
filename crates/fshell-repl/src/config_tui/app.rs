@@ -101,7 +101,7 @@ pub enum ModalType {
 
 #[derive(Debug, Clone)]
 pub enum PendingAction {
-    OptionChanged(String, String),
+    OptionChanged(&'static str),
     AliasAdded(String, String),
     AliasDeleted(String),
     HookAdded(String, String),
@@ -265,7 +265,7 @@ impl<'a> App<'a> {
                 if self.dirty {
                     self.modal = ModalType::ConfirmDiscard {
                         title: "Unsaved Changes".into(),
-                        message: "Save changes to init.fsh before exiting?".into(),
+                        message: "Save changes to settings.toml before exiting?".into(),
                     };
                 } else {
                     self.exit = Some(Exit::Quit);
@@ -388,6 +388,8 @@ impl<'a> App<'a> {
                     let opt = &mut self.options[opt_idx];
                     match opt.cycle(self.env) {
                         Ok(msg) => {
+                            self.pending_actions
+                                .push(PendingAction::OptionChanged(opt.key));
                             self.dirty = true;
                             self.status_message = Some((msg, false));
                         }
@@ -466,15 +468,13 @@ impl<'a> App<'a> {
 
     fn apply_selected_theme(&mut self) {
         if let Some(theme_name) = self.themes.get(self.content_selected).cloned() {
-            let config_dir =
-                fshell_engine::config_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-            match Theme::load(&theme_name, &config_dir) {
-                Ok(theme) => {
-                    self.env.set_theme(Arc::new(theme));
-                    let mut opts = self.env.options.write();
-                    opts.theme = theme_name.clone();
-                    drop(opts);
-                    let _ = self.env.sync_options_map();
+            match self
+                .env
+                .set_option("theme", &Val::String(theme_name.clone()))
+            {
+                Ok(()) => {
+                    self.pending_actions
+                        .push(PendingAction::OptionChanged("theme"));
                     self.dirty = true;
                     self.status_message = Some((format!("Applied theme: {theme_name}"), false));
                 }
@@ -658,6 +658,8 @@ impl<'a> App<'a> {
                             if let Some(opt) = opt_item {
                                 match opt.apply_value(self.env, &val_str) {
                                     Ok(()) => {
+                                        self.pending_actions
+                                            .push(PendingAction::OptionChanged(opt.key));
                                         // Reload options state
                                         self.options = OptionItem::load_all(self.env);
                                         self.dirty = true;
@@ -842,109 +844,81 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Save every change made on this screen to `settings.toml`, in one
+    /// update. Options that apply to one session only stay unsaved.
     pub fn save_and_persist(&mut self) {
-        let opts = self.env.options.read().clone();
-        let prompt_val = self
-            .env
-            .vars
-            .read()
-            .get("FSH_PROMPT")
-            .and_then(|v| match v {
-                Val::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-
-        let prompt_right_val = self
-            .env
-            .vars
-            .read()
-            .get("FSH_PROMPT_RIGHT")
-            .and_then(|v| match v {
-                Val::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-
-        let keybinding_val = self
-            .env
-            .vars
-            .read()
-            .get("FSH_KEYBINDING_MODE")
-            .and_then(|v| match v {
-                Val::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| "emacs".into());
-
-        let snapshot = fshell_engine::config::SettingsSnapshot {
-            autocd: opts.autocd,
-            autopushd: opts.autopushd,
-            cdable_vars: opts.cdable_vars,
-            quiet_aliases: opts.quiet_aliases,
-            pipefail: opts.pipefail,
-            errexit: opts.errexit,
-            nounset: opts.nounset,
-            nullglob: opts.nullglob,
-            noglob: opts.noglob,
-            nocaseglob: opts.nocaseglob,
-            noclobber: opts.noclobber,
-            noexec: opts.noexec,
-            xtrace: opts.xtrace,
-            verbose: opts.verbose,
-            ignoreeof: opts.ignoreeof,
-            histignoredups: opts.histignoredups,
-            did_you_mean: opts.did_you_mean,
-            expand_aliases: opts.expand_aliases,
-            notify: opts.notify,
-            json_auto_parse: opts.json_auto_parse,
-            sandbox_mode: opts.sandbox_mode.clone(),
-            clear_on_reload: opts.clear_on_reload.clone(),
-            session_restore: opts.session_restore.clone(),
-            theme: opts.theme.clone(),
-            counts: {
-                let mut counts = Vec::new();
-                opts.for_each_count(|name, value| counts.push((name, value)));
-                counts
-            },
-            prompt: prompt_val,
-            prompt_right: prompt_right_val,
-            keybinding: keybinding_val,
-            disabled_builtins: opts.disabled_builtins.clone(),
-            command_binaries: opts.command_binaries.clone(),
-            confirm_destructive: opts.confirm_destructive,
-            sandbox_all: opts.sandbox_all,
-        };
-
-        let set_lines = fshell_engine::config::collect_settings_lines(&snapshot);
-        if let Err(e) = fshell_engine::config::update_managed_settings(&set_lines) {
+        let mut options: Vec<&'static str> = Vec::new();
+        for action in &self.pending_actions {
+            if let PendingAction::OptionChanged(key) = action
+                && !options.contains(key)
+            {
+                options.push(key);
+            }
+        }
+        let (session_only, saved): (Vec<&str>, Vec<&str>) = options
+            .into_iter()
+            .partition(|key| fshell_engine::ShellOptions::is_session_only(key));
+        let mut values = Vec::with_capacity(saved.len());
+        for key in saved {
+            match self.env.option_value(key) {
+                Ok(value) => {
+                    let is_default =
+                        fshell_engine::ShellOptions::default_value(key).as_ref() == Some(&value);
+                    values.push((key, value, is_default));
+                }
+                Err(e) => {
+                    self.status_message = Some((format!("Failed to save settings: {e}"), true));
+                    return;
+                }
+            }
+        }
+        let actions = &self.pending_actions;
+        let result = fshell_engine::settings::update(|settings| {
+            for (key, value, is_default) in &values {
+                if *is_default {
+                    settings.remove_option(key);
+                } else {
+                    settings.set_option(key, value)?;
+                }
+            }
+            for action in actions {
+                match action {
+                    PendingAction::OptionChanged(_) => {}
+                    PendingAction::AliasAdded(name, expansion) => {
+                        settings.set_alias(name, expansion)?;
+                    }
+                    PendingAction::AliasDeleted(name) => {
+                        settings.remove_alias(name);
+                    }
+                    PendingAction::HookAdded(event, function) => {
+                        settings.add_hook(event, function)?;
+                    }
+                    PendingAction::HookDeleted(event, function) => {
+                        settings.remove_hook(event, function);
+                    }
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
             self.status_message = Some((format!("Failed to save settings: {e}"), true));
             return;
         }
 
-        // Persist aliases and hooks
-        for act in &self.pending_actions {
-            match act {
-                PendingAction::AliasAdded(name, exp) => {
-                    let _ = fshell_engine::config::persist_alias(name, exp);
-                }
-                PendingAction::AliasDeleted(name) => {
-                    let _ = fshell_engine::config::remove_alias(name);
-                }
-                PendingAction::HookAdded(event, fn_name) => {
-                    let _ = fshell_engine::config::persist_hook(event, fn_name);
-                }
-                PendingAction::HookDeleted(event, fn_name) => {
-                    let _ = fshell_engine::config::remove_hook(event, fn_name);
-                }
-                _ => {}
-            }
-        }
-
         self.pending_actions.clear();
         self.dirty = false;
-        self.original_theme = opts.theme;
-        self.status_message = Some(("All changes saved to ~/.config/fsh/init.fsh".into(), false));
+        self.original_theme = self.env.options.read().theme.clone();
+        self.status_message = Some(if session_only.is_empty() {
+            ("All changes saved to settings.toml".into(), false)
+        } else {
+            (
+                format!(
+                    "Saved to settings.toml; {} apply to this session only and were not saved",
+                    session_only.join(", ")
+                ),
+                false,
+            )
+        });
     }
 }
 

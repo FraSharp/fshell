@@ -327,10 +327,7 @@ pub fn render_help_modal(area: Rect, buf: &mut Buffer, theme: &Theme) {
         )),
         Line::from(vec![
             Span::styled("  s                      ", key_style),
-            Span::styled(
-                "  Save & persist settings to ~/.config/fsh/init.fsh",
-                desc_style,
-            ),
+            Span::styled("  Save changes to ~/.config/fsh/settings.toml", desc_style),
         ]),
         Line::from(vec![
             Span::styled("  p                      ", key_style),

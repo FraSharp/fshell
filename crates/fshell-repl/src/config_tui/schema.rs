@@ -375,11 +375,8 @@ impl OptionItem {
         match &mut self.kind {
             OptionKind::Bool(b) => {
                 *b = !*b;
-                let mut opts = env.options.write();
-                opts.set_bool(self.key, *b)?;
-                drop(opts);
-                env.sync_options_map()
-                    .map_err(|e| format!("Failed to sync options: {e}"))?;
+                env.set_option(self.key, &Val::Bool(*b))
+                    .map_err(|e| e.to_string())?;
                 Ok(format!(
                     "{} = {}",
                     self.label,
@@ -397,9 +394,8 @@ impl OptionItem {
             OptionKind::Keybinding { current } => {
                 let next = if current == "emacs" { "vi" } else { "emacs" };
                 *current = next.to_string();
-                let mut vars = env.vars.write();
-                vars.insert("FSH_KEYBINDING_MODE".into(), Val::String(next.to_string()));
-                drop(vars);
+                env.set_option("keybinding", &Val::String(next.to_string()))
+                    .map_err(|e| e.to_string())?;
                 Ok(format!("Keybinding = {}", next))
             }
             OptionKind::Theme { current } => {
@@ -425,88 +421,8 @@ impl OptionItem {
     }
 
     pub fn apply_value(&self, env: &Env, val_str: &str) -> Result<(), String> {
-        let bare_key = self.key;
-        if ShellOptions::bool_keys().contains(&bare_key) {
-            let b = match val_str {
-                "true" | "on" | "yes" | "1" => true,
-                "false" | "off" | "no" | "0" => false,
-                _ => return Err(format!("Expected boolean for {bare_key}")),
-            };
-            let mut opts = env.options.write();
-            opts.set_bool(bare_key, b)?;
-        } else {
-            match bare_key {
-                "sandbox_mode" => {
-                    if !["prompt", "deny-all", "monitor", "off"].contains(&val_str) {
-                        return Err("Must be 'prompt', 'deny-all', 'monitor', or 'off'".into());
-                    }
-                    let mut opts = env.options.write();
-                    opts.sandbox_mode = val_str.to_string();
-                }
-                "clear_on_reload" => {
-                    if !["ask", "always", "never"].contains(&val_str) {
-                        return Err("Must be 'ask', 'always', or 'never'".into());
-                    }
-                    let mut opts = env.options.write();
-                    opts.clear_on_reload = val_str.to_string();
-                }
-                "session_restore" => {
-                    if !["none", "auto", "picker", "ask"].contains(&val_str) {
-                        return Err("Must be 'none', 'auto', 'picker', or 'ask'".into());
-                    }
-                    let mut opts = env.options.write();
-                    opts.session_restore = val_str.to_string();
-                }
-                "error_format" => {
-                    let fmt = match val_str {
-                        "compact" => RenderFormat::Compact,
-                        "json" => RenderFormat::Json,
-                        "explain" => RenderFormat::Explain,
-                        "graphical" => RenderFormat::Graphical,
-                        _ => RenderFormat::Auto,
-                    };
-                    let mut opts = env.options.write();
-                    opts.error_format = fmt;
-                }
-                "suggestion_mode" => {
-                    let mode = match val_str {
-                        "blocking" => SuggestionMode::Blocking,
-                        _ => SuggestionMode::Deferred,
-                    };
-                    let mut opts = env.options.write();
-                    opts.suggestion_mode = mode;
-                }
-                "theme" => {
-                    let config_dir = fshell_engine::config_dir()
-                        .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    let theme = fshell_core::theme::Theme::load(val_str, &config_dir)
-                        .map_err(|e| format!("Failed to load theme {val_str}: {e}"))?;
-                    env.set_theme(std::sync::Arc::new(theme));
-                    let mut opts = env.options.write();
-                    opts.theme = val_str.to_string();
-                }
-                count if fshell_engine::ShellOptions::count_keys().contains(&count) => {
-                    let v: i64 = val_str.parse().map_err(|_| "Must be an integer")?;
-                    env.options.write().set_count(count, v)?;
-                }
-                "keybinding" => {
-                    if !["emacs", "vi"].contains(&val_str) {
-                        return Err("Keybinding must be 'emacs' or 'vi'".into());
-                    }
-                    let mut vars = env.vars.write();
-                    vars.insert(
-                        "FSH_KEYBINDING_MODE".into(),
-                        Val::String(val_str.to_string()),
-                    );
-                }
-                _ => return Err(format!("Unknown option key '{bare_key}'")),
-            }
-        }
-
-        env.sync_options_map()
-            .map_err(|e| format!("Failed to sync options map: {e}"))?;
-
-        Ok(())
+        env.set_option(self.key, &Val::String(val_str.to_string()))
+            .map_err(|e| e.to_string())
     }
 }
 
