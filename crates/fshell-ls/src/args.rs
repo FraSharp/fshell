@@ -43,7 +43,8 @@ pub struct Config {
     pub show_inode: bool,
     pub sort_mode: SortMode,
     pub reverse_sort: bool,
-    pub use_color: bool,
+    /// The palette names are drawn in, or `None` for plain names.
+    pub colors: Option<crate::colors::Palette>,
     pub tree: bool,
     pub tree_depth: Option<usize>,
     /// Glob patterns matched against entry basenames (in tree, direct scan, or recursive mode).

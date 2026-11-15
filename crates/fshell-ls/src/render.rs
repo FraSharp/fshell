@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 #![allow(clippy::unnecessary_cast)]
-use crate::colors::{BLUE, CYAN, GREEN, RESET};
+use crate::colors::{Kind, Palette};
 use crate::file::FileInfo;
 use crate::utils::{
     calculate_output_buffer_size, determine_buffer_size, escape_name, escape_name_cow, format_size,
@@ -19,6 +19,15 @@ const SPACES: &str = "                                                          
 const ICON_DIR: &str = "d";
 const ICON_FILE: &str = " ";
 const ICON_EXECUTABLE: &str = "*";
+
+/// The kind of file an entry is, from its metadata when it was read.
+fn kind_of(item: &FileInfo) -> Kind {
+    match &item.metadata {
+        Some(meta) => Kind::from_mode(meta.mode),
+        None if item.entry.is_dir() => Kind::Directory,
+        None => Kind::File,
+    }
+}
 
 #[inline]
 fn is_executable(mode: u32) -> bool {
@@ -125,13 +134,13 @@ pub fn get_terminal_width() -> usize {
 /// * `items` - File information to display
 /// * `arena` - Arena containing filename bytes
 /// * `term_width` - Terminal width in columns
-/// * `use_color` - Whether to colorize output (directories=blue, symlinks=cyan, executables=green)
+/// * `colors` - The palette names are drawn in, or `None` for plain names
 /// * `show_inode` - Whether to display inode numbers
 pub fn print_columns(
     items: &[FileInfo],
     arena: &[u8],
     term_width: usize,
-    use_color: bool,
+    colors: Option<&Palette>,
     show_inode: bool,
     show_icons: bool,
 ) -> io::Result<()> {
@@ -140,7 +149,7 @@ pub fn print_columns(
         calculate_output_buffer_size(items, arena, false).max(determine_buffer_size(items.len()));
     let mut out = BufWriter::with_capacity(capacity, stdout.lock());
     match render_columns_to(
-        items, arena, term_width, use_color, show_inode, show_icons, &mut out,
+        items, arena, term_width, colors, show_inode, show_icons, &mut out,
     ) {
         Ok(()) => out.flush(),
         Err(err) => Err(err),
@@ -152,7 +161,7 @@ pub fn render_columns_to<W: Write + ?Sized>(
     items: &[FileInfo],
     arena: &[u8],
     term_width: usize,
-    use_color: bool,
+    colors: Option<&Palette>,
     show_inode: bool,
     show_icons: bool,
     mut out: &mut W,
@@ -280,29 +289,11 @@ pub fn render_columns_to<W: Write + ?Sized>(
                     }
                 }
 
-                if use_color {
-                    if entry.is_dir() {
-                        BLUE.write_to(&mut out)?;
-                        out.write_all(display_name.as_bytes())?;
-                        out.write_all(RESET.as_bytes())?;
-                    } else if let Some(meta) = &item.metadata {
-                        let mode = meta.mode;
-                        if (mode & (S_IFMT as u32)) == (S_IFLNK as u32) {
-                            CYAN.write_to(&mut out)?;
-                            out.write_all(display_name.as_bytes())?;
-                            out.write_all(RESET.as_bytes())?;
-                        } else if is_executable(mode) {
-                            GREEN.write_to(&mut out)?;
-                            out.write_all(display_name.as_bytes())?;
-                            out.write_all(RESET.as_bytes())?;
-                        } else {
-                            out.write_all(display_name.as_bytes())?;
-                        }
-                    } else {
-                        out.write_all(display_name.as_bytes())?;
+                match colors {
+                    Some(palette) => {
+                        palette.paint(&mut out, name_bytes, kind_of(item), display_name)?
                     }
-                } else {
-                    out.write_all(display_name.as_bytes())?;
+                    None => out.write_all(display_name.as_bytes())?,
                 }
 
                 if col + 1 < best_cols {
@@ -331,13 +322,13 @@ pub fn render_columns_to<W: Write + ?Sized>(
 ///
 /// * `items` - File information to display
 /// * `arena` - Arena containing filename bytes
-/// * `use_color` - Whether to colorize output
+/// * `colors` - The palette names are drawn in, or `None` for plain names
 /// * `show_inode` - Whether to display inode numbers
 /// * `human_readable` - Whether to format sizes as human-readable (e.g., 1K, 234M, 2G)
 pub fn print_long_listing(
     items: &[FileInfo],
     arena: &[u8],
-    use_color: bool,
+    colors: Option<&Palette>,
     show_inode: bool,
     human_readable: bool,
     show_git: bool,
@@ -348,7 +339,7 @@ pub fn print_long_listing(
     match render_long_listing_to(
         items,
         arena,
-        use_color,
+        colors,
         show_inode,
         human_readable,
         show_git,
@@ -363,7 +354,7 @@ pub fn print_long_listing(
 pub fn render_long_listing_to<W: Write + ?Sized>(
     items: &[FileInfo],
     arena: &[u8],
-    use_color: bool,
+    colors: Option<&Palette>,
     show_inode: bool,
     human_readable: bool,
     show_git: bool,
@@ -462,24 +453,11 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
             let name_bytes = entry_name(item, arena)?;
             let display_name = escape_name_cow(name_bytes);
 
-            if use_color {
-                if item.entry.is_dir() {
-                    BLUE.write_to(&mut out)?;
-                    out.write_all(display_name.as_bytes())?;
-                    out.write_all(RESET.as_bytes())?;
-                } else if (meta.mode & (S_IFMT as u32)) == (S_IFLNK as u32) {
-                    CYAN.write_to(&mut out)?;
-                    out.write_all(display_name.as_bytes())?;
-                    out.write_all(RESET.as_bytes())?;
-                } else if is_executable(meta.mode) {
-                    GREEN.write_to(&mut out)?;
-                    out.write_all(display_name.as_bytes())?;
-                    out.write_all(RESET.as_bytes())?;
-                } else {
-                    out.write_all(display_name.as_bytes())?;
+            match colors {
+                Some(palette) => {
+                    palette.paint(&mut out, name_bytes, kind_of(item), &display_name)?
                 }
-            } else {
-                out.write_all(display_name.as_bytes())?;
+                None => out.write_all(display_name.as_bytes())?,
             }
 
             if (meta.mode & (S_IFMT as u32)) == (S_IFLNK as u32) {
@@ -504,19 +482,19 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
 ///
 /// * `items` - File information to display
 /// * `arena` - Arena containing filename bytes
-/// * `use_color` - Whether to colorize output
+/// * `colors` - The palette names are drawn in, or `None` for plain names
 /// * `show_inode` - Whether to display inode numbers
 pub fn print_one_per_line(
     items: &[FileInfo],
     arena: &[u8],
-    use_color: bool,
+    colors: Option<&Palette>,
     show_inode: bool,
 ) -> io::Result<()> {
     let stdout = io::stdout();
     let capacity =
         calculate_output_buffer_size(items, arena, false).max(determine_buffer_size(items.len()));
     let mut out = BufWriter::with_capacity(capacity, stdout.lock());
-    match render_one_per_line_to(items, arena, use_color, show_inode, &mut out) {
+    match render_one_per_line_to(items, arena, colors, show_inode, &mut out) {
         Ok(()) => out.flush(),
         Err(err) => Err(err),
     }
@@ -526,12 +504,11 @@ pub fn print_one_per_line(
 pub fn render_one_per_line_to<W: Write + ?Sized>(
     items: &[FileInfo],
     arena: &[u8],
-    use_color: bool,
+    colors: Option<&Palette>,
     show_inode: bool,
     mut out: &mut W,
 ) -> io::Result<()> {
     for item in items {
-        let entry = item.entry;
         let name_bytes = entry_name(item, arena)?;
         let display_name = escape_name_cow(name_bytes);
 
@@ -543,28 +520,9 @@ pub fn render_one_per_line_to<W: Write + ?Sized>(
             }
         }
 
-        if use_color {
-            if entry.is_dir() {
-                BLUE.write_to(&mut out)?;
-                out.write_all(display_name.as_bytes())?;
-                out.write_all(RESET.as_bytes())?;
-            } else if let Some(meta) = &item.metadata {
-                if (meta.mode & (S_IFMT as u32)) == (S_IFLNK as u32) {
-                    CYAN.write_to(&mut out)?;
-                    out.write_all(display_name.as_bytes())?;
-                    out.write_all(RESET.as_bytes())?;
-                } else if is_executable(meta.mode) {
-                    GREEN.write_to(&mut out)?;
-                    out.write_all(display_name.as_bytes())?;
-                    out.write_all(RESET.as_bytes())?;
-                } else {
-                    out.write_all(display_name.as_bytes())?;
-                }
-            } else {
-                out.write_all(display_name.as_bytes())?;
-            }
-        } else {
-            out.write_all(display_name.as_bytes())?;
+        match colors {
+            Some(palette) => palette.paint(&mut out, name_bytes, kind_of(item), &display_name)?,
+            None => out.write_all(display_name.as_bytes())?,
         }
         out.write_all(b"\n")?;
     }

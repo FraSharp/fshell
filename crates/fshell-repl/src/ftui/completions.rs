@@ -7,7 +7,7 @@ use crate::autocomplete::{CompletionCandidate, CompletionKind, TextSpan};
 use crate::theme_ext::ThemeColorRatatui;
 use fshell_core::theme::{CompletionsTheme, Theme};
 use fshell_engine::Env;
-use lscolors::{LsColors, Style as LsStyle};
+use fshell_ls::colors::{Kind, Palette};
 use nucleo_matcher::{Config as NucleoConfig, Matcher};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier as StyleModifier, Style};
@@ -159,7 +159,7 @@ impl CompletionCategory {
     pub fn value_style(self, theme: &CompletionsTheme) -> Style {
         match self {
             CompletionCategory::Directory | CompletionCategory::File => {
-                // lscolors will override this if available
+                // the file palette overrides this for a path it colours
                 theme.header_directory.to_style()
             }
             CompletionCategory::Command => theme.header_command.to_style(),
@@ -683,7 +683,8 @@ pub struct CompletionsManager {
     nucleo_matcher: Matcher,
     pub selected_idx: usize,
     pub scroll_offset: usize,
-    pub lscolors: LsColors,
+    /// The colours file names are drawn in, as `ls` draws them.
+    pub palette: Palette,
     pub theme: Arc<Theme>,
     pub inner_width: usize,
     /// Context of the published result, never the request still in flight.
@@ -711,6 +712,7 @@ impl CompletionsManager {
         let worker = background
             .then(|| spawn_completion_worker(env.clone(), waker.clone(), cancellation.clone()))
             .flatten();
+        let palette = fshell_builtins::cmd::fs::file_palette(&env);
         Self {
             completer: FshellCompleter { env, cancel: None },
             waker,
@@ -727,7 +729,7 @@ impl CompletionsManager {
             nucleo_matcher: Matcher::new(NucleoConfig::DEFAULT),
             selected_idx: 0,
             scroll_offset: 0,
-            lscolors: LsColors::from_env().unwrap_or_default(),
+            palette,
             theme: Arc::new(Theme::default_theme()),
             inner_width: 80,
             last_context_key: None,
@@ -787,8 +789,10 @@ impl CompletionsManager {
         }
     }
 
+    /// Follow the shell's theme, and the file palette it and `LS_COLORS` give.
     pub fn update_theme(&mut self, theme: Arc<Theme>) {
         self.theme = theme;
+        self.palette = fshell_builtins::cmd::fs::file_palette(&self.completer.env);
     }
 
     pub fn update(&mut self, line: &str, cursor_pos: usize, force_visible: bool) {
@@ -1479,8 +1483,8 @@ impl CompletionsManager {
                         .bg(selection_bg)
                         .fg(selection_fg)
                         .add_modifier(StyleModifier::BOLD)
-                } else if let Some(ls) = self.lscolors.style_for_path(&s.value) {
-                    self.convert_lscolors_style(ls, false)
+                } else if let Some(style) = self.path_style(&s.value) {
+                    style
                 } else {
                     category.value_style(&t.completions)
                 };
@@ -1576,8 +1580,8 @@ impl CompletionsManager {
                 .fg(selection_fg)
                 .add_modifier(StyleModifier::BOLD)
         } else if is_file_or_dir {
-            if let Some(ls) = self.lscolors.style_for_path(&suggestion.value) {
-                self.convert_lscolors_style(ls, false)
+            if let Some(style) = self.path_style(&suggestion.value) {
+                style
             } else {
                 category.value_style(&t.completions)
             }
@@ -1769,57 +1773,16 @@ impl CompletionsManager {
         ratatui::widgets::ListItem::new(Line::from(spans).style(base_bg))
     }
 
-    fn convert_lscolors_style(&self, ls: &LsStyle, is_selected: bool) -> Style {
-        if is_selected {
-            let t = &self.theme;
-            return Style::default()
-                .fg(t.widgets.item_selected_fg.to_ratatui_color())
-                .bg(t.widgets.item_selected_bg.to_ratatui_color())
-                .add_modifier(StyleModifier::BOLD);
-        }
-
-        let mut style = Style::default();
-        if let Some(c) = ls.foreground.as_ref().and_then(|fg| self.convert_color(fg)) {
-            style = style.fg(c);
-        }
-        if let Some(c) = ls.background.as_ref().and_then(|bg| self.convert_color(bg)) {
-            style = style.bg(c);
-        }
-        if ls.font_style.bold {
-            style = style.add_modifier(StyleModifier::BOLD);
-        }
-        if ls.font_style.italic {
-            style = style.add_modifier(StyleModifier::ITALIC);
-        }
-        if ls.font_style.underline {
-            style = style.add_modifier(StyleModifier::UNDERLINED);
-        }
-        style
-    }
-
-    #[allow(unreachable_patterns)]
-    fn convert_color(&self, color: &lscolors::Color) -> Option<Color> {
-        match color {
-            lscolors::Color::Black => Some(Color::Black),
-            lscolors::Color::Red => Some(Color::Red),
-            lscolors::Color::Green => Some(Color::Green),
-            lscolors::Color::Yellow => Some(Color::Yellow),
-            lscolors::Color::Blue => Some(Color::Blue),
-            lscolors::Color::Magenta => Some(Color::Magenta),
-            lscolors::Color::Cyan => Some(Color::Cyan),
-            lscolors::Color::White => Some(Color::White),
-            lscolors::Color::BrightBlack => Some(Color::DarkGray),
-            lscolors::Color::BrightRed => Some(Color::LightRed),
-            lscolors::Color::BrightGreen => Some(Color::LightGreen),
-            lscolors::Color::BrightYellow => Some(Color::LightYellow),
-            lscolors::Color::BrightBlue => Some(Color::LightBlue),
-            lscolors::Color::BrightMagenta => Some(Color::LightMagenta),
-            lscolors::Color::BrightCyan => Some(Color::LightCyan),
-            lscolors::Color::BrightWhite => Some(Color::White),
-            lscolors::Color::Fixed(n) => Some(Color::Indexed(*n)),
-            lscolors::Color::RGB(r, g, b) => Some(Color::Rgb(*r, *g, *b)),
-            _ => None,
-        }
+    /// The style a completed path is drawn in, when the file palette colours
+    /// it.
+    fn path_style(&self, value: &str) -> Option<Style> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        let path = self.completer.env.resolve_path(value);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        let name = path.file_name().map_or(&[][..], |name| name.as_bytes());
+        let sgr = self.palette.sgr(name, Kind::from_mode(metadata.mode()))?;
+        Some(crate::ftui::ansi::sgr_style(sgr))
     }
 
     pub fn format_suggestion(
@@ -1845,8 +1808,8 @@ impl CompletionsManager {
         } else {
             match cat {
                 CompletionCategory::Directory | CompletionCategory::File => {
-                    if let Some(ls) = self.lscolors.style_for_path(&suggestion.value) {
-                        self.convert_lscolors_style(ls, false)
+                    if let Some(style) = self.path_style(&suggestion.value) {
+                        style
                     } else {
                         cat.value_style(&t.completions)
                     }

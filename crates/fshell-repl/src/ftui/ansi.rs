@@ -95,6 +95,13 @@ pub fn ansi_to_spans(s: &str) -> Vec<Span<'static>> {
     spans
 }
 
+/// The style SGR parameters (`01;34`) describe.
+pub fn sgr_style(params: &str) -> Style {
+    let mut style = Style::default();
+    apply_sgr_codes(params, &mut style);
+    style
+}
+
 fn apply_sgr_codes(params: &str, current_style: &mut Style) {
     if params.is_empty() {
         *current_style = Style::default();

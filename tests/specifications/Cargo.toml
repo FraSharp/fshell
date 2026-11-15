@@ -40,6 +40,7 @@ fshell-builtins.workspace = true
 fshell-bridge.workspace = true
 fshell-capabilities.workspace = true
 fshell-hash.workspace = true
+fshell-ls.workspace = true
 fshell-search.workspace = true
 fshell-semantic.workspace = true
 fshell-tty.workspace = true

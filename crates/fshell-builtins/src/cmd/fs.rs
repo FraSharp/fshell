@@ -270,6 +270,26 @@ fn when_given(args: &Arguments, id: &str, is_tty: bool) -> bool {
     }
 }
 
+/// The colours file names are drawn in, by `ls` and by completion alike: the
+/// theme's for directories, links and executables, under the user's
+/// `LS_COLORS`.
+pub fn file_palette(env: &Env) -> fshell_ls::colors::Palette {
+    use fshell_ls::colors::{Kind, Palette};
+    let theme = env.active_theme();
+    let sgr = |color: &fshell_core::theme::ThemeColor| {
+        let (r, g, b) = color.to_rgb();
+        format!("38;2;{r};{g};{b}")
+    };
+    let palette = Palette::default()
+        .with(Kind::Directory, &sgr(&theme.completions.header_directory))
+        .with(Kind::Symlink, &sgr(&theme.completions.header_flag))
+        .with(Kind::Executable, &sgr(&theme.completions.header_command));
+    match env.exported_value("LS_COLORS") {
+        Some(ls_colors) => palette.with_ls_colors(&ls_colors.to_text()),
+        None => palette,
+    }
+}
+
 fn ls_config(args: &Arguments, env: &Env) -> fshell_ls::Config {
     let is_tty = fshell_engine::is_stdout_a_tty();
     let long = args.flag("long");
@@ -288,7 +308,7 @@ fn ls_config(args: &Arguments, env: &Env) -> fshell_ls::Config {
             _ => fshell_ls::SortMode::Name,
         },
         reverse_sort: args.flag("reverse"),
-        use_color: when_given(args, "color", is_tty),
+        colors: when_given(args, "color", is_tty).then(|| file_palette(env)),
         tree: args.flag("tree"),
         tree_depth: args.int("depth").and_then(|n| usize::try_from(n).ok()),
         tree_exclude: args.values("exclude").iter().map(Val::to_text).collect(),
@@ -478,17 +498,6 @@ pub fn ls_builtin(
     let mut config = ls_config(&args, env);
     let verbose = config.verbose;
     let path_args: Vec<String> = args.rest().iter().map(Val::to_text).collect();
-
-    // Set theme colors for fshell-ls
-    let theme = env.active_theme();
-    let (d_r, d_g, d_b) = theme.completions.header_directory.to_rgb();
-    let (l_r, l_g, l_b) = theme.completions.header_flag.to_rgb();
-    let (e_r, e_g, e_b) = theme.completions.header_command.to_rgb();
-    fshell_ls::colors::set_colors(
-        &format!("\x1b[38;2;{};{};{}m", d_r, d_g, d_b),
-        &format!("\x1b[38;2;{};{};{}m", l_r, l_g, l_b),
-        &format!("\x1b[38;2;{};{};{}m", e_r, e_g, e_b),
-    );
 
     // Records carry size, mode, mtime and git status, so collect them all when
     // the output feeds a pipeline rather than the terminal.

@@ -108,21 +108,27 @@ where
         render::render_long_listing_to(
             entries,
             arena,
-            config.use_color,
+            config.colors.as_ref(),
             config.show_inode,
             config.human_readable,
             config.git,
             out,
         )
     } else if config.one_per_line {
-        render::render_one_per_line_to(entries, arena, config.use_color, config.show_inode, out)
+        render::render_one_per_line_to(
+            entries,
+            arena,
+            config.colors.as_ref(),
+            config.show_inode,
+            out,
+        )
     } else {
         let use_icons = config.show_icons && entries.len() <= 500;
         render::render_columns_to(
             entries,
             arena,
             term_width,
-            config.use_color,
+            config.colors.as_ref(),
             config.show_inode,
             use_icons,
             out,

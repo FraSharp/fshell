@@ -35,7 +35,7 @@ unicode-segmentation = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
 toml_edit = { workspace = true }
-lscolors = { workspace = true }
+fshell-ls = { workspace = true }
 notify = { workspace = true }
 
 # macOS reaches the pasteboard through pbcopy/pbpaste: linking AppKit would

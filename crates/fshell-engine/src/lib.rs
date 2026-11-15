@@ -3894,6 +3894,19 @@ impl Env {
         value.is_some()
     }
 
+    /// The value a child process would see for `key`: `None` when it is not
+    /// exported or has no value.
+    pub fn exported_value(&self, key: &str) -> Option<Val> {
+        self.ensure_env_populated();
+        let vars = self.vars.read();
+        let Some(Val::Map(map)) = vars.get("env") else {
+            return None;
+        };
+        let inherited = map.get(&ustr::ustr(key))?;
+        let value = vars.get(key).unwrap_or(inherited);
+        (!matches!(value, Val::Null)).then(|| value.clone())
+    }
+
     /// Remove a variable from shell vars and environment.
     pub fn unset_var(&self, key: &str) {
         if let Some(ref locals) = self.local_vars {

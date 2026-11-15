@@ -146,6 +146,8 @@ ls | filter type == "file" and size > 1K | sort size desc | @table
 ls --tree --exclude node_modules --exclude 'target*' .
 ```
 
+on a terminal, or with `--color=always`, names are coloured by kind of file: the theme's directory, link and executable colours, under `LS_COLORS` as `dircolors` writes it (file kinds `di`, `ln`, `ex`, `fi`, `pi`, `so`, `bd`, `cd`, and `*suffix` entries, which match in any case and colour only plain files). tab completion colours paths the same way.
+
 In tree mode, repeat `--exclude <glob>` to omit matching directory names and
 skip opening or reading those directories. Patterns match each directory's
 basename at every depth; `--exclude=<glob>` is also accepted.

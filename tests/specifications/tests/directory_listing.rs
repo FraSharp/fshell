@@ -128,3 +128,39 @@ fn ff_reads_predicates_and_paths_from_its_operands() -> io::Result<()> {
     assert_stdout(&run(&fixture, "ff --count -- src")?, "1\n");
     fixture.close()
 }
+
+/// `ls` colours a name by the user's `LS_COLORS`: by file kind, and for a
+/// plain file by its name's suffix in any case; what `LS_COLORS` leaves out
+/// keeps the theme's colour, and `--color=never` draws no colour at all.
+#[test]
+fn ls_colours_names_by_ls_colors() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("a.RS", b"")?;
+    fixture.create_file("plain", b"")?;
+    fixture.create_file("run.sh", b"")?;
+    fixture.create_directory("dir")?;
+    let listing = |colour: &str| -> io::Result<ProcessOutput> {
+        fixture
+            .command(shell_executable()?)
+            .env("LS_COLORS", "di=01;34:ex=31:*.rs=33:fi=0:malformed")
+            .args([
+                "--no-dym",
+                "--native",
+                "-c",
+                &format!("/bin/chmod +x run.sh; /bin/ln -s plain link; ls --color={colour}"),
+            ])
+            .run()
+            .map_err(io::Error::other)
+    };
+    assert_stdout(
+        &listing("always")?,
+        "\x1b[33ma.RS\x1b[0m\n\x1b[01;34mdir\x1b[0m\n\x1b[38;2;121;192;255mlink\x1b[0m\nplain\n\x1b[31mrun.sh\x1b[0m\n",
+    );
+    fixture.reset()?;
+    fixture.create_file("a.RS", b"")?;
+    fixture.create_file("plain", b"")?;
+    fixture.create_file("run.sh", b"")?;
+    fixture.create_directory("dir")?;
+    assert_stdout(&listing("never")?, "a.RS\ndir\nlink\nplain\nrun.sh\n");
+    fixture.close()
+}

@@ -31,7 +31,7 @@ fn config(path: &Path) -> Config {
         show_inode: false,
         sort_mode: SortMode::Name,
         reverse_sort: false,
-        use_color: false,
+        colors: None,
         tree: false,
         tree_depth: None,
         tree_exclude: Vec::new(),

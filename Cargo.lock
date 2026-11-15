@@ -1616,11 +1616,11 @@ dependencies = [
  "fshell-git",
  "fshell-hash",
  "fshell-history",
+ "fshell-ls",
  "fshell-render",
  "fshell-terminal",
  "fshell-tty",
  "libc",
- "lscolors",
  "miette",
  "notify",
  "nu-ansi-term",
@@ -1682,6 +1682,7 @@ dependencies = [
  "fshell-core",
  "fshell-engine",
  "fshell-hash",
+ "fshell-ls",
  "fshell-posix",
  "fshell-search",
  "fshell-semantic",
@@ -3389,16 +3390,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
 dependencies = [
  "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "lscolors"
-version = "0.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d60e266dfb1426eb2d24792602e041131fdc0236bb7007abc0e589acafd60929"
-dependencies = [
- "aho-corasick",
- "nu-ansi-term",
 ]
 
 [[package]]

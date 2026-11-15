@@ -12,6 +12,7 @@ mod builtin_registry;
 mod capability_values;
 mod digest_text;
 mod evaluation_effects;
+mod file_colors;
 mod invocation_state;
 mod native_evaluation;
 mod native_parsing;

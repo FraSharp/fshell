@@ -384,10 +384,12 @@ fn read_directory_entries(
 fn determine_metadata_needs(config: &Config) -> MetadataFlags {
     let verbose = config.verbose;
     MetadataFlags {
+        // A name's colour depends on its file type and permissions.
         need_mode: config.long_listing
             || config.sort_mode != SortMode::Name
             || verbose
-            || config.git,
+            || config.git
+            || config.colors.is_some(),
         need_nlink: config.long_listing,
         need_uid_gid: config.long_listing,
         need_size: config.long_listing || config.sort_mode == SortMode::Size || verbose,
@@ -637,7 +639,7 @@ mod tests {
             show_inode: false,
             sort_mode: SortMode::Name,
             reverse_sort: false,
-            use_color: false,
+            colors: None,
             tree: false,
             tree_depth: None,
             tree_exclude: Vec::new(),
