@@ -146,7 +146,6 @@ indexmap = { version = "2.14.0", features = ["serde"] }
 foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
 nucleo-matcher = "0.3"
 arboard = "3.4"
-base64 = "0.23"
 thiserror = "2.0.18"
 toml_edit = { version = "0.25", features = ["serde"] }
 parking_lot = "0.13"

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use base64::Engine as _;
-
 /// Copy text to the system clipboard, falling back to OSC 52 so a terminal
 /// can take it when no native clipboard is reachable (e.g. over SSH).
 pub fn copy_to_clipboard(text: &str) -> bool {
@@ -68,16 +66,13 @@ mod native {
     }
 }
 
-/// OSC 52 copy escape — encodes the text as base64 and writes the escape
-/// sequence to stdout for terminal integration. Callers (Alt+C/X) run in
-/// the event loop between draws, so the write cannot be interleaved inside
-/// a ratatui frame.
+/// Copy through the terminal with OSC 52. Callers (Alt+C/X) run in the
+/// event loop between draws, so the write cannot be interleaved inside a
+/// ratatui frame.
 fn osc_52_copy(text: &str) -> bool {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    let seq = format!("\x1b]52;c;{encoded}\x07");
     use std::io::Write;
     let mut stdout = std::io::stdout();
-    let _ = write!(stdout, "{seq}");
+    let _ = fshell_tty::ansi::copy_to_clipboard(&mut stdout, text);
     let _ = stdout.flush();
     true
 }

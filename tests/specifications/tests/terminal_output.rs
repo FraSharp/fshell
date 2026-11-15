@@ -3,9 +3,10 @@
 
 //! Terminal output read back as text: every escape sequence a terminal
 //! interprets is set apart from the text around it, whole, so stripping it
-//! leaves exactly what the terminal would print.
+//! leaves exactly what the terminal would print. What the shell writes to
+//! the terminal is pinned byte for byte.
 
-use fshell_tty::ansi::{Segment, segments, strip};
+use fshell_tty::ansi::{Segment, copy_to_clipboard, segments, strip};
 
 #[test]
 fn each_kind_of_escape_sequence_is_one_segment() {
@@ -48,4 +49,26 @@ fn a_sequence_cut_off_by_the_end_of_the_output_runs_to_its_end() {
     assert_eq!(strip("text\x1b]8;;https://x.test/"), "text");
     assert_eq!(strip("text\x1b"), "text");
     assert_eq!(segments("").next(), None);
+}
+
+/// OSC 52 carries the text in padded standard base64.
+#[test]
+fn clipboard_text_is_sent_as_base64() {
+    let copied = |text: &str| {
+        let mut out = Vec::new();
+        copy_to_clipboard(&mut out, text).expect("writing to memory succeeds");
+        String::from_utf8(out).expect("the sequence is ASCII")
+    };
+    for (text, encoded) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+        ("fooba", "Zm9vYmE="),
+        ("foobar", "Zm9vYmFy"),
+        ("é\n", "w6kK"),
+    ] {
+        assert_eq!(copied(text), format!("\x1b]52;c;{encoded}\x07"), "{text:?}");
+    }
 }

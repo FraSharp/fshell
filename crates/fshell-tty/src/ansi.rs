@@ -59,6 +59,34 @@ pub const RESTORE_POSITION: &str = "\x1b8";
 /// Kitty keyboard enhancement reset written by the emergency restore path.
 pub const RESET_KEYBOARD_ENHANCEMENTS: &str = "\x1b[=0u";
 
+/// Ask the terminal to put `text` on the system clipboard (OSC 52).
+pub fn copy_to_clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
+    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))
+}
+
+/// Padded base64 in the standard alphabet (RFC 4648 §4).
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk
+            .iter()
+            .zip([16, 8, 0])
+            .fold(0u32, |group, (&byte, shift)| {
+                group | u32::from(byte) << shift
+            });
+        for index in 0..4 {
+            if index <= chunk.len() {
+                let sextet = (group >> (18 - 6 * index)) & 0x3f;
+                text.push(char::from(ALPHABET[sextet as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
 /// A piece of terminal output: text, or one escape sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Segment<'a> {
