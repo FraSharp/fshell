@@ -286,7 +286,10 @@ pub fn coerce_val_to_bytes_for_cmd(val: &Val, cmd: &str) -> Vec<u8> {
     let _ = cmd;
     let text = fshell_engine::external_text(val);
     let mut bytes = text.into_bytes();
-    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+    // One record is one line, and an empty record is a blank line: dropping
+    // its newline merges it with the next record, so a here-document paragraph
+    // break disappears on the way to a deferred command's stdin.
+    if bytes.last() != Some(&b'\n') {
         bytes.push(b'\n');
     }
     bytes
@@ -1638,6 +1641,22 @@ mod tests {
         assert_eq!(
             coerce_val_to_bytes(&val),
             b"{\"null\":null,\"flag\":true,\"pi\":3.14}"
+        );
+    }
+
+    #[test]
+    fn test_coerce_empty_record_keeps_its_line() {
+        assert_eq!(
+            coerce_val_to_bytes_for_cmd(&Val::String(String::new()), "git"),
+            b"\n"
+        );
+        assert_eq!(
+            coerce_val_to_bytes_for_cmd(&Val::String("text".to_string()), "git"),
+            b"text\n"
+        );
+        assert_eq!(
+            coerce_val_to_bytes_for_cmd(&Val::String("text\n".to_string()), "git"),
+            b"text\n"
         );
     }
 
