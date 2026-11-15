@@ -1621,15 +1621,15 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         name: "with-caps",
         category: HelpCategory::Security,
         summary: "Grant capabilities to a scope",
-        description: "The `with caps()` construct temporarily elevates security capabilities for a block of code. Capability tags specify what is being granted: file read/write, network access, environment access, or process spawning. Capabilities are automatically revoked when the block exits.\n\nValid tags: fs.read(<path>), fs.write(<path>), net.connect(<host>), env.read(<name>), env.write(<name>), process.spawn.",
+        description: "The `with caps()` construct temporarily elevates security capabilities for a block of code. Capability tags specify what is being granted: file read/write, network access, environment access, or process spawning. Capabilities are automatically revoked when the block exits.\n\nEach argument is a capability value (net.all, process.spawn, or one made by fs-read and the other capability commands), a list of them, or a tag as text: fs.read[:<path>], fs.write[:<path>], net.all, net.<host-glob>, env.read:<glob>, env.write:<glob>, process.spawn[:<glob>].",
         syntax: "with caps( <tag>, ... ) { <commands> }",
         examples: &[
             HelpExample {
-                input: "with caps(fs.read(\"/etc\")) { ls /etc }",
+                input: "with caps(\"fs.read:/etc\") { ls /etc }",
                 explanation: "Grant read access to /etc for a single command.",
             },
             HelpExample {
-                input: "with caps(fs.read(\".\"), fs.write(\"./out\")) { ls | map name | limit 5 }",
+                input: "with caps(\"fs.read:.\", \"fs.write:out\") { ls | map name | limit 5 }",
                 explanation: "Grant read and scoped write capabilities.",
             },
         ],

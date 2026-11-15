@@ -167,3 +167,43 @@ async fn a_constructed_grant_admits_a_strict_command_and_caps_audit_reports_it()
         "{log:?}"
     );
 }
+
+#[tokio::test]
+async fn with_caps_reads_a_text_argument_as_a_capability_tag() {
+    let env = strict_environment();
+    run(
+        "with caps(\"env.write:SPEC_TAGGED\") { export SPEC_TAGGED=inside }",
+        &env,
+    )
+    .await
+    .expect("the tag grants the export inside the block");
+    assert_eq!(
+        exported(&env, "SPEC_TAGGED"),
+        Some(Val::String("inside".into()))
+    );
+    run("export SPEC_TAGGED=outside", &env)
+        .await
+        .expect_err("the grant must not outlive its block");
+    assert_eq!(
+        exported(&env, "SPEC_TAGGED"),
+        Some(Val::String("inside".into()))
+    );
+}
+
+#[tokio::test]
+async fn with_caps_rejects_an_argument_that_names_no_capability() {
+    let env = strict_environment();
+    for (source, found) in [
+        ("with caps(\"nonsense\") { echo no }", "`nonsense`"),
+        ("with caps(3) { echo no }", "Int"),
+    ] {
+        match run(source, &env).await {
+            Err(EngineError::TypeMismatch {
+                found: actual,
+                span: Some(_),
+                ..
+            }) => assert_eq!(actual, found, "{source}"),
+            other => unreachable!("{source}: expected a type mismatch, got {other:?}"),
+        }
+    }
+}

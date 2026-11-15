@@ -38,3 +38,17 @@ impl std::fmt::Debug for Caps {
             .finish()
     }
 }
+
+impl crate::Env {
+    /// The capability a tag names (see [`fshell_core::capability_tag`]): a
+    /// relative path is resolved against the working directory and `~`
+    /// against the shell's `HOME`.
+    pub fn capability_from_tag(&self, tag: &str) -> Option<fshell_core::ResourceHandle> {
+        let home = self
+            .vars
+            .read()
+            .get("HOME")
+            .map(|home| std::path::PathBuf::from(home.to_text()));
+        fshell_core::ResourceHandle::parse_tag(tag, &self.cwd(), home.as_deref())
+    }
+}

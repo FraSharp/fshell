@@ -117,10 +117,23 @@ with caps(net.all, process.spawn) {
 }
 
 # scoped filesystem access
-with caps(fs.read("/var/log")) {
+with caps("fs.read:/var/log") {
     cat /var/log/system.log | grep "ERROR"
 }
 ```
+
+each argument is a capability value (`net.all`, `process.spawn`, or one made by `fs-read`, `fs-write`, `net-connect`, `env-read`, `env-write`, `process-spawn`), a list of them, or a capability tag as text. anything else is a type error. the tag grammar is shared by `with caps`, `caps.yaml` profiles and `caps-audit list`:
+
+| tag | grants |
+|---|---|
+| `fs.read[:<path>]` | reading `<path>` and everything under it |
+| `fs.write[:<path>]` | writing `<path>` and everything under it |
+| `net.all` (or `net.*`) | connecting anywhere |
+| `net.<host-glob>` | connecting to matching hosts |
+| `env.read:<glob>`, `env.write:<glob>` | reading or exporting matching variables |
+| `process.spawn[:<glob>]` | running any program, or matching ones |
+
+a tag without a path means the working directory; a relative path is resolved against it and `~` against `HOME`. a program allowed to run receives the shell's exported environment.
 
 the block runs against a private copy of the token set: the requested tokens are added to that copy and the shared registry is never mutated, so the elevation is visible only to the block (and the tasks it spawns) and leaves the surrounding session — including concurrent background jobs and reactive cells — untouched.
 
@@ -215,20 +228,21 @@ capability grants can be persisted across shell sessions:
 ```yaml
 profiles:
   build:
-    - "read:/usr/include"
-    - "read:/usr/lib"
-    - "write-dir:./target"
-    - "process:spawn"
+    - "fs.read:/usr/include"
+    - "fs.read:/usr/lib"
+    - "fs.write:./target"
+    - "process.spawn"
   deploy:
-    - "net:all"
-    - "read-dir:./dist"
+    - "net.all"
+    - "fs.read:./dist"
 ```
 
-manage capabilities interactively using the built-in `caps` command:
+`caps-profile build` lists a profile's capabilities from `.fsh/caps.yaml` and grants them once you confirm. the session's grants are managed with:
 
 ```fsh
-caps list               # list all currently held and denied tokens
-caps grant net.all      # grant full network capability
-caps revoke net.all     # revoke capability
-caps strict on          # toggle strict enforcement on
+caps-audit list         # the capabilities the session holds, numbered
+caps-audit revoke 2     # revoke one, and remove it from the saved grants
+caps-audit clean        # forget every saved grant
+caps-audit              # the audit log of granted and denied requests
+strict on               # turn strict enforcement on (strict off turns it off)
 ```

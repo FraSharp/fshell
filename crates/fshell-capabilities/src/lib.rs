@@ -82,7 +82,8 @@ impl CapsRegistry {
         let mut handles = Vec::new();
         for item in cap_list {
             if let Some(s) = item.as_str() {
-                if let Some(handle) = parse_cap_string(s, base_dir) {
+                if let Some(handle) = ResourceHandle::parse_tag(s, base_dir, home_dir().as_deref())
+                {
                     handles.push(handle);
                 } else {
                     return Err(format!("Unknown capability format: '{}'", s));
@@ -1256,90 +1257,31 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Resolve the path part of an `fs.read:`/`fs.write:` capability string,
-/// expanding `~` and `~/...` against the home directory.
-fn resolve_cap_path(rest: &str, base_dir: &Path) -> PathBuf {
-    if rest == "~" {
-        return home_dir().unwrap_or_else(|| base_dir.join(rest));
-    }
-    if let Some(sub) = rest.strip_prefix("~/")
-        && let Some(h) = home_dir()
-    {
-        return h.join(sub);
-    }
-    base_dir.join(rest)
-}
-
-pub fn parse_cap_string(s: &str, base_dir: &Path) -> Option<ResourceHandle> {
-    if s == "process.spawn" {
-        return Some(ResourceHandle::ProcessSpawn);
-    }
-    if let Some(rest) = s.strip_prefix("process.spawn:") {
-        return Some(ResourceHandle::ProcessSpawnPath(rest.to_string()));
-    }
-    if s == "net.*" {
-        return Some(ResourceHandle::NetworkAll);
-    }
-    if let Some(rest) = s.strip_prefix("net.") {
-        return Some(ResourceHandle::NetworkSocket(rest.to_string()));
-    }
-    if let Some(rest) = s.strip_prefix("env.read:") {
-        return Some(ResourceHandle::ReadEnv(rest.to_string()));
-    }
-    if let Some(rest) = s.strip_prefix("env.write:") {
-        return Some(ResourceHandle::WriteEnv(rest.to_string()));
-    }
-    if let Some(rest) = s.strip_prefix("fs.read:") {
-        return Some(ResourceHandle::ReadDir(resolve_cap_path(rest, base_dir)));
-    }
-    if let Some(rest) = s.strip_prefix("fs.write:") {
-        return Some(ResourceHandle::WriteDir(resolve_cap_path(rest, base_dir)));
-    }
-    if s == "fs.read" {
-        return Some(ResourceHandle::ReadDir(base_dir.to_path_buf()));
-    }
-    if s == "fs.write" {
-        return Some(ResourceHandle::WriteDir(base_dir.to_path_buf()));
-    }
-    None
-}
-
 #[cfg(test)]
 mod parse_tests {
     use super::*;
     use std::path::Path;
 
     #[test]
-    fn test_parse_wildcards_and_tilde() {
-        let base = Path::new("/base");
-
-        // Save current home env
-        let old_home = fshell_core::get_var("FSH_HOME").map(|v| v.to_string_lossy().to_string());
-        fshell_core::set_var("FSH_HOME", "/home/testuser");
-
-        let cap1 =
-            parse_cap_string("fs.read:~/projects/**", base).expect("read capability must parse");
+    fn a_profile_lists_capabilities_in_the_tag_grammar() {
+        let yaml =
+            "profiles:\n  build:\n    - net.all\n    - fs.write:out\n    - process.spawn:cargo\n";
         assert_eq!(
-            cap1,
-            ResourceHandle::ReadDir(PathBuf::from("/home/testuser/projects/**"))
+            CapsRegistry::load_profile_from_yaml(yaml, Path::new("/work"), "build"),
+            Ok(vec![
+                ResourceHandle::NetworkAll,
+                ResourceHandle::WriteDir(PathBuf::from("/work/out")),
+                ResourceHandle::ProcessSpawnPath("cargo".to_string()),
+            ])
         );
-
-        let cap2 = parse_cap_string("process.spawn:/usr/bin/*", base)
-            .expect("spawn capability must parse");
         assert_eq!(
-            cap2,
-            ResourceHandle::ProcessSpawnPath("/usr/bin/*".to_string())
+            CapsRegistry::load_profile_from_yaml(
+                "profiles:\n  x:\n    - net\n",
+                Path::new("/"),
+                "x"
+            ),
+            Err("Unknown capability format: 'net'".to_string())
         );
-
-        let cap3 = parse_cap_string("net.api.*.com", base).expect("network capability must parse");
-        assert_eq!(cap3, ResourceHandle::NetworkSocket("api.*.com".to_string()));
-
-        // Restore env
-        if let Some(h) = old_home {
-            fshell_core::set_var("FSH_HOME", &h);
-        } else {
-            fshell_core::remove_var("FSH_HOME");
-        }
     }
 
     #[test]

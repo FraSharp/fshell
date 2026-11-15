@@ -84,23 +84,6 @@ pub fn process_spawn_builtin(
     Ok(())
 }
 
-/// Canonical string form of a capability token — used both for display and as
-/// the sort key so list output and revoke indices stay consistent.
-fn cap_label(h: &ResourceHandle) -> String {
-    match h {
-        ResourceHandle::ReadDir(p) => format!("fs.read({:?})", p),
-        ResourceHandle::WriteDir(p) => format!("fs.write({:?})", p),
-        ResourceHandle::ReadFile(p) => format!("fs.readfile({:?})", p),
-        ResourceHandle::WriteFile(p) => format!("fs.writefile({:?})", p),
-        ResourceHandle::NetworkAll => "net.all".to_string(),
-        ResourceHandle::NetworkSocket(host) => format!("net.connect({})", host),
-        ResourceHandle::ReadEnv(var) => format!("env.read({})", var),
-        ResourceHandle::WriteEnv(var) => format!("env.write({})", var),
-        ResourceHandle::ProcessSpawn => "process.spawn".to_string(),
-        ResourceHandle::ProcessSpawnPath(cmd) => format!("process.spawn({})", cmd),
-    }
-}
-
 pub fn caps_audit_builtin(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
@@ -115,7 +98,8 @@ pub fn caps_audit_builtin(
 
     if action == "list" {
         let caps = env.caps.caps.read();
-        let mut sorted_caps: Vec<String> = caps.held.iter().map(cap_label).collect();
+        let mut sorted_caps: Vec<String> =
+            caps.held.iter().map(ResourceHandle::to_string).collect();
         sorted_caps.sort();
 
         tokio::spawn(async move {
@@ -147,7 +131,7 @@ pub fn caps_audit_builtin(
 
         let mut caps = env.caps.caps.write();
         let mut sorted_handles: Vec<ResourceHandle> = caps.held.iter().cloned().collect();
-        sorted_handles.sort_by_key(cap_label);
+        sorted_handles.sort_by_key(ResourceHandle::to_string);
 
         if target_idx == 0 || target_idx > sorted_handles.len() {
             return Err(BuiltinError::InvalidArgument {

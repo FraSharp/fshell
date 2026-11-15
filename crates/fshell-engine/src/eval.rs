@@ -2639,20 +2639,41 @@ async fn eval_stmt_inner(
             // caps` block cannot leak privileges to concurrent tasks (background
             // jobs, reactive cells) and a later block cannot revoke another's
             // grants.
-            let mut scoped = env.caps.caps.read().clone();
+            let mut granted = Vec::new();
             for cap_expr in caps {
+                let span = match cap_expr {
+                    Expr::Spanned { span, .. } => Some(*span),
+                    _ => None,
+                };
                 let val = eval_rhs!(cap_expr, env);
-                match val {
-                    Val::Capability(handle) => scoped.grant(handle),
-                    Val::List(list) => {
-                        for item in list {
-                            if let Val::Capability(handle) = item {
-                                scoped.grant(handle);
+                let items = match val {
+                    Val::List(list) => list,
+                    other => vec![other],
+                };
+                for item in items {
+                    granted.push(match item {
+                        Val::Capability(handle) => handle,
+                        Val::String(tag) => env.capability_from_tag(&tag).ok_or_else(|| {
+                            EngineError::TypeMismatch {
+                                expected: "a capability tag such as `fs.read:/etc` or `net.all`"
+                                    .to_string(),
+                                found: format!("`{tag}`"),
+                                span,
                             }
+                        })?,
+                        other => {
+                            return Err(EngineError::TypeMismatch {
+                                expected: "a capability or a capability tag".to_string(),
+                                found: other.type_name().to_string(),
+                                span,
+                            });
                         }
-                    }
-                    _ => {}
+                    });
                 }
+            }
+            let mut scoped = env.caps.caps.read().clone();
+            for handle in granted {
+                scoped.grant(handle);
             }
             let mut scoped_env = env.clone();
             scoped_env.caps = crate::caps::Caps {

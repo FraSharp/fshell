@@ -9,6 +9,7 @@
 )]
 pub mod ansi_c;
 pub mod ast;
+pub mod capability_tag;
 pub mod completion;
 pub mod diagnostic;
 pub mod env_utils;

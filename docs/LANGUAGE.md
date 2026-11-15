@@ -1000,7 +1000,10 @@ fshell features a fine-grained capability security model. scripts running under 
 with caps(net.all, process.spawn) {
     curl "https://api.github.com/status"
 }
+with caps("fs.read:/var/log") { cat /var/log/system.log }
 ```
+
+an argument is a capability value, a list of them, or a capability tag as text; the tag grammar is in [SECURITY.md](SECURITY.md#tier-1-scoped-explicit-elevation-with-caps).
 
 ### `unsafe` blocks
 
