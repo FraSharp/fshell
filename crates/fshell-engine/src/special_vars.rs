@@ -2,10 +2,12 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::Val;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub struct SpecialVars {
     shell_start: Instant,
+    random: Random,
 }
 
 impl Default for SpecialVars {
@@ -18,22 +20,23 @@ impl SpecialVars {
     pub fn new() -> Self {
         Self {
             shell_start: Instant::now(),
+            random: Random::seeded(),
         }
     }
 
     pub fn resolve(&self, name: &str) -> Option<Val> {
         match name {
-            "RANDOM" => Some(Val::Int(rand::random::<u32>() as i64 % 32768)),
+            "RANDOM" => Some(Val::Int(self.random.next_15_bits())),
             "SECONDS" => Some(Val::Int(self.shell_start.elapsed().as_secs() as i64)),
             "EPOCHSECONDS" => Some(Val::Int(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64,
             )),
             "EPOCHREALTIME" => Some(Val::Float(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs_f64(),
             )),
@@ -64,6 +67,41 @@ impl SpecialVars {
             "TERM" => std::env::var("TERM").ok().map(Val::String),
             _ => None,
         }
+    }
+}
+
+/// The generator behind `$RANDOM`: SplitMix64, seeded per shell from the
+/// operating system. It only needs to be unpredictable enough for scripts,
+/// not for secrets.
+struct Random {
+    state: AtomicU64,
+}
+
+impl Random {
+    fn seeded() -> Self {
+        let seed = getrandom::u64().unwrap_or_else(|_| {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64;
+            nanos ^ u64::from(std::process::id()).rotate_left(32)
+        });
+        Self {
+            state: AtomicU64::new(seed),
+        }
+    }
+
+    /// A value in `0..=32767`, the range a POSIX shell's `RANDOM` gives.
+    fn next_15_bits(&self) -> i64 {
+        const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut z = self
+            .state
+            .fetch_add(GAMMA, Ordering::Relaxed)
+            .wrapping_add(GAMMA);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 49) as i64
     }
 }
 

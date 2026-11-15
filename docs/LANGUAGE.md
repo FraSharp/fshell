@@ -35,6 +35,7 @@ The executable native-language smoke baseline is documented in [FSH-LANGUAGE-BAS
   - [parameter expansion & modifiers](#parameter-expansion--modifiers)
 - [statements & bindings](#statements--bindings)
   - [variable declarations (`let`, `local`)](#variable-declarations-let-local)
+  - [special variables](#special-variables)
   - [assignment & compound updates](#assignment--compound-updates)
   - [inline environment variables](#inline-environment-variables)
   - [statement chaining (`&&`, `||`, `;`) & background (`&`)](#statement-chaining-----and-background-)
@@ -531,6 +532,22 @@ $_ | map path size | limit 5      # `$rows` and `$_` are the same list
 ```
 
 a command that emits bytes (an external program, `cat`) and one whose result is empty leave `_` unchanged, so `_` names the last result rather than the last command. `_` is a shell variable, not an exported one.
+
+### special variables
+
+the shell computes these on every read, in both engines. they take precedence over a binding of the same name.
+
+| variable | value |
+|---|---|
+| `RANDOM` | a pseudo-random integer in `0..=32767`, from a generator seeded per shell; not for secrets |
+| `SECONDS` | whole seconds since the shell started |
+| `EPOCHSECONDS` | whole seconds since the Unix epoch |
+| `EPOCHREALTIME` | seconds since the Unix epoch, as a float |
+| `FSHPID` | this shell's process ID |
+| `COLUMNS`, `LINES` | the terminal's size, unset when there is no terminal |
+| `HOSTNAME` | the environment's `HOSTNAME`, or the system's own name |
+| `OSTYPE` | `macos` or `linux` |
+| `TERM` | the environment's `TERM` |
 
 ### assignment & compound updates
 

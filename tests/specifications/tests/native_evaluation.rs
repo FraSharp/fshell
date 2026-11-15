@@ -173,3 +173,33 @@ async fn match_without_a_fitting_arm_is_a_located_non_exhaustive_failure() {
     );
     assert!(!env.vars.read().contains_key("hit"));
 }
+
+/// `$RANDOM` stays in the POSIX range and varies between reads, and two
+/// shells draw different sequences.
+#[test]
+fn random_is_a_fresh_fifteen_bit_value_each_read() {
+    use fshell_engine::special_vars::SpecialVars;
+    let draw = |vars: &SpecialVars| -> Vec<i64> {
+        (0..64)
+            .map(|_| match vars.resolve("RANDOM") {
+                Some(Val::Int(value)) => value,
+                other => unreachable!("RANDOM is an integer, got {other:?}"),
+            })
+            .collect()
+    };
+    let first = draw(&SpecialVars::new());
+    let second = draw(&SpecialVars::new());
+    assert!(
+        first.iter().chain(&second).all(|v| (0..=32767).contains(v)),
+        "{first:?} {second:?}"
+    );
+    let mut distinct = first.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(
+        distinct.len() > 48,
+        "64 draws gave {} values",
+        distinct.len()
+    );
+    assert_ne!(first, second, "each shell seeds its own sequence");
+}

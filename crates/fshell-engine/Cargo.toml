@@ -34,7 +34,7 @@ tempfile = { workspace = true }
 terminal_size = { workspace = true }
 unicode-width = { workspace = true }
 ureq = { workspace = true, optional = true }
-rand = { workspace = true }
+getrandom = { workspace = true }
 regex = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
