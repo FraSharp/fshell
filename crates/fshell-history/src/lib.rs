@@ -55,33 +55,8 @@ pub fn username() -> String {
 }
 
 /// The name recorded as the origin of a command.
-///
-/// `HOSTNAME` is what a container or a shell started from a preset environment
-/// reports; it wins because `gethostname` can return a name the user never sees
-/// (a machine ID, or a name assigned after the environment was built).
 pub fn hostname() -> String {
-    if let Ok(host) = std::env::var("HOSTNAME")
-        && !host.is_empty()
-    {
-        return host;
-    }
-    let mut buffer = [0u8; 256];
-    // SAFETY: `buffer` is a valid, writable buffer of exactly the length passed
-    // with it, and `gethostname` writes at most that many bytes.
-    let result = unsafe {
-        libc::gethostname(
-            buffer.as_mut_ptr().cast::<libc::c_char>(),
-            buffer.len() as libc::size_t,
-        )
-    };
-    if result != 0 {
-        return "unknown".to_string();
-    }
-    let length = buffer
-        .iter()
-        .position(|&byte| byte == 0)
-        .unwrap_or(buffer.len());
-    String::from_utf8_lossy(&buffer[..length]).into_owned()
+    fshell_engine::special_vars::hostname().unwrap_or_else(|| "unknown".to_string())
 }
 
 static SHARED: Mutex<Option<Arc<HistoryStore>>> = Mutex::new(None);

@@ -199,7 +199,7 @@ segments can be arranged across left, right, or multi-line prompts:
 | segment | description |
 |---|---|
 | `User` | current user login name |
-| `Host` | current hostname |
+| `Host` | the machine's name: `HOSTNAME` from the environment, or the system's own |
 | `Pwd` | current working directory (supports truncation and git-root relative paths) |
 | `GitBranch` | active git branch name or detached HEAD SHA |
 | `GitStatus` | git worktree indicators (dirty, staged, ahead, behind, stash) |

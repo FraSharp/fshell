@@ -464,14 +464,7 @@ fn compute_segment_value(
             let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
             Some(user)
         }
-        SegmentType::Host => std::env::var("HOSTNAME")
-            .ok()
-            .or_else(|| std::env::var("HOST").ok())
-            .or_else(|| {
-                hostname::get()
-                    .ok()
-                    .map(|host| host.to_string_lossy().into_owned())
-            }),
+        SegmentType::Host => fshell_engine::special_vars::hostname(),
         SegmentType::Pwd => {
             if seg_cfg.shorten {
                 Some(shorten_pwd(pwd))

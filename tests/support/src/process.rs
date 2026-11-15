@@ -165,6 +165,12 @@ impl ProcessCommand {
         self
     }
 
+    /// Leave `key` out of the child's environment, even if it was set before.
+    pub fn env_remove(mut self, key: impl AsRef<OsStr>) -> Self {
+        self.env.remove(key.as_ref());
+        self
+    }
+
     pub fn stdin(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.stdin = bytes.into();
         self

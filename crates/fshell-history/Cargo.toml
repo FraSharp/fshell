@@ -14,7 +14,6 @@ fshell-engine = { workspace = true }
 fshell-hash = { workspace = true }
 ustr = { workspace = true }
 chrono = { workspace = true }
-libc = { workspace = true }
 r2d2 = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }

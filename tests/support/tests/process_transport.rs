@@ -87,6 +87,19 @@ fn explicit_environment_preserves_non_unicode_values() {
 }
 
 #[test]
+fn a_removed_variable_is_absent_from_the_child() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let output = command(&dir, "environment")
+        .arg("PROBE_VALUE")
+        .env("PROBE_VALUE", "set")
+        .env_remove("PROBE_VALUE")
+        .run()
+        .expect("probe execution");
+    assert!(output.status.success());
+    assert_eq!(output.capture.stdout, [0]);
+}
+
+#[test]
 fn working_directory_is_child_only() {
     let original = std::env::current_dir().expect("parent cwd");
     let dir = tempfile::tempdir().expect("scratch directory");

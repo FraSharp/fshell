@@ -1098,3 +1098,32 @@ fn a_record_prints_as_plain_json() -> io::Result<()> {
     assert_output(&output, 0, b"m={\"a\":1}\n", b"");
     fixture.close()
 }
+
+/// `$HOSTNAME` names the machine as the environment reports it, in both
+/// engines, and falls back to the system's own name, as `hostname` prints it.
+#[test]
+fn hostname_prefers_the_environment_and_falls_back_to_the_system_name() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for engine in ["--native", "--posix"] {
+        let output = command(&fixture)?
+            .env("HOSTNAME", "box.example")
+            .args([engine, "-c", "echo $HOSTNAME"])
+            .run()
+            .expect("hostname from the environment");
+        assert_output(&output, 0, b"box.example\n", b"");
+    }
+    let system = fixture
+        .command("/bin/hostname")
+        .run()
+        .expect("the system hostname utility");
+    assert_eq!(system.status.code(), Some(0), "{system:?}");
+    for engine in ["--native", "--posix"] {
+        let output = command(&fixture)?
+            .env_remove("HOSTNAME")
+            .args([engine, "-c", "echo $HOSTNAME"])
+            .run()
+            .expect("hostname from the system");
+        assert_output(&output, 0, &system.capture.stdout, b"");
+    }
+    fixture.close()
+}
