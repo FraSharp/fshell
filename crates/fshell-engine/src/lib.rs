@@ -3729,6 +3729,7 @@ pub type AsyncFallbackHandler = Arc<
 pub mod command;
 pub mod compat;
 pub mod contracts;
+pub mod csv;
 pub use contracts::{BuiltinContract, InputPreference};
 pub mod eval;
 pub mod glob;

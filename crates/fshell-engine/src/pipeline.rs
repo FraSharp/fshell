@@ -3,8 +3,7 @@
 
 use crate::Flow;
 use crate::eval::{
-    decode_csv_records, decode_yaml_documents, json_value_to_val, run_document_boundary,
-    stmt_label, val_to_json_value,
+    decode_yaml_documents, json_value_to_val, run_document_boundary, stmt_label, val_to_json_value,
 };
 use crate::{
     CapAction, EngineError, Env, ExprOutcome, LocalScope, PendingSuggestion, PipeSender,
@@ -96,16 +95,6 @@ fn record_frame(record: &crate::row::Record, names: &[(String, ustr::Ustr)]) -> 
     frame
 }
 
-/// The column a `map` projection produces: the name it reads, or its
-/// position for a computed value.
-/// CSV rows as one text value. Output adds the line break after a value, so
-/// the writer's own final one is dropped.
-fn csv_lines(data: &[u8]) -> PipelinePayload {
-    let text = String::from_utf8_lossy(data);
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    PipelinePayload::Data(Arc::new(Val::String(text.to_string())))
-}
-
 /// The stages that only transform what flows into them. With no producer
 /// before them they read the shell's standard input, as a command would.
 fn consumes_records(stage: &PipelineStage) -> bool {
@@ -123,6 +112,8 @@ fn consumes_records(stage: &PipelineStage) -> bool {
     )
 }
 
+/// The column a `map` projection produces: the name it reads, or its
+/// position for a computed value.
 pub(crate) fn projection_column(projection: &Expr, index: usize) -> String {
     match projection.unpack() {
         Expr::Variable(name) | Expr::Ident(name) => name.clone(),
@@ -2850,96 +2841,37 @@ async fn execute_pipeline_inner(
                     |v| Ok(PipelinePayload::Data(Arc::new(Val::String(v.to_text())))),
                 ),
                 SerializationFormat::Csv => {
-                    let local_fields = Arc::new(Mutex::new(None));
-                    let lf_clone = local_fields.clone();
-
+                    let encoder = Mutex::new(crate::csv::Encoder::default());
                     run_document_boundary(
                         current_rx,
                         out_tx,
                         &env_clone,
-                        decode_csv_records,
-                        move |val: Val| match val {
-                            Val::Map(map) => {
-                                let mut wtr = csv::Writer::from_writer(Vec::new());
-                                let fields = {
-                                    let mut guard = lf_clone.lock();
-                                    if guard.is_none() {
-                                        let f = Arc::new(
-                                            map.keys()
-                                                .map(|k| k.to_string())
-                                                .collect::<Vec<String>>(),
-                                        );
-                                        wtr.write_record(&*f)
-                                            .map_err(|e| format!("CSV header error: {e}"))?;
-                                        *guard = Some(f);
-                                    }
-                                    guard
-                                        .as_ref()
-                                        .cloned()
-                                        .ok_or_else(|| "CSV headers not initialized".to_string())?
-                                };
-                                let row: Vec<String> = fields
-                                    .iter()
-                                    .map(|k| {
-                                        map.get(&ustr(k)).map(|v| v.to_text()).unwrap_or_default()
-                                    })
-                                    .collect();
-                                wtr.write_record(&row)
-                                    .map_err(|e| format!("CSV row error: {e}"))?;
-                                let data = wtr
-                                    .into_inner()
-                                    .map_err(|e| format!("CSV flush error: {e}"))?;
-                                Ok(csv_lines(&data))
-                            }
-                            Val::List(items) => {
-                                let mut wtr = csv::Writer::from_writer(Vec::new());
-                                let mut fields: Option<Arc<Vec<String>>> = None;
-                                for item in items {
-                                    let map = match item {
-                                        Val::Map(m) => m,
-                                        other => {
+                        |document| Ok(crate::csv::decode(document)),
+                        move |val: Val| {
+                            let mut encoder = encoder.lock();
+                            let text = match val {
+                                Val::Map(record) => encoder.record(&record),
+                                Val::List(items) => {
+                                    let mut lines = Vec::with_capacity(items.len());
+                                    for item in items {
+                                        let Val::Map(record) = item else {
                                             return Err(format!(
                                                 "@csv: expected all list items to be Map, got {}",
-                                                other.type_name()
+                                                item.type_name()
                                             ));
-                                        }
-                                    };
-                                    if fields.is_none() {
-                                        let mut guard = lf_clone.lock();
-                                        if guard.is_none() {
-                                            let f = Arc::new(
-                                                map.keys()
-                                                    .map(|k| k.to_string())
-                                                    .collect::<Vec<String>>(),
-                                            );
-                                            wtr.write_record(&*f)
-                                                .map_err(|e| format!("CSV header: {e}"))?;
-                                            *guard = Some(f);
-                                        }
-                                        fields = guard.as_ref().cloned();
+                                        };
+                                        lines.push(encoder.record(&record));
                                     }
-                                    let f = fields.as_ref().ok_or_else(|| {
-                                        "CSV list headers not initialized".to_string()
-                                    })?;
-                                    let row: Vec<String> = f
-                                        .iter()
-                                        .map(|k| {
-                                            map.get(&ustr(k))
-                                                .map(|v| v.to_text())
-                                                .unwrap_or_default()
-                                        })
-                                        .collect();
-                                    wtr.write_record(&row)
-                                        .map_err(|e| format!("CSV row: {e}"))?;
+                                    lines.join("\n")
                                 }
-                                let data =
-                                    wtr.into_inner().map_err(|e| format!("CSV flush: {e}"))?;
-                                Ok(csv_lines(&data))
-                            }
-                            other => Err(format!(
-                                "@csv: expected Map or List, got {}",
-                                other.type_name()
-                            )),
+                                other => {
+                                    return Err(format!(
+                                        "@csv: expected Map or List, got {}",
+                                        other.type_name()
+                                    ));
+                                }
+                            };
+                            Ok(PipelinePayload::Data(Arc::new(Val::String(text))))
                         },
                     );
                 }

@@ -617,41 +617,6 @@ let port = $app_config.server.port
 }
 
 #[tokio::test]
-async fn test_happy_data_serialization_json_and_csv() {
-    let env = setup_test_env();
-    let script = r#"
-let users = [
-    { id: 1, name: "Alice", role: "admin" },
-    { id: 2, name: "Bob", role: "developer" }
-]
-let json_str = $users | @json
-let csv_str = $users | @csv
-"#;
-    fshell_engine::run_script(script, &env).await.unwrap();
-
-    let vars = env.vars.read();
-    if let Some(Val::List(items)) = vars.get("json_str") {
-        let json_text = items[0].to_text();
-        assert!(json_text.contains("Alice"));
-        assert!(json_text.contains("admin"));
-    } else {
-        panic!("Expected List of json output");
-    }
-
-    if let Some(Val::List(items)) = vars.get("csv_str") {
-        let csv_text = items
-            .iter()
-            .map(|v| v.to_text())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(csv_text.contains("Alice"));
-        assert!(csv_text.contains("developer"));
-    } else {
-        panic!("Expected List of csv output");
-    }
-}
-
-#[tokio::test]
 async fn test_happy_string_manipulation_pipeline() {
     let env = setup_test_env();
     let script = r#"

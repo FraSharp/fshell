@@ -332,7 +332,7 @@ end) and `[]` (iterate). a path that does not exist selects `null`; a selected
 array spreads into one pipeline item per element; a malformed path is an error.
 
 ### `csv`
-parses its input as one CSV document, whether it arrives as text records or as bytes from a utility: the first line names the fields and every later non-empty line becomes a record, with numbers, booleans and `null` typed.
+parses its input as one CSV document, whether it arrives as text records or as bytes from a utility, and decodes it as [`@csv`](PIPELINES.md#csv) does. it emits each record as soon as its line is read.
 
 ### `diff`
 compares two files line by line and emits a record for each line that differs: `type` (`removed` for the first file's line, `added` for the second's), `line_number` and `content`. reading standard input (`-`) and every flag are the `diff` utility's.

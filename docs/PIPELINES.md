@@ -425,7 +425,12 @@ ps | map pid command cpu | @csv > processes.csv
 ```
 
 input is assembled into a whole document before parsing, so quoted fields
-and records that span lines are handled by the CSV reader.
+and records that span lines are handled by the CSV reader. the first record
+names the fields and every later record becomes a record of them: a missing
+cell is `null` and a cell past the last header is named `_<column>`. a cell
+that is empty or `null` decodes to `null`, `true` and `false` (in any case) to
+booleans, a decimal number to a number, and anything else to its trimmed text.
+a field holding a comma, a quote or a line break is written quoted.
 
 ### `@text`
 

@@ -29,7 +29,7 @@ indexmap = { workspace = true }
 ustr = { workspace = true }
 libc = { workspace = true }
 fshell-hash = { workspace = true }
-csv = { workspace = true }
+csv-core = { workspace = true }
 tempfile = { workspace = true }
 terminal_size = { workspace = true }
 unicode-width = { workspace = true }

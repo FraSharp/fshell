@@ -3441,47 +3441,6 @@ pub(crate) fn decode_yaml_documents(input: &str) -> Result<Vec<Val>, String> {
     Ok(values)
 }
 
-/// Parse a complete CSV document into its records.
-pub(crate) fn decode_csv_records(input: &str) -> Result<Vec<Val>, String> {
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(true)
-        .from_reader(input.as_bytes());
-    let headers = reader
-        .headers()
-        .map_err(|e| format!("CSV header error: {e}"))?
-        .clone();
-    let mut records = Vec::new();
-    for result in reader.records() {
-        let record = result.map_err(|e| format!("CSV row error: {e}"))?;
-        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-        for (i, field) in record.iter().enumerate() {
-            let key = headers
-                .get(i)
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("_{i}"));
-            let val = parse_csv_field(field);
-            map.insert(ustr(&key), val);
-        }
-        records.push(Val::Map(map));
-    }
-    Ok(records)
-}
-
-/// Try to parse a CSV field into the most specific Val type.
-pub(crate) fn parse_csv_field(field: &str) -> Val {
-    let trimmed = field.trim();
-    if trimmed.is_empty() {
-        return Val::Null;
-    }
-    if let Ok(i) = trimmed.parse::<i64>() {
-        return Val::Int(i);
-    }
-    if let Ok(f) = trimmed.parse::<f64>() {
-        return Val::Float(f);
-    }
-    Val::String(trimmed.to_string())
-}
-
 /// Render a list of Val::Map items as an ASCII table fitted to the terminal.
 pub(crate) fn render_table(items: &[Val]) -> String {
     use crate::table;

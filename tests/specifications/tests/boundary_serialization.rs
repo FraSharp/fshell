@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! Boundary serialization operators (`@json`, `@yaml`) are bidirectional: a
+//! Boundary serialization operators (`@json`, `@yaml`, `@csv`) are bidirectional: a
 //! structured value is encoded as plain data in the format, and text is
 //! decoded back into the value it denotes. The shell's own tagged value
 //! envelope (`{type, value}`) must never leak across the boundary.
@@ -137,4 +137,113 @@ async fn text_renders_records_and_scalars_without_the_internal_envelope() {
 
     let env = environment(&[("scalar", text("plain"))]);
     assert_eq!(collect("$scalar | @text", &env).await, vec![text("plain")]);
+}
+
+/// One CSV document, however its bytes are chunked, decodes into one record
+/// per row, and a quoted field keeps its commas, quotes and line breaks.
+#[test]
+fn csv_decodes_quoted_fields_split_anywhere_across_chunks() {
+    let document = "name,note\r\nada,\"one, \"\"two\"\"\nthree\"\nbob,plain";
+    let expected = vec![
+        record(&[("name", text("ada")), ("note", text("one, \"two\"\nthree"))]),
+        record(&[("name", text("bob")), ("note", text("plain"))]),
+    ];
+    for split in 0..=document.len() {
+        let mut decoder = fshell_engine::csv::Decoder::default();
+        let (head, tail) = document.as_bytes().split_at(split);
+        let mut records = decoder.bytes(head);
+        records.extend(decoder.bytes(tail));
+        records.extend(decoder.finish());
+        assert_eq!(records, expected, "split at byte {split}");
+    }
+}
+
+/// Lines that arrive without their line breaks, as `cat` sends them, read as
+/// the same document: the header is read once and a blank line is skipped.
+#[test]
+fn csv_reads_lines_whose_breaks_were_removed_as_one_document() {
+    let mut decoder = fshell_engine::csv::Decoder::default();
+    let mut records = Vec::new();
+    for line in ["n,quote", "x,\"a", "b\"", "", "y,c"] {
+        records.extend(decoder.line(line));
+    }
+    records.extend(decoder.finish());
+    assert_eq!(
+        records,
+        vec![
+            record(&[("n", text("x")), ("quote", text("a\nb"))]),
+            record(&[("n", text("y")), ("quote", text("c"))]),
+        ]
+    );
+}
+
+/// A short row fills its missing cells with null, and a cell past the last
+/// header is kept under its column number rather than dropped.
+#[test]
+fn csv_keeps_every_cell_of_a_ragged_row() {
+    assert_eq!(
+        fshell_engine::csv::decode("a,b\n1\n1,2,3\n"),
+        vec![
+            record(&[("a", Val::Int(1)), ("b", Val::Null)]),
+            record(&[("a", Val::Int(1)), ("b", Val::Int(2)), ("_2", Val::Int(3))]),
+        ]
+    );
+}
+
+#[test]
+fn csv_cells_are_typed_by_one_rule() {
+    use fshell_engine::csv::value;
+    assert_eq!(value(" 42 "), Val::Int(42));
+    assert_eq!(value("-7"), Val::Int(-7));
+    assert_eq!(value("3.5"), Val::Float(3.5));
+    assert_eq!(value("1e3"), Val::Float(1000.0));
+    assert_eq!(value("TRUE"), Val::Bool(true));
+    assert_eq!(value("false"), Val::Bool(false));
+    assert_eq!(value(""), Val::Null);
+    assert_eq!(value("Null"), Val::Null);
+    assert_eq!(value("Nan"), text("Nan"), "a name, not a float");
+    assert_eq!(value("inf"), text("inf"));
+    assert_eq!(value("1.2.3"), text("1.2.3"));
+    assert_eq!(value("abc123"), text("abc123"));
+}
+
+/// What `@csv` writes reads back as the records it was given.
+#[test]
+fn csv_encoding_quotes_what_needs_it_and_decodes_back() {
+    let records = [
+        record(&[("name", text("a, b")), ("note", text("say \"hi\"\nbye"))]),
+        record(&[("name", text("plain")), ("note", Val::Int(3))]),
+    ];
+    let mut encoder = fshell_engine::csv::Encoder::default();
+    let lines: Vec<String> = records
+        .iter()
+        .map(|record| match record {
+            Val::Map(map) => encoder.record(map),
+            other => unreachable!("fixture is a record, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "name,note\n\"a, b\",\"say \"\"hi\"\"\nbye\"".to_string(),
+            "plain,3".to_string(),
+        ]
+    );
+    assert_eq!(fshell_engine::csv::decode(&lines.join("\n")), records);
+}
+
+/// A one-column row whose cell is empty is quoted, so it is not read back as
+/// a blank line and lost.
+#[test]
+fn csv_quotes_a_lone_empty_cell() {
+    let mut encoder = fshell_engine::csv::Encoder::default();
+    let Val::Map(map) = record(&[("n", text(""))]) else {
+        unreachable!("row builds a record")
+    };
+    let encoded = encoder.record(&map);
+    assert_eq!(encoded, "n\n\"\"");
+    assert_eq!(
+        fshell_engine::csv::decode(&encoded),
+        vec![record(&[("n", Val::Null)])]
+    );
 }

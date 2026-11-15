@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::eval::{eval_binop, is_query_stage, matches_pattern, pad_truncate, parse_csv_field};
+use crate::eval::{eval_binop, is_query_stage, matches_pattern, pad_truncate};
 use crate::suggestions::distance_within;
 use crate::*;
 use fshell_core::ast::{BinOp, Expr, QuoteKind, Stmt};
@@ -1940,74 +1940,7 @@ mod tests {
         ));
         assert_eq!(env.exit_code(), 1);
     }
-    // CSV / table / bar format tests
-    #[test]
-    fn test_coerce_csv_value_int() {
-        assert_eq!(super::parse_csv_field("42"), Val::Int(42));
-        assert_eq!(super::parse_csv_field("-7"), Val::Int(-7));
-        assert_eq!(super::parse_csv_field("0"), Val::Int(0));
-    }
-
-    #[test]
-    fn test_coerce_csv_value_float() {
-        assert_eq!(super::parse_csv_field("3.14"), Val::Float(3.14));
-        assert_eq!(super::parse_csv_field("0.5"), Val::Float(0.5));
-    }
-
-    #[test]
-    fn test_coerce_csv_value_string() {
-        assert_eq!(super::parse_csv_field("hello"), Val::String("hello".into()));
-        assert_eq!(
-            super::parse_csv_field("abc123"),
-            Val::String("abc123".into())
-        );
-    }
-
-    #[test]
-    fn test_coerce_csv_value_empty() {
-        assert_eq!(super::parse_csv_field(""), Val::Null);
-        assert_eq!(super::parse_csv_field("   "), Val::Null);
-    }
-
-    #[test]
-    fn test_coerce_csv_value_trimmed() {
-        assert_eq!(super::parse_csv_field("  42  "), Val::Int(42));
-    }
-
-    #[test]
-    fn test_decode_csv_records_basic() {
-        let csv = "name,size\nmain.rs,14230\nlib.rs,89201\n";
-        let items = crate::eval::decode_csv_records(csv).unwrap();
-        assert_eq!(items.len(), 2);
-        if let Val::Map(map) = &items[0] {
-            assert_eq!(map.get(&ustr("name")), Some(&Val::String("main.rs".into())));
-            assert_eq!(map.get(&ustr("size")), Some(&Val::Int(14230)));
-        } else {
-            panic!("Expected Map");
-        }
-    }
-
-    #[test]
-    fn test_decode_csv_records_headers_only() {
-        let csv = "name,size\n";
-        assert!(crate::eval::decode_csv_records(csv).unwrap().is_empty());
-    }
-
-    #[test]
-    fn test_decode_csv_records_quoted_fields() {
-        let csv = "name,desc\nfoo,\"hello, world\"\n";
-        let items = crate::eval::decode_csv_records(csv).unwrap();
-        assert_eq!(items.len(), 1);
-        if let Val::Map(map) = &items[0] {
-            assert_eq!(
-                map.get(&ustr("desc")),
-                Some(&Val::String("hello, world".into()))
-            );
-        } else {
-            panic!("Expected Map");
-        }
-    }
-
+    // table / bar format tests
     #[test]
     fn test_render_table_basic() {
         let items = vec![Val::Map({

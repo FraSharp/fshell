@@ -313,37 +313,6 @@ async fn test_integration_json_invalid() {
 }
 
 #[tokio::test]
-async fn test_integration_csv_roundtrip() {
-    let env = setup_test_env();
-    // Seed a CSV string into a variable and pipe through @csv to parse
-    let csv_data = Val::String("name,size\nmain.rs,14230\nlib.rs,89201\n".to_string());
-    env.vars.write().insert("csv_input".to_string(), csv_data);
-    let mut parser = Parser::new("$csv_input | @csv");
-    let stmts = parser.parse_statements().unwrap();
-    assert_eq!(stmts.len(), 1);
-    if let Stmt::Expr(expr) = stmts[0].unpack() {
-        let res = eval_expr(expr, &env).await.unwrap();
-        match res {
-            Val::List(records) => {
-                assert_eq!(records.len(), 2, "one pipeline item per CSV record");
-                if let Val::Map(map) = &records[0] {
-                    assert_eq!(
-                        map.get(&ustr::ustr("name")),
-                        Some(&Val::String("main.rs".into()))
-                    );
-                    assert_eq!(map.get(&ustr::ustr("size")), Some(&Val::Int(14230)));
-                } else {
-                    panic!("Expected Val::Map, got {:?}", records[0]);
-                }
-            }
-            other => panic!("Expected Val::List, got {:?}", other),
-        }
-    } else {
-        panic!("Expected Stmt::Expr");
-    }
-}
-
-#[tokio::test]
 async fn test_integration_table_output() {
     let env = setup_test_env();
     // Seed structured data and pipe through @table

@@ -29,6 +29,14 @@ compatibility_cases! {
         0,
     )
     .tree(&[("people.csv", "n,age\nx,40\ny,7\n")]);
+    // A quoted field keeps its commas and line breaks, from a file read by
+    // `cat` and from a utility's bytes alike.
+    csv_keeps_quoted_fields_whole: Case::native(
+        "cat q.csv | csv | map who | @json; /bin/cat q.csv | csv | map note | @json",
+        "{\"who\":\"ada, lovelace\"}\n{\"note\":\"line one\\nline two\"}\n",
+        0,
+    )
+    .tree(&[("q.csv", "who,note\n\"ada, lovelace\",\"line one\nline two\"\n")]);
     // A top-level array is a sequence of values, one pipeline item each.
     json_array_spreads_one_item_per_element: Case::native(
         "echo '[{\"n\": 1}, {\"n\": 2}, {\"n\": 3}]' | @json | filter n > 1 | count",

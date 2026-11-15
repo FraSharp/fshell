@@ -163,7 +163,7 @@ grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 walkdir = "2"
-csv = "1.4"
+csv-core = "0.1.13"
 ureq = { version = "3.4.0", default-features = false, features = ["rustls", "gzip"] }
 tempfile = "3"
 criterion = { version = "0.8.2", features = ["async_tokio", "html_reports"] }

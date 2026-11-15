@@ -139,7 +139,7 @@ async fn test_pipeline_grep_strings() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Boundary Serialization Operators (@json, @yaml, @msgpack, @csv, @text)
+// 2. Boundary Serialization Operators (@json, @yaml, @msgpack, @text)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -160,39 +160,6 @@ async fn test_serialization_json_roundtrip() {
         } else {
             panic!("Expected JSON string result");
         }
-    }
-}
-
-#[tokio::test]
-async fn test_serialization_csv_operator() {
-    let env = setup_test_env();
-
-    let mut row1 = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-    row1.insert(ustr("id"), Val::Int(1));
-    row1.insert(ustr("name"), Val::String("Alice".to_string()));
-
-    let mut row2 = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
-    row2.insert(ustr("id"), Val::Int(2));
-    row2.insert(ustr("name"), Val::String("Bob".to_string()));
-
-    let table = Val::List(vec![Val::Map(row1), Val::Map(row2)]);
-    env.vars.write().insert("table".to_string(), table);
-
-    let script = "$table | @csv";
-    let mut parser = Parser::new(script);
-    let stmts = parser.parse_statements().unwrap();
-    if let Stmt::Expr(expr) = stmts[0].unpack() {
-        let res = eval_expr(expr, &env).await.unwrap();
-        let csv_str = match res {
-            Val::List(items) => items
-                .iter()
-                .map(|v| v.to_text())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            other => other.to_text(),
-        };
-        assert!(csv_str.contains("id") && csv_str.contains("name"));
-        assert!(csv_str.contains("Alice") && csv_str.contains("Bob"));
     }
 }
 
