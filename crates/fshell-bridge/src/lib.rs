@@ -180,6 +180,21 @@ fn confinement_for(
     }
 }
 
+/// Put `cmd`, the external command `name` resolved to `resolved`, in the
+/// kernel sandbox it runs in, if any. Every engine launches through this, so
+/// which commands are confined does not depend on the engine running them.
+pub fn confine_external(
+    name: &str,
+    resolved: &str,
+    env: &Env,
+    cmd: &mut std::process::Command,
+) -> Result<(), ShellError> {
+    if let Some(confinement) = confinement_for(name, resolved, env)? {
+        confinement.install(cmd);
+    }
+    Ok(())
+}
+
 fn spawn_external_command(
     cmd: &mut std::process::Command,
     pipeline_job: Option<&fshell_engine::job_control::PipelineJobContext>,
@@ -647,9 +662,7 @@ pub fn exec_external(
         .map_err(failure)?
         .attach(&mut cmd)
         .map_err(failure)?;
-    if let Some(confinement) = confinement_for(name, &resolved, env)? {
-        confinement.install(&mut cmd);
-    }
+    confine_external(name, &resolved, env, &mut cmd)?;
     use std::os::unix::process::CommandExt;
     let error = cmd.exec();
     Err(match error.raw_os_error() {

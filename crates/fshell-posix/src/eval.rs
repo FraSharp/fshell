@@ -3227,12 +3227,18 @@ async fn run_external_command(
             }
         }
     };
-    let mut cmd = std::process::Command::new(program);
+    let mut cmd = std::process::Command::new(&program);
     {
         use std::os::unix::process::CommandExt;
         cmd.arg0(cmd_name);
     }
     cmd.args(args);
+    if let Err(error) = fshell_bridge::confine_external(cmd_name, &program, env, &mut cmd) {
+        return Err(PosixError::Engine(EngineError::Generic {
+            message: error.message,
+            span: None,
+        }));
+    }
     cmd.current_dir(env.cwd());
     configure_child_environment(&mut cmd, env, prefix_assignments);
     if let Some(path) = search_path_override {

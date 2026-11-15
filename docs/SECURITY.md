@@ -174,6 +174,8 @@ a confined external command is an ordinary child of `fshell-bridge`: it keeps th
 
 ### which commands are confined
 
+the native and POSIX engines launch external commands through the same confinement (`fshell_bridge::confine_external`), so the rules below do not depend on which engine runs a script.
+
 - `bash`, `zsh` and `*.sh` scripts, under the configured `sandbox_mode`;
 - every external command when `sandbox_all` is on;
 - `sandbox [options] command …`, with the policy its options give, whatever the configuration says; `unsafe command …` runs one command unconfined.

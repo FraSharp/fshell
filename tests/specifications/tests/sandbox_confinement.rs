@@ -111,3 +111,26 @@ fn sandbox_without_a_command_is_a_usage_error() -> io::Result<()> {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     fixture.close()
 }
+
+/// The POSIX engine launches through the same confinement as the native one,
+/// so a shell worker it runs is confined too.
+#[test]
+fn the_posix_engine_confines_what_the_native_engine_confines() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(r#"set sandbox_mode monitor; bash -c 'echo native'; sh { bash -c 'echo posix' }"#)
+        .run()
+        .expect("monitored workers");
+    let monitored = format!(
+        "[fshell sandbox:monitor] cwd={} allow_write=[] deny_write=[] network=allow\n",
+        fixture.workspace().canonicalize()?.display()
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"native\nposix\n", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&command_stderr(&output)),
+        monitored.repeat(2),
+        "{output:?}"
+    );
+    fixture.close()
+}
