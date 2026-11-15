@@ -4,7 +4,7 @@
 use crate::entry::{HistoryEntry, Invocation};
 use crate::error::HistoryError;
 use crate::origin::Origin;
-use r2d2::{ManageConnection, Pool, PooledConnection};
+use fshell_core::lock::Mutex;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -99,8 +99,6 @@ pub struct HistoryPage {
 const ENTRY_COLUMNS: &str = "id, command, cwd, timestamp, duration_ms, exit_code, \
      hostname, username, session_id, invocation";
 
-/// How long a caller waits for a free pooled connection.
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long SQLite waits for another process holding the write lock. Several
 /// shells — including agents running `fsh -c` — write this file at once.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -110,9 +108,13 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_VERSION: i64 = 2;
 
 /// A handle to the history database.
+///
+/// One connection serves the whole process: every call is a short indexed
+/// statement, and other processes reach the file through their own handles,
+/// which write-ahead logging lets read while this one writes.
 pub struct HistoryStore {
     path: PathBuf,
-    pool: Pool<HistoryConnectionManager>,
+    connection: Mutex<Connection>,
 }
 
 impl HistoryStore {
@@ -120,15 +122,8 @@ impl HistoryStore {
     /// to date.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, HistoryError> {
         let path = path.into();
-        let manager = HistoryConnectionManager { path: path.clone() };
-        // Building eagerly connects, so an unwritable location fails here
-        // rather than on the first command the user runs.
-        let pool = Pool::builder()
-            .max_size(4)
-            .min_idle(Some(1))
-            .connection_timeout(CONNECTION_TIMEOUT)
-            .build(manager)?;
-        let store = Self { path, pool };
+        let connection = Mutex::new(connect(&path)?);
+        let store = Self { path, connection };
         store.create_schema()?;
         Ok(store)
     }
@@ -138,20 +133,15 @@ impl HistoryStore {
         &self.path
     }
 
-    fn connection(&self) -> Result<PooledConnection<HistoryConnectionManager>, HistoryError> {
-        self.pool.get().map_err(HistoryError::from)
-    }
-
     fn with_connection<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, HistoryError> {
-        let conn = self.connection()?;
-        f(&conn).map_err(HistoryError::from)
+        f(&self.connection.lock()).map_err(HistoryError::from)
     }
 
     fn create_schema(&self) -> Result<(), HistoryError> {
-        let mut conn = self.connection()?;
+        let mut conn = self.connection.lock();
         // Write-ahead logging is a property of the file, not the connection:
         // readers in another process keep working while this one writes.
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
@@ -524,33 +514,15 @@ fn select_entries(
     rows.collect()
 }
 
-#[derive(Clone)]
-struct HistoryConnectionManager {
-    path: PathBuf,
-}
-
-impl ManageConnection for HistoryConnectionManager {
-    type Connection = Connection;
-    type Error = rusqlite::Error;
-
-    fn connect(&self) -> Result<Self::Connection, Self::Error> {
-        let conn = Connection::open(&self.path)?;
-        // Both pragmas are connection-local, so every pooled connection needs
-        // them; `journal_mode` is persistent and set once in `create_schema`.
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        // Never fsync on each insert: the ledger is not worth a stall on the
-        // prompt's hot path, and WAL keeps it consistent without FULL.
-        conn.execute_batch("PRAGMA synchronous=NORMAL")?;
-        Ok(conn)
-    }
-
-    fn is_valid(&self, conn: &mut Self::Connection) -> Result<(), Self::Error> {
-        conn.execute_batch("SELECT 1")
-    }
-
-    fn has_broken(&self, _conn: &mut Self::Connection) -> bool {
-        false
-    }
+fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    // Both pragmas belong to the connection; `journal_mode` belongs to the
+    // file and is set once in `create_schema`.
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    // Never fsync on each insert: the ledger is not worth a stall on the
+    // prompt's hot path, and WAL keeps it consistent without FULL.
+    conn.execute_batch("PRAGMA synchronous=NORMAL")?;
+    Ok(conn)
 }
 
 #[cfg(test)]
@@ -597,25 +569,22 @@ mod tests {
     }
 
     #[test]
-    fn every_pooled_connection_shares_the_write_pragmas() {
+    fn the_connection_has_the_write_pragmas() {
         let (_directory, store) = test_store();
-        let connections: Vec<_> = (0..4)
-            .map(|_| store.connection().expect("connection"))
-            .collect();
-        for conn in connections {
-            let synchronous: i64 = conn
-                .query_row("PRAGMA synchronous", [], |row| row.get(0))
-                .expect("synchronous");
-            assert_eq!(synchronous, 1, "connections must use NORMAL, not FULL");
-            let busy_timeout: i64 = conn
-                .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
-                .expect("busy timeout");
-            assert_eq!(
-                busy_timeout,
-                BUSY_TIMEOUT.as_millis() as i64,
-                "a concurrent writer must wait, not fail"
-            );
-        }
+        let (synchronous, busy_timeout) = store
+            .with_connection(|conn| {
+                Ok((
+                    conn.query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))?,
+                    conn.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))?,
+                ))
+            })
+            .expect("pragmas");
+        assert_eq!(synchronous, 1, "the connection must use NORMAL, not FULL");
+        assert_eq!(
+            busy_timeout,
+            BUSY_TIMEOUT.as_millis() as i64,
+            "a concurrent writer must wait, not fail"
+        );
     }
 
     #[test]
@@ -902,9 +871,7 @@ mod tests {
         );
 
         let version: i64 = store
-            .connection()
-            .expect("connection")
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .with_connection(|conn| conn.query_row("PRAGMA user_version", [], |row| row.get(0)))
             .expect("version");
         assert_eq!(version, SCHEMA_VERSION);
     }

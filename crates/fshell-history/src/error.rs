@@ -11,8 +11,6 @@ use thiserror::Error;
 pub enum HistoryError {
     #[error("history database: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("history connection pool: {0}")]
-    Pool(#[from] r2d2::Error),
     #[error("no configuration directory to hold the history database")]
     NoPath,
     #[error("the command ledger is not open")]

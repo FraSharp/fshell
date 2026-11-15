@@ -117,7 +117,7 @@ the workspace is organized into 12 crates with strict dependency layering:
 | `fshell-tty` | Unix input decoding, raw mode and ANSI primitives, cursor and size queries, lifecycle guards | `libc`, `futures`, `thiserror` |
 | `fshell-terminal` | ratatui backend, scoped terminal sessions, TUI runner | `fshell-tty`, `ratatui` |
 | `fshell-repl` | interactive prompt, FTUI, native line-editor, completions, config TUI | `fshell-engine`, `fshell-builtins`, `fshell-bridge`, `fshell-terminal`, `fshell-history`, `ratatui` |
-| `fshell-history` | the command ledger: SQLite schema, recording, queries and stats | `fshell-core`, `rusqlite`, `r2d2` |
+| `fshell-history` | the command ledger: SQLite schema, recording, queries and stats | `fshell-core`, `fshell-engine`, `rusqlite` |
 
 ---
 

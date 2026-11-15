@@ -171,7 +171,6 @@ bytes = "1.12"
 futures = "0.3"
 portable-pty = "0.9"
 brush-parser = { version = "0.4", features = ["serde"] }
-r2d2 = "0.8"
 lscolors = "0.21"
 filetime = "0.2"
 stacker = "0.1.25"

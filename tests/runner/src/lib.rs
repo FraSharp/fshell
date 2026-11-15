@@ -54,6 +54,7 @@ impl Suite {
                 "fshell-posix",
                 "fshell-core",
                 "fshell-engine",
+                "fshell-history",
                 "fshell-repl",
             ],
             Self::Support => &["fshell-test-support", "fshell-test-runner"],
@@ -62,6 +63,7 @@ impl Suite {
                 "fshell-posix",
                 "fshell-core",
                 "fshell-engine",
+                "fshell-history",
                 "fshell-repl",
             ],
             Self::Executable => &["fshell-specifications"],
@@ -166,7 +168,8 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "startup::tests::",
 ];
 /// The line editor's own models: what a keystroke does to a list whose rows the
-/// widget windows, and how a scroll offset is clamped.
+/// widget windows, how a scroll offset is clamped, and how terminal output is
+/// highlighted, styled and captured as text.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "format::tests::",
     "ftui::ansi::tests::",
@@ -175,6 +178,9 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "tui::components::scrollable_pane::tests::",
 ];
 
+/// The ledger's schema, migration, connection settings and queries.
+const HISTORY_LIBRARY_FAMILIES: &[&str] = &["store::tests::"];
+
 /// Package-to-family manifest consumed by both the runner guard and the
 /// orchestration fault probe.
 pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static str])] {
@@ -182,6 +188,7 @@ pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static
         ("fshell-posix", POSIX_LIBRARY_FAMILIES),
         ("fshell-core", CORE_LIBRARY_FAMILIES),
         ("fshell-engine", ENGINE_LIBRARY_FAMILIES),
+        ("fshell-history", HISTORY_LIBRARY_FAMILIES),
         ("fshell-repl", REPL_LIBRARY_FAMILIES),
     ]
 }
