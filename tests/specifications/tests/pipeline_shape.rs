@@ -1,0 +1,187 @@
+//! A pipeline names only fields its records can carry: the producer's declared
+//! fields, followed through every stage, are checked before any stage runs,
+//! and a producer never emits a field it does not declare.
+
+use fshell_core::{Expr, Parser, Pipeline, Stmt, Val};
+use fshell_engine::{EngineError, Env, collect_pipeline, shape};
+use miette::SourceSpan;
+
+const LS: &[&str] = &[
+    "name",
+    "type",
+    "size",
+    "last_modified",
+    "permissions",
+    "git_status",
+    "is_executable",
+    "is_symlink",
+];
+
+fn environment() -> Env {
+    let env = Env::for_command();
+    fshell_builtins::init(&env);
+    env
+}
+
+fn pipeline(source: &str) -> Pipeline {
+    let stmts = Parser::new(source)
+        .parse_statements()
+        .expect("valid native pipeline");
+    assert_eq!(stmts.len(), 1, "{source}");
+    match stmts[0].unpack() {
+        Stmt::Expr(expr) => match expr.unpack() {
+            Expr::Pipeline(pipeline) => pipeline.clone(),
+            other => unreachable!("{source} is not a pipeline: {other:?}"),
+        },
+        other => unreachable!("{source} is not an expression: {other:?}"),
+    }
+}
+
+fn check(source: &str, env: &Env) -> Result<(), EngineError> {
+    shape::check(&pipeline(source), env)
+}
+
+fn unknown(field: &str, help: &str, offset: usize) -> EngineError {
+    EngineError::UnknownField {
+        field: field.to_string(),
+        help: help.to_string(),
+        span: Some(SourceSpan::new(offset.into(), field.len())),
+    }
+}
+
+fn carried(fields: &[&str]) -> String {
+    format!("The records carry: {}.", fields.join(", "))
+}
+
+#[test]
+fn a_stage_naming_an_undeclared_field_is_rejected_where_it_is_named() {
+    let env = environment();
+    let near = format!("Did you mean `size`? {}", carried(LS));
+    assert_eq!(
+        check("ls | map name sise", &env),
+        Err(unknown("sise", &near, 14))
+    );
+    assert_eq!(
+        check("ls | sort sise desc", &env),
+        Err(unknown("sise", &near, 10))
+    );
+    assert_eq!(
+        check("ls | filter sise > 1KB", &env),
+        Err(unknown("sise", &near, 12))
+    );
+}
+
+#[test]
+fn an_unquoted_word_in_a_filter_is_a_field_that_no_record_carries() {
+    let env = environment();
+    let quote = format!(
+        "To compare with the text itself, quote it: \"dir\". {}",
+        carried(LS)
+    );
+    assert_eq!(
+        check("ls | filter type == dir", &env),
+        Err(unknown("dir", &quote, 20))
+    );
+    assert_eq!(check("ls | filter type == \"dir\"", &env), Ok(()));
+}
+
+#[test]
+fn a_name_bound_outside_the_record_is_not_a_field() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("kind".to_string(), Val::String("dir".to_string()));
+    assert_eq!(check("ls | filter type == kind", &env), Ok(()));
+}
+
+#[test]
+fn the_fields_follow_each_stage() {
+    let env = environment();
+    assert_eq!(
+        check("ls | map name | sort size", &env),
+        Err(unknown("size", &carried(&["name"]), 21))
+    );
+    let fields = |source: &str| shape::output_fields(&pipeline(source), &env);
+    assert_eq!(
+        fields("ls | map name size | sort size desc | limit 3"),
+        Some(vec!["name".to_string(), "size".to_string()])
+    );
+    assert_eq!(
+        fields("ls | map name | hash --per-record"),
+        Some(vec!["name".to_string(), "_hash".to_string()])
+    );
+    assert_eq!(fields("ls | count"), None);
+    assert_eq!(fields("ls | @json"), None);
+}
+
+#[test]
+fn a_producer_whose_shape_is_open_is_not_checked() {
+    let env = environment();
+    // The utility, not the builtin, answers a subcommand the builtin does not.
+    assert_eq!(check("git commit | map anything", &env), Ok(()));
+    // A word that only running something could produce leaves the shape open.
+    assert_eq!(check("git $(echo status) | map anything", &env), Ok(()));
+    // A function shadowing a builtin emits whatever it emits.
+    env.fns.write().insert("ls".into(), Default::default());
+    assert_eq!(check("ls | map anything", &env), Ok(()));
+}
+
+#[test]
+fn a_bound_variable_chooses_the_producer_s_shape() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("sub".to_string(), Val::String("branch".to_string()));
+    assert_eq!(check("git $sub | map name ahead", &env), Ok(()));
+    assert!(matches!(
+        check("git $sub | map path", &env),
+        Err(EngineError::UnknownField { field, .. }) if field == "path"
+    ));
+}
+
+#[tokio::test]
+async fn a_rejected_pipeline_runs_no_stage() {
+    let env = environment();
+    let error = collect_pipeline(&pipeline("ls | map name sise"), &env)
+        .await
+        .expect_err("the pipeline is rejected");
+    assert!(matches!(error, EngineError::UnknownField { field, .. } if field == "sise"));
+}
+
+/// Every record a producer emits holds only fields its schema declares, so
+/// the check never rejects a field a record really carries.
+#[tokio::test]
+async fn every_producer_emits_only_the_fields_it_declares() {
+    let env = environment();
+    for source in [
+        "ls -a",
+        "ls -l",
+        "ps",
+        "du -d 1",
+        "df",
+        "doctor",
+        "files",
+        "git status",
+        "git branch",
+        "git head",
+        "git log 3",
+    ] {
+        let pipeline = pipeline(source);
+        let declared = shape::output_fields(&pipeline, &env)
+            .unwrap_or_else(|| unreachable!("{source} declares its fields"));
+        let records = collect_pipeline(&pipeline, &env)
+            .await
+            .unwrap_or_else(|error| unreachable!("{source} failed: {error}"));
+        for record in records {
+            let Val::Map(map) = &record else {
+                unreachable!("{source} emitted a non-record: {record:?}");
+            };
+            for key in map.keys() {
+                assert!(
+                    declared.iter().any(|field| field == key.as_str()),
+                    "{source} emitted `{key}`, which it does not declare: {declared:?}"
+                );
+            }
+        }
+    }
+}

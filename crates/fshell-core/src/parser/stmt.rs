@@ -2113,7 +2113,8 @@ impl Parser {
             // `--per-record`) are part of the stage.
             "filter" if !has_flag => {
                 self.saw_native_construct = true;
-                let condition = self.parse_expr_with_pipeline_bool(false)?;
+                let condition =
+                    self.in_record_context(|parser| parser.parse_expr_with_pipeline_bool(false))?;
                 Ok(PipelineStage::Filter { condition })
             }
             "map" if !has_flag => {
@@ -2127,7 +2128,7 @@ impl Parser {
                     ) {
                         break;
                     }
-                    projections.push(self.parse_projection()?);
+                    projections.push(self.in_record_context(Self::parse_projection)?);
                     self.skip_horizontal_whitespace();
                     if self.peek() == Some(',') {
                         self.next_char();
@@ -2148,7 +2149,9 @@ impl Parser {
                 self.saw_native_construct = true;
                 self.skip_whitespace();
                 let mut descending = false;
+                let start = self.pos;
                 let mut col = self.parse_identifier()?;
+                let span = self.span_from(start);
                 if col.starts_with('-') {
                     descending = true;
                     col = col.trim_start_matches('-').to_string();
@@ -2164,6 +2167,7 @@ impl Parser {
                 Ok(PipelineStage::Sort {
                     column: col,
                     descending,
+                    span,
                 })
             }
             "mark" if !has_flag => {

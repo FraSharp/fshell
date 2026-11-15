@@ -983,7 +983,8 @@ mod tests {
         assert!(is_query_stage(
             &PipelineStage::Sort {
                 column: "x".into(),
-                descending: false
+                descending: false,
+                span: miette::SourceSpan::new(0.into(), 0),
             },
             &FxHashMap::default()
         ));

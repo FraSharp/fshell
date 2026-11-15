@@ -802,6 +802,33 @@ impl Parser {
     /// Projections are deliberately narrower than full expressions: a bare
     /// word names a field of the incoming record rather than a command, which
     /// is what lets `map pid command cpu` read as a field list.
+    /// A bare name. Read against a record, it keeps its location, so a name
+    /// the record cannot hold can be reported where it was written.
+    fn parse_bare_name(&mut self) -> Result<Expr, ParseError> {
+        let start = self.pos;
+        let name = Expr::Ident(self.parse_identifier()?);
+        Ok(if self.record_context {
+            Expr::Spanned {
+                expr: Box::new(name),
+                span: self.span_from(start),
+            }
+        } else {
+            name
+        })
+    }
+
+    /// Parse `parse` with bare names read against a record.
+    pub(crate) fn in_record_context<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        let saved = self.record_context;
+        self.record_context = true;
+        let result = parse(self);
+        self.record_context = saved;
+        result
+    }
+
     pub(crate) fn parse_projection(&mut self) -> Result<Expr, ParseError> {
         let saved_arg = self.cmd_arg_mode;
         self.cmd_arg_mode = false;
@@ -820,7 +847,7 @@ impl Parser {
         } else if self.peek() == Some('$') {
             self.parse_primary_expr()?
         } else {
-            Expr::Ident(self.parse_identifier()?)
+            self.parse_bare_name()?
         };
         while self.peek() == Some('.') {
             self.next_char();
@@ -1598,8 +1625,7 @@ impl Parser {
                         && self.input[end] == '.'
                         && (self.input[end + 1].is_ascii_alphabetic() || self.input[end + 1] == '_')
                     {
-                        let name = self.parse_identifier()?;
-                        return Ok(Expr::Ident(name));
+                        return self.parse_bare_name();
                     }
                 }
                 // Check if it is an identifier followed by path/glob/KV chars
@@ -1640,8 +1666,7 @@ impl Parser {
                     // literal bare word (e.g. `,foo`, `:foo`, `\foo`), never an error.
                     self.parse_bare_path_or_string()
                 } else if ident.is_some() {
-                    let name = self.parse_identifier()?;
-                    Ok(Expr::Ident(name))
+                    self.parse_bare_name()
                 } else if self.is_eof() {
                     Err(ParseError::UnexpectedEof {
                         span: self.current_span(),

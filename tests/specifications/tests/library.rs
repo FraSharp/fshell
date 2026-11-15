@@ -15,6 +15,7 @@ mod invocation_state;
 mod native_evaluation;
 mod native_parsing;
 mod pipeline_execution;
+mod pipeline_shape;
 mod pipeline_values;
 mod posix_evaluation;
 mod posix_expansion;

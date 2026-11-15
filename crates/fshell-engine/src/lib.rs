@@ -2692,21 +2692,38 @@ impl Env {
         let Some(spec) = self.command_spec(name) else {
             return false;
         };
-        if !self.spec_declines(spec, args, piped) {
+        if !self.spec_declines(spec, args, piped, self.writes_directly()) {
             return false;
         }
         let path = self.vars.read().get("PATH").map(Val::to_text);
         crate::eval::is_external_command_at(name, path.as_deref(), &self.cwd())
     }
 
+    /// The fields of the records the builtin `name` sends a downstream stage
+    /// when it starts a pipeline with `args`: `None` when no builtin with a
+    /// schema runs (an alias, a function or the shadowed utility takes the
+    /// call) or its schema leaves the shape open.
+    pub fn emitted_fields(&self, name: &str, args: &[Val]) -> Option<&'static [&'static str]> {
+        let schema = self.builtin_contract(name).schema?;
+        let args = self.builtin_arguments(name, args.to_vec());
+        if let Some(spec) = self.command_spec(name)
+            && self.spec_declines(spec, &args, false, false)
+        {
+            return None;
+        }
+        schema(&args)
+    }
+
     /// Whether a specified command leaves these arguments to its utility:
     /// its signature does not admit them, or admits them only for the utility
-    /// to act on. `--help` describes the utility.
+    /// to act on. `--help` describes the utility. `direct` says the output
+    /// reaches no consumer in the shell.
     fn spec_declines(
         &self,
         spec: &'static crate::command::CommandSpec,
         args: &[Val],
         piped: bool,
+        direct: bool,
     ) -> bool {
         use crate::command::Invocation;
         let Some(shadowing) = &spec.contract.shadows else {
@@ -2720,7 +2737,7 @@ impl Env {
         };
         holds(shadowing.defers)
             || (!piped && holds(shadowing.reads_stdin))
-            || (self.writes_directly() && holds(shadowing.utility_presents))
+            || (direct && holds(shadowing.utility_presents))
     }
 
     /// What the command `name` wants as input. A native command declares it in
@@ -3827,6 +3844,7 @@ pub mod handoff;
 pub mod jobs;
 pub mod ordering;
 pub mod pipeline;
+pub mod shape;
 pub mod suggestions;
 pub mod table;
 #[cfg(test)]

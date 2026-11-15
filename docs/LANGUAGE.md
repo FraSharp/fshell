@@ -846,6 +846,8 @@ evaluates a boolean expression against each incoming map or value:
 ls | filter size > 1048576 and name ~ r"\.log$"
 ```
 
+a bare word in the condition names a field of the record, or a variable when no field has that name; text is quoted (`ls | filter type == "dir"`). a record without a field the condition names is dropped, and when the producer declares its fields, a name that is neither one of them nor a variable is an error before the pipeline runs ([fields checked before running](PIPELINES.md#fields-checked-before-running)).
+
 #### `map`
 projects specific columns or transformed fields:
 ```fsh

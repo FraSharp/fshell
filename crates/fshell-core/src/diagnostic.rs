@@ -71,6 +71,8 @@ pub enum ErrorCode {
     PipelineError,    // FSH-PIPE-001
     SortTooManyItems, // FSH-PIPE-002
     BrokenPipe,       // FSH-PIPE-003
+    /// A stage names a field the records reaching it never carry.
+    UnknownField, // FSH-PIPE-004
 
     // Sandbox
     SandboxDenied, // FSH-SBX-001
@@ -132,6 +134,7 @@ impl ErrorCode {
             | ErrorCode::LintParseError
             | ErrorCode::LintEmptyStage
             | ErrorCode::LintEmptyPipeline
+            | ErrorCode::UnknownField
             | ErrorCode::InternalError
             | ErrorCode::Unimplemented => true,
             ErrorCode::General
@@ -203,6 +206,7 @@ impl ErrorCode {
             ErrorCode::PipelineError => "FSH-PIPE-001",
             ErrorCode::SortTooManyItems => "FSH-PIPE-002",
             ErrorCode::BrokenPipe => "FSH-PIPE-003",
+            ErrorCode::UnknownField => "FSH-PIPE-004",
             ErrorCode::SandboxDenied => "FSH-SBX-001",
             ErrorCode::SandboxError => "FSH-SBX-002",
             ErrorCode::BuiltinError => "FSH-BLT-001",
@@ -259,6 +263,7 @@ impl ErrorCode {
             ErrorCode::PipelineError => "PipelineError",
             ErrorCode::SortTooManyItems => "SortTooManyItems",
             ErrorCode::BrokenPipe => "BrokenPipe",
+            ErrorCode::UnknownField => "UnknownField",
             ErrorCode::SandboxDenied => "SandboxDenied",
             ErrorCode::SandboxError => "SandboxError",
             ErrorCode::BuiltinError => "BuiltinError",
@@ -315,9 +320,10 @@ impl ErrorCode {
             ErrorCode::NetworkError | ErrorCode::Timeout | ErrorCode::ConnectionRefused => {
                 "network"
             }
-            ErrorCode::PipelineError | ErrorCode::SortTooManyItems | ErrorCode::BrokenPipe => {
-                "pipeline"
-            }
+            ErrorCode::PipelineError
+            | ErrorCode::SortTooManyItems
+            | ErrorCode::BrokenPipe
+            | ErrorCode::UnknownField => "pipeline",
             ErrorCode::BuiltinError
             | ErrorCode::InvalidArgument
             | ErrorCode::MissingArgument
@@ -421,6 +427,9 @@ impl ErrorCode {
             ErrorCode::BrokenPipe => {
                 "A downstream pipeline stage closed the channel while items were sending."
             }
+            ErrorCode::UnknownField => {
+                "A pipeline stage names a field that the records reaching it never carry, so the pipeline is not run."
+            }
             ErrorCode::SandboxDenied => "The sandbox security profile blocked this operation.",
             ErrorCode::SandboxError => "The sandbox subsystem encountered an error.",
             ErrorCode::BuiltinError => "A builtin shell command failed.",
@@ -491,6 +500,7 @@ impl FromStr for ErrorCode {
             "FSH-PIPE-001" => Ok(ErrorCode::PipelineError),
             "FSH-PIPE-002" => Ok(ErrorCode::SortTooManyItems),
             "FSH-PIPE-003" => Ok(ErrorCode::BrokenPipe),
+            "FSH-PIPE-004" => Ok(ErrorCode::UnknownField),
             "FSH-SBX-001" => Ok(ErrorCode::SandboxDenied),
             "FSH-SBX-002" => Ok(ErrorCode::SandboxError),
             "FSH-BLT-001" => Ok(ErrorCode::BuiltinError),

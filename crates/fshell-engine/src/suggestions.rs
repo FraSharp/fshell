@@ -54,6 +54,22 @@ pub(crate) fn distance_within(
         .filter(|distance| *distance <= limit)
 }
 
+/// The candidate nearest to what was typed, when one is near enough.
+pub(crate) fn closest<'a>(
+    typed: &str,
+    candidates: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let target: Vec<char> = typed.chars().collect();
+    let mut rows = Default::default();
+    candidates
+        .filter_map(|candidate| {
+            distance_within(&target, candidate, MAX_SUGGESTION_DISTANCE, &mut rows)
+                .map(|distance| (distance, candidate))
+        })
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, candidate)| candidate.to_string())
+}
+
 pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> Option<String> {
     if std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1") {
         eprintln!(

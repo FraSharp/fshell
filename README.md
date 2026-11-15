@@ -65,9 +65,26 @@ the common commands are built in. when their output goes into a pipeline they se
 
 any other `git` subcommand or flag (`git commit`, `git push`, `git status --porcelain`) runs the real `git`.
 
-### field completion
+### fields checked before running
 
-commands declare the fields they emit, so <kbd>Tab</kbd> completes field names: `ls | filter <Tab>` offers `name`, `size`, `type` and the rest, and `git status | filter <Tab>` offers the status fields.
+commands declare the fields they emit, so <kbd>Tab</kbd> completes field names: `ls | filter <Tab>` offers `name`, `size`, `type` and the rest, `git status | filter <Tab>` offers the status fields, and `ls | map name size | sort <Tab>` offers only `name` and `size`.
+
+the same fields are checked before a pipeline runs, so a misspelt field is an error instead of an empty or unsorted result:
+
+```console
+$ ls | sort sise
+FSH-PIPE-004
+
+  × no record reaching this stage has a field `sise`
+   ╭─[command:1:11]
+ 1 │ ls | sort sise
+   ·           ──┬─
+   ·             ╰── not a field of these records
+   ╰────
+  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions, git_status, is_executable, is_symlink.
+```
+
+an unquoted word in a `filter` names a field too: `ls | filter type == dir` is rejected, and the text is written `"dir"`.
 
 ### the last result
 

@@ -85,33 +85,36 @@ fn explicit_contract_registration_restores_only_the_requested_metadata() {
 #[test]
 fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
     let env = registered_environment();
-    for (name, field) in [
-        ("ls", "name"),
-        ("ps", "cpu"),
-        ("du", "size"),
-        ("df", "used"),
-        ("doctor", "status"),
-        ("files", "path"),
-        ("git", "path"),
+    let word = |text: &str| fshell_core::Val::String(text.to_string());
+    for (name, words, field) in [
+        ("ls", vec![], "name"),
+        ("ps", vec![], "cpu"),
+        ("du", vec![], "size"),
+        ("df", vec![], "used"),
+        ("doctor", vec![], "status"),
+        ("files", vec![], "path"),
+        ("git", vec![word("status")], "path"),
     ] {
         let contract = env.builtin_contract(name);
         assert!(contract.query, "{name} answers with records");
         let schema = contract.schema.expect("the builtin declares its fields");
-        let fields = schema(&[]);
+        let fields = schema(&words).expect("the words fix the fields");
         assert!(
             fields.contains(&field),
             "{name} does not offer {field}: {fields:?}"
         );
     }
 
-    // A subcommand-specific producer resolves its fields from the words given.
+    // A subcommand-specific producer resolves its fields from the words given,
+    // and leaves a subcommand it does not answer to the utility.
     let git = env
         .builtin_contract("git")
         .schema
         .expect("git declares per-subcommand fields");
-    let branch = git(&[fshell_core::Val::String("branch".to_string())]);
+    let branch = git(&[word("branch")]).expect("git branch has fields");
     assert!(branch.contains(&"ahead"), "{branch:?}");
     assert!(!branch.contains(&"path"), "{branch:?}");
+    assert_eq!(git(&[word("commit")]), None);
 
     // A command whose output is not a fixed record set declares nothing.
     assert!(env.builtin_contract("grep").schema.is_none());

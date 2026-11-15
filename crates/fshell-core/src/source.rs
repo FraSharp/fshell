@@ -515,7 +515,9 @@ impl Writer {
                     self.projection(projection);
                 }
             }
-            PipelineStage::Sort { column, descending } => {
+            PipelineStage::Sort {
+                column, descending, ..
+            } => {
                 self.push("sort ");
                 self.push(column);
                 if *descending {

@@ -39,6 +39,7 @@ fshell-posix.workspace = true
 fshell-builtins.workspace = true
 fshell-hash.workspace = true
 fshell-search.workspace = true
+miette.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
 

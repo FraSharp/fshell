@@ -95,6 +95,7 @@ fn pipeline_sort(c: &mut Criterion) {
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: false,
+                span: SourceSpan::new(0.into(), 0),
             },
         ],
         boundaries: vec![1],
@@ -179,6 +180,7 @@ fn pipeline_multi_stage(c: &mut Criterion) {
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: false,
+                span: SourceSpan::new(0.into(), 0),
             },
             PipelineStage::Map {
                 projections: vec![Expr::Ident("name".to_string())],
@@ -336,6 +338,7 @@ fn pipeline_sort_desc_10k(c: &mut Criterion) {
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: true,
+                span: SourceSpan::new(0.into(), 0),
             },
         ],
         boundaries: vec![1],
@@ -424,6 +427,7 @@ fn pipeline_multi_stage_all_10k(c: &mut Criterion) {
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: false,
+                span: SourceSpan::new(0.into(), 0),
             },
             PipelineStage::CommandCall {
                 name: "grep".into(),

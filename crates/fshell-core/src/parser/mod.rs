@@ -117,6 +117,10 @@ pub struct Parser {
     /// names a field or variable rather than a command. Set while parsing a
     /// `map` projection, where `(cpu / 100.0)` must compute, not execute.
     value_context: bool,
+    /// When true, a bare name is read against a record: it may name one of the
+    /// record's fields, so it keeps its location for a check of that field.
+    /// Set while parsing a `filter` condition or a `map` projection.
+    record_context: bool,
     /// The character that ends the statement list currently being parsed. `}`
     /// for a block; `)` while parsing a `$(...)` statement list.
     statement_terminator: char,
@@ -157,6 +161,7 @@ pub(crate) struct ParserCheckpoint {
     is_subsequent_stage: bool,
     bool_ops: bool,
     value_context: bool,
+    record_context: bool,
     statement_terminator: char,
     recursion_depth: usize,
     pending_heredocs: Vec<PendingHeredoc>,
@@ -173,6 +178,7 @@ impl Parser {
             is_subsequent_stage: self.is_subsequent_stage,
             bool_ops: self.bool_ops,
             value_context: self.value_context,
+            record_context: self.record_context,
             statement_terminator: self.statement_terminator,
             recursion_depth: self.recursion_depth.get(),
             pending_heredocs: self.pending_heredocs.clone(),
@@ -188,6 +194,7 @@ impl Parser {
         self.is_subsequent_stage = checkpoint.is_subsequent_stage;
         self.bool_ops = checkpoint.bool_ops;
         self.value_context = checkpoint.value_context;
+        self.record_context = checkpoint.record_context;
         self.statement_terminator = checkpoint.statement_terminator;
         self.recursion_depth.set(checkpoint.recursion_depth);
         self.pending_heredocs = checkpoint.pending_heredocs;
@@ -3836,6 +3843,35 @@ mod tests {
     }
 
     #[test]
+    fn a_name_read_against_a_record_keeps_where_it_was_written() {
+        let located = |expr: &Expr| match expr {
+            Expr::Spanned { expr, span } => match expr.as_ref() {
+                Expr::Ident(name) => Some((name.clone(), span.offset(), span.len())),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        let PipelineStage::Map { projections } = last_stage_of("ls | map name sise") else {
+            panic!("expected a map stage");
+        };
+        assert_eq!(located(&projections[1]), Some(("sise".to_string(), 14, 4)));
+
+        let PipelineStage::Filter { condition } = last_stage_of("ls | filter sise > 1") else {
+            panic!("expected a filter stage");
+        };
+        let Expr::BinaryOp { lhs, .. } = condition.unpack() else {
+            panic!("expected a comparison");
+        };
+        assert_eq!(located(lhs), Some(("sise".to_string(), 12, 4)));
+
+        let PipelineStage::Sort { span, .. } = last_stage_of("ls | sort sise desc") else {
+            panic!("expected a sort stage");
+        };
+        assert_eq!((span.offset(), span.len()), (10, 4));
+    }
+
+    #[test]
     fn test_map_projections_include_paths_and_expressions() {
         // A bare field list stays a list of identifiers.
         let stage = last_stage_of("ps | map pid command");
@@ -3843,7 +3879,7 @@ mod tests {
             panic!("expected a map stage, got {stage:?}");
         };
         assert_eq!(projections.len(), 2);
-        assert!(matches!(&projections[0], Expr::Ident(name) if name == "pid"));
+        assert!(matches!(projections[0].unpack(), Expr::Ident(name) if name == "pid"));
 
         // A dotted path reaches a nested field.
         let stage = last_stage_of("ps | map meta.region");

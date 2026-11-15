@@ -19,6 +19,7 @@ mod compatibility_native_bindings;
 mod compatibility_native_control_flow;
 mod compatibility_native_words;
 mod compatibility_posix_programs;
+mod compatibility_record_fields;
 mod compatibility_redirection;
 mod compatibility_routing;
 mod compatibility_structured_streams;

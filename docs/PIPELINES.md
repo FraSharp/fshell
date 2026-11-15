@@ -14,6 +14,7 @@ unlike traditional unix pipes that pass unstructured byte streams and require br
   - [payload representation (`PipelinePayload`)](#payload-representation-pipelinepayload)
   - [pipeline lifecycles](#pipeline-lifecycles)
 - [built-in pipeline stages](#built-in-pipeline-stages)
+  - [fields checked before running](#fields-checked-before-running)
   - [`filter`](#filter)
   - [`map`](#map)
   - [`sort`](#sort)
@@ -116,6 +117,27 @@ pipeline stages are first-class keywords evaluated by the engine.
 
 a stage or boundary operator with nothing before it reads the shell's standard input one line at a time, the way a command would, unless that input is a terminal: `printf 'a\nb\n' | fsh -c count` prints `2`, and `@json < data.json` parses a file.
 
+### fields checked before running
+
+a builtin that answers with records (`ls`, `ps`, `du`, `df`, `files`, `doctor`, `git status`/`branch`/`head`/`log`) declares every field its records may carry. the shell follows those fields through the stages of a pipeline (`map` replaces them with its columns, `hash --per-record` adds `_hash`, `filter`, `sort`, `mark` and `limit` pass them on) and, before any stage starts, rejects a stage that names a field none of the records reaching it carries:
+
+```console
+$ ls | sort sise
+FSH-PIPE-004
+
+  × no record reaching this stage has a field `sise`
+   ╭─[command:1:11]
+ 1 │ ls | sort sise
+   ·           ──┬─
+   ·             ╰── not a field of these records
+   ╰────
+  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions, git_status, is_executable, is_symlink.
+```
+
+the error is `FSH-PIPE-004`, an engine error: the statement fails with status 1 and a script stops. without the check, such a `sort` orders nothing, such a `map` fills its column with nulls, and such a `filter` drops every record (see step 5 below), so `ls | filter type == dir` would print nothing; the text is written `"dir"`.
+
+where the fields are not known, nothing is checked: a producer that is a function, an alias or an external command, a `git` subcommand the builtin leaves to `git`, a producer word that only running something can produce (`git $(…)`), input from outside the pipeline, and every stage after `count`, a boundary operator, `traverse`, a redirection or another command. field completion (`ls | map name size | sort <TAB>`) offers the same fields the check uses.
+
 ### `filter`
 
 filters records using a boolean condition expression.
@@ -125,7 +147,7 @@ filters records using a boolean condition expression.
 ls | filter size > 1048576 and name ~ r"\.log$"
 
 # filter process list
-ps | filter cpu > 20.0 or mem > 1024
+ps | filter cpu > 20.0 or rss > 1024
 ```
 
 **execution:**

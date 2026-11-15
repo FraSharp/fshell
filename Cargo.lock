@@ -1709,6 +1709,7 @@ dependencies = [
  "fshell-posix",
  "fshell-search",
  "fshell-test-support",
+ "miette",
  "serde_json",
  "tempfile",
  "tokio",

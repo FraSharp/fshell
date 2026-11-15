@@ -101,6 +101,7 @@ pub fn explain_builtin(
             ErrorCode::PipelineError,
             ErrorCode::SortTooManyItems,
             ErrorCode::BrokenPipe,
+            ErrorCode::UnknownField,
             ErrorCode::SandboxDenied,
             ErrorCode::SandboxError,
             ErrorCode::BuiltinError,

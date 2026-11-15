@@ -3,10 +3,10 @@
 
 //! The record fields each query builtin emits.
 //!
-//! A contract's schema is what a downstream stage offers when it completes a
-//! field name — `ls | filter <TAB>` lists the fields `ls` produces — so the
-//! field list lives next to the builtin that emits it rather than in the
-//! completer, which only knows names.
+//! A contract's schema lists every field a record of the builtin may carry.
+//! Completion offers them (`ls | filter <TAB>`), and a pipeline that names a
+//! field outside them is rejected before it runs, so a list must never miss
+//! a field the builtin emits.
 
 use fshell_core::Val;
 
@@ -47,40 +47,39 @@ const GIT_LOG: &[&str] = &[
     "oid", "short", "author", "email", "time", "subject", "message", "parents",
 ];
 
-pub(crate) fn ls_schema(_args: &[Val]) -> &'static [&'static str] {
-    LS
+pub(crate) fn ls_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
+    Some(LS)
 }
 
-pub(crate) fn ps_schema(_args: &[Val]) -> &'static [&'static str] {
-    PS
+pub(crate) fn ps_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
+    Some(PS)
 }
 
-pub(crate) fn du_schema(_args: &[Val]) -> &'static [&'static str] {
-    DU
+pub(crate) fn du_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
+    Some(DU)
 }
 
-pub(crate) fn df_schema(_args: &[Val]) -> &'static [&'static str] {
-    DF
+pub(crate) fn df_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
+    Some(DF)
 }
 
-pub(crate) fn doctor_schema(_args: &[Val]) -> &'static [&'static str] {
-    DOCTOR
+pub(crate) fn doctor_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
+    Some(DOCTOR)
 }
 
-pub(crate) fn files_schema(_args: &[Val]) -> &'static [&'static str] {
-    FILES
+pub(crate) fn files_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
+    Some(FILES)
 }
 
-/// `git`'s fields depend on the subcommand it was asked for.
-pub(crate) fn git_schema(args: &[Val]) -> &'static [&'static str] {
+/// `git`'s fields depend on the subcommand it was asked for; any other
+/// subcommand is the utility's, whose output has no fields.
+pub(crate) fn git_schema(args: &[Val]) -> Option<&'static [&'static str]> {
     match args.first().map(Val::to_text).as_deref() {
-        Some("branch") => GIT_BRANCH,
-        Some("head") => GIT_HEAD,
-        Some("log") => GIT_LOG,
-        Some("status") => GIT_STATUS,
-        // No subcommand is the utility's; the union is the best a reader of
-        // the contract can be offered.
-        _ => GIT_STATUS,
+        Some("branch") => Some(GIT_BRANCH),
+        Some("head") => Some(GIT_HEAD),
+        Some("log") => Some(GIT_LOG),
+        Some("status") => Some(GIT_STATUS),
+        _ => None,
     }
 }
 
@@ -113,20 +112,21 @@ mod tests {
     fn a_producer_declares_the_fields_its_records_carry() {
         let env = registered();
         let fields = (env.builtin_contract("du").schema.expect("du schema"))(&[]);
-        assert_eq!(fields, DU);
+        assert_eq!(fields, Some(DU));
         let fields = (env.builtin_contract("ls").schema.expect("ls schema"))(&words(&["-a"]));
-        assert!(fields.contains(&"size"));
-        assert!(fields.contains(&"name"));
+        assert_eq!(fields, Some(LS));
     }
 
     #[test]
     fn git_resolves_its_fields_from_the_subcommand() {
         let env = registered();
         let schema = env.builtin_contract("git").schema.expect("git schema");
-        assert_eq!(schema(&words(&["status"])), GIT_STATUS);
-        assert_eq!(schema(&words(&["branch"])), GIT_BRANCH);
-        assert_eq!(schema(&words(&["head"])), GIT_HEAD);
-        assert_eq!(schema(&words(&["log", "5"])), GIT_LOG);
+        assert_eq!(schema(&words(&["status"])), Some(GIT_STATUS));
+        assert_eq!(schema(&words(&["branch"])), Some(GIT_BRANCH));
+        assert_eq!(schema(&words(&["head"])), Some(GIT_HEAD));
+        assert_eq!(schema(&words(&["log", "5"])), Some(GIT_LOG));
+        assert_eq!(schema(&words(&["commit"])), None);
+        assert_eq!(schema(&[]), None);
     }
 
     #[test]

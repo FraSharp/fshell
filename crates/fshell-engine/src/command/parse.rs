@@ -4,7 +4,7 @@
 //! Parsing a command's arguments by its [`Signature`].
 
 use super::{CommandSpec, FlagValue, OptionSyntax, Value, ValueKind};
-use crate::suggestions::{MAX_SUGGESTION_DISTANCE, distance_within};
+use crate::suggestions::closest;
 use fshell_core::{ErrorCode, FxIndexMap, ShellError, Val};
 use std::fmt;
 
@@ -488,19 +488,6 @@ fn convert(value: &Value, raw: &Val, option: &str) -> Result<Val, ArgumentErrorK
             value: raw.to_text(),
             expected: value.kind.expected(),
         })
-}
-
-/// The candidate nearest to what was typed, when one is near enough.
-fn closest<'a>(typed: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
-    let target: Vec<char> = typed.chars().collect();
-    let mut rows = Default::default();
-    candidates
-        .filter_map(|candidate| {
-            distance_within(&target, candidate, MAX_SUGGESTION_DISTANCE, &mut rows)
-                .map(|distance| (distance, candidate))
-        })
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, candidate)| candidate.to_string())
 }
 
 impl ValueKind {

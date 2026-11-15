@@ -243,6 +243,9 @@ pub enum PipelineStage {
     Sort {
         column: String,
         descending: bool,
+        /// Where the column was named.
+        #[serde(skip, default = "default_span")]
+        span: SourceSpan,
     },
     Mark {
         pattern: Expr,

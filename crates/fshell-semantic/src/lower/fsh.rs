@@ -149,6 +149,7 @@ fn list_processes(query: &ListProcesses) -> Vec<PipelineStage> {
         stages.push(PipelineStage::Sort {
             column: sort.by.column().to_string(),
             descending: sort.descending,
+            span: span(),
         });
     }
     if let Some(limit) = query.limit {

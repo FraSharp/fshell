@@ -501,13 +501,12 @@ pub fn file_completion_description(
     }
 }
 
-/// The fields the stage feeding `upstream` produces.
+/// The fields of the records `upstream` sends on.
 ///
-/// The producer declares them in its builtin contract, so `ls | filter <TAB>`
-/// offers what `ls` actually emits and a new query builtin needs no change
-/// here. A depth-first chain (`ls | map name | sort <TAB>`) resolves to the
-/// leftmost stage: what the rest of the pipeline passes through is that same
-/// set of fields.
+/// They are what the shell checks the pipeline against: the producer's
+/// declared fields followed through the stages after it, so `ls | filter
+/// <TAB>` offers what `ls` emits and `ls | map name size | sort <TAB>` offers
+/// `name` and `size`.
 pub fn get_upstream_keys(upstream: &str, env: &Env) -> Vec<String> {
     let upstream_trimmed = upstream.trim();
     if upstream_trimmed.is_empty() {
@@ -529,19 +528,19 @@ pub fn get_upstream_keys(upstream: &str, env: &Env) -> Vec<String> {
     Vec::new()
 }
 
-/// Ask the first stage of a pipeline what it emits.
-fn declared_fields(pipeline: &str, env: &Env) -> Option<Vec<String>> {
-    let producer = pipeline.split('|').next()?.trim();
-    let mut words = producer.split_whitespace();
-    let command = words.next()?;
-    let args: Vec<Val> = words.map(|word| Val::String(word.to_string())).collect();
-    let schema = env.builtin_contract(command).schema?;
-    Some(
-        schema(&args)
-            .iter()
-            .map(|field| (*field).to_string())
-            .collect(),
-    )
+/// The record fields leaving the pipeline `upstream`, when its stages make
+/// them known.
+fn declared_fields(upstream: &str, env: &Env) -> Option<Vec<String>> {
+    let statements = fshell_core::Parser::new(upstream).parse_statements().ok()?;
+    match statements.last()?.unpack() {
+        fshell_core::Stmt::Expr(expr) => match expr.unpack() {
+            fshell_core::Expr::Pipeline(pipeline) => {
+                fshell_engine::shape::output_fields(pipeline, env)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub fn get_val_keys(val: &Val) -> Vec<String> {

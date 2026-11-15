@@ -76,6 +76,17 @@ pub enum EngineError {
         span: Option<SourceSpan>,
     },
 
+    #[error("no record reaching this stage has a field `{field}`")]
+    #[diagnostic(code = "FSH-PIPE-004")]
+    UnknownField {
+        field: String,
+        /// What to write instead, and the fields the records carry.
+        #[help]
+        help: String,
+        #[label("not a field of these records")]
+        span: Option<SourceSpan>,
+    },
+
     #[error("Mutation not allowed: {message}")]
     #[diagnostic(
         code = "FSH-SCOPE-003",
@@ -198,6 +209,7 @@ impl EngineError {
             EngineError::CapabilityDenied { span, .. } => *span,
             EngineError::DivisionByZero { span, .. } => *span,
             EngineError::PipelineError { span, .. } => *span,
+            EngineError::UnknownField { span, .. } => *span,
             EngineError::MutationNotAllowed { span, .. } => *span,
             EngineError::ParameterExpansion { span, .. } => *span,
             EngineError::IoError { span, .. } => *span,
@@ -217,6 +229,7 @@ impl EngineError {
             EngineError::CapabilityDenied { span, .. } => *span = Some(new_span),
             EngineError::DivisionByZero { span, .. } => *span = Some(new_span),
             EngineError::PipelineError { span, .. } => *span = Some(new_span),
+            EngineError::UnknownField { span, .. } => *span = Some(new_span),
             EngineError::MutationNotAllowed { span, .. } => *span = Some(new_span),
             EngineError::ParameterExpansion { span, .. } => *span = Some(new_span),
             EngineError::IoError { span, .. } => *span = Some(new_span),
@@ -240,7 +253,7 @@ impl DiagnosticExt for EngineError {
             EngineError::TypeMismatch { .. } | EngineError::TypeConstraint { .. } => "types",
             EngineError::CapabilityDenied { .. } => "security",
             EngineError::DivisionByZero { .. } => "arithmetic",
-            EngineError::PipelineError { .. } => "pipeline",
+            EngineError::PipelineError { .. } | EngineError::UnknownField { .. } => "pipeline",
             EngineError::MutationNotAllowed { .. } => "security",
             EngineError::ParameterExpansion { .. } => "shell",
             EngineError::IoError { .. } => "io",
@@ -260,6 +273,7 @@ impl DiagnosticExt for EngineError {
             EngineError::CapabilityDenied { .. } => Some(ErrorCode::CapabilityDenied),
             EngineError::DivisionByZero { .. } => Some(ErrorCode::DivisionByZero),
             EngineError::PipelineError { .. } => Some(ErrorCode::PipelineError),
+            EngineError::UnknownField { .. } => Some(ErrorCode::UnknownField),
             EngineError::MutationNotAllowed { .. } => Some(ErrorCode::ImmutableVariable),
             EngineError::ParameterExpansion { .. } => Some(ErrorCode::ParameterExpansion),
             EngineError::IoError { .. } => Some(ErrorCode::IoError),

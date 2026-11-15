@@ -958,9 +958,12 @@ mod field_completion_tests {
     }
 
     #[test]
-    fn the_fields_come_from_the_leftmost_producer_in_a_chain() {
-        let fields = values("ls | map name | filter ");
-        assert!(fields.contains(&"size".to_string()), "{fields:?}");
+    fn the_fields_follow_the_stages_before_the_cursor() {
+        assert_eq!(
+            values("ls | map name size | filter "),
+            vec!["name".to_string(), "size".to_string()]
+        );
+        assert_eq!(values("ls | map name | sort "), vec!["name".to_string()]);
     }
 
     #[test]

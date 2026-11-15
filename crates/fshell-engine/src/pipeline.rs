@@ -123,8 +123,8 @@ fn consumes_records(stage: &PipelineStage) -> bool {
     )
 }
 
-fn projection_column(projection: &Expr, index: usize) -> String {
-    match projection {
+pub(crate) fn projection_column(projection: &Expr, index: usize) -> String {
+    match projection.unpack() {
         Expr::Variable(name) | Expr::Ident(name) => name.clone(),
         Expr::MemberAccess { member, .. } => member.clone(),
         _ => format!("col_{index}"),
@@ -339,7 +339,16 @@ pub(crate) fn check_type_constraint(
 
 /// Extract referenced identifier names from an expression tree.
 /// Used to minimize local variable clones in filter/map pipeline stages.
-fn referenced_idents(expr: &Expr) -> FxHashSet<String> {
+/// Whether `name` means something in a record stage's enclosing scope, so a
+/// record without that field does not fail a `filter` reading it.
+pub(crate) fn binds_outside_record(env: &Env, name: &str) -> bool {
+    env.local_vars
+        .as_ref()
+        .is_some_and(|locals| locals.contains(name))
+        || env.vars.read().contains_key(name)
+}
+
+pub(crate) fn referenced_idents(expr: &Expr) -> FxHashSet<String> {
     let mut idents = FxHashSet::default();
     collect_expr_idents(expr, &mut idents);
     idents
@@ -1145,6 +1154,14 @@ async fn execute_pipeline_inner(
     pipeline_id: Option<crate::trace::PipelineId>,
 ) -> Result<(), String> {
     if pipeline.stages.is_empty() {
+        return Ok(());
+    }
+    // Input fed from outside has no declared shape; one the pipeline produces
+    // itself is checked before any stage starts.
+    if initial_input.is_none()
+        && let Err(error) = crate::shape::check(pipeline, env)
+    {
+        let _ = tx.send(PipelinePayload::Structured(error.into())).await;
         return Ok(());
     }
     let stages = build_pipeline_plan(pipeline, env).await?;
@@ -2124,13 +2141,7 @@ async fn execute_pipeline_inner(
                                         // of failing the whole stage.
                                         let missing_column = needed.iter().any(|(name, key)| {
                                             !map.contains_key(key)
-                                                && !base_locals
-                                                    .as_ref()
-                                                    .is_some_and(|l| l.contains(name))
-                                                && !env_clone
-                                                    .vars
-                                                    .read()
-                                                    .contains_key(name.as_str())
+                                                && !binds_outside_record(&env_clone, name)
                                         });
                                         if missing_column {
                                             continue;
@@ -2327,7 +2338,9 @@ async fn execute_pipeline_inner(
                     }
                 });
             }
-            PipelineStage::Sort { column, descending } => {
+            PipelineStage::Sort {
+                column, descending, ..
+            } => {
                 let sort_max_items = env.options.read().sort_max_items;
                 spawn_stage!(async move {
                     let Some(mut rx) = current_rx else {

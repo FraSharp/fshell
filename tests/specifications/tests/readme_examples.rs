@@ -532,6 +532,32 @@ FSH-PARSE-005
 }
 
 #[test]
+fn misspelt_field_is_reported_before_running() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("a.txt", b"a\n")?;
+    let output = native(&fixture, "ls | sort sise")?;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output).trim_end(),
+        "\
+FSH-PIPE-004
+
+  × no record reaching this stage has a field `sise`
+   ╭─[command:1:11]
+ 1 │ ls | sort sise
+   ·           ──┬─
+   ·             ╰── not a field of these records
+   ╰────
+  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions, git_status, is_executable, is_symlink."
+    );
+    let output = native(&fixture, "ls | filter type == \"file\" | map name | @json")?;
+    assert_success(&output);
+    assert_eq!(stdout(&output), "{\"name\":\"a.txt\"}\n");
+    fixture.close()
+}
+
+#[test]
 fn error_codes_and_json_reports() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = native(&fixture, "explain FSH-PARSE-005")?;
