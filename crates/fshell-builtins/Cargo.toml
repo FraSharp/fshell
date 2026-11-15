@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Builtins for fshell (~119 commands)"
+description = "Builtins for fshell"
 repository.workspace = true
 
 [features]

@@ -63,61 +63,44 @@ key architecture traits:
 
 ## workspace map & dependency graph
 
-the workspace is organized into 12 crates with strict dependency layering:
+the workspace is layered: a crate depends only on crates in the layers below it. each crate's `Cargo.toml` is the source for its dependencies and its one-line `description`; the lists below name only the fshell crates each one uses.
 
 ```
-┌───────────────────────────────────────────────────────────────────┐
-│                           fshell (fsh)                            │
-└─────────────────────────────────┬─────────────────────────────────┘
-                                  │
-      ┌───────────────────────────┘
-      │
-┌─────▼───────────┐
-│   fshell-repl   │
-└─────┬───────────┘
-      │
-┌─────▼───────────┐      ┌───────────────────┐      ┌──────────────────┐
-│  fshell-bridge  │      │  fshell-builtins  │      │   fshell-posix   │
-└─────┬───────────┘      └────────┬──────────┘      └─────────┬────────┘
-      │                           │                           │
-      ├───────────────────────────┼───────────────────────────┤
-      │                           │                           │
-┌─────▼───────────┐      ┌────────▼──────────┐      ┌─────────▼────────┐
-│  fshell-engine  │◄─────┤   fshell-render   │      │ fshell-sandbox   │
-└─────┬───────────┘      └───────────────────┘      └──────────────────┘
-      │
-      ├───────────────────────────┬───────────────────────────┐
-      │                           │                           │
-┌─────▼───────────┐      ┌────────▼──────────┐      ┌─────────▼────────┐
-│   fshell-core   │      │    fshell-ls      │      │   fshell-git     │
-└─────┬───────────┘      └────────┬──────────┘      └──────────────────┘
-      │                           │
-      │                  ┌────────▼──────────┐
-      │                  │ fshell-capabilities│
-      │                  └───────────────────┘
-      │
-┌─────▼───────────┐
-│   fshell-hash   │
-└─────────────────┘
+fshell (fsh)       bridge builtins capabilities core engine hash history posix render repl terminal
+fshell-repl        bridge builtins core engine git hash history ls render terminal tty
+fshell-posix       bridge core engine hash
+fshell-builtins    archive capabilities core disk engine git hash history ls render sandbox search semantic terminal
+fshell-bridge      core engine hash sandbox tty
+fshell-history     core engine hash
+fshell-engine      capabilities core hash render tty
+fshell-ls          disk git hash tty
+fshell-capabilities, fshell-render, fshell-sandbox, fshell-semantic     core
+fshell-core, fshell-archive, fshell-disk, fshell-git                    hash
+fshell-terminal    tty
+fshell-hash, fshell-search, fshell-tty                                  (none)
 ```
 
-| Crate | Responsibility | Key Dependencies |
+| Crate | Responsibility | Key external dependencies |
 |---|---|---|
-| `fshell-core` | AST definitions, parser, `Val` dynamic type system, `Theme`, diagnostics | `ustr`, `indexmap`, `chrono`, `fshell-hash` |
-| `fshell-capabilities` | capability token issuance, capability set verification, security state | `fshell-core` |
-| `fshell-hash` | sponge hash algorithms, fast hashing helpers | `fshell-core` |
-| `fshell-render` | miette-based graphical / compact / json error renderers | `fshell-core` |
-| `fshell-sandbox` | landlock (linux) and SBPL (macOS) confinement for external commands | `fshell-core` |
-| `fshell-git` | git metadata extraction and status detection | `fshell-core` |
-| `fshell-ls` | directory listing, metadata formatting, icons, tree layout | `fshell-core`, `fshell-git`, `fshell-hash` |
-| `fshell-engine` | evaluator, pipeline executor, reactive streams, `Env` | `fshell-core`, `fshell-capabilities`, `fshell-hash` |
-| `fshell-builtins` | ~119 built-in commands registered into `Env` | `fshell-core`, `fshell-engine`, `fshell-ls`, `fshell-disk`, `fshell-capabilities` |
-| `fshell-bridge` | external command fallback, globbing, path caching | `fshell-core`, `fshell-engine`, `fshell-capabilities` |
-| `fshell-posix` | POSIX/Bash syntax parser and runtime engine | `fshell-core`, `fshell-engine` |
-| `fshell-tty` | Unix input decoding, raw mode and ANSI primitives, cursor and size queries, lifecycle guards | `libc`, `futures`, `thiserror` |
-| `fshell-terminal` | ratatui backend, scoped terminal sessions, TUI runner | `fshell-tty`, `ratatui` |
-| `fshell-repl` | interactive prompt, FTUI, native line-editor, completions, config TUI | `fshell-engine`, `fshell-builtins`, `fshell-bridge`, `fshell-terminal`, `fshell-history`, `ratatui` |
-| `fshell-history` | the command ledger: SQLite schema, recording, queries and stats | `fshell-core`, `fshell-engine`, `rusqlite` |
+| `fshell-hash` | sponge hash functions, fast map hashing, hexadecimal text | `foldhash` |
+| `fshell-tty` | Unix input decoding, raw mode, escape sequences and their parsing, window size, lifecycle guards | `libc`, `futures` |
+| `fshell-search` | typed, cancellable filesystem traversal and content search | `ignore`, `grep-searcher` |
+| `fshell-core` | AST, parser, the `Val` type system, themes, diagnostics | `ustr`, `indexmap`, `chrono`, `miette` |
+| `fshell-archive` | bounded, capability-relative archive extraction | system `libarchive`, `cap-std` |
+| `fshell-disk` | directory entries, disk usage and filesystem space | `rayon`, `globset` |
+| `fshell-git` | git metadata and status without git subprocesses | `gix` |
+| `fshell-terminal` | ratatui backend, scoped terminal sessions, TUI runner | `ratatui` |
+| `fshell-capabilities` | capability tokens and the checks against them | `globset` |
+| `fshell-render` | graphical, compact, explain and JSON diagnostic rendering | `miette` |
+| `fshell-sandbox` | landlock (Linux) and SBPL (macOS) confinement for external commands | `libc` |
+| `fshell-semantic` | the shell-independent semantic action layer | `serde` |
+| `fshell-ls` | directory listing, file colours, metadata formatting, tree layout | `rayon` |
+| `fshell-engine` | evaluator, pipeline executor, reactive streams, `Env`, CSV and command specifications | `tokio`, `notify`, `csv-core` |
+| `fshell-history` | the command ledger: SQLite schema, recording, queries and stats | `rusqlite` |
+| `fshell-bridge` | external commands: resolution, launch, confinement and byte streams | `tokio` |
+| `fshell-builtins` | the built-in commands registered into `Env` | `ratatui`, `nucleo-matcher`, `ureq` (`http`) |
+| `fshell-posix` | the POSIX frontend and runtime | `brush-parser` |
+| `fshell-repl` | interactive prompt, FTUI line editor, completions, config TUI | `ratatui`, `nucleo-matcher`, `nu-ansi-term` |
 
 ---
 
