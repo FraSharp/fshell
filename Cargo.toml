@@ -159,7 +159,6 @@ ignore = "0.4"
 grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
-walkdir = "2"
 csv-core = "0.1.13"
 ureq = { version = "3.4.0", default-features = false, features = ["rustls", "gzip"] }
 tempfile = "3"

@@ -154,6 +154,8 @@ async fn run_replace(
     Ok(())
 }
 
+/// Rewrite the files `pattern` names, as the shell expands a glob: a pattern
+/// with no wildcard is the one file it names, and `**` is the only recursion.
 async fn process_glob(
     pattern: &str,
     old_text: &str,
@@ -162,50 +164,17 @@ async fn process_glob(
     env: &Env,
     tx: &PipeSender,
 ) -> Result<(), ShellError> {
-    // Simple glob expansion by scanning directories
-    let (base_dir, glob_part) = if let Some(idx) = pattern.rfind(std::path::MAIN_SEPARATOR) {
-        (pattern[..idx].to_string(), pattern[idx + 1..].to_string())
+    let paths = if fshell_core::glob_utils::has_active_wildcard(pattern) {
+        fshell_engine::glob::expand_pattern(pattern, env)?
+            .into_iter()
+            .filter(|path| env.resolve_path(path).is_file())
+            .collect()
     } else {
-        (".".to_string(), pattern.to_string())
+        vec![pattern.to_string()]
     };
-
-    let base_path = env.resolve_path(&base_dir);
-    if !base_path.exists() {
-        return Err(BuiltinError::FileNotFound {
-            cmd: "replace".into(),
-            path: base_dir.to_string(),
-            span: None,
-        }
-        .into());
+    for path in paths {
+        process_file(&path, old_text, new_text, dry_run, env, tx).await?;
     }
-
-    // Check read capability on the search directory
-    env.enforce_capability("replace", CapAction::ReadDir(base_path.clone()))?;
-    env.track_read(base_path.clone());
-
-    // Walk the directory tree and match the glob
-    for entry in walkdir::WalkDir::new(&base_path)
-        .max_depth(32)
-        .follow_links(false)
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !crate::ff::glob_match(&glob_part, &name) {
-            continue;
-        }
-
-        let full_path = entry.path().to_string_lossy().to_string();
-        process_file(&full_path, old_text, new_text, dry_run, env, tx).await?;
-    }
-
     Ok(())
 }
 
@@ -283,13 +252,5 @@ mod tests {
         assert_eq!(globs(&parse(&["foo", "bar", "in"])), None);
         assert_eq!(globs(&parse(&["foo", "bar", "*.txt"])), None);
         assert!(REPLACE.parse(&[Val::String("only".into())]).is_err());
-    }
-
-    #[test]
-    fn test_glob_match() {
-        assert!(crate::ff::glob_match("*.rs", "main.rs"));
-        assert!(!crate::ff::glob_match("*.rs", "main.c"));
-        assert!(crate::ff::glob_match("test*", "test_ff.rs"));
-        assert!(crate::ff::glob_match("*.txt", "file.txt"));
     }
 }

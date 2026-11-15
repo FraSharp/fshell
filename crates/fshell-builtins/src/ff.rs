@@ -14,8 +14,6 @@ use fshell_search::{
     traversal::{Compare, EntrySink, FileEntry, FileKind, NamePredicate, TraversalPlan, walk_with},
 };
 use miette::SourceSpan;
-#[cfg(any(feature = "replace", test))]
-use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -468,12 +466,6 @@ fn quantity(raw: &str, size: bool) -> Result<u64, String> {
     u64::try_from(numerator / scale).map_err(|_| "quantity overflow".into())
 }
 
-// Shared by replace's existing frontend; search plans themselves compile once.
-#[cfg(any(feature = "replace", test))]
-pub(crate) fn glob_match(pattern: &str, name: &str) -> bool {
-    NamePredicate::compile(pattern, false, false).is_ok_and(|p| p.matches(&PathBuf::from(name)))
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -513,6 +505,8 @@ mod tests {
 
     #[test]
     fn filename_classes_are_supported() {
-        assert!(glob_match("[ab]*.rs", "a.rs"));
+        let predicate = NamePredicate::compile("[ab]*.rs", false, false).unwrap();
+        assert!(predicate.matches(std::path::Path::new("a.rs")));
+        assert!(!predicate.matches(std::path::Path::new("c.rs")));
     }
 }

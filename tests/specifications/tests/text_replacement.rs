@@ -45,6 +45,56 @@ fn replace_rewrites_the_files_after_in_and_reports_each() -> io::Result<()> {
     fixture.close()
 }
 
+/// A glob is expanded as the shell expands one: `**` is the only recursion,
+/// and a glob without wildcards names one file, not every file of that name.
+#[test]
+fn globs_name_files_as_the_shell_expands_them() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for path in [
+        "top.rs",
+        "src/a.rs",
+        "src/deep/b.rs",
+        "src/.hidden/c.rs",
+        "docs/a.rs",
+    ] {
+        fixture.create_file(path, b"old\n")?;
+    }
+    fixture.create_file("README.md", b"old\n")?;
+    fixture.create_file("src/README.md", b"old\n")?;
+    assert_prints(
+        &fixture,
+        "replace old new in \"src/**/*.rs\" README.md | map path",
+        "{\"path\":\"src/a.rs\"}\n{\"path\":\"src/deep/b.rs\"}\n{\"path\":\"README.md\"}\n",
+    )?;
+    for (path, contents) in [
+        ("src/a.rs", "new\n"),
+        ("src/deep/b.rs", "new\n"),
+        ("README.md", "new\n"),
+        ("top.rs", "old\n"),
+        ("src/.hidden/c.rs", "old\n"),
+        ("docs/a.rs", "old\n"),
+        ("src/README.md", "old\n"),
+    ] {
+        assert_eq!(fixture.read_file(path)?, contents.as_bytes(), "{path}");
+    }
+    fixture.close()
+}
+
+/// A named file that does not exist is an error, not a silent no-op.
+#[test]
+fn a_missing_file_is_an_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = run(&fixture, "replace a b in missing.txt")?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stderr),
+        "FSH-GEN-001\n\n  × replace: failed to read \"missing.txt\": No such file or directory (os error 2)\n\n",
+        "{output:?}"
+    );
+    fixture.close()
+}
+
 #[test]
 fn a_dry_run_reports_without_writing() -> io::Result<()> {
     let fixture = ShellFixture::new()?;

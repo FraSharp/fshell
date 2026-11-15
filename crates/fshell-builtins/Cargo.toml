@@ -43,7 +43,6 @@ fshell-hash = { workspace = true }
 fshell-archive = { workspace = true, optional = true }
 bytes = { workspace = true }
 toml_edit = { workspace = true }
-walkdir = { workspace = true }
 nu-ansi-term = { workspace = true }
 ratatui = { workspace = true }
 nucleo-matcher = { workspace = true }

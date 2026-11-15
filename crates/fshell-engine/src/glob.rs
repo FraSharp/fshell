@@ -17,51 +17,7 @@ pub fn expand_args_with_words(
     words: &[Option<ExpandedWord>],
     env: &Env,
 ) -> Result<Vec<Val>, String> {
-    let (nullglob, nocaseglob) = {
-        let opts = env.options.read();
-        (opts.nullglob, opts.nocaseglob)
-    };
-
-    let mut authorize = |path: &std::path::Path| {
-        if env.pipeline_cancelled() {
-            return Err("glob expansion cancelled".to_string());
-        }
-        env.enforce_capability("glob", crate::CapAction::ReadDir(env.resolve_path(path)))
-            .map_err(|e| e.to_string())
-    };
-    let mut expand = |pattern: &str, nullglob: bool| {
-        let relative = !std::path::Path::new(pattern).is_absolute();
-        fshell_core::glob_utils::expand_glob_checked_at(
-            pattern,
-            nullglob,
-            nocaseglob,
-            &env.cwd(),
-            &mut authorize,
-        )
-        .map(|matches| {
-            matches
-                .into_iter()
-                .map(|path| {
-                    let trailing_separator = path.ends_with('/');
-                    let rendered = if relative {
-                        std::path::Path::new(&path)
-                            .strip_prefix(env.cwd())
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .unwrap_or(path)
-                    } else {
-                        path
-                    };
-                    // `Path::strip_prefix` drops a trailing separator; the
-                    // pattern's `d*/` must keep producing `d1/ d2/`.
-                    if trailing_separator && !rendered.ends_with('/') {
-                        format!("{rendered}/")
-                    } else {
-                        rendered
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-    };
+    let nullglob = env.options.read().nullglob;
     let mut expanded_args = Vec::new();
     for (index, arg) in args.into_iter().enumerate() {
         // Only source text is pattern syntax: an argument that is a value
@@ -81,7 +37,7 @@ pub fn expand_args_with_words(
             let word = word.with_tilde(&home);
             let pattern = word.glob_pattern();
             let matches = if fshell_core::glob_utils::has_active_wildcard(&pattern) {
-                expand(&pattern, true)?
+                expand_pattern(&pattern, env)?
             } else {
                 Vec::new()
             };
@@ -94,4 +50,48 @@ pub fn expand_args_with_words(
     }
 
     Ok(expanded_args)
+}
+
+/// The paths `pattern` matches, in the shell's order: relative to the working
+/// directory when the pattern is, and none when nothing matches. Every
+/// directory listed is checked against the shell's capabilities first.
+pub fn expand_pattern(pattern: &str, env: &Env) -> Result<Vec<String>, String> {
+    let nocaseglob = env.options.read().nocaseglob;
+    let mut authorize = |path: &std::path::Path| {
+        if env.pipeline_cancelled() {
+            return Err("glob expansion cancelled".to_string());
+        }
+        env.enforce_capability("glob", crate::CapAction::ReadDir(env.resolve_path(path)))
+            .map_err(|e| e.to_string())
+    };
+    let relative = !std::path::Path::new(pattern).is_absolute();
+    let cwd = env.cwd();
+    let matches = fshell_core::glob_utils::expand_glob_checked_at(
+        pattern,
+        true,
+        nocaseglob,
+        &cwd,
+        &mut authorize,
+    )?;
+    Ok(matches
+        .into_iter()
+        .map(|path| {
+            let trailing_separator = path.ends_with('/');
+            let rendered = if relative {
+                std::path::Path::new(&path)
+                    .strip_prefix(&cwd)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(path)
+            } else {
+                path
+            };
+            // `Path::strip_prefix` drops a trailing separator; the
+            // pattern's `d*/` must keep producing `d1/ d2/`.
+            if trailing_separator && !rendered.ends_with('/') {
+                format!("{rendered}/")
+            } else {
+                rendered
+            }
+        })
+        .collect())
 }

@@ -623,8 +623,13 @@ ai chat
 
 ### replace
 
-- `replace <search> <replace>`: stream search and replace across map values,
-  compiled only with `feature = "replace"`.
+- `replace OLD NEW in GLOB...`: replaces every occurrence of OLD with NEW in
+  the files the globs name. each glob is expanded as the shell expands one: a
+  glob without wildcards names one file, and only `**` descends into
+  directories. without `in`, the file paths arrive on the input. it emits a
+  record per file it changes, with its `path` and number of `replacements`;
+  `--dry-run` reports them without writing. compiled only with
+  `feature = "replace"`.
 
 ---
 
