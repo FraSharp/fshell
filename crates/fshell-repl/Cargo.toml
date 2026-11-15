@@ -9,7 +9,7 @@ description = "Native FTUI REPL for fshell"
 repository.workspace = true
 
 [features]
-ai = []
+ai = ["fshell-builtins/ai"]
 
 [dependencies]
 fshell-core = { workspace = true }
