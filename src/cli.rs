@@ -12,8 +12,13 @@ use std::ffi::OsString;
 
 const ERROR_FORMATS: &[Choice] = &[
     Choice {
-        value: "graphical",
+        value: "auto",
         aliases: &[],
+        description: "Human on a terminal, compact elsewhere",
+    },
+    Choice {
+        value: "human",
+        aliases: &["graphical"],
         description: "Framed diagnostics with source excerpts",
     },
     Choice {
@@ -22,9 +27,19 @@ const ERROR_FORMATS: &[Choice] = &[
         description: "One line per diagnostic",
     },
     Choice {
+        value: "explain",
+        aliases: &[],
+        description: "The code's metadata and this occurrence",
+    },
+    Choice {
         value: "json",
         aliases: &[],
         description: "One JSON object per diagnostic",
+    },
+    Choice {
+        value: "posix",
+        aliases: &[],
+        description: "POSIX shell text without a code or frame",
     },
 ];
 
@@ -91,6 +106,12 @@ pub static FSH: CommandSpec = CommandSpec {
                 "Write errors without colour",
             ),
             Flag::switch(
+                "ascii",
+                None,
+                Some("ascii"),
+                "Draw diagnostic frames with ASCII",
+            ),
+            Flag::switch(
                 "no-dym",
                 None,
                 Some("no-dym"),
@@ -106,6 +127,17 @@ pub static FSH: CommandSpec = CommandSpec {
                     kind: ValueKind::Choice(SUGGESTION_MODES),
                 }),
                 description: "When a suggestion for a mistyped command is shown",
+            },
+            Flag {
+                id: "explain",
+                short: None,
+                long: Some("explain"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "CODE",
+                    kind: ValueKind::Text,
+                }),
+                description: "Explain an error code and exit, without running anything",
             },
             Flag {
                 id: "resume",
@@ -183,8 +215,10 @@ pub struct Cli {
     pub child: Option<String>,
     pub error_format: Option<fshell_render::RenderFormat>,
     pub no_color: bool,
+    pub ascii: bool,
     pub no_dym: bool,
     pub suggestion_mode: Option<fshell_engine::SuggestionMode>,
+    pub explain: Option<String>,
     pub resume: Option<String>,
     pub login: bool,
     pub interactive: bool,
@@ -240,9 +274,9 @@ impl Cli {
             Ok(Invocation::Run(parsed)) => parsed,
             Ok(Invocation::Help(spec)) => return Err(Exit::Print(spec.help_text())),
             Err(error) => {
-                let shell_error = fshell_core::ShellError::from(error);
-                let mut message = shell_error.message.clone();
-                if let Some(suggestion) = shell_error.suggestions.first() {
+                let shell_error = fshell_core::Diagnostic::from(error);
+                let mut message = shell_error.message().to_string();
+                if let Some(suggestion) = shell_error.suggestions().first() {
                     message.push_str(&format!("\ndid you mean '{suggestion}'?"));
                 }
                 message.push_str(&format!(
@@ -259,6 +293,16 @@ impl Cli {
             return Err(Exit::Print(format!("fsh {}\n", env!("FSH_FULL_VERSION"))));
         }
         let text = |id: &str| parsed.text(id).map(str::to_owned);
+        let explain = text("explain");
+        if explain.is_some()
+            && (parsed.operand("SCRIPT").is_some()
+                || parsed.text("command").is_some()
+                || !parsed.rest().is_empty())
+        {
+            return Err(Exit::Usage(
+                "fsh: --explain explains a code and runs nothing; drop -c and SCRIPT".into(),
+            ));
+        }
         Ok(Self {
             script: parsed.operand("SCRIPT").map(Val::to_text),
             args: parsed.rest().iter().map(Val::to_text).collect(),
@@ -266,17 +310,17 @@ impl Cli {
             strict: parsed.flag("strict"),
             handoff: None,
             child: None,
-            error_format: parsed.text("error-format").map(|format| match format {
-                "compact" => fshell_render::RenderFormat::Compact,
-                "json" => fshell_render::RenderFormat::Json,
-                _ => fshell_render::RenderFormat::Graphical,
-            }),
+            error_format: parsed
+                .text("error-format")
+                .and_then(fshell_render::RenderFormat::from_name),
             no_color: parsed.flag("no-color"),
+            ascii: parsed.flag("ascii"),
             no_dym: parsed.flag("no-dym"),
             suggestion_mode: parsed.text("suggestion-mode").map(|mode| match mode {
                 "blocking" => fshell_engine::SuggestionMode::Blocking,
                 _ => fshell_engine::SuggestionMode::Deferred,
             }),
+            explain,
             resume: text("resume"),
             login: parsed.flag("login"),
             interactive: parsed.flag("interactive"),
@@ -302,9 +346,12 @@ mod tests {
     #[test]
     fn rendering_options_become_their_settings() {
         for (format, expected) in [
-            ("graphical", fshell_render::RenderFormat::Graphical),
+            ("graphical", fshell_render::RenderFormat::Human),
+            ("human", fshell_render::RenderFormat::Human),
             ("compact", fshell_render::RenderFormat::Compact),
+            ("explain", fshell_render::RenderFormat::Explain),
             ("json", fshell_render::RenderFormat::Json),
+            ("posix", fshell_render::RenderFormat::Posix),
         ] {
             let cli = parse(&["--error-format", format, "-c", "true"]).expect("valid format");
             assert_eq!(cli.error_format, Some(expected));
@@ -316,6 +363,17 @@ mod tests {
             let cli = parse(&["--suggestion-mode", mode]).expect("valid mode");
             assert_eq!(cli.suggestion_mode, Some(expected));
         }
+    }
+
+    #[test]
+    fn explain_takes_a_code_and_runs_nothing_else() {
+        assert_eq!(
+            parse(&["--explain", "FSH-TYPE-001"]).and_then(|cli| cli.explain),
+            Some("FSH-TYPE-001".into())
+        );
+        assert!(parse(&["--explain", "FSH-TYPE-001", "-c", "true"]).is_none());
+        assert!(parse(&["--explain", "FSH-TYPE-001", "build.fsh"]).is_none());
+        assert!(parse(&["--explain", "FSH-TYPE-001", "--", "extra"]).is_none());
     }
 
     #[test]

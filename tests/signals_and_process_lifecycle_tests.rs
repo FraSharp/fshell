@@ -2,7 +2,6 @@ use crate::common;
 use common::*;
 use fshell_core::Val;
 use fshell_engine::{Signal, run_script};
-use std::sync::atomic::Ordering;
 
 // ---------------------------------------------------------------------------
 // 1. Broken Pipe & Early Exit Pipeline Resilience
@@ -67,42 +66,6 @@ async fn test_external_process_broken_pipe_clean_exit() {
 // ---------------------------------------------------------------------------
 // 2. SIGINT / Cancellation Handling
 // ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_sigint_pending_aborts_infinite_while_loop() {
-    let env = setup_test_env();
-
-    // Set sigint_pending flag
-    env.job_control.sigint_pending.store(true, Ordering::SeqCst);
-
-    let script = r#"
-let counter = 0
-while $counter < 1000000 {
-    counter = ($counter + 1)
-}
-"#;
-    let res = run_script(script, &env).await;
-    assert!(res.is_err());
-    let err_msg = res.unwrap_err().to_string();
-    assert!(err_msg.contains("Interrupted") || err_msg.contains("Ctrl+C"));
-}
-
-#[tokio::test]
-async fn test_sigint_pending_aborts_for_loop() {
-    let env = setup_test_env();
-
-    env.job_control.sigint_pending.store(true, Ordering::SeqCst);
-
-    let script = r#"
-let items = [1, 2, 3, 4, 5]
-let collected = 0
-for item in $items {
-    collected = ($collected + $item)
-}
-"#;
-    let res = run_script(script, &env).await;
-    assert!(res.is_err());
-}
 
 // ---------------------------------------------------------------------------
 // 3. Signal Traps (`trap`)

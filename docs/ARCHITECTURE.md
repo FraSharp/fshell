@@ -74,7 +74,8 @@ fshell-bridge      core engine hash sandbox tty
 fshell-history     core engine hash
 fshell-engine      capabilities core hash render tty
 fshell-ls          disk git hash tty
-fshell-capabilities, fshell-render, fshell-sandbox, fshell-semantic     core
+fshell-capabilities, fshell-sandbox, fshell-semantic                     core
+fshell-render    core tty
 fshell-core, fshell-archive, fshell-disk, fshell-git                    hash
 fshell-terminal    tty
 fshell-hash, fshell-search, fshell-tty                                  (none)
@@ -85,13 +86,13 @@ fshell-hash, fshell-search, fshell-tty                                  (none)
 | `fshell-hash` | sponge hash functions, fast map hashing, hexadecimal text | `foldhash` |
 | `fshell-tty` | Unix input decoding, raw mode, escape sequences and their parsing, window size, lifecycle guards | `libc`, `futures` |
 | `fshell-search` | typed, cancellable filesystem traversal and content search | `ignore`, `grep-searcher` |
-| `fshell-core` | AST, parser, the `Val` type system, themes, diagnostics | `ustr`, `indexmap`, `chrono`, `miette` |
+| `fshell-core` | AST, parser, the `Val` type system, themes, diagnostics | `ustr`, `indexmap`, `chrono` |
 | `fshell-archive` | bounded, capability-relative archive extraction | system `libarchive`, `cap-std` |
 | `fshell-disk` | directory entries, disk usage and filesystem space | `rayon`, `globset` |
 | `fshell-git` | git metadata and status without git subprocesses | `gix` |
 | `fshell-terminal` | ratatui backend, scoped terminal sessions, TUI runner | `ratatui` |
 | `fshell-capabilities` | capability tokens and the checks against them | `globset` |
-| `fshell-render` | graphical, compact, explain and JSON diagnostic rendering | `miette` |
+| `fshell-render` | one sink per destination: human, compact, explain, JSON and POSIX diagnostic rendering | `miette` |
 | `fshell-sandbox` | landlock (Linux) and SBPL (macOS) confinement for external commands | `libc` |
 | `fshell-semantic` | the shell-independent semantic action layer | `serde` |
 | `fshell-ls` | directory listing, file colours, metadata formatting, tree layout | `rayon` |
@@ -267,10 +268,20 @@ in debug builds, acquiring locks out of order panics immediately via runtime ins
 pipelines execute asynchronously. each stage runs in its own tokio task, communicating with downstream consumers via bounded `mpsc` channels (`crates/fshell-engine/src/pipeline.rs`):
 
 ```rust
+pub enum ControlPayload {
+    Stderr(StderrPayload),
+    Diagnostic(Diagnostic),
+}
+
+pub enum StderrPayload {
+    Text(String),
+    Bytes(bytes::Bytes),
+}
+
 pub enum PipelinePayload {
     Data(Arc<Val>),
-    Bytes(Vec<u8>),
-    Structured(FshDiag),
+    Bytes(bytes::Bytes),
+    Control(ControlPayload),
 }
 ```
 
@@ -360,7 +371,7 @@ the shell seamlessly switches execution modes:
 ## crate deep dives
 
 ### fshell-core
-contains no dependencies on other workspace crates. defines the AST grammar (`Expr`, `Stmt`, `PipelineStage`), the `Parser` implementation, the `Val` enum, and the unified error system (`ShellError { code: ErrorCode, message, span, help }`, `FshDiag`, `ParseError`) with the `ErrorCode` taxonomy (`FSH-*-###`), and common hashing aliases (`FxIndexMap`).
+contains no dependencies on other workspace crates. defines the AST grammar (`Expr`, `Stmt`, `PipelineStage`), the `Parser` implementation, the `Val` enum, and the unified error system: `Diagnostic` with its `ErrorCode` taxonomy (`FSH-*-###`) and generated index, self-contained `Span`s, `Fix` edits a caller can apply, and `ParseError`. Typed errors convert once at each boundary; `Diagnostic` is the only type that crosses a crate, stage or process boundary.
 
 ### fshell-capabilities
 maintains capability tokens, tracks permission grants, and verifies file path prefixes and socket rules before operations run.
@@ -369,7 +380,7 @@ maintains capability tokens, tracks permission grants, and verifies file path pr
 provides the custom fhash sponge digest, XOF, KDF, and MAC APIs (a 1024-bit permutation built from BLAKE2b's G and a χ layer, not third-party analysed), plus a deterministic non-cryptographic hasher. The workspace's historical `Fx*` map aliases use foldhash's randomly seeded `RandomState` to reduce hash-flooding risk; callers can still select the deterministic hasher explicitly for trusted keys.
 
 ### fshell-engine
-the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, ShellError>` where `Flow { Normal, ConditionFalse, Break, Continue, Return(Val), Exit(i32) }` separates control flow from errors, pipeline orchestration via `PipelineFailure { ConditionFalse, Hard(FshDiag) }`, reactive watch cells, session handoffs, AST caching, and execution profiling.
+the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, Diagnostic>` where `Flow { Normal, ConditionFalse, Break, Continue, Return(Val), Exit(i32), Interrupted }` separates control flow and interrupts from errors, pipeline orchestration via `PipelineFailure { ConditionFalse, Reported { status, diagnostic }, Hard(Diagnostic) }`, reactive watch cells, session handoffs (including the last diagnostic and its snippet), AST caching, and execution profiling.
 
 ### fshell-builtins
 registers the shell's built-in commands: navigation and listing, the record queries (`ls`, `ps`, `du`, `df`, `git`, `history`, `doctor`), the structured text tools (`json`, `csv`, `diff`, `string`), and the feature-gated capability, vault, AI and archive commands. feature-gated so a minimal build carries none of the optional ones. a builtin registered with a `CommandSpec` (`fshell_engine::command`) has its arguments parsed by the spec's signature before its handler runs, and the same spec is its help and its contract.
@@ -392,7 +403,11 @@ explicit unsupported-feature error because gitoxide's status diff cannot
 compare sparse indexes.
 
 ### fshell-render
-miette-based diagnostic rendering engine. converts engine and parser errors into graphical terminal snippets with source spans, compact single-line messages, or JSON error objects.
+renders every `Diagnostic` through one `Sink`. A sink resolves the configured format, colour, width and glyphs for its destination once, classifies the diagnostic once, and produces the text that destination writes: a framed human report with source excerpts, a compact line naming the location and code, the code's explanation, one JSON object on one line, or POSIX shell text.
+
+`Auto` is human on a terminal and compact everywhere else, so a redirected stderr is grep-able and an interactive shell still draws the excerpt. `ColorChoice` resolves colour for the same destination, `NO_COLOR` and `TERM=dumb` are honoured through one resolver, and the width comes from `COLUMNS`, then the terminal, then 100. A record's `rendered` text is always human, colourless, width 100 and unicode, so it does not depend on where the record was printed.
+
+`miette` is used only here, behind a borrowed adapter over the model. `Code::posix_presentation` is exhaustive, so a new code cannot reach a POSIX run without deciding whether it is written exactly, plainly, or through the rich report. The explain format prints a code's metadata, related codes and `docs_url`, which anchors its section in the generated `docs/ERRORS.md`; human and compact reports stay terse and do not print the link.
 
 ### fshell-sandbox
 prepares kernel confinement for external commands, which `fshell-bridge` installs on the ordinary child process:

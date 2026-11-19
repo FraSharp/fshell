@@ -588,7 +588,7 @@ fn a_value_that_breaks_a_declared_type_is_a_type_constraint_error() -> io::Resul
         let stderr = String::from_utf8_lossy(&output.capture.stderr);
         assert_eq!(output.status.code(), Some(1), "{script}: {output:?}");
         assert!(
-            stderr.contains("\"code\": \"FSH-TYPE-003\""),
+            stderr.contains("\"code\":\"FSH-TYPE-003\""),
             "{script}: {stderr}"
         );
         assert!(stderr.contains(message), "{script}: {stderr}");
@@ -1182,7 +1182,7 @@ fn a_malformed_command_line_is_a_usage_error() -> io::Result<()> {
         ),
         (
             &["--error-format", "fancy", "-c", "1"][..],
-            "fsh: invalid value 'fancy' for --error-format: expected one of 'graphical', 'compact', 'json'\n",
+            "fsh: invalid value 'fancy' for --error-format: expected one of 'auto', 'human', 'compact', 'explain', 'json', 'posix'\n",
         ),
         (&["-c"][..], "fsh: option '-c' requires a value (COMMAND)\n"),
     ] {

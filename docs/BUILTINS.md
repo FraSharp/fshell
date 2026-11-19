@@ -39,8 +39,8 @@ Arc<dyn Fn(
     Vec<Val>,                // Evaluated argument list
     &Env,                    // Runtime environment reference
     PipeSender,              // Downstream output channel
-    Option<SourceSpan>,      // Call-site span for diagnostics
-) -> Result<(), ShellError> + Send + Sync>
+    Option<Span>,            // Call-site span, with its source, for diagnostics
+) -> Result<(), Diagnostic> + Send + Sync>
 ```
 
 builtins are registered into the environment at startup via `fshell_builtins::init(&env)` or dynamically via `env.register_builtin(name, handler)`.
@@ -276,7 +276,7 @@ extract -C ./unpacked bundle.7z             # into an existing directory
 extract --max-bytes 32212254720 big.tar.zst # raise the expanded-byte budget
 ```
 
-Syntax: `extract [-C DIR | --directory DIR] [--max-bytes N] [--max-entries N] [--] <archive>`. Exactly one archive is accepted. The default limits are 16 GiB decoded data and 100,000 entries. This native builtin needs read permission on the archive and write permission on the destination, **not** process-spawn permission; external decompressors are not run. Extraction is staged before publishing, so malformed archives and budget failures leave the destination unchanged. Existing paths are never overwritten. Files, directories, safe relative symlinks and hardlinks to files in the same archive are supported; path escapes and special devices are rejected. Ownership, ACLs, extended attributes and setuid/setgid bits are not restored. Publication into an existing directory is not atomic as a group: an I/O error during publication may leave earlier entries. Encrypted and multi-volume archives are not supported by this interface.
+Syntax: `extract [-C DIR | --directory DIR] [--max-bytes N] [--max-entries N] [--] <archive>`. Exactly one archive is accepted. The default limits are 16 GiB decoded data and 100,000 entries. This native builtin needs read permission on the archive and write permission on the destination, **not** process-spawn permission; external decompressors are not run. Extraction is staged before publishing, so malformed archives and budget failures leave the destination unchanged. Existing paths are never overwritten. Files, directories, safe relative symlinks and hardlinks to files in the same archive are supported; path escapes and special devices are rejected. Ownership, ACLs, extended attributes and setuid/setgid bits are not restored. Publication into an existing directory is not atomic as a group: an I/O error during publication may leave earlier entries. Encrypted and multi-volume archives are not supported by this interface. A rejected archive names its cause: `FSH-ARC-001` for an entry that would be written outside the destination, `FSH-ARC-002` for the decoded-byte or entry-count budget, and `FSH-ARC-003` for a path that already exists.
 
 ---
 
@@ -385,14 +385,30 @@ help setopt
 - `which <name>`: finds the binary path of an external command.
 - `type <name>`: introspects a name, identifying whether it is a builtin, alias, user function, keyword, or external executable.
 
+### `lint`
+checks a file, or source text when the argument names no file, without running it, and reports what would not run as written as advisory diagnostics (`FSH-LNT-*`). a policy entry for a code decides whether its diagnostic is shown, silenced or treated as a failure (`error_policy`). the interactive shell runs the same checks on each line it parses, before the line's commands run, so a record that repeats a key is reported as a warning instead of silently keeping its last value.
+
+```fsh
+lint script.fsh
+config set error_policy { "FSH-LNT-002": "deny" }
+```
+
 ### `explain`
 explains diagnostics rather than pipelines: `explain` describes the most recent
-error, `explain FSH-TYPE-001` a specific error code, and `explain --list` every
-registered code and category.
+error with its source, `explain FSH-TYPE-001` a code's metadata, description,
+related codes, documentation link and, when the session last failed with that
+code, the occurrence itself, and `explain --list` one complete record per live
+code. a retired code explains why it left and what replaced it, and an unknown
+one is an invalid argument.
 
 ```fsh
 explain FSH-TYPE-001
+explain --list | filter category == "syntax"
 ```
+
+`fsh --explain CODE` answers the same question without starting a shell: it
+reads no configuration, sources nothing and never runs a script, so it is safe
+in an editor or a CI job.
 
 for a plain-language explanation of a pipeline, use the assistant:
 `ai --explain "ps | filter cpu > 50.0 | map pid command"`.

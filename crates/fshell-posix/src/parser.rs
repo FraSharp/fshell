@@ -102,23 +102,97 @@ pub fn classify_posix(source: &str) -> PosixSyntax {
 /// Uses POSIX-mode tokenization and parsing (no bash extensions beyond
 /// what POSIX.1-2024 requires). Shebang lines are stripped.
 pub fn parse_posix_script(source: &str) -> Result<ParsedScript, fshell_engine::EngineError> {
-    let script = strip_shebang(source);
+    parse_posix_script_named(source, "<posix>")
+}
 
+/// Parse POSIX shell source whose origin is known, so a syntax error points
+/// at the file the person is editing.
+pub fn parse_posix_script_named(
+    source: &str,
+    name: &str,
+) -> Result<ParsedScript, fshell_engine::EngineError> {
+    parse_posix_source(std::sync::Arc::new(fshell_core::span::SourceFile::new(
+        name,
+        source.to_string(),
+    )))
+}
+
+/// Parse a named POSIX source. A syntax error is labelled in that source.
+pub fn parse_posix_source(
+    file: std::sync::Arc<fshell_core::span::SourceFile>,
+) -> Result<ParsedScript, fshell_engine::EngineError> {
+    let source = file.source_text();
+    let script = strip_shebang(source);
+    let skipped = source.len() - script.len();
     let opts = posix_parser_options();
 
     let reader = std::io::BufReader::new(script.as_bytes());
     let mut parser = Parser::new(reader, &opts);
-    let program = parser
-        .parse_program()
-        .map_err(|e| fshell_engine::EngineError::Generic {
-            message: format!("POSIX parse error: {:?}", e),
-            span: None,
-        })?;
+    let program = parser.parse_program().map_err(|error| {
+        let (offset, kind) = match &error {
+            brush_parser::ParseError::ParsingNear(position) => {
+                (byte_offset(script, position.index), None)
+            }
+            brush_parser::ParseError::Tokenizing { inner, position } => (
+                position
+                    .as_ref()
+                    .map_or(script.len(), |position| byte_offset(script, position.index)),
+                Some(format!("syntax error: {inner}")),
+            ),
+            brush_parser::ParseError::ParsingAtEndOfInput => (
+                script.len(),
+                Some("syntax error: unexpected end of file".to_string()),
+            ),
+        };
+        let offset = offset + skipped;
+        let token = token_at(source, offset);
+        // The parser reports where it stopped, which is not always the token
+        // that was unexpected, so the message does not name one.
+        let message = kind.unwrap_or_else(|| "syntax error".to_string());
+        fshell_engine::EngineError::PosixSyntax {
+            message,
+            span: Some(fshell_core::span::Span::new(
+                std::sync::Arc::clone(&file),
+                fshell_core::span::SpanRange::new(offset, token.len()),
+            )),
+        }
+    })?;
 
     Ok(ParsedScript {
         program,
         source: script.to_string(),
     })
+}
+
+/// The token the parser stopped at, which a syntax error's label covers: an
+/// operator, or a run of word characters. Empty at the end of the source.
+fn token_at(source: &str, offset: usize) -> &str {
+    let rest = &source[offset..];
+    let Some(first) = rest.chars().next() else {
+        return "";
+    };
+    let operator = |c: char| matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>');
+    if first == '\n' {
+        return &rest[..1];
+    }
+    let end = if operator(first) {
+        let doubled = ["&&", "||", ";;", "<<", ">>", "<&", ">&", "<>", ">|"];
+        doubled
+            .iter()
+            .find(|pair| rest.starts_with(*pair))
+            .map_or(first.len_utf8(), |pair| pair.len())
+    } else {
+        rest.find(|c: char| c.is_whitespace() || operator(c))
+            .unwrap_or(rest.len())
+    };
+    &rest[..end]
+}
+
+/// The byte offset of a 0-based character index in `text`.
+fn byte_offset(text: &str, index: usize) -> usize {
+    text.char_indices()
+        .nth(index)
+        .map_or(text.len(), |(offset, _)| offset)
 }
 
 /// Detect a POSIX-like shebang.
@@ -145,6 +219,15 @@ pub fn is_posix_shebang(source: &str) -> bool {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_syntax_error_label_covers_the_token_where_parsing_stopped() {
+        assert_eq!(token_at("if ) then", 3), ")");
+        assert_eq!(token_at("a && b", 2), "&&");
+        assert_eq!(token_at("echo then fi", 5), "then");
+        assert_eq!(token_at("x\n", 1), "\n");
+        assert_eq!(token_at("x", 1), "");
+    }
 
     #[test]
     fn test_parse_simple_command() {

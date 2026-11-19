@@ -531,6 +531,7 @@ pub fn get_upstream_keys(upstream: &str, env: &Env) -> Vec<String> {
 /// The record fields leaving the pipeline `upstream`, when its stages make
 /// them known.
 fn declared_fields(upstream: &str, env: &Env) -> Option<Vec<String>> {
+    // Completion reads the upstream pipeline and discards every span.
     let statements = fshell_core::Parser::new(upstream).parse_statements().ok()?;
     match statements.last()?.unpack() {
         fshell_core::Stmt::Expr(expr) => match expr.unpack() {

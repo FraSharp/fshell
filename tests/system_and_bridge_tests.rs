@@ -8,7 +8,7 @@
 
 use crate::common;
 use common::*;
-use fshell_core::{ErrorCode, Expr, ResourceHandle, ShellError, Stmt};
+use fshell_core::{Diagnostic, ErrorCode, Expr, ResourceHandle, Stmt};
 use fshell_engine::{BuiltinHandler, EngineError, ReactiveEvent, execute_pipeline};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -130,13 +130,14 @@ async fn test_alias_expansion_pipeline_output() {
     execute_pipeline(&pipeline, &env, tx).await.unwrap();
 
     let mut results = Vec::new();
+    let mut diagnostics: Vec<fshell_engine::ControlPayload> = Vec::new();
     while let Some(payload) = rx.recv().await {
         match payload {
             PipelinePayload::Data(v) => results.push((*v).clone()),
             PipelinePayload::Bytes(b) => {
                 results.push(Val::String(String::from_utf8_lossy(&b).into_owned()))
             }
-            PipelinePayload::Structured(d) => panic!("Unexpected error: {:?}", d),
+            PipelinePayload::Control(control) => diagnostics.push(control),
         }
     }
 
@@ -179,11 +180,16 @@ async fn test_alias_pipeline_stage_failure_is_reported() {
         .expect("alias command should parse");
     let result = eval_stmt(&stmts[0], &env, false).await;
 
-    assert!(matches!(
-        result,
-        Err(EngineError::PipelineError { message, .. })
-            if message.contains("alias 'panic_alias' pipeline task failed")
-    ));
+    let error = result.expect_err("alias pipeline failure unwinds");
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::PipelineError,
+        "{error:?}"
+    );
+    assert!(
+        error.message().contains("intentional alias-stage panic"),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
@@ -192,7 +198,7 @@ async fn test_alias_pipeline_failure_keeps_emitted_data_and_forwards_its_diagnos
     let emit_then_fail: BuiltinHandler = Arc::new(|_, _, _, tx, _| {
         tx.blocking_send(PipelinePayload::Data(Arc::new(Val::Int(1))))
             .expect("downstream alias pipeline stage should still be connected");
-        Err(ShellError::new(
+        Err(Diagnostic::for_code(
             ErrorCode::CommandFailed,
             "intentional alias pipeline failure",
         ))
@@ -224,7 +230,7 @@ async fn test_alias_pipeline_failure_keeps_emitted_data_and_forwards_its_diagnos
     while let Some(payload) = rx.recv().await {
         match payload {
             PipelinePayload::Data(value) => data.push((*value).clone()),
-            PipelinePayload::Structured(diag) => diagnostics.push(diag.to_string()),
+            PipelinePayload::Control(control) => diagnostics.push(control),
             PipelinePayload::Bytes(_) => {}
         }
     }
@@ -233,9 +239,15 @@ async fn test_alias_pipeline_failure_keeps_emitted_data_and_forwards_its_diagnos
     // utility (`printf x; exit 1 | cat` prints x); the failure is its status.
     assert_eq!(data, vec![Val::Int(1)]);
     assert!(
-        diagnostics
-            .iter()
-            .any(|message| message.contains("intentional alias pipeline failure")),
+        diagnostics.iter().any(|control| match control {
+            fshell_engine::ControlPayload::Stderr(fshell_engine::StderrPayload::Text(text)) =>
+                text.contains("intentional alias pipeline failure"),
+            fshell_engine::ControlPayload::Stderr(fshell_engine::StderrPayload::Bytes(bytes)) =>
+                String::from_utf8_lossy(bytes).contains("intentional alias pipeline failure"),
+            fshell_engine::ControlPayload::Diagnostic(diag) => diag
+                .message()
+                .contains("intentional alias pipeline failure"),
+        }),
         "data={data:?}, diagnostics={diagnostics:?}"
     );
 }
@@ -465,6 +477,7 @@ my_fshell_test_func() {
     execute_pipeline(&pipeline2, &env, tx).await.unwrap();
 
     let mut results = Vec::new();
+    let mut diagnostics: Vec<fshell_engine::ControlPayload> = Vec::new();
     while let Some(payload) = rx.recv().await {
         match payload {
             PipelinePayload::Data(v) => {
@@ -497,7 +510,7 @@ my_fshell_test_func() {
                     }
                 }
             }
-            PipelinePayload::Structured(d) => panic!("Unexpected error: {:?}", d),
+            PipelinePayload::Control(control) => diagnostics.push(control),
         }
     }
 
@@ -609,7 +622,7 @@ async fn test_external_completion_drains_all_output() {
         match payload {
             PipelinePayload::Data(value) => output.push_str(&value.to_text()),
             PipelinePayload::Bytes(bytes) => output.push_str(&String::from_utf8_lossy(&bytes)),
-            PipelinePayload::Structured(diag) => panic!("unexpected diagnostic: {diag:?}"),
+            PipelinePayload::Control(control) => panic!("unexpected control: {control:?}"),
         }
     }
     assert_eq!(output, "firstsecond");
@@ -646,7 +659,7 @@ async fn test_mock_installer_pipeline() {
             let text = match payload {
                 PipelinePayload::Data(val) => val.to_text(),
                 PipelinePayload::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
-                PipelinePayload::Structured(_) => continue,
+                PipelinePayload::Control(_) => continue,
             };
             if text.contains("Line ") {
                 // Count lines that actually contain "Line N"

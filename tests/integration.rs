@@ -18,7 +18,6 @@ mod capability_security_matrix_tests;
 mod config_and_multicall_tests;
 mod engine_robustness_tests;
 mod entrypoint_tests;
-mod evaluator_error_and_math_tests;
 mod extract_tests;
 mod fsh_script_execution_tests;
 mod happy_path_tests;

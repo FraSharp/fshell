@@ -3,7 +3,7 @@
 
 use fshell_core::{BinOp, Expr, Stmt, Val};
 use fshell_engine::eval::{ExprOutcome, eval_expr_flow};
-use fshell_engine::{EngineError, Env, Flow, eval_expr, eval_stmt};
+use fshell_engine::{Env, Flow, eval_expr, eval_stmt};
 
 fn binary(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
     Expr::BinaryOp {
@@ -18,6 +18,21 @@ fn assign(name: &str, expr: Expr) -> Stmt {
         name: name.into(),
         expr,
     }
+}
+
+fn assert_division_by_zero<T: std::fmt::Debug>(
+    result: Result<T, fshell_core::diagnostic::Diagnostic>,
+) {
+    let error = result.expect_err("division by zero");
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::DivisionByZero,
+        "{error:?}"
+    );
+    assert!(
+        error.labels().is_empty(),
+        "a constructed AST has no source: {error:?}"
+    );
 }
 
 fn environment() -> Env {
@@ -129,10 +144,7 @@ async fn first_list_error_preserves_prior_effects_and_skips_later_elements() {
         division_by_zero(),
         effect(3, Expr::Int(4)),
     ]);
-    assert!(matches!(
-        eval_expr(&expr, &env).await,
-        Err(EngineError::DivisionByZero { span: None })
-    ));
+    assert_division_by_zero(eval_expr(&expr, &env).await);
     assert_eq!(visited(&env), Val::Int(1));
 }
 
@@ -151,7 +163,7 @@ async fn return_unwinds_aggregate_and_binary_expressions_without_later_effects()
             eval_expr_flow(&expr, &env)
                 .await
                 .expect("return propagation"),
-            ExprOutcome::Return(Val::Int(9))
+            ExprOutcome::Return(Val::Int(9), None)
         );
         assert_eq!(visited(&env), Val::Int(0));
         assert!(env.get_last_error().is_none());
@@ -162,10 +174,7 @@ async fn return_unwinds_aggregate_and_binary_expressions_without_later_effects()
 async fn failed_assignment_does_not_replace_the_previous_binding() {
     let env = environment();
     env.vars.write().insert("answer".into(), Val::Int(42));
-    assert!(matches!(
-        eval_stmt(&assign("answer", division_by_zero()), &env, false).await,
-        Err(EngineError::DivisionByZero { span: None })
-    ));
+    assert_division_by_zero(eval_stmt(&assign("answer", division_by_zero()), &env, false).await);
     assert_eq!(env.vars.read().get("answer"), Some(&Val::Int(42)));
 }
 
@@ -212,12 +221,12 @@ async fn statement_boolean_chains_do_not_swallow_errors_or_return_signals() {
             };
             let result = eval_stmt(&stmt, &env, false).await;
             if fails {
-                assert!(matches!(
-                    result,
-                    Err(EngineError::DivisionByZero { span: None })
-                ));
+                assert_division_by_zero(result);
             } else {
-                assert_eq!(result.expect("return signal"), Flow::Return(Val::Int(9)));
+                assert_eq!(
+                    result.expect("return signal"),
+                    Flow::Return(Val::Int(9), None)
+                );
             }
             assert_eq!(visited(&env), Val::Int(0));
             assert!(env.options.read().errexit);
@@ -237,14 +246,11 @@ async fn negation_restores_errexit_on_errors_and_control_transfers() {
         }));
         let result = eval_expr_flow(&expr, &env).await;
         if fails {
-            assert!(matches!(
-                result,
-                Err(EngineError::DivisionByZero { span: None })
-            ));
+            assert_division_by_zero(result);
         } else {
             assert_eq!(
                 result.expect("return signal"),
-                ExprOutcome::Return(Val::Int(9))
+                ExprOutcome::Return(Val::Int(9), None)
             );
         }
         assert!(env.options.read().errexit);
@@ -313,7 +319,7 @@ async fn for_break_stops_iteration_and_return_is_not_consumed_as_break() {
         assert_eq!(
             eval_stmt(&stmt, &env, false).await.expect("loop control"),
             if returns {
-                Flow::Return(Val::Int(9))
+                Flow::Return(Val::Int(9), None)
             } else {
                 Flow::Normal
             }
@@ -333,8 +339,12 @@ async fn catch_binding_is_lexical_and_preserves_structured_error_identity() {
             Stmt::Expr(division_by_zero()),
             Stmt::Expr(effect(1, Expr::Int(0))),
         ],
-        catch_var: "failure".into(),
-        catch_body: vec![assign("caught", Expr::Variable("failure".into()))],
+        catch: Some(fshell_core::CatchClause {
+            var: "failure".into(),
+            status: false,
+            body: vec![assign("caught", Expr::Variable("failure".into()))],
+        }),
+        finally_body: None,
     };
     assert_eq!(
         eval_stmt(&stmt, &env, false)
@@ -363,8 +373,8 @@ async fn catch_binding_is_lexical_and_preserves_structured_error_identity() {
         env.get_last_error()
             .expect("recorded error")
             .code()
-            .map(|code| code.to_string()),
-        Some("FSH-MATH-001".into())
+            .to_string(),
+        "FSH-MATH-001"
     );
     assert_eq!(env.exit_code(), 0);
 }
@@ -379,16 +389,20 @@ async fn try_catch_propagates_control_transfers_without_running_the_handler() {
     ] {
         let env = environment();
         let expected = match &signal {
-            Stmt::Break => Flow::Break,
-            Stmt::Continue => Flow::Continue,
-            Stmt::Return(_) => Flow::Return(Val::Int(9)),
+            Stmt::Break => Flow::Break(None),
+            Stmt::Continue => Flow::Continue(None),
+            Stmt::Return(_) => Flow::Return(Val::Int(9), None),
             Stmt::Exit(_) => Flow::Exit(23),
             _ => unreachable!(),
         };
         let stmt = Stmt::TryCatch {
             try_body: vec![signal, Stmt::Expr(effect(1, Expr::Int(0)))],
-            catch_var: "failure".into(),
-            catch_body: vec![Stmt::Expr(effect(2, Expr::Int(0)))],
+            catch: Some(fshell_core::CatchClause {
+                var: "failure".into(),
+                status: false,
+                body: vec![Stmt::Expr(effect(2, Expr::Int(0)))],
+            }),
+            finally_body: None,
         };
         assert_eq!(
             eval_stmt(&stmt, &env, false)

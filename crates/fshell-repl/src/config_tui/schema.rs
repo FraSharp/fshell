@@ -5,7 +5,6 @@
 
 use fshell_core::Val;
 use fshell_engine::{Env, ShellOptions, SuggestionMode};
-use fshell_render::RenderFormat;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionKind {
@@ -45,13 +44,7 @@ impl OptionItem {
         let opts = env.options.read();
         let vars = env.vars.read();
 
-        let error_format_str = match opts.error_format {
-            RenderFormat::Auto => "auto",
-            RenderFormat::Graphical => "graphical",
-            RenderFormat::Compact => "compact",
-            RenderFormat::Explain => "explain",
-            RenderFormat::Json => "json",
-        };
+        let error_format_str = opts.error_format.name();
 
         let suggestion_mode_str = match opts.suggestion_mode {
             SuggestionMode::Blocking => "blocking",
@@ -270,9 +263,19 @@ impl OptionItem {
             OptionItem {
                 key: "error_color",
                 label: "Error Colors",
-                description: "Enable rich ANSI colors in diagnostic and error reports",
+                description: "When diagnostic and error reports use ANSI colors",
                 section: "Display & Theme",
-                kind: OptionKind::Bool(opts.error_color),
+                kind: OptionKind::Choice {
+                    current: opts.error_color.name().to_string(),
+                    choices: &["auto", "always", "never"],
+                },
+            },
+            OptionItem {
+                key: "ascii",
+                label: "ASCII Reports",
+                description: "Draw diagnostic frames with ASCII instead of Unicode box characters",
+                section: "Display & Theme",
+                kind: OptionKind::Bool(opts.ascii),
             },
             OptionItem {
                 key: "error_format",
@@ -281,7 +284,7 @@ impl OptionItem {
                 section: "Display & Theme",
                 kind: OptionKind::Choice {
                     current: error_format_str.to_string(),
-                    choices: &["auto", "graphical", "compact", "explain", "json"],
+                    choices: &["auto", "human", "compact", "explain", "json", "posix"],
                 },
             },
             OptionItem {

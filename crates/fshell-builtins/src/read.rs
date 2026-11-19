@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::descriptors::Descriptor;
 use fshell_engine::read_input::{
     DescriptorLines, LineSource, LogicalLine, assign_read_line, read_logical_line,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_terminal::input::{InputEvent, InputPoll, Key, UnixEventSource};
-use miette::SourceSpan;
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -23,8 +23,8 @@ pub fn read_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut prompt = None;
     let mut timeout_secs = None;
     let mut silent = false;
@@ -32,8 +32,8 @@ pub fn read_builtin(
     let mut names = Vec::new();
 
     let usage = |message: &str| {
-        ShellError::new(ErrorCode::InvalidArgument, format!("read: {message}"))
-            .maybe_with_span(span)
+        Diagnostic::for_code(ErrorCode::InvalidArgument, format!("read: {message}"))
+            .maybe_with_span(span.clone())
     };
     let mut words = args.iter().map(Val::to_text);
     while let Some(word) = words.next() {
@@ -105,11 +105,11 @@ pub fn read_builtin(
         match line {
             Ok(line) => {
                 if assign_read_line(&env, &names, line) != 0 {
-                    env.record_command_failure(ShellError::condition_false());
+                    env.record_command_failure(Diagnostic::condition_false());
                 }
             }
             Err(error) => {
-                env.record_command_failure(ShellError::new(
+                env.record_command_failure(Diagnostic::for_code(
                     ErrorCode::IoError,
                     format!("read: {error}"),
                 ));
@@ -153,7 +153,7 @@ impl LineSource for ChannelLines {
                     self.pending.push(b'\n');
                 }
                 Some(PipelinePayload::Bytes(bytes)) => self.pending.extend_from_slice(&bytes),
-                Some(PipelinePayload::Structured(_)) => {}
+                Some(PipelinePayload::Control(_)) => {}
                 None => self.closed = true,
             }
         }

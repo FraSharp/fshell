@@ -3,17 +3,14 @@
 
 //! Incremental stderr transport. Retention limits never close the child's pipe.
 
-use fshell_core::diagnostic::{FshDiag, StderrBytes};
 use fshell_engine::{PipeSender, PipelinePayload};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 async fn send(tx: &PipeSender, bytes: Vec<u8>) -> io::Result<()> {
-    tx.send(PipelinePayload::Structured(FshDiag::new(StderrBytes(
-        bytes,
-    ))))
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "stderr consumer closed"))
+    tx.send(PipelinePayload::stderr_bytes(bytes))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "stderr consumer closed"))
 }
 
 pub(super) async fn forward(
@@ -59,17 +56,17 @@ pub(super) async fn forward(
 )]
 mod tests {
     use super::*;
+    use fshell_engine::{ControlPayload, StderrPayload};
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
     use tokio::sync::mpsc;
 
     fn bytes(payload: PipelinePayload) -> Vec<u8> {
-        let PipelinePayload::Structured(diag) = payload else {
+        let PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Bytes(bytes))) = payload
+        else {
             panic!("expected stderr transport");
         };
-        assert!(diag.is_stderr_stream());
-        assert!(diag.reported_status().is_none());
-        diag.stderr_bytes().unwrap().to_vec()
+        bytes.to_vec()
     }
 
     #[tokio::test]

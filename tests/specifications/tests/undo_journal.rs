@@ -69,7 +69,7 @@ fn each_undo_reaches_one_command_further_back() -> io::Result<()> {
         &undo(&fixture)?,
         1,
         "",
-        "FSH-EXEC-005\n\n  × undo: nothing to undo\n\n",
+        "<command-line>:1:1: error[FSH-EXEC-005]: undo: nothing to undo\n",
     );
     fixture.close()
 }
@@ -86,8 +86,8 @@ fn a_file_changed_since_the_command_is_left_alone() -> io::Result<()> {
         &undo(&fixture)?,
         1,
         "",
-        "FSH-EXEC-005\n\n  × undo: `echo x > a.txt; echo y > b.txt` cannot be undone: b.txt \
-         changed since it ran\n\n",
+        "<command-line>:1:1: error[FSH-EXEC-005]: undo: `echo x > a.txt; echo y > b.txt` \
+         cannot be undone: b.txt changed since it ran\n",
     );
     assert_eq!(fixture.read_file("a.txt")?, b"x\n");
     assert_eq!(fixture.read_file("b.txt")?, b"edited later\n");
@@ -131,7 +131,7 @@ fn a_script_file_is_not_journaled() -> io::Result<()> {
         &undo(&fixture)?,
         1,
         "",
-        "FSH-EXEC-005\n\n  × undo: nothing to undo\n\n",
+        "<command-line>:1:1: error[FSH-EXEC-005]: undo: nothing to undo\n",
     );
     assert_eq!(fixture.read_file("f.txt")?, b"new\n");
     fixture.close()

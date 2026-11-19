@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use bytes::Bytes;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::{ResourceHandle, Val};
 use fshell_engine::{CapAction, Env, PipeSender, PipelinePayload};
 use std::ffi::CString;
@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 /// Write rendered text to stdout. A consumer that stopped reading (`df | head`)
 /// closes the pipe, which is the end of the output, not a failure.
-pub fn write_stdout(text: &str) -> Result<(), ShellError> {
+pub fn write_stdout(text: &str) -> Result<(), Diagnostic> {
     use std::io::Write;
     match std::io::stdout().lock().write_all(text.as_bytes()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        Err(error) => Err(ShellError::new(
+        Err(error) => Err(Diagnostic::for_code(
             fshell_core::diagnostic::ErrorCode::General,
             format!("cannot write to stdout: {error}"),
         )),
@@ -25,7 +25,7 @@ pub fn write_stdout(text: &str) -> Result<(), ShellError> {
 
 /// Emit rendered text: printed when the builtin writes directly, otherwise sent
 /// into the pipeline as one string record.
-pub async fn emit_text(env: &Env, tx: &PipeSender, text: String) -> Result<(), ShellError> {
+pub async fn emit_text(env: &Env, tx: &PipeSender, text: String) -> Result<(), Diagnostic> {
     if env.writes_directly() {
         return write_stdout(&text);
     }
@@ -59,7 +59,7 @@ pub fn split_byte_lines(b: &Bytes) -> Vec<Bytes> {
     out
 }
 
-pub fn check_read_file(env: &Env, cmd: &str, path: PathBuf) -> Result<(), ShellError> {
+pub fn check_read_file(env: &Env, cmd: &str, path: PathBuf) -> Result<(), Diagnostic> {
     env.enforce_capability(cmd, CapAction::ReadFile(path.clone()))?;
     env.track_read(path);
     Ok(())
@@ -68,7 +68,7 @@ pub fn check_read_file(env: &Env, cmd: &str, path: PathBuf) -> Result<(), ShellE
 pub fn change_dir_and_update_caps(
     target_path: &std::path::Path,
     env: &Env,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     let old_pwd = env.cwd();
     let resolved = if target_path.is_absolute() {
         target_path.to_path_buf()
@@ -79,7 +79,7 @@ pub fn change_dir_and_update_caps(
     let canonical = match resolved.canonicalize() {
         Ok(c) => c,
         Err(e) => {
-            return Err(ShellError::io_error(
+            return Err(Diagnostic::io_error(
                 format!("Failed to change directory to {:?}: {}", target_path, e),
                 None,
             ));
@@ -87,10 +87,11 @@ pub fn change_dir_and_update_caps(
     };
 
     if !canonical.is_dir() {
-        return Err(ShellError::io_error(
+        return Err(Diagnostic::for_code(
+            fshell_core::diagnostic::ErrorCode::NotDirectory,
             format!("Not a directory: {:?}", target_path),
-            None,
-        ));
+        )
+        .with_help("A directory can only be entered; check the path."));
     }
 
     env.enforce_capability("cd", CapAction::ReadDir(canonical.clone()))?;

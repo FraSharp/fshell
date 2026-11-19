@@ -6,12 +6,13 @@
 //! the general evaluator. Operators are the evaluator's own, so both paths
 //! agree on values and errors.
 
+use crate::Env;
 use crate::eval::{
     eval_binop, member_access_dispatch, negate, regex_matches, resolve_ident_value, val_to_bool,
+    with_diagnostic_span,
 };
-use crate::{EngineError, Env};
+use fshell_core::diagnostic::Diagnostic;
 use fshell_core::{BinOp, Expr, FxIndexMap, StringPart, Val};
-use miette::SourceSpan;
 use ustr::Ustr;
 
 pub(crate) type Record = FxIndexMap<Ustr, Val>;
@@ -47,7 +48,7 @@ pub(crate) enum RowExpr {
     /// Errors from `expr` are located at `span` unless they already are.
     Located {
         expr: Box<RowExpr>,
-        span: SourceSpan,
+        span: Option<fshell_core::span::Span>,
     },
 }
 
@@ -56,7 +57,7 @@ impl RowExpr {
         Some(match expr {
             Expr::Spanned { expr, span } => RowExpr::Located {
                 expr: Box::new(Self::compile(expr)?),
-                span: *span,
+                span: Some(span.clone()),
             },
             Expr::Null => RowExpr::Value(Val::Null),
             Expr::Bool(b) => RowExpr::Value(Val::Bool(*b)),
@@ -102,7 +103,7 @@ impl RowExpr {
         match expr {
             Expr::Spanned { expr, span } => Some(RowExpr::Located {
                 expr: Box::new(Self::compile_projection(expr)?),
-                span: *span,
+                span: Some(span.clone()),
             }),
             Expr::Ident(name) => Some(RowExpr::Field {
                 key: Ustr::from(name),
@@ -125,7 +126,7 @@ impl RowExpr {
 
     /// Evaluate against `record`. `scope` is the stage's enclosing
     /// environment, consulted for a name the record does not hold.
-    pub(crate) fn eval(&self, record: &Record, scope: &Env) -> Result<Val, EngineError> {
+    pub(crate) fn eval(&self, record: &Record, scope: &Env) -> Result<Val, Diagnostic> {
         match self {
             RowExpr::Value(val) => Ok(val.clone()),
             RowExpr::Name { key } => Ok(match record.get(key) {
@@ -154,12 +155,9 @@ impl RowExpr {
             RowExpr::Matches { subject, pattern } => {
                 Ok(regex_matches(&subject.eval(record, scope)?, pattern))
             }
-            RowExpr::Located { expr, span } => expr.eval(record, scope).map_err(|mut err| {
-                if err.span().is_none() {
-                    err.set_span(*span);
-                }
-                err
-            }),
+            RowExpr::Located { expr, span } => expr
+                .eval(record, scope)
+                .map_err(|err| with_diagnostic_span(err, span.clone())),
         }
     }
 }

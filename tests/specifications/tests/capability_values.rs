@@ -5,6 +5,7 @@
 //! typed tokens, `with caps` extends the grants for its block only, and every
 //! enforcement decision lands in the audit log.
 
+use fshell_core::diagnostic::Diagnostic;
 use fshell_core::{Parser, ResourceHandle, Val};
 use fshell_engine::{EngineError, Env, eval_stmt};
 
@@ -16,8 +17,11 @@ fn strict_environment() -> Env {
 }
 
 /// Evaluate `source` statement by statement, stopping at the first failure.
-async fn run(source: &str, env: &Env) -> Result<(), EngineError> {
+async fn run(source: &str, env: &Env) -> Result<(), Diagnostic> {
     for stmt in Parser::new(source)
+        .with_source(std::sync::Arc::new(fshell_core::span::SourceFile::eval(
+            source,
+        )))
         .parse_statements()
         .expect("valid script")
     {
@@ -76,7 +80,7 @@ async fn with_caps_grants_for_its_block_only_and_audits_each_decision() {
     let denied = run("export SPEC_SCOPED=outside", &env)
         .await
         .expect_err("the grant must not outlive its block");
-    assert!(denied.to_string().contains("Capability denied"), "{denied}");
+    assert!(denied.message().contains("Capability denied"), "{denied:?}");
     assert_eq!(
         exported(&env, "SPEC_SCOPED"),
         Some(Val::String("inside".into()))
@@ -197,14 +201,16 @@ async fn with_caps_rejects_an_argument_that_names_no_capability() {
         ("with caps(\"nonsense\") { echo no }", "`nonsense`"),
         ("with caps(3) { echo no }", "Int"),
     ] {
-        match run(source, &env).await {
-            Err(EngineError::TypeMismatch {
-                found: actual,
-                span: Some(_),
-                ..
-            }) => assert_eq!(actual, found, "{source}"),
-            other => unreachable!("{source}: expected a type mismatch, got {other:?}"),
-        }
+        let error = run(source, &env)
+            .await
+            .expect_err("a non-capability is a type mismatch");
+        assert_eq!(
+            error.code(),
+            fshell_core::diagnostic::ErrorCode::TypeError,
+            "{source}: {error:?}"
+        );
+        assert!(error.message().contains(found), "{source}: {error:?}");
+        assert!(!error.labels().is_empty(), "{source}: {error:?}");
     }
 }
 
@@ -227,10 +233,14 @@ async fn a_sealed_session_grants_nothing_beyond_its_manifest() {
     .await
     .expect("a grant the manifest covers");
     assert_eq!(exported(&env, "SPEC_IN"), Some(Val::String("yes".into())));
-    assert!(matches!(
-        run("with caps(\"env.write:OTHER\") { export OTHER=no }", &env).await,
-        Err(EngineError::CapabilityDenied { cmd_name, .. }) if cmd_name == "with caps"
-    ));
+    let error = run("with caps(\"env.write:OTHER\") { export OTHER=no }", &env)
+        .await
+        .expect_err("the manifest does not include this grant");
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::CapabilityDenied
+    );
+    assert!(error.message().contains("with caps"), "{error:?}");
     assert_eq!(exported(&env, "OTHER"), None);
 }
 
@@ -263,7 +273,7 @@ fn a_sealed_session_keeps_the_destructive_command_guard() {
     let refused = fshell_bridge::check_destructive_command("rm", &words, &env, None)
         .expect_err("the guard holds without a terminal to confirm at");
     assert_eq!(
-        refused.code,
+        refused.code(),
         fshell_core::diagnostic::ErrorCode::PermissionDenied
     );
 }

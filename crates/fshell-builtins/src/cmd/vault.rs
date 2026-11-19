@@ -9,13 +9,13 @@
 )]
 
 use crate::error::BuiltinError;
+use fshell_core::Diagnostic;
 use fshell_core::RwLock;
-use fshell_core::ShellError;
+use fshell_core::span::Span;
 use fshell_core::{FxIndexMap, Val};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_terminal::FshellBackend;
 use fshell_terminal::input::{InputEvent, InputPoll, Key, KeyAction, UnixEventSource};
-use miette::SourceSpan;
 use nu_ansi_term::{Color, Style};
 use ratatui::{
     Terminal,
@@ -99,7 +99,7 @@ static SESSION_KEYS: RwLock<Option<SessionKeys>> = RwLock::new(None);
 
 // CRYPTOGRAPHY SCHEME (fshell-hash based)
 
-pub fn get_random_bytes(buf: &mut [u8]) -> Result<(), ShellError> {
+pub fn get_random_bytes(buf: &mut [u8]) -> Result<(), Diagnostic> {
     if getrandom::fill(buf).is_ok() {
         return Ok(());
     }
@@ -108,7 +108,7 @@ pub fn get_random_bytes(buf: &mut [u8]) -> Result<(), ShellError> {
             return Ok(());
         }
     }
-    Err(ShellError::from(
+    Err(Diagnostic::from(
         "secure random generation failed: no entropy source available",
     ))
 }
@@ -144,7 +144,7 @@ pub fn pad_data(plaintext: &[u8]) -> Vec<u8> {
     padded
 }
 
-pub fn unpad_data(padded: &[u8]) -> Result<Vec<u8>, ShellError> {
+pub fn unpad_data(padded: &[u8]) -> Result<Vec<u8>, Diagnostic> {
     if padded.is_empty() || padded.len() % 4096 != 0 || padded.len() < 2 {
         return Err("Invalid padded data block size".to_string().into());
     }
@@ -222,7 +222,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 struct RawModeGuard;
 
 impl RawModeGuard {
-    fn new() -> Result<Self, ShellError> {
+    fn new() -> Result<Self, Diagnostic> {
         fshell_terminal::enable_raw_mode()
             .map_err(|e| format!("Failed to enable raw mode: {}", e))?;
         Ok(Self)
@@ -235,7 +235,7 @@ impl Drop for RawModeGuard {
     }
 }
 
-pub fn read_password_prompt(prompt: &str) -> Result<String, ShellError> {
+pub fn read_password_prompt(prompt: &str) -> Result<String, Diagnostic> {
     print!("{}", prompt);
     let _ = std::io::stdout().flush();
 
@@ -245,7 +245,7 @@ pub fn read_password_prompt(prompt: &str) -> Result<String, ShellError> {
     loop {
         let key_event = match input
             .poll(Duration::from_millis(100))
-            .map_err(|error| ShellError::from(format!("Terminal input failed: {error}")))?
+            .map_err(|error| Diagnostic::from(format!("Terminal input failed: {error}")))?
         {
             InputPoll::Event(InputEvent::Key(key)) => key,
             InputPoll::Event(_) | InputPoll::Timeout => continue,
@@ -391,9 +391,9 @@ pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20] {
     sha1(&outer)
 }
 
-pub fn generate_totp(secret_b32: &str, time_sec: u64) -> Result<String, ShellError> {
+pub fn generate_totp(secret_b32: &str, time_sec: u64) -> Result<String, Diagnostic> {
     let key =
-        base32_decode(secret_b32).ok_or_else(|| ShellError::from("Invalid Base32 Secret Key"))?;
+        base32_decode(secret_b32).ok_or_else(|| Diagnostic::from("Invalid Base32 Secret Key"))?;
     let counter = time_sec / 30;
     let hmac_res = hmac_sha1(&key, &counter.to_be_bytes());
 
@@ -557,15 +557,15 @@ struct EncryptedVault {
     mac: String,
 }
 
-fn get_vault_path() -> Result<PathBuf, ShellError> {
+fn get_vault_path() -> Result<PathBuf, Diagnostic> {
     if let Some(cfg) = fshell_engine::config_dir() {
         Ok(cfg.join("vault.enc"))
     } else {
-        Err(ShellError::from("Could not locate config directory"))
+        Err(Diagnostic::from("Could not locate config directory"))
     }
 }
 
-fn load_vault_file(path: &Path, password: &str) -> Result<Vec<VaultEntry>, ShellError> {
+fn load_vault_file(path: &Path, password: &str) -> Result<Vec<VaultEntry>, Diagnostic> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("Failed to open vault: {}", e))?;
     let enc_vault: EncryptedVault =
         serde_json::from_reader(&mut f).map_err(|e| format!("Corrupt vault structure: {}", e))?;
@@ -585,7 +585,7 @@ fn load_vault_file(path: &Path, password: &str) -> Result<Vec<VaultEntry>, Shell
 
     let computed_mac = compute_mac(&mac_key, &ciphertext, &iv_arr, &salt_arr);
     if !constant_time_eq(&computed_mac, &stored_mac) {
-        return Err(ShellError::from(
+        return Err(Diagnostic::from(
             "Password incorrect or vault tampered with",
         ));
     }
@@ -599,7 +599,7 @@ fn load_vault_file(path: &Path, password: &str) -> Result<Vec<VaultEntry>, Shell
     Ok(entries)
 }
 
-fn save_vault_file(path: &Path, entries: &[VaultEntry], password: &str) -> Result<(), ShellError> {
+fn save_vault_file(path: &Path, entries: &[VaultEntry], password: &str) -> Result<(), Diagnostic> {
     let mut salt = [0u8; 16];
     get_random_bytes(&mut salt)?;
 
@@ -690,7 +690,7 @@ fn clear_session_keys() {
     *SESSION_KEYS.write() = None;
 }
 
-fn load_vault_with_session(path: &Path, _env: &Env) -> Result<Vec<VaultEntry>, ShellError> {
+fn load_vault_with_session(path: &Path, _env: &Env) -> Result<Vec<VaultEntry>, Diagnostic> {
     if let Some((enc_key, mac_key)) = get_active_session_keys() {
         let mut f =
             std::fs::File::open(path).map_err(|e| format!("Failed to open vault: {}", e))?;
@@ -710,13 +710,13 @@ fn load_vault_with_session(path: &Path, _env: &Env) -> Result<Vec<VaultEntry>, S
 
         let computed_mac = compute_mac(&mac_key, &ciphertext, &iv_arr, &salt_arr);
         if !constant_time_eq(&computed_mac, &stored_mac) {
-            return Err(ShellError::from("Session key invalid or vault modified"));
+            return Err(Diagnostic::from("Session key invalid or vault modified"));
         }
 
         let padded_plaintext = decrypt_payload(&enc_key, &ciphertext, &iv_arr);
         let plaintext = unpad_data(&padded_plaintext)?;
         let entries: Vec<VaultEntry> =
-            serde_json::from_slice(&plaintext).map_err(|e| ShellError::from(format!("{}", e)))?;
+            serde_json::from_slice(&plaintext).map_err(|e| Diagnostic::from(format!("{}", e)))?;
         Ok(entries)
     } else {
         let pwd = read_password_prompt("Enter master password: ")?;
@@ -729,7 +729,7 @@ fn save_vault_with_session(
     path: &Path,
     entries: &[VaultEntry],
     _env: &Env,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     if let Some((enc_key, mac_key)) = get_active_session_keys() {
         let mut salt = [0u8; 16];
         get_random_bytes(&mut salt)?;
@@ -915,7 +915,7 @@ pub fn entry_to_val_map(entry: &VaultEntry, reveal: bool) -> Val {
 
 // TUI: OPTION A (WATCH MODE)
 
-pub fn watch_totps(entries: &[VaultEntry]) -> Result<(), ShellError> {
+pub fn watch_totps(entries: &[VaultEntry]) -> Result<(), Diagnostic> {
     let totp_entries: Vec<&VaultEntry> =
         entries.iter().filter(|e| e.totp_secret.is_some()).collect();
     if totp_entries.is_empty() {
@@ -981,7 +981,7 @@ pub fn watch_totps(entries: &[VaultEntry]) -> Result<(), ShellError> {
 
         let key_event = match input
             .poll(Duration::from_millis(500))
-            .map_err(|error| ShellError::from(format!("Terminal input failed: {error}")))?
+            .map_err(|error| Diagnostic::from(format!("Terminal input failed: {error}")))?
         {
             InputPoll::Event(InputEvent::Key(key)) => key,
             InputPoll::Event(_) | InputPoll::Timeout => continue,
@@ -999,12 +999,12 @@ pub fn watch_totps(entries: &[VaultEntry]) -> Result<(), ShellError> {
 
 // TUI: OPTION B (FULL RATATUI UI EXPLICIT EXPLORER)
 
-pub fn run_tui(path: &Path, env: &Env) -> Result<(), ShellError> {
+pub fn run_tui(path: &Path, env: &Env) -> Result<(), Diagnostic> {
     let mut entries = load_vault_with_session(path, env)?;
 
     let mut stdout = std::io::stdout();
     fshell_terminal::ansi::enter_alternate_screen(&mut stdout)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let _raw_guard = RawModeGuard::new()?;
     let mut input = UnixEventSource::new();
 
@@ -1119,7 +1119,7 @@ pub fn run_tui(path: &Path, env: &Env) -> Result<(), ShellError> {
                                 let rem = 30 - (now % 30);
                                 format!("{} ({}s remaining)", code, rem)
                             }
-                            Err(e) => format!("Error: {}", e.message),
+                            Err(e) => format!("Error: {}", e.message()),
                         }
                     } else {
                         "None".to_string()
@@ -1159,7 +1159,7 @@ pub fn run_tui(path: &Path, env: &Env) -> Result<(), ShellError> {
 
             let key_event = match input
                 .poll(Duration::from_millis(200))
-                .map_err(|error| ShellError::from(format!("Terminal input failed: {error}")))?
+                .map_err(|error| Diagnostic::from(format!("Terminal input failed: {error}")))?
             {
                 InputPoll::Event(InputEvent::Key(key)) => key,
                 InputPoll::Event(_) | InputPoll::Timeout => continue,
@@ -1276,7 +1276,7 @@ pub fn run_tui(path: &Path, env: &Env) -> Result<(), ShellError> {
 
             println!("\n--- Add New Entry ---");
             if let Err(e) = interactive_add(path, &mut entries, env) {
-                println!("Error adding entry: {}", e.message);
+                println!("Error adding entry: {}", e.message());
                 let _ = read_password_prompt("Press Enter to return...");
             } else {
                 println!("Entry added successfully!");
@@ -1294,7 +1294,7 @@ pub fn run_tui(path: &Path, env: &Env) -> Result<(), ShellError> {
 
             println!("\n--- Edit Entry ---");
             if let Err(e) = interactive_edit(path, &mut entries, db_idx, env) {
-                println!("Error editing entry: {}", e.message);
+                println!("Error editing entry: {}", e.message());
                 let _ = read_password_prompt("Press Enter to return...");
             } else {
                 println!("Entry modified successfully!");
@@ -1318,7 +1318,7 @@ pub fn run_tui(path: &Path, env: &Env) -> Result<(), ShellError> {
             {
                 entries.remove(db_idx);
                 if let Err(e) = save_vault_with_session(path, &entries, env) {
-                    println!("Failed to save changes: {}", e.message);
+                    println!("Failed to save changes: {}", e.message());
                     let _ = read_password_prompt("Press Enter to return...");
                 }
             }
@@ -1337,16 +1337,16 @@ fn interactive_add(
     path: &Path,
     entries: &mut Vec<VaultEntry>,
     env: &Env,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     print!("Entry Name: ");
     let _ = std::io::stdout().flush();
     let mut name = String::new();
     std::io::stdin()
         .read_line(&mut name)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let name = name.trim().to_string();
     if name.is_empty() {
-        return Err(ShellError::from("Name cannot be empty"));
+        return Err(Diagnostic::from("Name cannot be empty"));
     }
 
     print!("Username / Account: ");
@@ -1354,7 +1354,7 @@ fn interactive_add(
     let mut username = String::new();
     std::io::stdin()
         .read_line(&mut username)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let username = username.trim().to_string();
     let username_opt = if username.is_empty() {
         None
@@ -1385,7 +1385,7 @@ fn interactive_add(
     let mut url = String::new();
     std::io::stdin()
         .read_line(&mut url)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let url = url.trim().to_string();
     let url_opt = if url.is_empty() { None } else { Some(url) };
 
@@ -1394,7 +1394,7 @@ fn interactive_add(
     let mut totp = String::new();
     std::io::stdin()
         .read_line(&mut totp)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let totp = totp.trim().to_string();
     let totp_opt = if totp.is_empty() { None } else { Some(totp) };
 
@@ -1403,7 +1403,7 @@ fn interactive_add(
     let mut tags_str = String::new();
     std::io::stdin()
         .read_line(&mut tags_str)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let tags: Vec<String> = tags_str
         .split(',')
         .map(|t| t.trim().to_string())
@@ -1415,7 +1415,7 @@ fn interactive_add(
     let mut notes = String::new();
     std::io::stdin()
         .read_line(&mut notes)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let notes = notes.trim().to_string();
     let notes_opt = if notes.is_empty() { None } else { Some(notes) };
 
@@ -1448,7 +1448,7 @@ fn interactive_edit(
     entries: &mut [VaultEntry],
     idx: usize,
     env: &Env,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     let entry = &mut entries[idx];
 
     print!("Entry Name [{}]: ", entry.name);
@@ -1456,7 +1456,7 @@ fn interactive_edit(
     let mut name = String::new();
     std::io::stdin()
         .read_line(&mut name)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let name = name.trim().to_string();
     if !name.is_empty() {
         entry.name = name;
@@ -1470,7 +1470,7 @@ fn interactive_edit(
     let mut username = String::new();
     std::io::stdin()
         .read_line(&mut username)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let username = username.trim().to_string();
     if !username.is_empty() {
         entry.username = Some(username);
@@ -1488,7 +1488,7 @@ fn interactive_edit(
     let mut url = String::new();
     std::io::stdin()
         .read_line(&mut url)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let url = url.trim().to_string();
     if !url.is_empty() {
         entry.url = Some(url);
@@ -1502,7 +1502,7 @@ fn interactive_edit(
     let mut totp = String::new();
     std::io::stdin()
         .read_line(&mut totp)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let totp = totp.trim().to_string();
     if !totp.is_empty() {
         entry.totp_secret = Some(totp);
@@ -1513,7 +1513,7 @@ fn interactive_edit(
     let mut tags_str = String::new();
     std::io::stdin()
         .read_line(&mut tags_str)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let tags_str = tags_str.trim().to_string();
     if !tags_str.is_empty() {
         entry.tags = tags_str
@@ -1528,7 +1528,7 @@ fn interactive_edit(
     let mut notes = String::new();
     std::io::stdin()
         .read_line(&mut notes)
-        .map_err(|e| ShellError::from(format!("{}", e)))?;
+        .map_err(|e| Diagnostic::from(format!("{}", e)))?;
     let notes = notes.trim().to_string();
     if !notes.is_empty() {
         entry.notes = Some(notes);
@@ -1547,8 +1547,8 @@ pub fn vault_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut subcommand = "ui".to_string();
     let mut sub_args = Vec::new();
 
@@ -1934,7 +1934,7 @@ pub fn vault_builtin(
                 let mut confirm = String::new();
                 std::io::stdin()
                     .read_line(&mut confirm)
-                    .map_err(|e| ShellError::from(format!("{}", e)))?;
+                    .map_err(|e| Diagnostic::from(format!("{}", e)))?;
                 if confirm.trim().to_lowercase() != "y" {
                     return Err("Delete aborted".to_string().into());
                 }
@@ -2086,7 +2086,7 @@ pub fn vault_builtin(
     Ok(())
 }
 
-fn show_vault_help(tx: PipeSender) -> Result<(), ShellError> {
+fn show_vault_help(tx: PipeSender) -> Result<(), Diagnostic> {
     let help = "Usage: vault <subcommand> [args...]
 
 fshell Secure Secrets Vault & Authenticator Manager

@@ -8,14 +8,14 @@
 
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
-use fshell_core::{FxIndexMap, ShellError};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, FxIndexMap};
 use fshell_disk::Space;
 use fshell_disk::human::{blocks_kib, human_size};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, Positional, Shadowing, Signature, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::cmp::max;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -286,8 +286,8 @@ pub async fn df_builtin(
     args: Arguments,
     env: Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let parsed = DfArgs::from_arguments(&args);
 
     let paths: Vec<PathBuf> = parsed
@@ -320,7 +320,7 @@ pub async fn df_builtin(
     })
     .await
     .map_err(|error| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::General,
             format!("df: the measurement task stopped: {error}"),
         )
@@ -351,11 +351,11 @@ pub async fn df_builtin(
     if failures.is_empty() {
         return Ok(());
     }
-    Err(ShellError::new(
+    Err(Diagnostic::command(
         ErrorCode::CommandFailed,
         format!("df: {}", failures.join("\ndf: ")),
     )
-    .with_exit_status(1))
+    .with_status(fshell_core::diagnostic::ExitStatus::new(1)))
 }
 
 #[cfg(test)]

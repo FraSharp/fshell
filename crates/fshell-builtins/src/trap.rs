@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::{Env, PipeSender, PipeStream, Signal};
-use miette::SourceSpan;
 
 pub fn trap_builtin(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
     env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     // trap [options] [action] [signal...]
     // trap -p           — list traps
     // trap              — list traps (POSIX)

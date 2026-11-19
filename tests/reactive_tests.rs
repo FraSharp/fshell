@@ -24,11 +24,15 @@ async fn test_integration_reactive_cell_rejects_mutation() {
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert!(
-        err.contains("Mutation"),
-        "Expected mutation rejection, got: {}",
+        err.message().contains("Mutation"),
+        "Expected mutation rejection, got: {:?}",
         err
     );
-    assert!(err.contains("rm"), "Expected rm to be named, got: {}", err);
+    assert!(
+        err.message().contains("rm"),
+        "Expected rm to be named, got: {:?}",
+        err.message()
+    );
 }
 
 #[tokio::test]

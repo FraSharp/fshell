@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::{PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 pub async fn string_builtin(
@@ -13,15 +13,15 @@ pub async fn string_builtin(
     args: Vec<Val>,
     _env: fshell_engine::Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut raw_args: Vec<String> = Vec::new();
     for arg in &args {
         raw_args.push(arg.to_text());
     }
 
     if raw_args.is_empty() {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             "string: expected a subcommand (split, trim, upper, lower, contains, starts-with, ends-with, substring)",
         ).maybe_with_span(span));
@@ -38,11 +38,11 @@ async fn run_string_op(
     sub_args: &[String],
     in_rx: Option<PipeStream>,
     tx: &PipeSender,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     match subcommand {
         "split" => {
             let (text, delimiter) = parse_split_args(sub_args)?;
-            let lines = process_input_text(in_rx, &text).await;
+            let lines = process_input_text(in_rx, tx, &text).await;
             for line in &lines {
                 let parts: Vec<Val> = line
                     .split(&delimiter)
@@ -56,7 +56,7 @@ async fn run_string_op(
             Ok(())
         }
         "trim" => {
-            let lines = process_input_text(in_rx, &sub_args.first().cloned().unwrap_or_default()).await;
+            let lines = process_input_text(in_rx, tx, &sub_args.first().cloned().unwrap_or_default()).await;
             for line in &lines {
                 let trimmed = line.trim();
                 if tx.send(PipelinePayload::Data(Arc::new(Val::String(trimmed.to_string())))).await.is_err() {
@@ -66,7 +66,7 @@ async fn run_string_op(
             Ok(())
         }
         "upper" => {
-            let lines = process_input_text(in_rx, &sub_args.first().cloned().unwrap_or_default()).await;
+            let lines = process_input_text(in_rx, tx, &sub_args.first().cloned().unwrap_or_default()).await;
             for line in &lines {
                 let upper = line.to_uppercase();
                 if tx.send(PipelinePayload::Data(Arc::new(Val::String(upper)))).await.is_err() {
@@ -76,7 +76,7 @@ async fn run_string_op(
             Ok(())
         }
         "lower" => {
-            let lines = process_input_text(in_rx, &sub_args.first().cloned().unwrap_or_default()).await;
+            let lines = process_input_text(in_rx, tx, &sub_args.first().cloned().unwrap_or_default()).await;
             for line in &lines {
                 let lower = line.to_lowercase();
                 if tx.send(PipelinePayload::Data(Arc::new(Val::String(lower)))).await.is_err() {
@@ -87,7 +87,7 @@ async fn run_string_op(
         }
         "contains" => {
             let (text, needle) = parse_two_args(sub_args, "contains")?;
-            let lines = process_input_text(in_rx, &text).await;
+            let lines = process_input_text(in_rx, tx, &text).await;
             for line in &lines {
                 let result = line.contains(&needle);
                 if tx.send(PipelinePayload::Data(Arc::new(Val::Bool(result)))).await.is_err() {
@@ -98,7 +98,7 @@ async fn run_string_op(
         }
         "starts-with" => {
             let (text, prefix) = parse_two_args(sub_args, "starts-with")?;
-            let lines = process_input_text(in_rx, &text).await;
+            let lines = process_input_text(in_rx, tx, &text).await;
             for line in &lines {
                 let result = line.starts_with(&prefix);
                 if tx.send(PipelinePayload::Data(Arc::new(Val::Bool(result)))).await.is_err() {
@@ -109,7 +109,7 @@ async fn run_string_op(
         }
         "ends-with" => {
             let (text, suffix) = parse_two_args(sub_args, "ends-with")?;
-            let lines = process_input_text(in_rx, &text).await;
+            let lines = process_input_text(in_rx, tx, &text).await;
             for line in &lines {
                 let result = line.ends_with(&suffix);
                 if tx.send(PipelinePayload::Data(Arc::new(Val::Bool(result)))).await.is_err() {
@@ -120,7 +120,7 @@ async fn run_string_op(
         }
         "substring" => {
             let (text, start, length) = parse_substring_args(sub_args)?;
-            let lines = process_input_text(in_rx, &text).await;
+            let lines = process_input_text(in_rx, tx, &text).await;
             for line in &lines {
                 let chars: Vec<char> = line.chars().collect();
                 let start_idx = start.max(0) as usize;
@@ -146,7 +146,7 @@ async fn run_string_op(
             let text = if !sub_args.is_empty() {
                 sub_args.join(" ")
             } else {
-                let lines = process_input_text(in_rx, "").await;
+                let lines = process_input_text(in_rx, tx, "").await;
                 lines.join("\n")
             };
             let count = text.chars().count();
@@ -162,7 +162,13 @@ async fn run_string_op(
     }
 }
 
-async fn process_input_text(in_rx: Option<PipeStream>, fallback: &str) -> Vec<String> {
+/// The text records `string` operates on. Upstream stderr and diagnostics are
+/// not input: they pass through to this stage's output unchanged.
+async fn process_input_text(
+    in_rx: Option<PipeStream>,
+    tx: &PipeSender,
+    fallback: &str,
+) -> Vec<String> {
     if let Some(mut rx) = in_rx {
         let mut texts = Vec::new();
         while let Some(payload) = rx.recv().await {
@@ -174,8 +180,8 @@ async fn process_input_text(in_rx: Option<PipeStream>, fallback: &str) -> Vec<St
                     // Bytes payloads are dropped by this stage.
                     continue;
                 }
-                PipelinePayload::Structured(d) => {
-                    eprintln!("string: warning: {}", d.report);
+                control @ PipelinePayload::Control(_) => {
+                    let _ = tx.send(control).await;
                 }
             }
         }
@@ -190,7 +196,7 @@ async fn process_input_text(in_rx: Option<PipeStream>, fallback: &str) -> Vec<St
     }
 }
 
-fn parse_split_args(args: &[String]) -> Result<(String, String), ShellError> {
+fn parse_split_args(args: &[String]) -> Result<(String, String), Diagnostic> {
     match args.len() {
         0 => Err("string split: expected <delimiter> or <text> <delimiter>"
             .to_string()
@@ -202,10 +208,10 @@ fn parse_split_args(args: &[String]) -> Result<(String, String), ShellError> {
     }
 }
 
-fn parse_two_args(args: &[String], subcmd: &str) -> Result<(String, String), ShellError> {
+fn parse_two_args(args: &[String], subcmd: &str) -> Result<(String, String), Diagnostic> {
     match args.len() {
         0 => Err(
-            ShellError::missing_argument("string", subcmd, None).with_help(format!(
+            Diagnostic::missing_argument("string", subcmd, None).with_help(format!(
                 "Usage: string {subcmd} <text> <needle> or pipe text | string {subcmd} <needle>"
             )),
         ),
@@ -216,7 +222,7 @@ fn parse_two_args(args: &[String], subcmd: &str) -> Result<(String, String), She
     }
 }
 
-fn parse_substring_args(args: &[String]) -> Result<(String, i64, Option<i64>), ShellError> {
+fn parse_substring_args(args: &[String]) -> Result<(String, i64, Option<i64>), Diagnostic> {
     match args.len() {
         0 => Err(
             "string substring: expected <start> [length] or <text> <start> [length]"

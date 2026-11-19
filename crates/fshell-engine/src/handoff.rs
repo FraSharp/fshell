@@ -22,6 +22,10 @@ pub struct HandoffState {
     pub hooks: FxHashMap<String, Vec<String>>,
     pub last_exit_code: i64,
     pub last_duration_secs: f64,
+    /// The diagnostic `$last_error` and `explain` report, with the snippet
+    /// windows needed to render it without the original source.
+    #[serde(default)]
+    pub last_error: Option<fshell_core::diagnostic::SerializedDiagnostic>,
     /// The undo step a child shell's redirections are journaled into.
     #[serde(default)]
     pub undo_step: Option<std::path::PathBuf>,
@@ -55,6 +59,7 @@ impl HandoffState {
             hooks: hooks.clone(),
             last_exit_code: env.exit_code(),
             last_duration_secs: duration.as_secs_f64(),
+            last_error: env.get_last_error().as_ref().map(|diag| diag.serialized()),
             undo_step: crate::undo::current_step(),
         }
     }

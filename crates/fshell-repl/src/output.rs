@@ -19,7 +19,7 @@ pub(crate) struct OutputSummary {
     pub byte_count: usize,
 }
 
-pub(crate) async fn run(pipeline: &Pipeline, env: &Env, source: &str) -> OutputSummary {
+pub(crate) async fn run(pipeline: &Pipeline, env: &Env) -> OutputSummary {
     let (tx, mut rx) = mpsc::channel(fshell_engine::pipeline_channel_size(env));
     let producer_env = env.clone();
     let pipeline = pipeline.clone();
@@ -29,7 +29,7 @@ pub(crate) async fn run(pipeline: &Pipeline, env: &Env, source: &str) -> OutputS
             let _ = fshell_engine::send_with_backpressure(
                 &producer_env,
                 &tx_error,
-                PipelinePayload::Structured(error.into()),
+                PipelinePayload::diagnostic(error),
             )
             .await;
         }
@@ -38,9 +38,8 @@ pub(crate) async fn run(pipeline: &Pipeline, env: &Env, source: &str) -> OutputS
     // Commands that produce no payload need no formatter task or output buffer.
     let result = if let Some(first) = rx.recv().await {
         let worker_env = env.clone();
-        let source = source.to_owned();
         tokio::task::spawn_blocking(move || {
-            drain(rx, first, &worker_env, &source, io::stdout(), io::stderr())
+            drain(rx, first, &worker_env, io::stdout(), io::stderr())
         })
         .await
         .map_err(|error| error.to_string())
@@ -49,8 +48,7 @@ pub(crate) async fn run(pipeline: &Pipeline, env: &Env, source: &str) -> OutputS
         Ok(OutputSummary::default())
     };
     let mut summary = result.unwrap_or_else(|error| {
-        env.report_stage_error();
-        eprintln!("output formatter error: {error}");
+        report_formatter_error(env, error);
         OutputSummary {
             has_errors: true,
             ..OutputSummary::default()
@@ -59,9 +57,13 @@ pub(crate) async fn run(pipeline: &Pipeline, env: &Env, source: &str) -> OutputS
     // Even on a failed display write, command completion must not race a live
     // producer's terminal/job guards. Closing rx makes backpressured sends stop.
     if let Err(error) = producer.await {
-        env.report_stage_error();
+        let diag = fshell_core::diagnostic::Diagnostic::engine(
+            fshell_core::diagnostic::ErrorCode::PipelineError,
+            format!("pipeline task failed: {error}"),
+        );
+        env.render_diagnostic(&diag);
+        env.record_stage_failure(diag);
         summary.has_errors = true;
-        eprintln!("pipeline task failed: {error}");
     }
     summary
 }
@@ -70,7 +72,6 @@ fn drain<W: Write, E: Write>(
     mut rx: mpsc::Receiver<PipelinePayload>,
     first: PipelinePayload,
     env: &Env,
-    source: &str,
     output: W,
     mut errors: E,
 ) -> io::Result<OutputSummary> {
@@ -119,34 +120,33 @@ fn drain<W: Write, E: Write>(
                 output.write_all(&bytes)?;
                 last_stdout_byte = bytes.last().copied().or(last_stdout_byte);
             }
-            PipelinePayload::Structured(diag) => {
+            PipelinePayload::Control(control) => {
                 output.flush()?;
-                if let Some(bytes) = diag.stderr_bytes() {
-                    fshell_tty::mark_cursor_state_unknown_for_stderr_output(bytes);
-                    errors.write_all(bytes)?;
-                } else if let Some(text) = diag.stderr_text() {
-                    write_stderr_record(&mut errors, &text)?;
-                } else {
-                    summary.has_errors = true;
-                    if !fshell_engine::is_condition_false_diag(&diag) {
-                        let config = {
-                            let options = env.options.read();
-                            fshell_render::RenderConfig {
-                                format: options.error_format,
-                                color: options.error_color,
-                                is_interactive: true,
+                match control {
+                    fshell_engine::ControlPayload::Stderr(fshell_engine::StderrPayload::Bytes(
+                        bytes,
+                    )) => {
+                        fshell_tty::mark_cursor_state_unknown_for_stderr_output(&bytes);
+                        errors.write_all(&bytes)?;
+                    }
+                    fshell_engine::ControlPayload::Stderr(fshell_engine::StderrPayload::Text(
+                        text,
+                    )) => {
+                        write_stderr_record(&mut errors, &text)?;
+                    }
+                    fshell_engine::ControlPayload::Diagnostic(diag) => {
+                        let effective = env.classify(&diag);
+                        if !effective.suppressed && !fshell_engine::is_condition_false_diag(&diag) {
+                            summary.has_errors |= effective.severity.is_error();
+                            env.record_diagnostic(&diag);
+                            let sink = fshell_render::Sink::new(
+                                fshell_render::Destination::Stderr,
+                                env.render_settings(),
+                            );
+                            if let Some(rendered) = sink.render(&diag, env) {
+                                writeln!(errors, "{rendered}")?;
                             }
-                        };
-                        env.set_last_error_with_source(
-                            diag.clone(),
-                            source.to_owned(),
-                            "repl".into(),
-                        );
-                        writeln!(
-                            errors,
-                            "{}",
-                            fshell_render::render(diag, None, "pipeline", &config)
-                        )?;
+                        }
                     }
                 }
                 errors.flush()?;
@@ -178,6 +178,16 @@ fn write_stderr_record(writer: &mut impl Write, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The value display failed to write: the shell's own I/O, not the command's.
+pub(crate) fn report_formatter_error(env: &Env, error: impl std::fmt::Display) {
+    let diag = fshell_core::diagnostic::Diagnostic::engine(
+        fshell_core::diagnostic::ErrorCode::ShellIoError,
+        format!("output formatter error: {error}"),
+    );
+    env.render_diagnostic(&diag);
+    env.record_stage_failure(diag);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,7 +201,7 @@ mod tests {
         let mut output = Vec::new();
         let mut errors = Vec::new();
         let summary = match rx.blocking_recv() {
-            Some(first) => drain(rx, first, &Env::new(), "test", &mut output, &mut errors).unwrap(),
+            Some(first) => drain(rx, first, &Env::new(), &mut output, &mut errors).unwrap(),
             None => OutputSummary::default(),
         };
         (summary, output, errors)
@@ -254,7 +264,6 @@ mod tests {
             rx,
             PipelinePayload::Bytes(b"early".as_slice().into()),
             &Env::new(),
-            "test",
             &mut output,
             Vec::new(),
         )
@@ -265,19 +274,16 @@ mod tests {
 
     #[test]
     fn stderr_is_output_not_an_execution_error() {
-        let (summary, _, errors) = collect(vec![PipelinePayload::Structured(
-            fshell_core::FshDiag::new(fshell_core::diagnostic::StderrBytes(b"progress\r".to_vec())),
-        )]);
+        let (summary, _, errors) =
+            collect(vec![PipelinePayload::stderr_bytes(b"progress\r".to_vec())]);
         assert!(!summary.has_errors);
         assert_eq!(errors, b"progress\r");
     }
 
     #[test]
     fn subprocess_stderr_preserves_bytes_without_record_conversion() {
-        let (summary, _, errors) = collect(vec![PipelinePayload::Structured(
-            fshell_core::FshDiag::new(fshell_core::diagnostic::StderrBytes(
-                b"\0\xffprogress\r".to_vec(),
-            )),
+        let (summary, _, errors) = collect(vec![PipelinePayload::stderr_bytes(
+            b"\0\xffprogress\r".to_vec(),
         )]);
         assert!(!summary.has_errors);
         assert_eq!(errors, b"\0\xffprogress\r");

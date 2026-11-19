@@ -5,7 +5,7 @@
 
 use super::{CommandSpec, FlagValue, OptionSyntax, Value, ValueKind};
 use crate::suggestions::closest;
-use fshell_core::{ErrorCode, FxIndexMap, ShellError, Val};
+use fshell_core::{Diagnostic, ErrorCode, FxIndexMap, Val};
 use std::fmt;
 
 /// What a command line asks for.
@@ -193,7 +193,7 @@ impl fmt::Display for ArgumentError {
 
 impl std::error::Error for ArgumentError {}
 
-impl From<ArgumentError> for ShellError {
+impl From<ArgumentError> for Diagnostic {
     fn from(error: ArgumentError) -> Self {
         let code = match error.kind {
             ArgumentErrorKind::MissingValue { .. }
@@ -206,8 +206,8 @@ impl From<ArgumentError> for ShellError {
             | ArgumentErrorKind::UnknownSubcommand { suggestion, .. } => suggestion.clone(),
             _ => None,
         };
-        let shell_error =
-            ShellError::new(code, error.to_string()).with_help(format!("usage: {}", error.usage));
+        let shell_error = Diagnostic::for_code(code, error.to_string())
+            .with_help(format!("usage: {}", error.usage));
         match suggestion {
             Some(suggestion) => shell_error.with_suggestion(suggestion),
             None => shell_error,

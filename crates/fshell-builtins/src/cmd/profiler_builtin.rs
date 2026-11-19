@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Flag, Signature};
 use fshell_engine::profiler::{ProfilerCategory, ProfilerEdge, ProfilerEntry};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,8 +59,8 @@ pub fn profile_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     match args.subcommand().map(|sub| sub.spec().name) {
         Some("on") => {
             env.profiler.write().set_enabled(true);
@@ -116,7 +116,7 @@ fn compute_load_pct(self_time: Duration, total: Duration) -> f64 {
     self_time.as_secs_f64() / total.as_secs_f64() * 100.0
 }
 
-fn print_flat_report(env: &Env, tx: &PipeSender) -> Result<(), ShellError> {
+fn print_flat_report(env: &Env, tx: &PipeSender) -> Result<(), Diagnostic> {
     let state = env.profiler.read();
 
     if !state.is_enabled() {
@@ -281,7 +281,7 @@ fn render_tree_line(node: &DisplayNode, prefix: &str, is_last: bool, lines: &mut
     }
 }
 
-fn print_tree_report(env: &Env, tx: &PipeSender) -> Result<(), ShellError> {
+fn print_tree_report(env: &Env, tx: &PipeSender) -> Result<(), Diagnostic> {
     let state = env.profiler.read();
 
     if !state.is_enabled() {

@@ -4,10 +4,10 @@
 //! Built-in `chart` command: render ASCII/ANSI bar charts, histograms, and summary tables from pipeline data.
 
 use crate::error::BuiltinError;
+use fshell_core::span::Span;
 use fshell_core::theme::{Theme, ThemeColor};
-use fshell_core::{ShellError, Val};
+use fshell_core::{Diagnostic, Val};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use unicode_width::UnicodeWidthStr;
@@ -31,8 +31,8 @@ pub fn chart_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut by_field: Option<String> = None;
     let mut val_field: Option<String> = None;
     let mut count_mode = false;
@@ -278,8 +278,8 @@ pub fn chart_builtin(
                     PipelinePayload::Data(val_arc) => {
                         items.push(val_arc);
                     }
-                    PipelinePayload::Structured(data) => {
-                        let _ = tx.send(PipelinePayload::Structured(data)).await;
+                    PipelinePayload::Control(data) => {
+                        let _ = tx.send(PipelinePayload::Control(data)).await;
                     }
                     PipelinePayload::Bytes(_) => {}
                 }

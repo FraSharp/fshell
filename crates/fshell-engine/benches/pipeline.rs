@@ -4,7 +4,6 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use fshell_core::{Expr, Pipeline, PipelineStage, StringPart, Val};
 use fshell_engine::{Env, PipelinePayload, execute_pipeline};
-use miette::SourceSpan;
 use std::hint::black_box;
 
 fn make_env_with_items(count: usize) -> (tokio::runtime::Runtime, Env) {
@@ -48,7 +47,7 @@ fn pipeline_filter(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Filter {
                 condition: Expr::BinaryOp {
@@ -90,12 +89,12 @@ fn pipeline_sort(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: false,
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
         ],
         boundaries: vec![1],
@@ -130,7 +129,7 @@ fn pipeline_map(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Map {
                 projections: vec![Expr::Ident("name".to_string())],
@@ -168,7 +167,7 @@ fn pipeline_multi_stage(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Filter {
                 condition: Expr::BinaryOp {
@@ -180,7 +179,7 @@ fn pipeline_multi_stage(c: &mut Criterion) {
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: false,
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Map {
                 projections: vec![Expr::Ident("name".to_string())],
@@ -219,7 +218,7 @@ fn pipeline_grep_10k(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::CommandCall {
                 name: "grep".into(),
@@ -227,7 +226,7 @@ fn pipeline_grep_10k(c: &mut Criterion) {
                     "item_5".to_string(),
                 )])],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
         ],
         boundaries: vec![1],
@@ -261,7 +260,7 @@ fn pipeline_count_10k(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Count,
         ],
@@ -296,7 +295,7 @@ fn pipeline_limit_10k_100(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Limit {
                 amount: Expr::Int(100),
@@ -333,12 +332,12 @@ fn pipeline_sort_desc_10k(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: true,
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
         ],
         boundaries: vec![1],
@@ -372,7 +371,7 @@ fn pipeline_filter_string_10k(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Filter {
                 condition: Expr::BinaryOp {
@@ -415,7 +414,7 @@ fn pipeline_multi_stage_all_10k(c: &mut Criterion) {
                 name: "items".to_string(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Filter {
                 condition: Expr::BinaryOp {
@@ -427,13 +426,13 @@ fn pipeline_multi_stage_all_10k(c: &mut Criterion) {
             PipelineStage::Sort {
                 column: "value".to_string(),
                 descending: false,
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::CommandCall {
                 name: "grep".into(),
                 args: vec![Expr::String(vec![StringPart::unquoted("item".to_string())])],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             PipelineStage::Map {
                 projections: vec![Expr::Ident("name".to_string())],

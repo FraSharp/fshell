@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 pub fn complete_builtin(
@@ -14,8 +14,8 @@ pub fn complete_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut command_name = None;
     let mut list_all = false;
     let mut erase = false;
@@ -54,7 +54,7 @@ pub fn complete_builtin(
             }
             "-c" | "--context" => {
                 if i + 1 >= args.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::MissingArgument,
                         "Missing value for context option",
                     )
@@ -63,7 +63,7 @@ pub fn complete_builtin(
                 let ctx_val = match &args[i + 1] {
                     Val::String(s) => s,
                     _ => {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             "Context must be a string",
                         )
@@ -75,7 +75,7 @@ pub fn complete_builtin(
             }
             "-s" | "--short" => {
                 if i + 1 >= args.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::MissingArgument,
                         "Missing value for short option",
                     )
@@ -84,7 +84,7 @@ pub fn complete_builtin(
                 let s_val = match &args[i + 1] {
                     Val::String(s) => s,
                     _ => {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             "Short option must be a string",
                         )
@@ -96,7 +96,7 @@ pub fn complete_builtin(
             }
             "--long" => {
                 if i + 1 >= args.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::MissingArgument,
                         "Missing value for --long option",
                     )
@@ -105,7 +105,7 @@ pub fn complete_builtin(
                 let l_val = match &args[i + 1] {
                     Val::String(s) => s,
                     _ => {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             "Long option must be a string",
                         )
@@ -117,7 +117,7 @@ pub fn complete_builtin(
             }
             "-d" | "--desc" | "--description" => {
                 if i + 1 >= args.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::MissingArgument,
                         "Missing value for description option",
                     )
@@ -126,7 +126,7 @@ pub fn complete_builtin(
                 let d_val = match &args[i + 1] {
                     Val::String(s) => s,
                     _ => {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             "Description must be a string",
                         )
@@ -138,7 +138,7 @@ pub fn complete_builtin(
             }
             "-a" | "--arguments" | "-W" => {
                 if i + 1 >= args.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::MissingArgument,
                         "Missing value for arguments option",
                     )
@@ -147,7 +147,7 @@ pub fn complete_builtin(
                 let a_val = match &args[i + 1] {
                     Val::String(s) => s,
                     _ => {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             "Arguments must be a string",
                         )
@@ -159,7 +159,7 @@ pub fn complete_builtin(
             }
             "-F" => {
                 if i + 1 >= args.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::MissingArgument,
                         "Missing value for -F option",
                     )
@@ -168,7 +168,7 @@ pub fn complete_builtin(
                 let f_val = match &args[i + 1] {
                     Val::String(s) => s,
                     _ => {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             "-F argument must be a string",
                         )
@@ -180,7 +180,7 @@ pub fn complete_builtin(
             }
             "-C" => {
                 if i + 1 >= args.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::MissingArgument,
                         "Missing value for -C option",
                     )
@@ -189,7 +189,7 @@ pub fn complete_builtin(
                 let c_val = match &args[i + 1] {
                     Val::String(s) => s,
                     _ => {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             "-C argument must be a string",
                         )
@@ -274,10 +274,10 @@ pub fn complete_builtin(
                 let mut reg = env.completions.write();
                 reg.remove(&cmd);
             }
-            fshell_engine::save_completions(env).map_err(ShellError::from)?;
+            fshell_engine::save_completions(env).map_err(Diagnostic::from)?;
             return Ok(());
         } else {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::MissingArgument,
                 "Missing command name to erase",
             )
@@ -325,7 +325,7 @@ pub fn complete_builtin(
     }
 
     drop(reg);
-    fshell_engine::save_completions(env).map_err(ShellError::from)?;
+    fshell_engine::save_completions(env).map_err(Diagnostic::from)?;
 
     Ok(())
 }
@@ -336,8 +336,8 @@ pub fn compgen_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let arg_strs: Vec<String> = args
         .iter()
         .map(|v| match v {

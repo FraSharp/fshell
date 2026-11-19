@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 use ustr::ustr;
 
@@ -47,8 +47,8 @@ pub fn files_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let path_str = args
         .operand("DIRECTORY")
         .map_or_else(|| ".".to_string(), Val::to_text);
@@ -71,7 +71,7 @@ async fn scan_dir(
     start_path: std::path::PathBuf,
     tx: &PipeSender,
     env: &Env,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     let mut stack = vec![(start_path, 0)];
 
     while let Some((path, depth)) = stack.pop() {

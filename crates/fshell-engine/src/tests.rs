@@ -11,7 +11,6 @@ use fshell_core::{
     FxIndexMap, LiteralPattern, MatchArm, MatchPattern, Param, Parser, Pipeline, PipelineStage,
     ResourceHandle, SerializationFormat, StringPart, TimeUnit, TypeConstraint, Val,
 };
-use miette::SourceSpan;
 use std::sync::atomic::Ordering;
 use ustr::ustr;
 
@@ -230,26 +229,28 @@ mod tests {
 
     #[test]
     fn finalize_mixed_takes_last_hard_error_message() {
-        let hard_a = FshDiag::new(EngineError::Generic {
+        let hard_a = EngineError::Generic {
             message: "first failure".to_string(),
             span: None,
-        });
-        let hard_b = FshDiag::new(EngineError::Generic {
+        }
+        .diagnostic();
+        let hard_b = EngineError::Generic {
             message: "last failure".to_string(),
             span: None,
-        });
+        }
+        .diagnostic();
         let failures = vec![
-            PipelineFailure::Hard(Some(hard_a)),
+            PipelineFailure::Hard(hard_a),
             PipelineFailure::ConditionFalse,
-            PipelineFailure::Hard(Some(hard_b)),
+            PipelineFailure::Hard(hard_b),
         ];
         let outcomes = ledger(1);
         record(&outcomes, 0, 2);
         let outcome = pipeline_finalize(&outcomes, failures, false);
         assert_eq!(outcome.exit_code, 2);
         match outcome.failure {
-            Some(PipelineFailure::Hard(Some(diag))) => {
-                assert!(diag.report.to_string().contains("last failure"));
+            Some(PipelineFailure::Hard(diag)) => {
+                assert!(diag.message().contains("last failure"));
             }
             other => panic!("expected PipelineFailure::Hard, got {other:?}"),
         }
@@ -257,12 +258,13 @@ mod tests {
 
     #[test]
     fn finalize_pipefail_synthesizes_exit_1_when_last_stage_succeeded() {
-        let failures = vec![PipelineFailure::Hard(Some(FshDiag::new(
+        let failures = vec![PipelineFailure::Hard(
             EngineError::Generic {
                 message: "boom".to_string(),
                 span: None,
-            },
-        )))];
+            }
+            .diagnostic(),
+        )];
         let outcomes = ledger(1);
         record(&outcomes, 0, 0);
         let outcome = pipeline_finalize(&outcomes, failures, true);
@@ -272,12 +274,13 @@ mod tests {
 
     #[test]
     fn finalize_pipefail_prefers_nonzero_last_exit_code() {
-        let failures = vec![PipelineFailure::Hard(Some(FshDiag::new(
+        let failures = vec![PipelineFailure::Hard(
             EngineError::Generic {
                 message: "boom".to_string(),
                 span: None,
-            },
-        )))];
+            }
+            .diagnostic(),
+        )];
         let outcomes = ledger(1);
         record(&outcomes, 0, 5);
         let outcome = pipeline_finalize(&outcomes, failures, true);
@@ -470,7 +473,7 @@ mod tests {
     #[test]
     fn test_binop_add_type_error() {
         let err = eval_binop(BinOp::Add, Val::Int(1), Val::Bool(true)).unwrap_err();
-        assert!(matches!(err, EngineError::TypeMismatch { .. }));
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::TypeError);
     }
 
     #[test]
@@ -534,13 +537,19 @@ mod tests {
     #[test]
     fn test_binop_div_int_by_zero() {
         let err = eval_binop(BinOp::Div, Val::Int(5), Val::Int(0)).unwrap_err();
-        assert!(matches!(err, EngineError::DivisionByZero { .. }));
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::DivisionByZero
+        );
     }
 
     #[test]
     fn test_binop_div_float_by_zero() {
         let err = eval_binop(BinOp::Div, Val::Float(5.0), Val::Float(0.0)).unwrap_err();
-        assert!(matches!(err, EngineError::DivisionByZero { .. }));
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::DivisionByZero
+        );
     }
 
     #[test]
@@ -679,7 +688,7 @@ mod tests {
     #[test]
     fn test_binop_compare_type_error() {
         let err = eval_binop(BinOp::Lt, Val::Int(1), Val::Bool(true)).unwrap_err();
-        assert!(matches!(err, EngineError::TypeMismatch { .. }));
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::TypeError);
         assert_eq!(
             eval_binop(BinOp::Lte, Val::Float(1.0), Val::Int(2)).unwrap(),
             Val::Bool(true)
@@ -727,33 +736,45 @@ mod tests {
     #[test]
     fn test_binop_logical_type_error() {
         let err = eval_binop(BinOp::And, Val::Bool(true), Val::Int(1)).unwrap_err();
-        assert!(matches!(err, EngineError::TypeMismatch { .. }));
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::TypeError);
         let err = eval_binop(BinOp::Or, Val::Int(0), Val::Bool(false)).unwrap_err();
-        assert!(matches!(err, EngineError::TypeMismatch { .. }));
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::TypeError);
     }
 
     #[test]
     fn test_binop_int_overflow_add() {
         let err = eval_binop(BinOp::Add, Val::Int(i64::MAX), Val::Int(1)).unwrap_err();
-        assert!(matches!(err, EngineError::Generic { .. }));
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::NumericOverflow
+        );
     }
 
     #[test]
     fn test_binop_int_overflow_sub() {
         let err = eval_binop(BinOp::Sub, Val::Int(i64::MIN), Val::Int(1)).unwrap_err();
-        assert!(matches!(err, EngineError::Generic { .. }));
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::NumericOverflow
+        );
     }
 
     #[test]
     fn test_binop_int_overflow_mul() {
         let err = eval_binop(BinOp::Mul, Val::Int(i64::MAX), Val::Int(2)).unwrap_err();
-        assert!(matches!(err, EngineError::Generic { .. }));
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::NumericOverflow
+        );
     }
 
     #[test]
     fn test_binop_int_overflow_div() {
         let err = eval_binop(BinOp::Div, Val::Int(i64::MIN), Val::Int(-1)).unwrap_err();
-        assert!(matches!(err, EngineError::Generic { .. }));
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::NumericOverflow
+        );
     }
     // matches_pattern tests
     #[test]
@@ -916,7 +937,7 @@ mod tests {
             name: "$myvar".into(),
             args: vec![],
             env: vec![],
-            span: SourceSpan::new(0.into(), 0),
+            span: fshell_core::span::Span::detached(),
         };
         assert!(is_query_stage(&stage, &FxHashMap::default()));
     }
@@ -927,7 +948,7 @@ mod tests {
             name: "ls".into(),
             args: vec![],
             env: vec![],
-            span: SourceSpan::new(0.into(), 0),
+            span: fshell_core::span::Span::detached(),
         };
         let contracts = FxHashMap::from_iter([(
             "ls".into(),
@@ -945,7 +966,7 @@ mod tests {
             name: "some_builtin".into(),
             args: vec![],
             env: vec![],
-            span: SourceSpan::new(0.into(), 0),
+            span: fshell_core::span::Span::detached(),
         };
         let mut registry = FxHashMap::default();
         registry.insert("some_builtin".into(), crate::BuiltinContract::default());
@@ -958,7 +979,7 @@ mod tests {
             name: "unknown_cmd".into(),
             args: vec![],
             env: vec![],
-            span: SourceSpan::new(0.into(), 0),
+            span: fshell_core::span::Span::detached(),
         };
         assert!(!is_query_stage(&stage, &FxHashMap::default()));
     }
@@ -981,7 +1002,7 @@ mod tests {
             &PipelineStage::Sort {
                 column: "x".into(),
                 descending: false,
-                span: miette::SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             },
             &FxHashMap::default()
         ));
@@ -1189,7 +1210,10 @@ mod tests {
         let err = eval_expr(&Expr::Variable("undefined".into()), &env)
             .await
             .unwrap_err();
-        assert!(matches!(err, EngineError::VariableNotFound { .. }));
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::VariableNotFound
+        );
     }
 
     #[tokio::test]
@@ -1218,7 +1242,7 @@ mod tests {
             member: "nonexistent".into(),
         };
         let err = eval_expr(&expr, &env).await.unwrap_err();
-        assert_eq!(err.to_string(), "Map has no field 'nonexistent'");
+        assert_eq!(err.message(), "Map has no field 'nonexistent'");
     }
 
     #[tokio::test]
@@ -1231,7 +1255,7 @@ mod tests {
         };
         let err = eval_expr(&expr, &env).await.unwrap_err();
         assert_eq!(
-            err.to_string(),
+            err.message(),
             "Member access is only supported on Map, ObjectGraph, or capability modules"
         );
     }
@@ -1265,7 +1289,7 @@ mod tests {
                 name: "$items".into(),
                 args: vec![],
                 env: vec![],
-                span: SourceSpan::new(0.into(), 0),
+                span: fshell_core::span::Span::detached(),
             }],
             boundaries: Vec::new(),
         };
@@ -1283,7 +1307,7 @@ mod tests {
             rhs: Box::new(Expr::Bool(true)),
         };
         let err = eval_expr(&expr, &env).await.unwrap_err();
-        assert!(matches!(err, EngineError::TypeMismatch { .. }));
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::TypeError);
     }
     // eval_stmt tests
     #[tokio::test]
@@ -1327,12 +1351,16 @@ mod tests {
                 ty: None,
                 expr: Expr::Int(10),
             }],
-            catch_var: "e".into(),
-            catch_body: vec![Stmt::Let {
-                name: "caught".into(),
-                ty: None,
-                expr: Expr::Bool(true),
-            }],
+            catch: Some(fshell_core::CatchClause {
+                var: "e".into(),
+                status: false,
+                body: vec![Stmt::Let {
+                    name: "caught".into(),
+                    ty: None,
+                    expr: Expr::Bool(true),
+                }],
+            }),
+            finally_body: None,
         };
         eval_stmt(&stmt, &env, false).await.unwrap();
         let vars = env.vars.read();
@@ -1348,12 +1376,16 @@ mod tests {
         let env = Env::new();
         let stmt = Stmt::TryCatch {
             try_body: vec![Stmt::Expr(Expr::Variable("nonexistent".into()))],
-            catch_var: "err".into(),
-            catch_body: vec![Stmt::Let {
-                name: "handled".into(),
-                ty: None,
-                expr: Expr::Bool(true),
-            }],
+            catch: Some(fshell_core::CatchClause {
+                var: "err".into(),
+                status: false,
+                body: vec![Stmt::Let {
+                    name: "handled".into(),
+                    ty: None,
+                    expr: Expr::Bool(true),
+                }],
+            }),
+            finally_body: None,
         };
         eval_stmt(&stmt, &env, false).await.unwrap();
         let vars = env.vars.read();
@@ -1379,12 +1411,16 @@ mod tests {
         let env = Env::new();
         let stmt = Stmt::TryCatch {
             try_body: vec![Stmt::Expr(Expr::Variable("bad".into()))],
-            catch_var: "err_msg".into(),
-            catch_body: vec![Stmt::Let {
-                name: "logged".into(),
-                ty: None,
-                expr: Expr::Ident("err_msg".into()),
-            }],
+            catch: Some(fshell_core::CatchClause {
+                var: "err_msg".into(),
+                status: false,
+                body: vec![Stmt::Let {
+                    name: "logged".into(),
+                    ty: None,
+                    expr: Expr::Ident("err_msg".into()),
+                }],
+            }),
+            finally_body: None,
         };
         eval_stmt(&stmt, &env, false).await.unwrap();
         let vars = env.vars.read();
@@ -1412,21 +1448,29 @@ mod tests {
             try_body: vec![
                 Stmt::TryCatch {
                     try_body: vec![Stmt::Expr(Expr::Variable("inner_bad".into()))],
-                    catch_var: "inner_err".into(),
-                    catch_body: vec![Stmt::Let {
-                        name: "inner_handled".into(),
-                        ty: None,
-                        expr: Expr::Bool(true),
-                    }],
+                    catch: Some(fshell_core::CatchClause {
+                        var: "inner_err".into(),
+                        status: false,
+                        body: vec![Stmt::Let {
+                            name: "inner_handled".into(),
+                            ty: None,
+                            expr: Expr::Bool(true),
+                        }],
+                    }),
+                    finally_body: None,
                 },
                 Stmt::Expr(Expr::Variable("outer_bad".into())),
             ],
-            catch_var: "outer_err".into(),
-            catch_body: vec![Stmt::Let {
-                name: "outer_handled".into(),
-                ty: None,
-                expr: Expr::Bool(true),
-            }],
+            catch: Some(fshell_core::CatchClause {
+                var: "outer_err".into(),
+                status: false,
+                body: vec![Stmt::Let {
+                    name: "outer_handled".into(),
+                    ty: None,
+                    expr: Expr::Bool(true),
+                }],
+            }),
+            finally_body: None,
         };
         eval_stmt(&stmt, &env, false).await.unwrap();
         let vars = env.vars.read();
@@ -1483,16 +1527,16 @@ mod tests {
                     name: "rm".into(),
                     args: vec![],
                     env: vec![],
-                    span: SourceSpan::new(0.into(), 0),
+                    span: fshell_core::span::Span::detached(),
                 }],
                 boundaries: Vec::new(),
             },
         };
         let err = eval_stmt(&stmt, &env, false).await.unwrap_err();
         assert!(
-            err.to_string().contains("Mutation"),
+            err.message().contains("Mutation"),
             "Expected mutation rejection, got: {}",
-            err
+            err.message()
         );
     }
 
@@ -1527,7 +1571,7 @@ mod tests {
                         name: "rm".into(),
                         args: vec![],
                         env: vec![],
-                        span: SourceSpan::new(0.into(), 0),
+                        span: fshell_core::span::Span::detached(),
                     }],
                     boundaries: Vec::new(),
                 },
@@ -1537,9 +1581,11 @@ mod tests {
         // declaration is not refused as a mutation.
         let res = eval_stmt(&stmt, &env, false).await;
         assert!(
-            !matches!(res, Err(EngineError::MutationNotAllowed { .. })),
+            res.as_ref().err().is_none_or(
+                |error| error.code() != fshell_core::diagnostic::ErrorCode::ImmutableVariable
+            ),
             "Expected unsafe to allow mutation, got: {:?}",
-            res.err()
+            res.as_ref().err()
         );
         let cells = env.reactive.cells.read();
         assert!(cells.contains_key("x"));
@@ -1695,7 +1741,7 @@ mod tests {
             }],
         };
         let err = eval_stmt(&stmt, &env, false).await.unwrap_err();
-        assert!(matches!(err, EngineError::MatchNonExhaustive { .. }));
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::RuntimeError);
     }
 
     #[tokio::test]
@@ -1710,17 +1756,21 @@ mod tests {
                             name: "write".into(),
                             args: vec![],
                             env: vec![],
-                            span: SourceSpan::new(0.into(), 0),
+                            span: fshell_core::span::Span::detached(),
                         }],
                         boundaries: Vec::new(),
                     },
                 }],
-                catch_var: "e".into(),
-                catch_body: vec![Stmt::Let {
-                    name: "caught".into(),
-                    ty: None,
-                    expr: Expr::Bool(true),
-                }],
+                catch: Some(fshell_core::CatchClause {
+                    var: "e".into(),
+                    status: false,
+                    body: vec![Stmt::Let {
+                        name: "caught".into(),
+                        ty: None,
+                        expr: Expr::Bool(true),
+                    }],
+                }),
+                finally_body: None,
             }],
         };
         let res = eval_stmt(&stmt, &env, false).await;
@@ -1772,7 +1822,8 @@ mod tests {
         });
 
         let res = eval_stmt(&stmt, &env, false).await;
-        assert!(res.is_err());
+        assert_eq!(res.expect("interrupt is flow"), Flow::Interrupted);
+        assert_eq!(env.exit_code(), 130);
         assert_eq!(env.vars.read().get("triggered"), Some(&Val::Bool(true)));
     }
 
@@ -1815,8 +1866,11 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             crate::register_posix_handler(
-                |content: String, _args: Vec<String>, env: crate::Env, _capture: bool| async move {
-                    for line in content.lines() {
+                |source: std::sync::Arc<fshell_core::span::SourceFile>,
+                 _args: Vec<String>,
+                 env: crate::Env,
+                 _capture: bool| async move {
+                    for line in source.source_text().lines() {
                         let line = line.trim();
                         if line.starts_with("FOO=") {
                             env.vars
@@ -2163,12 +2217,10 @@ mod proptests {
     }
 
     fn hard_failure(message: &str) -> crate::PipelineFailure {
-        crate::PipelineFailure::Hard(Some(fshell_core::diagnostic::FshDiag::from(
-            fshell_core::ShellError::new(
-                fshell_core::diagnostic::ErrorCode::CommandFailed,
-                message.to_string(),
-            ),
-        )))
+        crate::PipelineFailure::Hard(fshell_core::Diagnostic::for_code(
+            fshell_core::diagnostic::ErrorCode::CommandFailed,
+            message.to_string(),
+        ))
     }
 
     /// A pipeline ledger with `stages` command slots.
@@ -2224,13 +2276,24 @@ mod proptests {
         // `nosuchcmd | count`: the missing command is recorded in its own slot,
         // and the last stage's silence is its success, so `$?` is 0.
         let outcomes = ledger(2);
+        let reported = fshell_core::Diagnostic::command(
+            fshell_core::diagnostic::ErrorCode::CommandNotFound,
+            "nosuchcmd",
+        )
+        .with_status(fshell_core::diagnostic::ExitStatus::new(127));
         outcomes.record_failure(
             crate::execution::Slot::Stage(0),
-            crate::PipelineFailure::Reported { status: 127 },
+            crate::PipelineFailure::Reported {
+                status: 127,
+                diagnostic: reported.clone(),
+            },
         );
         let outcome = crate::pipeline_finalize(
             &outcomes,
-            vec![crate::PipelineFailure::Reported { status: 127 }],
+            vec![crate::PipelineFailure::Reported {
+                status: 127,
+                diagnostic: reported,
+            }],
             false,
         );
         assert_eq!(outcome.exit_code, 0);
@@ -2238,9 +2301,17 @@ mod proptests {
 
     #[test]
     fn a_reported_failure_no_stage_recorded_supplies_the_status() {
+        let reported = fshell_core::Diagnostic::command(
+            fshell_core::diagnostic::ErrorCode::CommandNotFound,
+            "nosuchcmd",
+        )
+        .with_status(fshell_core::diagnostic::ExitStatus::new(127));
         let outcome = crate::pipeline_finalize(
             &ledger(1),
-            vec![crate::PipelineFailure::Reported { status: 127 }],
+            vec![crate::PipelineFailure::Reported {
+                status: 127,
+                diagnostic: reported,
+            }],
             false,
         );
         assert_eq!(outcome.exit_code, 127);
@@ -2277,7 +2348,10 @@ mod proptests {
         assert_eq!(env.exit_code(), 5, "`$?` must not move");
 
         let bare = Env::new();
-        bare.report_stage_error();
+        bare.record_stage_failure(fshell_core::diagnostic::Diagnostic::engine(
+            fshell_core::diagnostic::ErrorCode::PipelineError,
+            "bare stage failure",
+        ));
         assert_eq!(bare.recorded_stage_status(), None);
     }
 
@@ -2306,11 +2380,18 @@ mod proptests {
     #[tokio::test]
     async fn reported_utility_errors_keep_their_status() {
         let env = Env::new();
-        let error = fshell_core::ShellError::new(fshell_core::ErrorCode::IoError, "search failed")
-            .with_exit_status(2);
-        let diag = fshell_core::FshDiag::new(error);
-        assert_eq!(diag.reported_status(), Some(2));
-        let failure = crate::classify_diag(diag);
+        let diag = fshell_core::Diagnostic::command(
+            fshell_core::diagnostic::ErrorCode::IoError,
+            "search failed",
+        )
+        .with_status(fshell_core::diagnostic::ExitStatus::new(2));
+        assert_eq!(
+            diag.class(),
+            fshell_core::diagnostic::FailureClass::Command {
+                status: fshell_core::diagnostic::ExitStatus::new(2)
+            }
+        );
+        let failure = crate::classify_diag(&diag, &env).expect("command failure");
         let outcome = crate::pipeline_finalize(&ledger(1), vec![failure], false);
         assert_eq!(outcome.exit_code, 2);
         assert!(matches!(

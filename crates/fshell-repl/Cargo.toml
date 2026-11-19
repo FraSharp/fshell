@@ -23,7 +23,6 @@ fshell-history = { workspace = true }
 nucleo-matcher = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
-miette = { workspace = true }
 ratatui = { workspace = true }
 fshell-terminal = { workspace = true }
 fshell-tty = { workspace = true }

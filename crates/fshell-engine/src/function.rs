@@ -10,9 +10,9 @@
 
 use crate::eval::{ExprOutcome, complete_statement, eval_expr_flow, eval_if_stmt, eval_stmt};
 use crate::pipeline::{check_type_constraint, run_pipeline_statement};
-use crate::{EngineError, Env, Flow, FnDef};
-use fshell_core::diagnostic::{ErrorCode, FshDiag};
-use fshell_core::{Expr, Pipeline, PipelineStage, ShellError, Stmt, TypeConstraint, Val};
+use crate::{Env, Flow, FnDef};
+use fshell_core::diagnostic::{Diagnostic, ErrorCode};
+use fshell_core::{Expr, Pipeline, PipelineStage, Stmt, TypeConstraint, Val};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -54,6 +54,8 @@ pub(crate) enum CallEnd {
     Value(Option<Val>),
     /// It ran `exit`, which ends the shell, not just the function.
     Exit(i32),
+    /// The shell was interrupted; the caller must not continue.
+    Interrupted,
 }
 
 pub(crate) struct Call {
@@ -76,24 +78,24 @@ pub(crate) fn call<'a>(
     def: &'a Arc<FnDef>,
     args: Vec<Val>,
     env: &'a Env,
-) -> Pin<Box<dyn Future<Output = Result<Call, FshDiag>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<Call, Diagnostic>> + Send + 'a>> {
     Box::pin(async move {
         let depth = env.call_depth + 1;
         if depth > MAX_CALL_DEPTH {
-            return Err(FshDiag::from(ShellError::new(
+            return Err(Diagnostic::engine(
                 ErrorCode::InvalidArgument,
                 format!("function `{name}`: calls nested more than {MAX_CALL_DEPTH} deep"),
-            )));
+            ));
         }
         if depth.is_multiple_of(CALLS_PER_TASK) {
             let (task_name, def, env) = (name.to_string(), Arc::clone(def), env.clone());
             return tokio::spawn(async move { run(&task_name, &def, args, &env, depth).await })
                 .await
                 .map_err(|error| {
-                    FshDiag::from(ShellError::new(
+                    Diagnostic::engine(
                         ErrorCode::InternalError,
                         format!("function `{name}`: {error}"),
-                    ))
+                    )
                 })?;
         }
         run(name, def, args, env, depth).await
@@ -106,7 +108,7 @@ async fn run(
     args: Vec<Val>,
     env: &Env,
     depth: usize,
-) -> Result<Call, FshDiag> {
+) -> Result<Call, Diagnostic> {
     let _profile = crate::profiler::ProfilerState::guard_with(
         &env.profiler,
         crate::profiler::ProfilerCategory::FnCall,
@@ -115,15 +117,15 @@ async fn run(
 
     // Arity is exact: a missing argument is an error, never a silent null.
     if args.len() != def.params.len() {
-        return Err(FshDiag::from(ShellError::new(
-            ErrorCode::InvalidArgument,
+        return Err(Diagnostic::engine(
+            ErrorCode::TypeErrorArgCount,
             format!(
                 "function `{name}` expects {} argument{}, got {}",
                 def.params.len(),
                 if def.params.len() == 1 { "" } else { "s" },
                 args.len()
             ),
-        )));
+        ));
     }
     let mut frame = crate::Frame::with_capacity(def.params.len());
     for (param, arg) in def.params.iter().zip(args) {
@@ -150,6 +152,12 @@ async fn run(
                     status: fn_env.exit_code(),
                 });
             }
+            Step::Interrupted => {
+                return Ok(Call {
+                    end: CallEnd::Interrupted,
+                    status: fn_env.exit_code(),
+                });
+            }
         }
     }
 
@@ -171,9 +179,10 @@ enum Step {
     Next(Option<Val>),
     Return(Val),
     Exit(i32),
+    Interrupted,
 }
 
-async fn run_body_statement(stmt: &Stmt, env: &Env) -> Result<Step, FshDiag> {
+async fn run_body_statement(stmt: &Stmt, env: &Env) -> Result<Step, Diagnostic> {
     let flow = match stmt.unpack() {
         // An `if` in statement position also publishes its branch's status,
         // which the value path does not; `eval_if_stmt` returns both.
@@ -215,27 +224,21 @@ async fn run_body_statement(stmt: &Stmt, env: &Env) -> Result<Step, FshDiag> {
             _ => Ok(Step::Next(None)),
         },
         Flow::ConditionFalse => Ok(Step::Next(None)),
-        Flow::Return(v) => Ok(Step::Return(v)),
+        Flow::Return(v, _) => Ok(Step::Return(v)),
         Flow::Exit(code) => Ok(Step::Exit(code)),
-        stray => Err(FshDiag::from(ShellError::new(
-            ErrorCode::InternalError,
-            format!(
-                "stray `{}` in function",
-                stray
-                    .stray_message()
-                    .unwrap_or_else(|| "control flow".to_string())
-            ),
-        ))),
+        Flow::Interrupted => Ok(Step::Interrupted),
+        stray @ (Flow::Break(_) | Flow::Continue(_)) => Err(stray
+            .stray_diagnostic("in function")
+            .expect("break and continue are stray in a function body")),
     }
 }
 
 /// Name what a type constraint error was about: `argument `b` of `add`: ...`.
-fn in_context(error: EngineError, subject: &str) -> EngineError {
-    match error {
-        EngineError::TypeConstraint { message, span } => EngineError::TypeConstraint {
-            message: format!("{subject}: {message}"),
-            span,
-        },
-        other => other,
+fn in_context(error: Diagnostic, subject: &str) -> Diagnostic {
+    if error.code() == ErrorCode::TypeConstraintError {
+        let message = error.message().to_string();
+        error.with_message(format!("{subject}: {message}"))
+    } else {
+        error
     }
 }

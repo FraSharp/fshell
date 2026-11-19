@@ -4,7 +4,6 @@
 
 use fshell_core::{Expr, Parser, Pipeline, Stmt, Val};
 use fshell_engine::{EngineError, Env, collect_pipeline, shape};
-use miette::SourceSpan;
 
 const LS: &[&str] = &[
     "name",
@@ -25,6 +24,9 @@ fn environment() -> Env {
 
 fn pipeline(source: &str) -> Pipeline {
     let stmts = Parser::new(source)
+        .with_source(std::sync::Arc::new(fshell_core::span::SourceFile::eval(
+            source,
+        )))
         .parse_statements()
         .expect("valid native pipeline");
     assert_eq!(stmts.len(), 1, "{source}");
@@ -37,16 +39,40 @@ fn pipeline(source: &str) -> Pipeline {
     }
 }
 
-fn check(source: &str, env: &Env) -> Result<(), EngineError> {
+fn check(source: &str, env: &Env) -> Result<(), fshell_core::diagnostic::Diagnostic> {
     shape::check(&pipeline(source), env)
 }
 
-fn unknown(field: &str, help: &str, offset: usize) -> EngineError {
-    EngineError::UnknownField {
+fn unknown(
+    source: &str,
+    field: &str,
+    help: &str,
+    offset: usize,
+    suggested: Option<&str>,
+) -> fshell_core::diagnostic::Diagnostic {
+    let file = std::sync::Arc::new(fshell_core::span::SourceFile::eval(source));
+    let range = fshell_core::span::SpanRange::new(offset, field.len());
+    let mut diagnostic: fshell_core::diagnostic::Diagnostic = EngineError::UnknownField {
         field: field.to_string(),
         help: help.to_string(),
-        span: Some(SourceSpan::new(offset.into(), field.len())),
+        span: Some(fshell_core::span::Span::new(
+            std::sync::Arc::clone(&file),
+            range,
+        )),
     }
+    .diagnostic();
+    if let Some(suggested) = suggested {
+        diagnostic = diagnostic.with_fix(fshell_core::diagnostic::Fix::new(
+            format!("replace `{field}` with `{suggested}`"),
+            fshell_core::diagnostic::Applicability::MachineApplicable,
+            vec![fshell_core::diagnostic::Edit {
+                source: file,
+                range,
+                replacement: suggested.to_string(),
+            }],
+        ));
+    }
+    diagnostic
 }
 
 fn carried(fields: &[&str]) -> String {
@@ -59,15 +85,33 @@ fn a_stage_naming_an_undeclared_field_is_rejected_where_it_is_named() {
     let near = format!("Did you mean `size`? {}", carried(LS));
     assert_eq!(
         check("ls | map name sise", &env),
-        Err(unknown("sise", &near, 14))
+        Err(unknown(
+            "ls | map name sise",
+            "sise",
+            &near,
+            14,
+            Some("size")
+        ))
     );
     assert_eq!(
         check("ls | sort sise desc", &env),
-        Err(unknown("sise", &near, 10))
+        Err(unknown(
+            "ls | sort sise desc",
+            "sise",
+            &near,
+            10,
+            Some("size")
+        ))
     );
     assert_eq!(
         check("ls | filter sise > 1KB", &env),
-        Err(unknown("sise", &near, 12))
+        Err(unknown(
+            "ls | filter sise > 1KB",
+            "sise",
+            &near,
+            12,
+            Some("size")
+        ))
     );
 }
 
@@ -80,7 +124,7 @@ fn an_unquoted_word_in_a_filter_is_a_field_that_no_record_carries() {
     );
     assert_eq!(
         check("ls | filter type == dir", &env),
-        Err(unknown("dir", &quote, 20))
+        Err(unknown("ls | filter type == dir", "dir", &quote, 20, None))
     );
     assert_eq!(check("ls | filter type == \"dir\"", &env), Ok(()));
 }
@@ -99,7 +143,13 @@ fn the_fields_follow_each_stage() {
     let env = environment();
     assert_eq!(
         check("ls | map name | sort size", &env),
-        Err(unknown("size", &carried(&["name"]), 21))
+        Err(unknown(
+            "ls | map name | sort size",
+            "size",
+            &carried(&["name"]),
+            21,
+            None
+        ))
     );
     let fields = |source: &str| shape::output_fields(&pipeline(source), &env);
     assert_eq!(
@@ -135,7 +185,9 @@ fn a_bound_variable_chooses_the_producer_s_shape() {
     assert_eq!(check("git $sub | map name ahead", &env), Ok(()));
     assert!(matches!(
         check("git $sub | map path", &env),
-        Err(EngineError::UnknownField { field, .. }) if field == "path"
+        Err(error)
+            if error.code() == fshell_core::diagnostic::ErrorCode::UnknownField
+                && error.message().contains("`path`")
     ));
 }
 
@@ -145,7 +197,12 @@ async fn a_rejected_pipeline_runs_no_stage() {
     let error = collect_pipeline(&pipeline("ls | map name sise"), &env)
         .await
         .expect_err("the pipeline is rejected");
-    assert!(matches!(error, EngineError::UnknownField { field, .. } if field == "sise"));
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::UnknownField,
+        "{error:?}"
+    );
+    assert!(error.message().contains("`sise`"), "{error:?}");
 }
 
 /// Every record a producer emits holds only fields its schema declares, so
@@ -171,7 +228,7 @@ async fn every_producer_emits_only_the_fields_it_declares() {
             .unwrap_or_else(|| unreachable!("{source} declares its fields"));
         let records = collect_pipeline(&pipeline, &env)
             .await
-            .unwrap_or_else(|error| unreachable!("{source} failed: {error}"));
+            .unwrap_or_else(|error| unreachable!("{source} failed: {error:?}"));
         for record in records {
             let Val::Map(map) = &record else {
                 unreachable!("{source} emitted a non-record: {record:?}");

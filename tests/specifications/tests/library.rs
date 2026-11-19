@@ -10,6 +10,7 @@
 mod boundary_serialization;
 mod builtin_registry;
 mod capability_values;
+mod diagnostics_flow;
 mod digest_text;
 mod evaluation_effects;
 mod file_colors;

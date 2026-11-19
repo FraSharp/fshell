@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
     Value, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -90,8 +90,8 @@ pub fn sort_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let reverse = args.flag("reverse");
     let key = args.text("key").map(str::to_string);
     let direct_list = match args.operand("LIST") {
@@ -114,13 +114,12 @@ pub fn sort_builtin(
                 match payload {
                     PipelinePayload::Data(val_arc) => {
                         if items.len() + byte_items.len() >= sort_max_items {
-                            env_clone.report_stage_error();
-                            let _ = tx
-                                .send(PipelinePayload::Structured(
-                                    format!("sort: too many items (limit {})", sort_max_items)
-                                        .into(),
-                                ))
-                                .await;
+                            let diag = Diagnostic::for_code(
+                                ErrorCode::SortTooManyItems,
+                                format!("sort: too many items (limit {})", sort_max_items),
+                            );
+                            env_clone.record_stage_failure(diag.clone());
+                            let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
                             // Drain remaining input to avoid back-pressure deadlock
                             while rx.recv().await.is_some() {}
                             return;
@@ -132,8 +131,8 @@ pub fn sort_builtin(
                         // silently dropping them.
                         byte_items.extend(crate::utils::split_byte_lines(&b));
                     }
-                    PipelinePayload::Structured(d) => {
-                        if tx.send(PipelinePayload::Structured(d)).await.is_err() {
+                    PipelinePayload::Control(d) => {
+                        if tx.send(PipelinePayload::Control(d)).await.is_err() {
                             return;
                         }
                     }
@@ -141,21 +140,17 @@ pub fn sort_builtin(
             }
         } else if let Some(list) = direct_list {
             if list.len() > sort_max_items {
-                env_clone.report_stage_error();
-                let _ = tx
-                    .send(PipelinePayload::Structured(
-                        ShellError::new(
-                            ErrorCode::SortTooManyItems,
-                            format!("sort: too many items (limit {})", sort_max_items),
-                        )
-                        .with_help(format!(
-                            "Reduce input size or increase limit with `sort --max-items {}`",
-                            sort_max_items
-                        ))
-                        .maybe_with_span(span)
-                        .into(),
-                    ))
-                    .await;
+                let diag = Diagnostic::for_code(
+                    ErrorCode::SortTooManyItems,
+                    format!("sort: too many items (limit {})", sort_max_items),
+                )
+                .with_help(format!(
+                    "Reduce input size or increase limit with `sort --max-items {}`",
+                    sort_max_items
+                ))
+                .maybe_with_span(span);
+                env_clone.record_stage_failure(diag.clone());
+                let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
                 return;
             }
             items = list.into_iter().map(Arc::new).collect();

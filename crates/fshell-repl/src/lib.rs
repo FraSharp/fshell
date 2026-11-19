@@ -5,13 +5,13 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
 use fshell_core::{Expr, Parser, Stmt, Val};
-use fshell_engine::{EngineError, Env, Flow, PipelinePayload, eval_stmt, is_stdout_a_tty};
+use fshell_engine::{Env, Flow, PipelinePayload, eval_stmt, is_stdout_a_tty};
 use nu_ansi_term::Color;
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 
@@ -135,8 +135,8 @@ async fn history_async_builtin(
     args: fshell_engine::command::Arguments,
     env: Env,
     tx: fshell_engine::PipeSender,
-    _span: Option<miette::SourceSpan>,
-) -> Result<(), fshell_core::ShellError> {
+    _span: Option<fshell_core::span::Span>,
+) -> Result<(), fshell_core::Diagnostic> {
     let options = HistoryOptions::from_arguments(&args, &env);
     if options.stats {
         let stats = tokio::task::spawn_blocking(history_stats)
@@ -182,18 +182,14 @@ async fn history_async_builtin(
             ftui::history_explorer::TuiResult::Cancel => return Ok(()),
         };
         println!("Executing: {}", cmd);
-        match fshell_engine::run_script(&cmd, &env).await {
+        let source_name = format!("<repl:{}>", next_repl_line());
+        match fshell_engine::run_script_named(&cmd, &source_name, &env).await {
             Ok(Flow::Normal) | Ok(Flow::ConditionFalse) => {}
             Ok(Flow::Exit(code)) => env.set_exit_code(code as i64),
-            Ok(flow) => {
-                let msg = flow
-                    .stray_message()
-                    .unwrap_or_else(|| "control flow".to_string());
-                eprintln!("\x1b[1;31merror:\x1b[0m stray `{msg}` at top level");
-                env.set_exit_code(1);
-            }
+            Ok(Flow::Interrupted) => env.set_exit_code(130),
+            Ok(_) => {}
             Err(e) => {
-                eprintln!("\x1b[1;31merror:\x1b[0m {}", e);
+                env.render_diagnostic(&e);
                 env.set_exit_code(1);
             }
         }
@@ -220,8 +216,8 @@ pub fn explore_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: fshell_engine::PipeSender,
-    _span: Option<miette::SourceSpan>,
-) -> Result<(), fshell_core::ShellError> {
+    _span: Option<fshell_core::span::Span>,
+) -> Result<(), fshell_core::Diagnostic> {
     let mut items = Vec::new();
     let mut title = "Pipeline".to_string();
 
@@ -269,8 +265,8 @@ async fn explore_async_builtin(
     args: Vec<Val>,
     env: Env,
     tx: fshell_engine::PipeSender,
-    _span: Option<miette::SourceSpan>,
-) -> Result<(), fshell_core::ShellError> {
+    _span: Option<fshell_core::span::Span>,
+) -> Result<(), fshell_core::Diagnostic> {
     let mut items = Vec::new();
     let mut title = "Pipeline".to_string();
 
@@ -295,10 +291,8 @@ async fn explore_async_builtin(
                     Val::List(l) => items.extend(l.clone()),
                     other => items.push(other.clone()),
                 },
-                fshell_engine::PipelinePayload::Structured(data) => {
-                    let _ = tx
-                        .send(fshell_engine::PipelinePayload::Structured(data))
-                        .await;
+                fshell_engine::PipelinePayload::Control(data) => {
+                    let _ = tx.send(fshell_engine::PipelinePayload::Control(data)).await;
                 }
                 _ => {}
             }
@@ -917,7 +911,14 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         let mut input = String::new();
         if std::io::stdin().read_to_string(&mut input).is_ok() && !input.trim().is_empty() {
             let command_env = env.with_trace_mode(fshell_engine::trace::TraceMode::Script);
-            match fshell_engine::run_script(&input, &command_env).await {
+            match fshell_engine::run_script_named(&input, "<stdin>", &command_env).await {
+                Ok(Flow::Interrupted) => fshell_engine::trace::TraceSink::exit_process(
+                    &env.trace,
+                    env.trace_context,
+                    command_env.trace_mode,
+                    130,
+                    fshell_engine::trace::SpanOutcome::Error,
+                ),
                 Ok(Flow::Exit(code)) => fshell_engine::trace::TraceSink::exit_process(
                     &env.trace,
                     env.trace_context,
@@ -936,7 +937,7 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
                     )
                 }
                 Err(e) => {
-                    eprintln!("\x1b[1;31merror:\x1b[0m {}", e);
+                    env.render_diagnostic(&e);
                     fshell_engine::trace::TraceSink::exit_process(
                         &env.trace,
                         env.trace_context,
@@ -1142,6 +1143,7 @@ fn save_session_state(env: &Env, session_id: &str) {
             hooks: env.hooks.registry.read().clone(),
             last_exit_code: *env.prompt.last_exit_code.read(),
             last_duration_secs: env.prompt.last_duration.read().as_secs_f64(),
+            last_error: env.get_last_error().as_ref().map(|diag| diag.serialized()),
             undo_step: None,
         };
 
@@ -1153,9 +1155,9 @@ fn save_session_state(env: &Env, session_id: &str) {
 
 /// fshell language keywords — used to guard bare-directory navigation from collisions.
 const FSHELL_KEYWORDS: &[&str] = &[
-    "let", "fn", "match", "try", "catch", "with", "caps", "true", "false", "null", "if", "else",
-    "while", "source", "unsafe", "filter", "map", "sort", "grep", "count", "limit", "return",
-    "exit", "quit",
+    "let", "fn", "match", "try", "catch", "finally", "with", "caps", "true", "false", "null", "if",
+    "else", "while", "source", "unsafe", "filter", "map", "sort", "grep", "count", "limit",
+    "return", "exit", "quit",
 ];
 
 /// Attempt to treat `input` as a bare directory path and change into it.
@@ -1244,11 +1246,75 @@ fn try_bare_dir_cd(input: &str, env: &Env, tx: fshell_engine::PipeSender) -> boo
     match cd(None, vec![Val::String(path_str)], env, tx, None) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("\x1b[1;31merror:\x1b[0m {}", e);
-            // Return true: we did handle it (just got an error from cd itself).
+            // Handled: the failure is cd's own, reported like any other line's.
+            env.report_diagnostic(&e);
+            env.set_exit_code(1);
             true
         }
     }
+}
+
+/// Names one REPL line in diagnostics and `explain`. A shell process is one
+/// session, so a process-wide counter is the session's line number.
+static REPL_LINE: AtomicU32 = AtomicU32::new(1);
+
+fn next_repl_line() -> u32 {
+    REPL_LINE.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Offer the line editor the first machine-applicable fix that rewrites this
+/// line and nothing else.
+///
+/// A fix whose edit targets another source, such as a sourced file, is shown
+/// by the report but not applied here. The edited line is put in the buffer
+/// for review; running it remains the user's decision.
+fn offer_fix(env: &Env, repl_line: u32, buffer: &str) {
+    if env.prompt.edit_suggestion.read().is_some() {
+        return;
+    }
+    let Some(diagnostic) = env.get_last_error() else {
+        return;
+    };
+    let source_name = format!("<repl:{repl_line}>");
+    for fix in diagnostic.fixes() {
+        if fix.applicability != fshell_core::diagnostic::Applicability::MachineApplicable {
+            continue;
+        }
+        let Some(source) = fix.edits.first().map(|edit| &edit.source) else {
+            continue;
+        };
+        if source.name() != source_name || source.source_text() != buffer {
+            continue;
+        }
+        let Some(fixed) = fix.apply_to(source) else {
+            continue;
+        };
+        if fixed != buffer {
+            *env.prompt.edit_suggestion.write() = Some(fixed);
+        }
+        return;
+    }
+}
+
+/// Report the line's advisories, and say whether policy denies one.
+///
+/// A denied advisory is a command failure, so the line does not run: policy
+/// asked for a failure and the denial is the failure. The linter sees the
+/// parsed tree, so its advice cannot disagree with what would run.
+fn report_lints(env: &Env, stmts: &[fshell_core::Stmt]) -> bool {
+    let mut denied = false;
+    for diagnostic in fshell_core::linter::lint_statements(stmts) {
+        let effective = env.record_diagnostic(&diagnostic);
+        if effective.suppressed {
+            continue;
+        }
+        env.render_diagnostic(&diagnostic);
+        if let Some(status) = effective.class.status() {
+            env.set_exit_code(i64::from(status.get()));
+            denied = true;
+        }
+    }
+    denied
 }
 
 pub(crate) async fn handle_line_generic(
@@ -1269,10 +1335,12 @@ pub(crate) async fn handle_line_generic(
     };
     let invocation = command_env.begin_invocation();
     fshell_engine::undo::begin_step(line);
-    let result = handle_line_generic_inner(&invocation, line, pwd, session_id).await;
+    let repl_line = next_repl_line();
+    let result = handle_line_generic_inner(&invocation, line, pwd, session_id, repl_line).await;
     if let Err(error) = fshell_engine::undo::finish_step() {
         eprintln!("fsh: undo journal: {error}");
     }
+    offer_fix(&invocation, repl_line, line.trim());
     env.finish_invocation(&invocation);
     if let Some(span) = command_span.take() {
         span.finish(if result.is_err() {
@@ -1295,6 +1363,7 @@ async fn handle_line_generic_inner(
     line: &str,
     pwd: &str,
     session_id: &str,
+    repl_line: u32,
 ) -> Result<(), ()> {
     // Empty line: print newline to scroll down / create visual separation.
     if line.is_empty() {
@@ -1348,7 +1417,7 @@ async fn handle_line_generic_inner(
         if let Ok(Some(selected)) = p.run() {
             let target = std::path::PathBuf::from(pwd).join(&selected);
             if let Err(e) = fshell_builtins::change_dir_and_update_caps(&target, env) {
-                eprintln!("cd error: {}", e);
+                env.report_diagnostic(&e);
             }
         }
         fshell_tty::mark_cursor_state_unknown();
@@ -1551,7 +1620,8 @@ async fn handle_line_generic_inner(
     }
 
     let force_posix = env.options.read().interp_mode == fshell_engine::frontend::InterpMode::Posix;
-    let mut parser = Parser::new(line_trimmed);
+    let line_source = Arc::new(fshell_core::span::SourceFile::repl(repl_line, line_trimmed));
+    let mut parser = Parser::new(line_trimmed).with_source(Arc::clone(&line_source));
     let mut parse_span = env.trace.span(
         env.trace_context,
         "command.parse",
@@ -1612,27 +1682,25 @@ async fn handle_line_generic_inner(
             };
         fshell_engine::frontend::trace_engine("native", reason);
     }
+    let denied = match &parsed {
+        Some(Ok(stmts)) => report_lints(env, stmts),
+        _ => false,
+    };
+    if denied {
+        // A denied advisory is a command failure: no statement runs and the
+        // shell keeps the denied level's status, recorded like any other.
+        parsed = Some(Ok(Vec::new()));
+        exit_code = Some(env.exit_code());
+    }
     match parsed {
-        None => match fshell_engine::frontend::run_posix(line_trimmed, env).await {
+        None => match fshell_engine::frontend::run_posix(Arc::clone(&line_source), env).await {
             Ok(_) => exit_code = Some(env.exit_code()),
             Err(pe) => {
-                if matches!(pe, fshell_engine::EngineError::Interrupted { .. }) {
+                if pe.code() == fshell_core::diagnostic::ErrorCode::Cancelled {
                     env.set_exit_code(130);
                     exit_code = Some(130);
                 } else {
-                    env.set_last_error_with_source(
-                        FshDiag::new(pe.clone()),
-                        line_trimmed.to_string(),
-                        "repl".to_string(),
-                    );
-                    let opts = env.options.read();
-                    let config = fshell_render::RenderConfig {
-                        format: opts.error_format,
-                        color: opts.error_color,
-                        is_interactive: true,
-                    };
-                    let err_str = render_error(pe, line_trimmed, "repl", &config);
-                    eprintln!("{}", err_str);
+                    env.report_posix_diagnostic(&pe);
                     exit_code = Some(1);
                 }
             }
@@ -1644,30 +1712,22 @@ async fn handle_line_generic_inner(
                         Ok(Flow::Exit(code)) => {
                             return leave(env, code).await;
                         }
-                        Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
-                            eprintln!("\x1b[1;31merror:\x1b[0m stray control flow at top level");
+                        Ok(flow @ (Flow::Break(_) | Flow::Continue(_) | Flow::Return(..))) => {
+                            env.report_diagnostic(
+                                &flow.stray_diagnostic("at top level").expect(
+                                    "break, continue and return are stray at the top level",
+                                ),
+                            );
                             exit_code = Some(1);
                             env.set_exit_code(1);
                         }
                         Err(e) => {
-                            if matches!(e, fshell_engine::EngineError::Interrupted { .. }) {
+                            if e.code() == fshell_core::diagnostic::ErrorCode::Cancelled {
                                 env.set_exit_code(130);
                                 exit_code = Some(130);
                                 break;
                             }
-                            env.set_last_error_with_source(
-                                FshDiag::new(e.clone()),
-                                line_trimmed.to_string(),
-                                "repl".to_string(),
-                            );
-                            let opts = env.options.read();
-                            let config = fshell_render::RenderConfig {
-                                format: opts.error_format,
-                                color: opts.error_color,
-                                is_interactive: true,
-                            };
-                            let err_str = render_error(e, line_trimmed, "repl", &config);
-                            eprintln!("{}", err_str);
+                            env.report_diagnostic(&e);
                             exit_code = Some(1);
                         }
                         Ok(_) => {}
@@ -1684,7 +1744,7 @@ async fn handle_line_generic_inner(
                                 env.trace_mode,
                                 serde_json::Map::new(),
                             );
-                            let output = output::run(pipeline, env, line_trimmed).await;
+                            let output = output::run(pipeline, env).await;
                             let vals = output.rows;
                             if !vals.is_empty() {
                                 remember_result(env, Val::List(vals.clone()));
@@ -1709,7 +1769,7 @@ async fn handle_line_generic_inner(
                                     )
                                     .await
                                     {
-                                        eprintln!("output formatter error: {error}");
+                                        crate::output::report_formatter_error(env, error);
                                     }
                                 }
                             }
@@ -1753,7 +1813,7 @@ async fn handle_line_generic_inner(
                                                 print_value_beautifully_async(val, theme.clone())
                                                     .await
                                             {
-                                                eprintln!("output formatter error: {error}");
+                                                crate::output::report_formatter_error(env, error);
                                             }
                                         } else {
                                             let theme = env.active_theme();
@@ -1766,21 +1826,7 @@ async fn handle_line_generic_inner(
                                     }
                                 }
                                 Err(e) => {
-                                    env.set_last_error_with_source(
-                                        FshDiag::new(e.clone()),
-                                        line_trimmed.to_string(),
-                                        "repl".to_string(),
-                                    );
-                                    let err_str = {
-                                        let opts = env.options.read();
-                                        let config = fshell_render::RenderConfig {
-                                            format: opts.error_format,
-                                            color: opts.error_color,
-                                            is_interactive: true,
-                                        };
-                                        render_error(e, line_trimmed, "repl", &config)
-                                    };
-                                    eprintln!("{}", err_str);
+                                    env.report_diagnostic(&e);
                                     exit_code = Some(1);
                                 }
                             }
@@ -1794,31 +1840,25 @@ async fn handle_line_generic_inner(
                         Ok(Flow::Exit(code)) => {
                             return leave(env, code).await;
                         }
-                        Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
-                            eprintln!("\x1b[1;31merror:\x1b[0m stray control flow at top level");
+                        Ok(flow @ (Flow::Break(_) | Flow::Continue(_) | Flow::Return(..))) => {
+                            env.report_diagnostic(
+                                &flow.stray_diagnostic("at top level").expect(
+                                    "break, continue and return are stray at the top level",
+                                ),
+                            );
                             exit_code = Some(1);
                             env.set_exit_code(1);
                         }
                         Err(e) => {
-                            env.set_last_error_with_source(
-                                FshDiag::new(e.clone()),
-                                line_trimmed.to_string(),
-                                "repl".to_string(),
-                            );
-                            let err_str = {
-                                let opts = env.options.read();
-                                let config = fshell_render::RenderConfig {
-                                    format: opts.error_format,
-                                    color: opts.error_color,
-                                    is_interactive: true,
-                                };
-                                render_error(e, line_trimmed, "repl", &config)
-                            };
-                            eprintln!("{}", err_str);
+                            env.report_diagnostic(&e);
                             exit_code = Some(1);
                         }
                         Ok(Flow::ConditionFalse) => {
                             exit_code = Some(1);
+                        }
+                        Ok(Flow::Interrupted) => {
+                            exit_code = Some(130);
+                            env.set_exit_code(130);
                         }
                         Ok(Flow::Normal) => {
                             exit_code = Some(0);
@@ -1860,44 +1900,17 @@ async fn handle_line_generic_inner(
             }
         }
         Some(Err(e)) => {
-            match fshell_engine::frontend::try_posix_fallback(line_trimmed, env).await {
+            match fshell_engine::frontend::try_posix_fallback(Arc::clone(&line_source), env).await {
                 Ok(Some(_flow)) => {
                     exit_code = Some(env.exit_code());
                 }
                 Ok(None) => {
-                    env.set_last_error_with_source(
-                        FshDiag::new(e.clone()),
-                        line_trimmed.to_string(),
-                        "repl".to_string(),
-                    );
-                    let err_str = {
-                        let opts = env.options.read();
-                        let config = fshell_render::RenderConfig {
-                            format: opts.error_format,
-                            color: opts.error_color,
-                            is_interactive: true,
-                        };
-                        render_error(e, line_trimmed, "repl", &config)
-                    };
-                    eprintln!("{}", err_str);
+                    let e = e.diagnostic();
+                    env.report_diagnostic(&e);
                     exit_code = Some(1);
                 }
                 Err(pe) => {
-                    env.set_last_error_with_source(
-                        FshDiag::new(pe.clone()),
-                        line_trimmed.to_string(),
-                        "repl".to_string(),
-                    );
-                    let err_str = {
-                        let opts = env.options.read();
-                        let config = fshell_render::RenderConfig {
-                            format: opts.error_format,
-                            color: opts.error_color,
-                            is_interactive: true,
-                        };
-                        render_error(pe, line_trimmed, "repl", &config)
-                    };
-                    eprintln!("{}", err_str);
+                    env.report_posix_diagnostic(&pe);
                     exit_code = Some(1);
                 }
             }
@@ -1965,13 +1978,11 @@ async fn handle_line_generic_inner(
     Ok(())
 }
 
-use fshell_core::diagnostic::{DiagnosticExt, FshDiag};
-
 fn repl_display_stmt<'a>(
     stmt: &'a Stmt,
     env: &'a Env,
     line_trimmed: &'a str,
-) -> Pin<Box<dyn Future<Output = Result<Flow, EngineError>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<Flow, fshell_core::diagnostic::Diagnostic>> + Send + 'a>> {
     Box::pin(async move {
         match stmt.unpack() {
             Stmt::And(a, b) => {
@@ -1989,10 +2000,11 @@ fn repl_display_stmt<'a>(
             Stmt::Or(a, b) => {
                 let res = repl_display_stmt(a, env, line_trimmed).await;
                 match res {
-                    Ok(flow @ Flow::Break)
-                    | Ok(flow @ Flow::Continue)
-                    | Ok(flow @ Flow::Return(_))
-                    | Ok(flow @ Flow::Exit(_)) => Ok(flow),
+                    Ok(flow @ Flow::Break(_))
+                    | Ok(flow @ Flow::Continue(_))
+                    | Ok(flow @ Flow::Return(..))
+                    | Ok(flow @ Flow::Exit(_))
+                    | Ok(flow @ Flow::Interrupted) => Ok(flow),
                     Ok(Flow::Normal) => {
                         let last_ec = env.exit_code();
                         if last_ec != 0 {
@@ -2010,7 +2022,7 @@ fn repl_display_stmt<'a>(
                 Expr::Pipeline(pipeline) => {
                     env.set_exit_code(0);
                     let pipefail = env.options.read().pipefail;
-                    let output = output::run(pipeline, env, line_trimmed).await;
+                    let output = output::run(pipeline, env).await;
                     let vals = output.rows;
                     let has_errors = output.has_errors;
                     if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Map(_))) {
@@ -2025,7 +2037,7 @@ fn repl_display_stmt<'a>(
                             if let Err(error) =
                                 print_value_beautifully_async(Val::List(vals), theme.clone()).await
                             {
-                                eprintln!("output formatter error: {error}");
+                                crate::output::report_formatter_error(env, error);
                             }
                         }
                     }
@@ -2061,7 +2073,7 @@ fn repl_display_stmt<'a>(
                     }
                 }
             },
-            other_stmt => match eval_stmt(other_stmt, env, false).await {
+            _ => match eval_stmt(stmt, env, false).await {
                 Ok(Flow::Normal) => {
                     env.set_exit_code(0);
                     Ok(Flow::Normal)
@@ -2069,6 +2081,10 @@ fn repl_display_stmt<'a>(
                 Ok(Flow::ConditionFalse) => {
                     env.set_exit_code(1);
                     Ok(Flow::ConditionFalse)
+                }
+                Ok(Flow::Interrupted) => {
+                    env.set_exit_code(130);
+                    Ok(Flow::Interrupted)
                 }
                 Ok(flow) => Ok(flow),
                 Err(e) => {
@@ -2078,16 +2094,6 @@ fn repl_display_stmt<'a>(
             },
         }
     })
-}
-
-pub fn render_error(
-    err: impl miette::Diagnostic + DiagnosticExt + Send + Sync + 'static,
-    source: &str,
-    source_name: &str,
-    config: &fshell_render::RenderConfig,
-) -> String {
-    let diag = FshDiag::new(err);
-    fshell_render::render(diag, Some(source), source_name, config)
 }
 
 /// Keep the multicall utility shims pointed at the installed shell.
@@ -2523,5 +2529,101 @@ mod tests {
 
         let vars = env.vars.read();
         assert_eq!(vars.get("result"), Some(&Val::Int(30)));
+    }
+}
+
+#[cfg(test)]
+mod fixes {
+    use super::*;
+    use fshell_core::diagnostic::{Applicability, Code, Diagnostic, Edit, Fix, PolicyLevel};
+    use fshell_core::span::{SourceFile, SpanRange};
+    use std::sync::Arc;
+
+    fn source(name: &str, text: &str) -> Arc<SourceFile> {
+        Arc::new(SourceFile::new(name, text))
+    }
+
+    fn diagnostic_with_fix(name: &str, text: &str, range: SpanRange) -> Diagnostic {
+        let source = source(name, text);
+        Diagnostic::engine(Code::UnknownField, "no field").with_fix(Fix::new(
+            "replace the field",
+            Applicability::MachineApplicable,
+            vec![Edit {
+                source,
+                range,
+                replacement: "size".to_string(),
+            }],
+        ))
+    }
+
+    #[test]
+    fn a_fix_wholly_inside_the_line_is_offered_to_the_editor() {
+        let env = fshell_engine::Env::for_command();
+        env.set_last_error(diagnostic_with_fix(
+            "<repl:7>",
+            "ls | sort sise",
+            SpanRange::new(10, 4),
+        ));
+        offer_fix(&env, 7, "ls | sort sise");
+        assert_eq!(
+            env.prompt.edit_suggestion.read().as_deref(),
+            Some("ls | sort size")
+        );
+    }
+
+    #[test]
+    fn a_fix_for_another_line_or_another_text_is_not_offered() {
+        let env = fshell_engine::Env::for_command();
+        env.set_last_error(diagnostic_with_fix(
+            "<repl:7>",
+            "ls | sort sise",
+            SpanRange::new(10, 4),
+        ));
+        offer_fix(&env, 8, "ls | sort sise");
+        assert!(env.prompt.edit_suggestion.read().is_none());
+
+        offer_fix(&env, 7, "ls | sort size");
+        assert!(env.prompt.edit_suggestion.read().is_none());
+    }
+
+    #[test]
+    fn a_fix_that_is_not_machine_applicable_is_not_applied() {
+        let env = fshell_engine::Env::for_command();
+        let source = source("<repl:3>", "ls | sort sise");
+        let fix = Fix::new(
+            "maybe",
+            Applicability::MaybeIncorrect,
+            vec![Edit {
+                source,
+                range: SpanRange::new(10, 4),
+                replacement: "size".to_string(),
+            }],
+        );
+        env.set_last_error(Diagnostic::engine(Code::UnknownField, "no field").with_fix(fix));
+        offer_fix(&env, 3, "ls | sort sise");
+        assert!(env.prompt.edit_suggestion.read().is_none());
+    }
+
+    fn statements(source: &str) -> Vec<fshell_core::Stmt> {
+        fshell_core::Parser::new(source)
+            .parse_statements()
+            .expect("statements")
+    }
+
+    #[test]
+    fn a_denied_advisory_stops_the_line_and_keeps_its_status() {
+        let env = fshell_engine::Env::for_command();
+        let stmts = statements("let record = { a: 1, a: 2 }");
+        let rendered = report_lints(&env, &stmts);
+        assert!(!rendered, "an advisory does not stop the line");
+        assert_eq!(env.exit_code(), 0);
+
+        env.options
+            .write()
+            .error_policy
+            .set(Code::LintDuplicateKey, PolicyLevel::Deny)
+            .expect("an advisory code");
+        assert!(report_lints(&env, &stmts));
+        assert_eq!(env.exit_code(), 1);
     }
 }

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 //! Owned pipeline adapter used by scoped blocking search workers.
-use fshell_core::{ErrorCode, ShellError, Val};
+use fshell_core::{Diagnostic, ErrorCode, Val};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload, send_with_backpressure};
 use fshell_search::{Access, SearchError, traversal::Hooks};
 use std::sync::Arc;
@@ -81,14 +81,15 @@ pub(crate) fn byte_value(bytes: &[u8]) -> Val {
     }
 }
 
-pub(crate) fn utility_error(command: &str, error: impl std::fmt::Display) -> ShellError {
-    ShellError::new(ErrorCode::BuiltinError, format!("{command}: {error}")).with_exit_status(2)
+pub(crate) fn utility_error(command: &str, error: impl std::fmt::Display) -> Diagnostic {
+    Diagnostic::command(ErrorCode::BuiltinError, format!("{command}: {error}"))
+        .with_status(fshell_core::diagnostic::ExitStatus::new(2))
 }
 
-pub(crate) fn search_error(command: &str, error: SearchError) -> ShellError {
+pub(crate) fn search_error(command: &str, error: SearchError) -> Diagnostic {
     if let SearchError::Denied(message) = error {
         // Authorization faults remain hard errors, not utility observations.
-        ShellError::new(ErrorCode::CapabilityDenied, message)
+        Diagnostic::for_code(ErrorCode::CapabilityDenied, message)
     } else {
         utility_error(command, error)
     }

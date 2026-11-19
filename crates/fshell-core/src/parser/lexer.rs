@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+use crate::span::{SourceFile, Span, SpanRange};
 use crate::{ParseError, Parser};
-use miette::SourceSpan;
+use std::sync::Arc;
 
 impl Parser {
     pub fn new(input: &str) -> Self {
@@ -29,7 +30,40 @@ impl Parser {
             pending_heredocs: Vec::new(),
             heredoc_bodies: Vec::new(),
             saw_native_construct: false,
+            source: None,
         }
+    }
+
+    /// Attach the file this parse came from, so every AST span carries it.
+    pub fn with_source(mut self, source: Arc<SourceFile>) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// A span of the parsed source. Without a source the result is detached
+    /// and renders without a snippet.
+    pub(crate) fn ast_span(&self, range: SpanRange) -> Span {
+        match &self.source {
+            Some(source) => Span::new(Arc::clone(source), range),
+            None => Span {
+                source: crate::span::SpanSource::Detached,
+                range,
+            },
+        }
+    }
+
+    pub(crate) fn ast_span_from(&self, start: usize) -> Span {
+        self.ast_span(self.span_from(start))
+    }
+
+    /// A parse error's location. It carries the parse's source like any AST
+    /// span, so the conversion to a diagnostic needs no second source.
+    pub(crate) fn error_span(&self) -> Span {
+        self.ast_span(self.current_span())
+    }
+
+    pub(crate) fn error_span_from(&self, start: usize) -> Span {
+        self.ast_span_from(start)
     }
 
     /// Whether parsing consumed a construct that only the native grammar owns.
@@ -132,7 +166,7 @@ impl Parser {
             Some('\n') => Ok(String::new()),
             Some(other) => Ok(format!("\\{}", other)),
             None => Err(ParseError::UnexpectedEof {
-                span: self.current_span(),
+                span: self.error_span(),
             }),
         }
     }
@@ -147,15 +181,21 @@ impl Parser {
             .unwrap_or_else(|| self.byte_offsets.last().copied().unwrap_or(0))
     }
 
-    pub(crate) fn current_span(&self) -> SourceSpan {
+    pub(crate) fn current_span(&self) -> SpanRange {
         let start = self.byte_offset(self.pos);
         let end = self.byte_offset(self.pos + 1);
-        SourceSpan::new(start.into(), end.saturating_sub(start).max(1))
+        // A caret span is at least one byte, but at end of input it collapses
+        // to the end offset instead of pointing one byte past the source.
+        let len = end
+            .saturating_sub(start)
+            .max(1)
+            .min(self.byte_offset(self.input.len()).saturating_sub(start));
+        SpanRange::new(start, len)
     }
 
     /// The last visible character, where an error about the input ending
     /// early can point at something the reader sees.
-    pub(crate) fn end_span(&self) -> SourceSpan {
+    pub(crate) fn end_span(&self) -> SpanRange {
         let last = self
             .input
             .iter()
@@ -163,13 +203,13 @@ impl Parser {
             .unwrap_or(0);
         let start = self.byte_offset(last);
         let end = self.byte_offset((last + 1).min(self.input.len()));
-        SourceSpan::new(start.into(), end.saturating_sub(start))
+        SpanRange::new(start, end.saturating_sub(start))
     }
 
-    pub(crate) fn span_from(&self, start: usize) -> SourceSpan {
+    pub(crate) fn span_from(&self, start: usize) -> SpanRange {
         let from = self.byte_offset(start);
         let to = self.byte_offset(self.pos);
-        SourceSpan::new(from.into(), to.saturating_sub(from))
+        SpanRange::new(from, to.saturating_sub(from))
     }
 
     pub(crate) fn skip_whitespace(&mut self) {
@@ -228,12 +268,12 @@ impl Parser {
             Some(c) => Err(ParseError::ExpectedChar {
                 expected,
                 found: c,
-                span: self.span_from(start),
+                span: self.error_span_from(start),
             }),
             None => Err(ParseError::Incomplete {
                 construct: crate::validator::char_hint(expected),
                 message: format!("Missing `{expected}` before the end of the input"),
-                span: self.end_span(),
+                span: self.ast_span(self.end_span()),
             }),
         }
     }
@@ -248,17 +288,31 @@ impl Parser {
                     return Err(ParseError::ExpectedToken {
                         expected: s.to_string(),
                         found: c.to_string(),
-                        span: self.span_from(start),
+                        span: self.error_span_from(start),
                     });
                 }
                 None => {
                     return Err(ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
             }
         }
         Ok(())
+    }
+
+    /// Consume `token` at the cursor without requiring a word boundary.
+    pub(crate) fn match_token(&mut self, token: &str) -> bool {
+        self.skip_whitespace();
+        let mut temp_pos = self.pos;
+        for expected in token.chars() {
+            if temp_pos >= self.input.len() || self.input[temp_pos] != expected {
+                return false;
+            }
+            temp_pos += 1;
+        }
+        self.pos = temp_pos;
+        true
     }
 
     pub(crate) fn match_keyword(&mut self, kw: &str) -> bool {
@@ -336,14 +390,14 @@ impl Parser {
         self.skip_whitespace();
         if self.is_eof() {
             return Err(ParseError::UnexpectedEof {
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         let mut name = String::new();
         while let Some(c) = self.peek() {
             if c.is_alphanumeric() || c == '_' || c == '-' {
                 name.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                    span: self.current_span(),
+                    span: self.error_span(),
                 })?);
             } else {
                 break;
@@ -357,7 +411,7 @@ impl Parser {
             return Err(ParseError::ExpectedToken {
                 expected: "identifier".to_string(),
                 found,
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         Ok(name)

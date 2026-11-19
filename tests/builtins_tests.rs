@@ -304,7 +304,7 @@ async fn test_integration_json_invalid() {
             result
         );
         assert!(
-            result.unwrap_err().contains("JSON parse error"),
+            result.unwrap_err().message().contains("JSON parse error"),
             "Expected JSON parse error message"
         );
     } else {
@@ -427,7 +427,7 @@ async fn test_integration_extract_builtin_capabilities() {
         res.is_err(),
         "should fail due to missing read file capability"
     );
-    assert!(res.unwrap_err().message.contains("Capability denied"));
+    assert!(res.unwrap_err().message().contains("Capability denied"));
 
     // Grant read capability to the archive path but NOT write capability to destination
     {
@@ -446,7 +446,7 @@ async fn test_integration_extract_builtin_capabilities() {
         res.is_err(),
         "should fail due to missing write capability to destination PWD"
     );
-    assert!(res.unwrap_err().message.contains("Capability denied"));
+    assert!(res.unwrap_err().message().contains("Capability denied"));
 
     // A grant for PWD does not authorize an explicit -C elsewhere.
     env.caps
@@ -469,7 +469,7 @@ async fn test_integration_extract_builtin_capabilities() {
         None,
     );
     assert!(denied.is_err());
-    assert!(denied.unwrap_err().message.contains("Capability denied"));
+    assert!(denied.unwrap_err().message().contains("Capability denied"));
     assert!(!other.join("sub/hello.txt").exists());
 
     // Native extraction needs only read/write capabilities, not process-spawn.
@@ -484,7 +484,7 @@ async fn test_integration_extract_builtin_capabilities() {
             tx,
             None,
         )
-        .map_err(|error| error.message)
+        .map_err(|error| error.message().to_string())
     })
     .await
     .unwrap()
@@ -725,7 +725,7 @@ async fn test_integration_cat_short_circuit() {
             PipelinePayload::Bytes(b) => {
                 results.push(Val::String(String::from_utf8_lossy(&b).into_owned()))
             }
-            PipelinePayload::Structured(d) => panic!("Unexpected error: {:?}", d),
+            PipelinePayload::Control(d) => panic!("Unexpected error: {d:?}"),
         }
     }
 
@@ -757,7 +757,7 @@ async fn test_integration_ls_drain() {
 
     tokio::spawn(async move {
         if let Err(e) = execute_pipeline(&pipeline_clone, &env_clone, tx).await {
-            let _ = tx_err.send(PipelinePayload::Structured(e.into())).await;
+            let _ = tx_err.send(PipelinePayload::diagnostic(e)).await;
         }
     });
 
@@ -768,7 +768,7 @@ async fn test_integration_ls_drain() {
             PipelinePayload::Bytes(b) => {
                 results.push(Val::String(String::from_utf8_lossy(&b).into_owned()))
             }
-            PipelinePayload::Structured(_) => {}
+            PipelinePayload::Control(_) => {}
         }
     }
     assert!(!results.is_empty());

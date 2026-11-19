@@ -7,16 +7,16 @@ use crate::utils::{
     change_dir_and_update_caps, check_read_file, expand_tilde_for_env, interpret_ansi_escapes,
     resolve_user_path, val_to_display_string,
 };
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing,
     Signature, Value, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_hash::{FxHashMap, FxHashSet};
-use miette::SourceSpan;
 use std::ffi::OsStr;
 use std::io::{BufRead, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -493,8 +493,8 @@ pub fn ls_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut config = ls_config(&args, env);
     let verbose = config.verbose;
     let path_args: Vec<String> = args.rest().iter().map(Val::to_text).collect();
@@ -714,7 +714,7 @@ pub fn ls_builtin(
     Ok(())
 }
 
-fn cd_change_dir(target: &std::path::Path, env: &Env) -> Result<(), ShellError> {
+fn cd_change_dir(target: &std::path::Path, env: &Env) -> Result<(), Diagnostic> {
     let prev_dir = Some(env.cwd().to_string_lossy().to_string());
     change_dir_and_update_caps(target, env)?;
     let _ = crate::cmd::frecency::log_frecency_visit(target);
@@ -773,8 +773,8 @@ pub fn cd_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let raw_path = match args.operand("DIRECTORY").map(Val::to_text) {
         Some(s) => {
             let expanded = expand_tilde_for_env(&s, env);
@@ -845,8 +845,8 @@ pub fn pushd_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut vars = env.vars.write();
 
     let mut stack = match vars.get("DIRSTACK") {
@@ -874,7 +874,7 @@ pub fn pushd_builtin(
         let top_str = match &top_val {
             Val::String(s) => s.clone(),
             _ => {
-                return Err(ShellError::new(
+                return Err(Diagnostic::for_code(
                     ErrorCode::InvalidArgument,
                     "pushd: invalid entry in stack",
                 )
@@ -916,8 +916,8 @@ pub fn popd_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut vars = env.vars.write();
 
     let mut stack = match vars.get("DIRSTACK") {
@@ -933,7 +933,7 @@ pub fn popd_builtin(
     let top_str = match &top_val {
         Val::String(s) => s.clone(),
         _ => {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 "popd: invalid entry in stack",
             )
@@ -984,8 +984,8 @@ pub fn dirs_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let verbose = args.flag("verbose");
 
     let vars = env.vars.read();
@@ -1025,7 +1025,7 @@ pub fn dirs_builtin(
     Ok(())
 }
 
-fn send_dir_stack(env: &Env, tx: &PipeSender) -> Result<(), ShellError> {
+fn send_dir_stack(env: &Env, tx: &PipeSender) -> Result<(), Diagnostic> {
     let vars = env.vars.read();
     let stack = match vars.get("DIRSTACK") {
         Some(Val::List(list)) => list.clone(),
@@ -1186,7 +1186,7 @@ fn resolve_canonical_paths(
     paths: &[String],
     env: &Env,
     cmd: &str,
-) -> Result<Vec<PathBuf>, ShellError> {
+) -> Result<Vec<PathBuf>, Diagnostic> {
     let mut canonical = Vec::new();
     for p in paths {
         let raw = resolve_user_path(p, env);
@@ -1202,8 +1202,8 @@ pub fn head_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let n = line_count(&args);
     let paths = file_operands(&args);
 
@@ -1240,13 +1240,12 @@ pub fn head_builtin(
                 Ok(f) => f,
                 Err(e) => {
                     let _ = tx
-                        .send(PipelinePayload::Structured(
-                            ShellError::new(
+                        .send(PipelinePayload::diagnostic(
+                            Diagnostic::for_code(
                                 ErrorCode::IoError,
                                 format!("Failed to open file {path:?}: {e}"),
                             )
-                            .maybe_with_span(span)
-                            .into(),
+                            .maybe_with_span(span),
                         ))
                         .await;
                     return;
@@ -1263,13 +1262,12 @@ pub fn head_builtin(
                     }
                     Err(e) => {
                         let _ = tx
-                            .send(PipelinePayload::Structured(
-                                ShellError::new(
+                            .send(PipelinePayload::diagnostic(
+                                Diagnostic::for_code(
                                     ErrorCode::IoError,
                                     format!("Error reading {path:?}: {e}"),
                                 )
-                                .maybe_with_span(span)
-                                .into(),
+                                .maybe_with_span(span),
                             ))
                             .await;
                         return;
@@ -1287,8 +1285,8 @@ pub fn tail_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let n = line_count(&args);
     let paths = file_operands(&args);
 
@@ -1324,13 +1322,12 @@ pub fn tail_builtin(
                 Ok(f) => f,
                 Err(e) => {
                     let _ = tx
-                        .send(PipelinePayload::Structured(
-                            ShellError::new(
+                        .send(PipelinePayload::diagnostic(
+                            Diagnostic::for_code(
                                 ErrorCode::IoError,
                                 format!("Failed to open file {path:?}: {e}"),
                             )
-                            .maybe_with_span(span)
-                            .into(),
+                            .maybe_with_span(span),
                         ))
                         .await;
                     return;
@@ -1349,13 +1346,12 @@ pub fn tail_builtin(
                     }
                     Err(e) => {
                         let _ = tx
-                            .send(PipelinePayload::Structured(
-                                ShellError::new(
+                            .send(PipelinePayload::diagnostic(
+                                Diagnostic::for_code(
                                     ErrorCode::IoError,
                                     format!("Error reading {path:?}: {e}"),
                                 )
-                                .maybe_with_span(span)
-                                .into(),
+                                .maybe_with_span(span),
                             ))
                             .await;
                         return;
@@ -1601,7 +1597,7 @@ impl UniqOutput {
                 let text = match &payload {
                     PipelinePayload::Data(val) => val_to_display_string(val),
                     PipelinePayload::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
-                    PipelinePayload::Structured(_) => return Ok(()),
+                    PipelinePayload::Control(_) => return Ok(()),
                 };
                 let sep = if zero_terminated { b"\0" } else { b"\n" };
                 writer.write_all(text.as_bytes()).await.map_err(|_| ())?;
@@ -1693,7 +1689,7 @@ impl UniqEngine {
                 )
                 .into_owned()
             }
-            PipelinePayload::Structured(_) => String::new(),
+            PipelinePayload::Control(_) => String::new(),
         }
     }
 
@@ -1811,8 +1807,8 @@ pub fn uniq_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let config = UniqArgs::from_arguments(&args);
 
     let canonical_input = if let Some(ref p) = config.input_file {
@@ -1849,13 +1845,12 @@ pub fn uniq_builtin(
                 Ok(f) => UniqOutput::File(tokio::io::BufWriter::new(f)),
                 Err(e) => {
                     let _ = tx
-                        .send(PipelinePayload::Structured(
-                            ShellError::new(
+                        .send(PipelinePayload::diagnostic(
+                            Diagnostic::for_code(
                                 ErrorCode::IoError,
                                 format!("Failed to create output file {:?}: {}", out_path, e),
                             )
-                            .maybe_with_span(span)
-                            .into(),
+                            .maybe_with_span(span),
                         ))
                         .await;
                     return;
@@ -1881,13 +1876,12 @@ pub fn uniq_builtin(
                 }
                 Err(e) => {
                     let _ = tx
-                        .send(PipelinePayload::Structured(
-                            ShellError::new(
+                        .send(PipelinePayload::diagnostic(
+                            Diagnostic::for_code(
                                 ErrorCode::IoError,
                                 format!("Failed to read file {:?}: {}", in_path, e),
                             )
-                            .maybe_with_span(span)
-                            .into(),
+                            .maybe_with_span(span),
                         ))
                         .await;
                     return;
@@ -1895,8 +1889,8 @@ pub fn uniq_builtin(
             }
         } else if let Some(mut rx) = in_rx {
             while let Some(payload) = rx.recv().await {
-                if let PipelinePayload::Structured(s) = payload {
-                    if tx.send(PipelinePayload::Structured(s)).await.is_err() {
+                if let PipelinePayload::Control(s) = payload {
+                    if tx.send(PipelinePayload::Control(s)).await.is_err() {
                         return;
                     }
                     continue;
@@ -1930,8 +1924,8 @@ pub fn echo_builtin(
     args: Vec<Val>,
     _env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut no_newline = false;
     let mut interpret_escapes = false;
     let mut idx = 0;
@@ -1998,8 +1992,8 @@ pub fn clear_builtin(
     _args: Arguments,
     _env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     print!("\x1B[2J\x1B[3J\x1B[1;1H");
     let _ = std::io::stdout().flush();
     Ok(())
@@ -2022,8 +2016,8 @@ pub fn wrap_builtin(
     _args: Arguments,
     _env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let (_, h) = fshell_terminal::size().unwrap_or((80, 24));
     print!("{}", "\n".repeat(h as usize));
     print!("\x1B[1;1H");
@@ -2063,8 +2057,8 @@ pub fn type_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     for name in args.rest().iter().map(Val::to_text) {
         let result = type_one(&name, env);
         let tx_clone = tx.clone();
@@ -2141,7 +2135,12 @@ fn is_pipeline_keyword(name: &str) -> bool {
     [format!("x | {name} f"), format!("x | {name}")]
         .iter()
         .any(|source| {
-            let Ok(stmts) = fshell_core::Parser::new(source).parse_statements() else {
+            let Ok(stmts) = fshell_core::Parser::new(source)
+                .with_source(std::sync::Arc::new(
+                    fshell_core::span::SourceFile::internal(source.as_str()),
+                ))
+                .parse_statements()
+            else {
                 return false;
             };
             let [stmt] = stmts.as_slice() else {
@@ -2184,8 +2183,8 @@ pub fn pwd_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let current_dir = env.cwd();
     env.enforce_capability("pwd", CapAction::ReadDir(current_dir.clone()))?;
 
@@ -2204,14 +2203,14 @@ pub fn watch_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut path_args = Vec::new();
     for arg in &args {
         if let Val::String(s) = arg {
             path_args.push(s.clone());
         } else {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 "watch argument must be a string path",
             )
@@ -2337,8 +2336,8 @@ pub fn mkdir_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let make_parents = args.flag("parents");
     for directory in args.rest() {
         let path = resolve_user_path(&directory.to_text(), env);
@@ -2410,8 +2409,8 @@ pub fn touch_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     for file in file_operands(&args) {
         let path = resolve_user_path(&file, env);
         env.enforce_capability("touch", CapAction::WriteFile(path.clone()))?;
@@ -2470,8 +2469,8 @@ pub fn cat_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let paths = file_operands(&args);
     if paths.is_empty() {
         if let Some(mut stream) = in_rx {
@@ -2510,40 +2509,56 @@ pub fn cat_builtin(
 
             // Like the utility, a file that cannot be read is reported and the
             // rest are still printed; the command then fails with status 1.
-            let fail = |message: String| {
-                env_clone.record_command_failure(ShellError::new(ErrorCode::FileNotFound, message))
+            let fail = |error: &std::io::Error, message: String| {
+                let code = if error.kind() == std::io::ErrorKind::IsADirectory {
+                    ErrorCode::IsDirectory
+                } else {
+                    ErrorCode::FileNotFound
+                };
+                env_clone.record_command_failure(Diagnostic::for_code(code, message))
             };
             let path = resolve_user_path(&path_str, &env_clone);
-            if let Err(e) = check_read_file(&env_clone, "cat", path.clone()) {
-                let diag = fail(format!("cat: {e}"));
-                let _ = tx_clone.send(PipelinePayload::Structured(diag)).await;
+            if let Err(error) = check_read_file(&env_clone, "cat", path.clone()) {
+                // A capability denial is the shell's decision, not a missing
+                // file: it keeps its code and stops the command.
+                let abort = matches!(
+                    env_clone.classify(&error).class,
+                    fshell_core::diagnostic::FailureClass::Engine
+                );
+                let _ = tx_clone.send(PipelinePayload::diagnostic(error)).await;
+                if abort {
+                    return;
+                }
                 continue;
             }
             let file = match tokio::fs::File::open(&path).await {
                 Ok(file) => file,
                 Err(e) => {
-                    let diag = fail(format!("cat: {path_str}: {}", io_reason(&e)));
-                    let _ = tx_clone.send(PipelinePayload::Structured(diag)).await;
+                    let diag = fail(
+                        &e,
+                        format!(
+                            "cat: {path_str}: {}",
+                            fshell_core::diagnostic::os_message(&e)
+                        ),
+                    );
+                    let _ = tx_clone.send(PipelinePayload::diagnostic(diag)).await;
                     continue;
                 }
             };
             if let Err(e) = send_file(file, as_records, &tx_clone, &env_clone).await {
-                let diag = fail(format!("cat: {path_str}: {}", io_reason(&e)));
-                let _ = tx_clone.send(PipelinePayload::Structured(diag)).await;
+                let diag = fail(
+                    &e,
+                    format!(
+                        "cat: {path_str}: {}",
+                        fshell_core::diagnostic::os_message(&e)
+                    ),
+                );
+                let _ = tx_clone.send(PipelinePayload::diagnostic(diag)).await;
             }
         }
     });
 
     Ok(())
-}
-
-/// An I/O error's description without Rust's "(os error N)" suffix.
-fn io_reason(error: &std::io::Error) -> String {
-    let text = error.to_string();
-    match text.rfind(" (os error ") {
-        Some(index) => text[..index].to_string(),
-        None => text,
-    }
 }
 
 /// Stream a file: raw chunks, or one record per line for a records consumer.

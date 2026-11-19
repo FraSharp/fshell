@@ -3,7 +3,8 @@
 
 use crate::search_output::{Output, byte_value, search_error, utility_error};
 use chrono::{DateTime, Utc};
-use fshell_core::{FxIndexMap, ShellError, Val};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, FxIndexMap, Val};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
     ValueKind,
@@ -13,7 +14,6 @@ use fshell_search::{
     Control, SearchError,
     traversal::{Compare, EntrySink, FileEntry, FileKind, NamePredicate, TraversalPlan, walk_with},
 };
-use miette::SourceSpan;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -42,9 +42,10 @@ pub fn ff_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
-    let config = config(&args, env).map_err(|e| utility_error("ff", e).maybe_with_span(span))?;
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    let config =
+        config(&args, env).map_err(|e| utility_error("ff", e).maybe_with_span(span.clone()))?;
     let output = Output::new(env, tx);
     for path in &config.plan.roots {
         env.track_read(path.clone());
@@ -64,7 +65,7 @@ pub fn ff_builtin(
             count: count.clone(),
         },
     )
-    .map_err(|e| search_error("ff", e).maybe_with_span(span))?;
+    .map_err(|e| search_error("ff", e).maybe_with_span(span.clone()))?;
     if config.mode == Mode::Count {
         output.data(Val::Int(count.load(Ordering::Relaxed) as i64));
     }

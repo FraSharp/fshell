@@ -29,3 +29,5 @@ pub use lifecycle::*;
 pub use raw::*;
 pub use session::*;
 pub use terminal_state::*;
+#[cfg(unix)]
+pub use unix::terminal_size;

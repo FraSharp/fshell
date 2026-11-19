@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::search_output::{Output, byte_value, search_error, utility_error};
-use fshell_core::{ErrorCode, FxIndexMap, ShellError, Val};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, ErrorCode, FxIndexMap, Val};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
     Value, ValueKind,
@@ -14,7 +15,6 @@ use fshell_search::{
     framing::LineFramer,
     traversal::{EntrySink, FileEntry, FileKind, TraversalPlan, visit_files, walk_with},
 };
-use miette::SourceSpan;
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};
 use std::os::fd::AsFd;
@@ -58,9 +58,9 @@ pub fn grep_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
-    let mut config = config(&args, env).map_err(|e| e.maybe_with_span(span))?;
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    let mut config = config(&args, env).map_err(|e| e.maybe_with_span(span.clone()))?;
     // Only an otherwise input-less terminal invocation defaults to searching
     // cwd. A pipeline (even an empty one) or redirected stdin remains a stream.
     if config.paths.is_empty() && !config.stdin && input.is_none() && io::stdin().is_terminal() {
@@ -69,7 +69,7 @@ pub fn grep_builtin(
         config.recursive = true;
     }
     let matcher = CompiledMatcher::compile(&config.patterns, &config.matching)
-        .map_err(|e| search_error("grep", e).maybe_with_span(span))?;
+        .map_err(|e| search_error("grep", e).maybe_with_span(span.clone()))?;
     let output = Output::new(env, tx);
     let hits = if config.paths.is_empty() {
         stream_search(input, &config, &matcher, &output)?
@@ -77,10 +77,10 @@ pub fn grep_builtin(
         // Files explicitly supplied to grep replace stdin, just as in Unix grep.
         drop(input);
         files_search(&config, &matcher, &output)
-            .map_err(|e| search_error("grep", e).maybe_with_span(span))?
+            .map_err(|e| search_error("grep", e).maybe_with_span(span.clone()))?
     };
     if hits == 0 && !output.stopped() {
-        Err(ShellError::condition_false())
+        Err(Diagnostic::condition_false())
     } else {
         Ok(())
     }
@@ -503,7 +503,7 @@ fn stream_search(
     config: &Config,
     matcher: &CompiledMatcher,
     output: &Output,
-) -> Result<u64, ShellError> {
+) -> Result<u64, Diagnostic> {
     if matches!(
         config.mode,
         Mode::FilesWithMatches | Mode::FilesWithoutMatches
@@ -598,8 +598,8 @@ fn stream_search(
                             .map_err(|e| utility_error("grep", e))?;
                     }
                 }
-                PipelinePayload::Structured(diag) => {
-                    if !output.send(PipelinePayload::Structured(diag)) {
+                PipelinePayload::Control(diag) => {
+                    if !output.send(PipelinePayload::Control(diag)) {
                         break;
                     }
                 }
@@ -653,7 +653,7 @@ fn stream_search(
     Ok(stream.hits)
 }
 
-fn config(args: &Arguments, env: &Env) -> Result<Config, ShellError> {
+fn config(args: &Arguments, env: &Env) -> Result<Config, Diagnostic> {
     let count = |id| args.int(id).and_then(|n| usize::try_from(n).ok());
     let context = count("context");
     let mut scan = ScanOptions {
@@ -681,7 +681,7 @@ fn config(args: &Arguments, env: &Env) -> Result<Config, ShellError> {
     let mut operands: Vec<String> = args.operands().iter().map(Val::to_text).collect();
     if patterns.is_empty() {
         if operands.is_empty() {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::MissingArgument,
                 "grep: missing operand PATTERN",
             )

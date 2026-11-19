@@ -1336,7 +1336,6 @@ dependencies = [
  "fshell-tty",
  "indexmap",
  "libc",
- "miette",
  "serde",
  "serde_json",
  "tokio",
@@ -1369,7 +1368,6 @@ dependencies = [
  "getrandom 0.4.3",
  "indexmap",
  "libc",
- "miette",
  "nu-ansi-term",
  "nucleo-matcher",
  "ratatui",
@@ -1407,7 +1405,6 @@ dependencies = [
  "criterion",
  "fshell-hash",
  "indexmap",
- "miette",
  "parking_lot 0.13.0",
  "rmp-serde",
  "serde",
@@ -1452,7 +1449,6 @@ dependencies = [
  "getrandom 0.4.3",
  "indexmap",
  "libc",
- "miette",
  "notify",
  "proptest",
  "regex",
@@ -1478,6 +1474,7 @@ dependencies = [
  "fshell-engine",
  "fshell-hash",
  "fshell-posix",
+ "fshell-render",
  "libfuzzer-sys",
  "rmp-serde",
  "serde_json",
@@ -1562,6 +1559,7 @@ name = "fshell-render"
 version = "0.2.0"
 dependencies = [
  "fshell-core",
+ "fshell-tty",
  "miette",
  "serde",
  "serde_json",
@@ -1587,7 +1585,6 @@ dependencies = [
  "fshell-terminal",
  "fshell-tty",
  "libc",
- "miette",
  "notify",
  "nu-ansi-term",
  "nucleo-matcher",
@@ -1631,7 +1628,6 @@ name = "fshell-semantic"
 version = "0.2.0"
 dependencies = [
  "fshell-core",
- "miette",
  "schemars",
  "serde",
  "serde_json",
@@ -1687,6 +1683,7 @@ dependencies = [
 name = "fshell-test-support"
 version = "0.0.0"
 dependencies = [
+ "fshell-core",
  "libc",
  "tempfile",
 ]

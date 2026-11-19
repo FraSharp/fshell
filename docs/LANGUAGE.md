@@ -50,7 +50,7 @@ The executable native-language smoke baseline is documented in [FSH-LANGUAGE-BAS
   - [`break` and `continue`](#break-and-continue)
   - [`return` and `exit`](#return-and-exit)
 - [pattern matching (`match`)](#pattern-matching-match)
-- [error handling (`try` / `catch`)](#error-handling-try--catch)
+- [error handling (`try` / `catch` / `finally`)](#error-handling-try--catch--finally)
 - [posix blocks & interop](#posix-blocks--interop)
   - [inline blocks (`sh { ... }`)](#inline-blocks-sh---)
   - [`source` and `source --bash`](#source-and-source---bash)
@@ -92,7 +92,7 @@ count, _tmp, worker_id, totalRows
 
 reserved statement keywords:
 ```fsh
-let local fn match try catch with unsafe break continue return for in while if else exit on source sh posix bash every
+let local fn match try catch finally with unsafe break continue return for in while if else exit on source sh posix bash every
 ```
 
 reserved pipeline keywords:
@@ -727,9 +727,9 @@ supported pattern types:
 
 ---
 
-## error handling (`try` / `catch`)
+## error handling (`try` / `catch` / `finally`)
 
-fshell captures failures as `ShellError { code: ErrorCode, message, span, help, fix }` (unified taxonomy `FSH-*-###` in `fshell-core`). `try` / `catch` blocks populate the catch binding with a structured diagnostic map:
+fshell captures failures as a `Diagnostic` (unified taxonomy `FSH-*-###` in `fshell-core`). `try` / `catch` blocks populate the catch binding with the diagnostic record:
 
 ```fsh
 try {
@@ -741,8 +741,38 @@ try {
 
 only an *engine* error is caught: a command that fails, such as `cat` on a
 missing file, is a command failure and leaves `$?` set instead (see below).
+`try --status` also catches a command failure, with no report, and hands its
+diagnostic to the catch binding:
 
-the catch variable contains `code`, `name`, `category`, `message`, `help`, `fix`, `suggestions` and `docs_url`, and is scoped to the catch block (it does not leak into the surrounding scope). control flow (`Flow { Break, Continue, Return, Exit, ConditionFalse }`) is not an error and passes through `try` / `catch` transparently; logical false (`ConditionFalse`, exit 1) never renders as an error line and drives `&&`/`||` and `$?`.
+```fsh
+try --status {
+    cd /missing
+} catch |err| {
+    echo "cd failed with {err.status}"
+}
+```
+
+the catch variable contains `schema_version`, `code`, `name`, `category`, `severity`, `class`, `status`, `message`, `labels`, `notes`, `help`, `suggestions`, `fixes`, `fix`, `docs_url` and `rendered` (the text the shell would have printed), and is scoped to the catch block (it does not leak into the surrounding scope). `$?` after the catch is the catch body's last statement, or 0 when it is empty; the caught status is in `err.status`. control flow (`Flow { Break, Continue, Return, Exit, Interrupted }`) is not an error and passes through `try` / `catch` transparently; a condition that is false (status 1, no diagnostic) never renders an error line and drives `&&`/`||` and `$?`.
+
+a `finally` body runs on every way out of the `try` body: normal completion, `return`, `exit`, `errexit`, an engine error, a caught command failure, and Ctrl+C. without an interrupt, a control transfer in `finally` wins, and a failure there becomes the cause of the original failure (or the result when the body succeeded). during an interrupt, cleanup runs but cannot replace the outcome: `return`/`exit`/`break`/`continue` are ignored, and 130 stands. a second Ctrl+C aborts cleanup immediately.
+
+```fsh
+try {
+    write_report()
+} catch |err| {
+    echo "failed: {err.message}"
+} finally {
+    cleanup()
+}
+```
+
+a `try` may have a `catch`, a `finally`, or both.
+
+Ctrl+C during a script is not an error and no `catch` clause can swallow it: it is `Flow::Interrupted`, it gives the shell status 130, and only `finally` sees it. the REPL keeps running with `$?` set to 130.
+
+### `$last_error`
+
+`$last_error` (also `$err`) is a reserved, read-only variable that holds the record of the last foreground diagnostic whose effective severity is `error` or higher. Warnings never replace it, and neither does a diagnostic a policy silenced. the record has the same shape as the catch binding, and `explain` renders the diagnostic itself, with its source snippet.
 
 ### command failures vs engine errors
 

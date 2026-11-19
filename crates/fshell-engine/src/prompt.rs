@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use fshell_core::RwLock;
-use fshell_core::diagnostic::FshDiag;
+use fshell_core::diagnostic::Diagnostic;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
@@ -15,7 +15,7 @@ pub struct Prompt {
     pub git_branch_cache: Arc<RwLock<Option<(Instant, Vec<String>, SystemTime)>>>,
     pub last_exit_code: Arc<RwLock<i64>>,
     pub last_duration: Arc<RwLock<Duration>>,
-    pub last_error: Arc<RwLock<Option<FshDiag>>>,
+    pub last_error: Arc<RwLock<Option<Diagnostic>>>,
     pub alias_suppressed: Arc<AtomicBool>,
     pub pending_suggestion: Arc<RwLock<Option<PendingSuggestion>>>,
     pub suggestion_deferred: Arc<AtomicBool>,

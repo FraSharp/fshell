@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use miette::SourceSpan;
+use crate::span::Span;
 
 /// An expression in the fshell AST.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -68,7 +68,7 @@ pub enum Expr {
     Spanned {
         expr: Box<Expr>,
         #[serde(skip, default = "default_span")]
-        span: SourceSpan,
+        span: Span,
     },
 }
 
@@ -232,7 +232,7 @@ pub enum PipelineStage {
         args: Vec<Expr>,
         env: Vec<(String, Expr)>,
         #[serde(skip, default = "default_span")]
-        span: SourceSpan,
+        span: Span,
     },
     Filter {
         condition: Expr,
@@ -245,7 +245,7 @@ pub enum PipelineStage {
         descending: bool,
         /// Where the column was named.
         #[serde(skip, default = "default_span")]
-        span: SourceSpan,
+        span: Span,
     },
     Mark {
         pattern: Expr,
@@ -335,6 +335,17 @@ pub enum SerializationFormat {
     Inspect,
 }
 
+/// The `catch` half of a `try`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CatchClause {
+    /// The name the diagnostic record is bound to inside the body.
+    pub var: String,
+    /// `try --status`: catch command failures as well as engine failures.
+    #[serde(default)]
+    pub status: bool,
+    pub body: Vec<Stmt>,
+}
+
 /// A statement in the fshell AST.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Stmt {
@@ -373,8 +384,8 @@ pub enum Stmt {
     },
     TryCatch {
         try_body: Vec<Stmt>,
-        catch_var: String,
-        catch_body: Vec<Stmt>,
+        catch: Option<CatchClause>,
+        finally_body: Option<Vec<Stmt>>,
     },
     WithCaps {
         caps: Vec<Expr>,
@@ -439,7 +450,7 @@ pub enum Stmt {
     Spanned {
         stmt: Box<Stmt>,
         #[serde(skip, default = "default_span")]
-        span: SourceSpan,
+        span: Span,
     },
 }
 
@@ -574,8 +585,8 @@ pub enum ProcessSubstDirection {
     Output,
 }
 
-fn default_span() -> SourceSpan {
-    SourceSpan::new(0.into(), 0)
+fn default_span() -> Span {
+    Span::detached()
 }
 
 impl Expr {
@@ -596,6 +607,14 @@ impl Expr {
 }
 
 impl Stmt {
+    /// Where the statement was written, when it was parsed from source.
+    pub fn span(&self) -> Option<&crate::span::Span> {
+        match self {
+            Stmt::Spanned { span, .. } => Some(span),
+            _ => None,
+        }
+    }
+
     pub fn unpack(&self) -> &Self {
         let mut current = self;
         while let Stmt::Spanned { stmt: inner, .. } = current {

@@ -92,8 +92,10 @@ impl FshellHighlighter {
     fn classify_token(&self, tok: &str) -> NuStyle {
         let s = &self.theme.syntax;
         match tok {
-            "let" | "fn" | "match" | "try" | "catch" | "with" | "caps" | "true" | "false"
-            | "null" | "if" | "else" | "while" | "source" | "unsafe" => s.keyword.to_style_bold(),
+            "let" | "fn" | "match" | "try" | "catch" | "finally" | "with" | "caps" | "true"
+            | "false" | "null" | "if" | "else" | "while" | "source" | "unsafe" => {
+                s.keyword.to_style_bold()
+            }
             "filter" | "map" | "sort" | "grep" | "count" | "limit" => s.pipe.to_style(),
             _ if tok.starts_with('@') => s.variable.to_style(),
             _ => s.normal_text.to_style(),

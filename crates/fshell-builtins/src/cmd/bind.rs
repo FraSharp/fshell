@@ -3,12 +3,12 @@
 
 #![allow(clippy::result_large_err)]
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::keybindings::{KeyAction, KeyMapMode};
 use fshell_engine::{Env, PipeSender, PipeStream};
-use miette::SourceSpan;
 
 /// `bind` / `bindkey` builtin command.
 ///
@@ -26,8 +26,8 @@ pub fn builtin_bind(
     args: Vec<Val>,
     env: &Env,
     _out: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let arg_strs: Vec<String> = args
         .iter()
         .map(|v| match v {
@@ -65,14 +65,14 @@ pub fn builtin_bind(
                     let mode_str = &arg_strs[idx];
                     target_mode = KeyMapMode::parse_mode(mode_str);
                     if target_mode.is_none() {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::InvalidArgument,
                             format!("unknown keymap mode: {}", mode_str),
                         )
                         .maybe_with_span(span));
                     }
                 } else {
-                    return Err(ShellError::missing_argument("bind", "-M/--mode", span));
+                    return Err(Diagnostic::missing_argument("bind", "-M/--mode", span));
                 }
             }
             "-s" | "--macro" => macro_mode = true,
@@ -90,7 +90,7 @@ pub fn builtin_bind(
                 return Ok(());
             }
             s if s.starts_with('-') => {
-                return Err(ShellError::invalid_argument(
+                return Err(Diagnostic::invalid_argument(
                     "bind",
                     &format!("unknown option: {}", s),
                     None,
@@ -162,7 +162,7 @@ pub fn builtin_bind(
 
     if remove_mode {
         if positional.is_empty() {
-            return Err(ShellError::missing_argument(
+            return Err(Diagnostic::missing_argument(
                 "bind",
                 "key chord to unbind",
                 None,
@@ -172,7 +172,7 @@ pub fn builtin_bind(
             match reg.unbind(mode, &chord) {
                 Ok(true) => println!("Unbound {} in [{}]", chord, mode),
                 Ok(false) => println!("No binding found for {} in [{}]", chord, mode),
-                Err(e) => return Err(ShellError::from(e)),
+                Err(e) => return Err(Diagnostic::from(e)),
             }
         }
         return Ok(());
@@ -192,7 +192,7 @@ pub fn builtin_bind(
         // Lookup specific binding
         let chord_str = &positional[0];
         let chord =
-            fshell_engine::keybindings::KeyChord::parse(chord_str).map_err(ShellError::from)?;
+            fshell_engine::keybindings::KeyChord::parse(chord_str).map_err(Diagnostic::from)?;
         if let Some(action) = reg.get_action(mode, &chord) {
             println!("{} -> {} [{}]", chord, action, mode);
         } else {
@@ -213,7 +213,7 @@ pub fn builtin_bind(
     };
 
     reg.bind(mode, chord_str, action)
-        .map_err(ShellError::from)?;
+        .map_err(Diagnostic::from)?;
 
     Ok(())
 }

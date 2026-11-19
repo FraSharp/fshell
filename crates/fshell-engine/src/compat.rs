@@ -155,11 +155,16 @@ fn visit_stmt(stmt: &Stmt, found: &mut Option<PosixRequirement>) {
         | Stmt::Every { body, .. } => visit_stmts(body, found),
         Stmt::TryCatch {
             try_body,
-            catch_body,
-            ..
+            catch,
+            finally_body,
         } => {
             visit_stmts(try_body, found);
-            visit_stmts(catch_body, found);
+            if let Some(catch) = catch {
+                visit_stmts(&catch.body, found);
+            }
+            if let Some(finally_body) = finally_body {
+                visit_stmts(finally_body, found);
+            }
         }
         Stmt::Match { expr, arms } => {
             visit_expr(expr, found);
@@ -354,6 +359,9 @@ mod tests {
 
     fn requirement(script: &str) -> Option<PosixRequirement> {
         let stmts = Parser::new(script)
+            .with_source(std::sync::Arc::new(fshell_core::span::SourceFile::eval(
+                script,
+            )))
             .parse_statements()
             .unwrap_or_else(|e| panic!("{script:?} should parse: {e}"));
         required_posix_semantics(&stmts)

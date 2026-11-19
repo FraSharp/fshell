@@ -23,7 +23,7 @@ async fn run_posix(script: &str, env: &Env) -> i32 {
 async fn run_fsh(
     script: &str,
     env: &Env,
-) -> Result<fshell_engine::Flow, fshell_engine::EngineError> {
+) -> Result<fshell_engine::Flow, fshell_core::diagnostic::Diagnostic> {
     fshell_engine::run_script(script, env).await
 }
 

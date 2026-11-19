@@ -59,6 +59,7 @@ fn test_handoff_state_json_roundtrip_all_val_types() {
         last_exit_code: 0,
         last_duration_secs: 0.123,
         undo_step: None,
+        last_error: None,
     };
 
     // Serialize to JSON string
@@ -104,6 +105,7 @@ fn test_save_and_load_handoff_file_lifecycle() {
         last_exit_code: 42,
         last_duration_secs: 1.5,
         undo_step: None,
+        last_error: None,
     };
 
     // Write state to file
@@ -212,6 +214,7 @@ async fn test_handoff_cwd_synchronization() {
         last_exit_code: 0,
         last_duration_secs: 0.0,
         undo_step: None,
+        last_error: None,
     };
 
     // Restore state

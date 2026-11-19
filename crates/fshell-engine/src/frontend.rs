@@ -13,6 +13,7 @@
 
 use crate::{EngineError, Env, Flow, PosixSyntax};
 use fshell_core::ValidationResult;
+use fshell_core::diagnostic::Diagnostic;
 
 /// Which engine should interpret shell input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -165,32 +166,51 @@ pub fn trace_engine(engine: &str, reason: &str) {
 }
 
 /// Run `input` through the POSIX engine.
-pub async fn run_posix(input: &str, env: &Env) -> Result<Flow, EngineError> {
+pub async fn run_posix(
+    source: std::sync::Arc<fshell_core::span::SourceFile>,
+    env: &Env,
+) -> Result<Flow, Diagnostic> {
     let handler = crate::posix_handler().ok_or_else(|| EngineError::Generic {
         message: "POSIX engine is not available".to_string(),
         span: None,
     })?;
-    let (code, _) = handler(input.to_string(), Vec::new(), env.clone(), false).await?;
-    env.set_exit_code(code as i64);
-    Ok(Flow::Normal)
+    match handler(source, Vec::new(), env.clone(), false).await {
+        Ok((code, _)) => {
+            env.set_exit_code(code as i64);
+            Ok(Flow::Normal)
+        }
+        // The POSIX engine reports Ctrl+C as its own error; it is flow at the
+        // native boundary, so `finally` runs and `catch` cannot swallow it.
+        Err(EngineError::Interrupted { .. }) => {
+            env.set_exit_code(130);
+            Ok(Flow::Interrupted)
+        }
+        Err(error) => Err(error.diagnostic()),
+    }
 }
 
 /// Fall back to POSIX when the mode allows it and the input is valid POSIX.
 ///
 /// Returns `None` when the caller should surface its own (native) error. The
 /// caller has already refused the fallback for input with native intent.
-pub async fn try_posix_fallback(input: &str, env: &Env) -> Result<Option<Flow>, EngineError> {
+pub async fn try_posix_fallback(
+    source: std::sync::Arc<fshell_core::span::SourceFile>,
+    env: &Env,
+) -> Result<Option<Flow>, Diagnostic> {
     if env.options.read().interp_mode == InterpMode::Native {
         return Ok(None);
     }
     if crate::posix_handler().is_none() {
         return Ok(None);
     }
-    if !matches!(crate::classify_posix(input), Some(PosixSyntax::Complete)) {
+    if !matches!(
+        crate::classify_posix(source.source_text()),
+        Some(PosixSyntax::Complete)
+    ) {
         return Ok(None);
     }
     trace_engine("posix", reason::NATIVE_PARSE_FAILED);
-    Ok(Some(run_posix(input, env).await?))
+    Ok(Some(run_posix(source, env).await?))
 }
 
 #[cfg(test)]

@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 use futures::stream::{self, BoxStream, StreamExt};
-use miette::SourceSpan;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -21,7 +20,7 @@ use ratatui::widgets::{
 use unicode_width::UnicodeWidthStr;
 
 use fshell_core::theme::{Theme, ThemeColor};
-use fshell_core::{ShellError, Val};
+use fshell_core::{Diagnostic, Val};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
     ValueKind,
@@ -689,8 +688,8 @@ pub fn select_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<fshell_core::span::Span>,
+) -> Result<(), Diagnostic> {
     let prompt = args.text("prompt").unwrap_or("Select item:").to_string();
     let multi = args.flag("multi");
     let height = args
@@ -744,7 +743,7 @@ fn extract_payload_items(payload: PipelinePayload, buffer: &mut std::collections
                 }
             }
         }
-        PipelinePayload::Structured(_) => {}
+        PipelinePayload::Control(_) => {}
     }
 }
 
@@ -764,8 +763,8 @@ async fn run_select_task(
         if fshell_engine::is_test_mode() {
             // In test mode, collect upstream items completely for deterministic test evaluation
             while let Some(payload) = r.recv().await {
-                if let PipelinePayload::Structured(diag) = payload {
-                    let _ = tx.send(PipelinePayload::Structured(diag)).await;
+                if let PipelinePayload::Control(diag) = payload {
+                    let _ = tx.send(PipelinePayload::Control(diag)).await;
                     return;
                 }
                 extract_payload_items(payload, &mut pending_buffer);
@@ -775,8 +774,8 @@ async fn run_select_task(
             // Interactive mode: wait for the first payload if empty, drain ready items, then stream
             if initial_items.is_empty() {
                 if let Some(payload) = r.recv().await {
-                    if let PipelinePayload::Structured(diag) = payload {
-                        let _ = tx.send(PipelinePayload::Structured(diag)).await;
+                    if let PipelinePayload::Control(diag) = payload {
+                        let _ = tx.send(PipelinePayload::Control(diag)).await;
                         return;
                     }
                     extract_payload_items(payload, &mut pending_buffer);

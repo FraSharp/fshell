@@ -7,12 +7,11 @@ use crate::{
     EngineError, Env, Flow, IS_TRUSTED_CONTEXT, PipelinePayload, ReactiveEvent, collect_pipeline,
     dispatch_on_signal,
 };
-use fshell_core::diagnostic::FshDiag;
+use fshell_core::diagnostic::Diagnostic;
 use fshell_core::{
     BinOp, Expr, FxIndexMap, ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection, Stmt,
     TimeUnit, Val,
 };
-use miette::SourceSpan;
 
 struct ErrexitRestoreGuard<'a> {
     env: &'a Env,
@@ -20,7 +19,7 @@ struct ErrexitRestoreGuard<'a> {
 }
 
 impl<'a> ErrexitRestoreGuard<'a> {
-    fn new(env: &'a Env) -> Result<Self, EngineError> {
+    fn new(env: &'a Env) -> Result<Self, Diagnostic> {
         let old_errexit = {
             let opts = env.options.read();
             opts.errexit
@@ -53,10 +52,11 @@ impl<'a> Drop for ErrexitRestoreGuard<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprOutcome {
     Value(Val),
-    Break,
-    Continue,
-    Return(Val),
+    Break(Option<fshell_core::span::Span>),
+    Continue(Option<fshell_core::span::Span>),
+    Return(Val, Option<fshell_core::span::Span>),
     Exit(i32),
+    Interrupted,
 }
 
 impl ExprOutcome {
@@ -72,10 +72,11 @@ impl ExprOutcome {
     pub fn into_flow(self) -> Flow {
         match self {
             ExprOutcome::Value(_) => Flow::Normal,
-            ExprOutcome::Break => Flow::Break,
-            ExprOutcome::Continue => Flow::Continue,
-            ExprOutcome::Return(v) => Flow::Return(v),
+            ExprOutcome::Break(at) => Flow::Break(at),
+            ExprOutcome::Continue(at) => Flow::Continue(at),
+            ExprOutcome::Return(v, at) => Flow::Return(v, at),
             ExprOutcome::Exit(c) => Flow::Exit(c),
+            ExprOutcome::Interrupted => Flow::Interrupted,
         }
     }
 }
@@ -87,13 +88,17 @@ async fn call_for_value(
     args: &[Expr],
     def: &Arc<crate::FnDef>,
     env: &Env,
-) -> Result<ExprOutcome, EngineError> {
+) -> Result<ExprOutcome, Diagnostic> {
     let args = crate::pipeline::expand_command_args(args, env).await?;
     match crate::function::call(name, def, args, env).await {
         Ok(crate::function::Call {
             end: crate::function::CallEnd::Exit(code),
             ..
         }) => Ok(ExprOutcome::Exit(code)),
+        Ok(crate::function::Call {
+            end: crate::function::CallEnd::Interrupted,
+            ..
+        }) => Ok(ExprOutcome::Interrupted),
         Ok(crate::function::Call {
             end: crate::function::CallEnd::Value(value),
             status,
@@ -102,7 +107,7 @@ async fn call_for_value(
             env.execution.record_substitution_status(status);
             Ok(ExprOutcome::Value(value.unwrap_or(Val::Null)))
         }
-        Err(diag) => Err(crate::engine_error_from_diag(&diag)),
+        Err(diag) => Err(diag),
     }
 }
 
@@ -110,10 +115,11 @@ async fn call_for_value(
 /// reach this for unwinding flows; `Normal`/`ConditionFalse` carry no transfer.
 fn flow_into_outcome(flow: Flow) -> ExprOutcome {
     match flow {
-        Flow::Break => ExprOutcome::Break,
-        Flow::Continue => ExprOutcome::Continue,
-        Flow::Return(v) => ExprOutcome::Return(v),
+        Flow::Break(at) => ExprOutcome::Break(at),
+        Flow::Continue(at) => ExprOutcome::Continue(at),
+        Flow::Return(v, at) => ExprOutcome::Return(v, at),
         Flow::Exit(c) => ExprOutcome::Exit(c),
+        Flow::Interrupted => ExprOutcome::Interrupted,
         Flow::Normal | Flow::ConditionFalse => ExprOutcome::Value(Val::Null),
     }
 }
@@ -283,7 +289,7 @@ fn setopt_stmt(cmd_name: &str, args: Vec<String>) -> Stmt {
         name: cmd_name.to_string(),
         args: expr_args,
         env: Vec::new(),
-        span: SourceSpan::new(0.into(), 0),
+        span: fshell_core::span::Span::detached(),
     };
     let pipeline = Pipeline::new(vec![stage]);
     Stmt::Expr(Expr::Pipeline(pipeline))
@@ -330,7 +336,7 @@ fn merge_adjacent_setopt(stmts: &mut Vec<Stmt>) {
 async fn try_run_startup_builtin(
     pipeline: &Pipeline,
     env: &Env,
-) -> Option<Result<Flow, EngineError>> {
+) -> Option<Result<Flow, Diagnostic>> {
     if !env
         .is_loading_init_script
         .load(std::sync::atomic::Ordering::SeqCst)
@@ -385,7 +391,8 @@ async fn try_run_startup_builtin(
             Some(Err(EngineError::PipelineError {
                 message: msg,
                 span: None,
-            }))
+            }
+            .into()))
         }
     }
 }
@@ -404,7 +411,7 @@ fn operand_types((lhs, rhs): &(Val, Val)) -> String {
     format!("{} and {}", lhs.type_name(), rhs.type_name())
 }
 
-pub(crate) fn val_to_bool(val: &Val) -> Result<bool, EngineError> {
+pub(crate) fn val_to_bool(val: &Val) -> Result<bool, Diagnostic> {
     match val {
         Val::Bool(b) => Ok(*b),
         Val::List(list) if list.len() == 1 => val_to_bool(&list[0]),
@@ -412,7 +419,8 @@ pub(crate) fn val_to_bool(val: &Val) -> Result<bool, EngineError> {
             expected: "Bool".to_string(),
             found: other.type_name().to_string(),
             span: None,
-        }),
+        }
+        .into()),
     }
 }
 
@@ -506,7 +514,7 @@ macro_rules! interp_string {
 pub async fn eval_word(
     parts: &[fshell_core::StringPart],
     env: &Env,
-) -> Result<crate::word::ExpandedWord, EngineError> {
+) -> Result<crate::word::ExpandedWord, Diagnostic> {
     Ok(interp_word!(parts, env, eval_async_val))
 }
 
@@ -550,42 +558,48 @@ impl Iterator for LoopItems {
 
 /// Strip the `Spanned` wrappers around `expr`. The innermost span is the one
 /// an error from the expression reports.
-fn strip_expr_spans(mut expr: &Expr) -> (&Expr, Option<SourceSpan>) {
+fn strip_expr_spans(mut expr: &Expr) -> (&Expr, Option<fshell_core::span::Span>) {
     let mut innermost = None;
     while let Expr::Spanned { expr: inner, span } = expr {
-        innermost = Some(*span);
+        innermost = Some(span.clone());
         expr = inner;
     }
     (expr, innermost)
 }
 
 /// [`strip_expr_spans`] for statements.
-fn strip_stmt_spans(mut stmt: &Stmt) -> (&Stmt, Option<SourceSpan>) {
+fn strip_stmt_spans(mut stmt: &Stmt) -> (&Stmt, Option<fshell_core::span::Span>) {
     let mut innermost = None;
     while let Stmt::Spanned { stmt: inner, span } = stmt {
-        innermost = Some(*span);
+        innermost = Some(span.clone());
         stmt = inner;
     }
     (stmt, innermost)
 }
 
-/// Locate `err` at `span` unless something closer to the fault already did.
-fn with_span(mut err: EngineError, span: Option<SourceSpan>) -> EngineError {
+pub(crate) fn with_diagnostic_span(
+    diag: Diagnostic,
+    span: Option<fshell_core::span::Span>,
+) -> Diagnostic {
     if let Some(span) = span
-        && err.span().is_none()
+        && diag.labels().is_empty()
+        && let Some(source) = span.source()
     {
-        err.set_span(span);
+        return diag.with_label(fshell_core::diagnostic::Label::new(
+            std::sync::Arc::clone(source),
+            fshell_core::span::SpanRange::new(span.offset(), span.len()),
+        ));
     }
-    err
+    diag
 }
 
-pub(crate) fn try_eval_sync(expr: &Expr, env: &Env) -> Option<Result<Val, EngineError>> {
+pub(crate) fn try_eval_sync(expr: &Expr, env: &Env) -> Option<Result<Val, Diagnostic>> {
     let (cur, span) = strip_expr_spans(expr);
     let res = stacker::maybe_grow(32 * 1024, 1024 * 1024, || try_eval_sync_inner(cur, env));
-    res.map(|r| r.map_err(|err| with_span(err, span)))
+    res.map(|r| r.map_err(|err| with_diagnostic_span(err, span)))
 }
 
-fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, EngineError>> {
+fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, Diagnostic>> {
     match expr {
         Expr::Null => Some(Ok(Val::Null)),
         Expr::Bool(b) => Some(Ok(Val::Bool(*b))),
@@ -681,7 +695,7 @@ fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, EngineError
 }
 
 /// Apply a parameter expansion modifier (sync version for try_eval_sync).
-fn apply_pure_modifier(s: &str, modifier: &ParamModifier) -> Option<Result<Val, EngineError>> {
+fn apply_pure_modifier(s: &str, modifier: &ParamModifier) -> Option<Result<Val, Diagnostic>> {
     let result = match modifier {
         ParamModifier::Tail => std::path::Path::new(s)
             .file_name()
@@ -745,13 +759,13 @@ macro_rules! eval_async {
 
 macro_rules! bail_sync {
     ($msg:expr) => {
-        return Some(Err(EngineError::from($msg)))
+        return Some(Err(EngineError::from($msg).into()))
     };
 }
 
 macro_rules! bail_async {
     ($msg:expr) => {
-        return Err(EngineError::from($msg))
+        return Err(EngineError::from($msg).into())
     };
 }
 
@@ -841,7 +855,7 @@ fn try_apply_modifier_sync(
     val: Val,
     modifier: &ParamModifier,
     env: &Env,
-) -> Option<Result<Val, EngineError>> {
+) -> Option<Result<Val, Diagnostic>> {
     let s = val.to_text();
     if let Some(pure) = apply_pure_modifier(&s, modifier) {
         return Some(pure);
@@ -865,7 +879,7 @@ async fn apply_modifier_async(
     val: Val,
     modifier: &ParamModifier,
     env: &Env,
-) -> Result<Val, EngineError> {
+) -> Result<Val, Diagnostic> {
     let s = val.to_text();
     if let Some(pure) = apply_pure_modifier(&s, modifier) {
         return pure;
@@ -884,23 +898,27 @@ async fn apply_modifier_async(
 }
 
 /// `-x`: a number's negation, refusing the one integer with no negation.
-pub(crate) fn negate(value: Val) -> Result<Val, EngineError> {
+pub(crate) fn negate(value: Val) -> Result<Val, Diagnostic> {
     match value {
-        Val::Int(number) => number
-            .checked_neg()
-            .map(Val::Int)
-            .ok_or_else(|| EngineError::from(format!("cannot negate {number}: integer overflow"))),
+        Val::Int(number) => number.checked_neg().map(Val::Int).ok_or_else(|| {
+            EngineError::NumericOverflow {
+                message: format!("cannot negate {number}: integer overflow"),
+                span: None,
+            }
+            .into()
+        }),
         Val::Float(number) => Ok(Val::Float(-number)),
         other => Err(EngineError::TypeMismatch {
             expected: "Int or Float".to_string(),
             found: other.type_name().to_string(),
             span: None,
-        }),
+        }
+        .into()),
     }
 }
 
 /// One tick of an `every` cell: the values its body's expressions produce.
-async fn every_tick(body: &[Stmt], env: &Env) -> Result<Vec<Val>, EngineError> {
+async fn every_tick(body: &[Stmt], env: &Env) -> Result<Vec<Val>, Diagnostic> {
     let mut results = Vec::new();
     for stmt in body {
         match stmt.unpack() {
@@ -909,25 +927,20 @@ async fn every_tick(body: &[Stmt], env: &Env) -> Result<Vec<Val>, EngineError> {
                 Val::Null => {}
                 other => results.push(other),
             },
-            other => {
-                Box::pin(eval_stmt(other, env, false)).await?;
+            _ => {
+                Box::pin(eval_stmt(stmt, env, false)).await?;
             }
         }
     }
     Ok(results)
 }
 
-/// `env` and `options` are read from the shell itself: a value bound to
-/// either would never be seen.
-fn check_assignable(name: &str) -> Result<(), EngineError> {
-    match name {
-        "env" => Err(EngineError::from(
-            "`env` is the shell's environment and cannot be assigned; use `export NAME=value` to change one of its variables",
-        )),
-        "options" => Err(EngineError::from(
-            "`options` is the shell's options and cannot be assigned; use `setopt`, `unsetopt` or `config set` to change one",
-        )),
-        _ => Ok(()),
+/// `env`, `options`, `last_error` and `err` are the shell's own: a value
+/// bound to one would never be seen, or would hide what the shell reports.
+fn check_assignable(name: &str) -> Result<(), Diagnostic> {
+    match crate::reserved_variable(name) {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 
@@ -949,7 +962,7 @@ pub(crate) fn resolve_ident_value(name: &str, env: &Env) -> Val {
     Val::String(name.to_string())
 }
 
-fn lookup_variable_fallback(name: &str, env: &Env) -> Result<Val, EngineError> {
+fn lookup_variable_fallback(name: &str, env: &Env) -> Result<Val, Diagnostic> {
     if name == "?" || name == "status" {
         return Ok(Val::Int(env.exit_code()));
     }
@@ -990,7 +1003,8 @@ fn lookup_variable_fallback(name: &str, env: &Env) -> Result<Val, EngineError> {
         Err(EngineError::VariableNotFound {
             name: name.to_string(),
             span: None,
-        })
+        }
+        .into())
     } else {
         Ok(Val::Null)
     }
@@ -998,7 +1012,7 @@ fn lookup_variable_fallback(name: &str, env: &Env) -> Result<Val, EngineError> {
 
 /// `name op= val`: update the innermost binding of `name`, or start an unset
 /// one from `""` for a string append and `0` otherwise, as bash does.
-fn update_variable(env: &Env, name: &str, op: BinOp, val: Val) -> Result<(), EngineError> {
+fn update_variable(env: &Env, name: &str, op: BinOp, val: Val) -> Result<(), Diagnostic> {
     let mut val = Some(val);
     if let Some(locals) = &env.local_vars
         && let Some(result) = locals.with_binding_mut(name, |slot| {
@@ -1025,7 +1039,7 @@ fn update_variable(env: &Env, name: &str, op: BinOp, val: Val) -> Result<(), Eng
 /// Apply `slot op= val`. Appending to a string or a list extends it where it
 /// is, so building one in a loop is linear rather than a copy per step; the
 /// other operators work on scalars, which copy cheaply.
-fn update_in_place(slot: &mut Val, op: BinOp, val: Val) -> Result<(), EngineError> {
+fn update_in_place(slot: &mut Val, op: BinOp, val: Val) -> Result<(), Diagnostic> {
     match (op, &mut *slot, val) {
         (BinOp::Add, Val::String(s), Val::String(t)) => s.push_str(&t),
         (BinOp::Add, Val::List(items), Val::List(more)) => items.extend(more),
@@ -1041,12 +1055,18 @@ fn warn_auto_declare(env: &Env, name: &str) {
     if !env.options.read().interactive || env.auto_declare_warned.swap(true, Ordering::Relaxed) {
         return;
     }
-    eprintln!(
-        "\x1b[2mfsh: `{name}=...` declared '{name}' (bash-compatible); prefer `let {name} = ...` for new variables\x1b[0m"
+    env.render_diagnostic(
+        &Diagnostic::for_code(
+            fshell_core::diagnostic::ErrorCode::LintImplicitDeclaration,
+            format!("`{name}=...` declared `{name}`"),
+        )
+        .with_help(format!(
+            "bare assignment is kept for bash compatibility; prefer `let {name} = ...` for new variables"
+        )),
     );
 }
 
-pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, EngineError> {
+pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Diagnostic> {
     let mut base = val;
     // A captured single-record pipeline yields a one-element list holding a map;
     // unwrap only that case (not e.g. `[42].x`).
@@ -1058,10 +1078,9 @@ pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Engi
         base = v;
     }
     match base {
-        Val::Map(map) => map
-            .get(&ustr(member))
-            .cloned()
-            .ok_or_else(|| EngineError::from(format!("Map has no field '{member}'"))),
+        Val::Map(map) => map.get(&ustr(member)).cloned().ok_or_else(|| {
+            Diagnostic::from(EngineError::from(format!("Map has no field '{member}'")))
+        }),
         Val::ObjectGraph { root, graph } => {
             if let Some(node_data) = graph.nodes.get(&root) {
                 if let Some(prop_val) = node_data.properties.get(&ustr(member)) {
@@ -1077,9 +1096,10 @@ pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Engi
                 }
                 Err(EngineError::from(format!(
                     "Node {root} has no property or outgoing edge with label '{member}'"
-                )))
+                ))
+                .into())
             } else {
-                Err(EngineError::from(format!("Invalid root node ID: {root}")))
+                Err(EngineError::from(format!("Invalid root node ID: {root}")).into())
             }
         }
         Val::String(s) if s == "process" && member == "spawn" => {
@@ -1090,7 +1110,8 @@ pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Engi
         }
         _ => Err(EngineError::from(
             "Member access is only supported on Map, ObjectGraph, or capability modules",
-        )),
+        )
+        .into()),
     }
 }
 
@@ -1104,7 +1125,7 @@ pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Engi
 // `async_recursion` marks the boxed-future function `#[must_use]`, and the
 // returned future already is; the duplicate is generated, not written here.
 #[allow(clippy::double_must_use)]
-pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), EngineError> {
+pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), Diagnostic> {
     let Expr::If {
         condition,
         then_body,
@@ -1166,7 +1187,7 @@ pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), 
                     other => return Ok((other.into_flow(), result)),
                 }
             }
-            other => eval_stmt(other, env, false).await?,
+            _ => eval_stmt(stmt, env, false).await?,
         };
         if !flow.is_normal() {
             return Ok((flow, result));
@@ -1187,7 +1208,7 @@ pub(crate) async fn eval_if_stmt(expr: &Expr, env: &Env) -> Result<(Flow, Val), 
 pub fn eval_expr<'a>(
     expr: &'a Expr,
     env: &'a Env,
-) -> Pin<Box<dyn Future<Output = Result<Val, EngineError>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<Val, Diagnostic>> + Send + 'a>> {
     Box::pin(async move {
         match eval_expr_flow(expr, env).await? {
             ExprOutcome::Value(v) => Ok(v),
@@ -1196,11 +1217,17 @@ pub fn eval_expr<'a>(
                     Some(crate::job_control::ExitRequest::Code(code));
                 Ok(Val::Null)
             }
-            ExprOutcome::Return(_) | ExprOutcome::Break | ExprOutcome::Continue => {
+            ExprOutcome::Interrupted => {
+                *env.job_control.exit_request.lock() =
+                    Some(crate::job_control::ExitRequest::Code(130));
+                Ok(Val::Null)
+            }
+            ExprOutcome::Return(..) | ExprOutcome::Break(_) | ExprOutcome::Continue(_) => {
                 Err(EngineError::Generic {
                     message: "control flow transfer used where a value was expected".to_string(),
                     span: None,
-                })
+                }
+                .into())
             }
         }
     })
@@ -1211,7 +1238,7 @@ pub fn eval_expr<'a>(
 pub fn eval_expr_flow<'a>(
     expr: &'a Expr,
     env: &'a Env,
-) -> Pin<Box<dyn Future<Output = Result<ExprOutcome, EngineError>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<ExprOutcome, Diagnostic>> + Send + 'a>> {
     if let Some(res) = try_eval_sync(expr, env) {
         return Box::pin(async move { res.map(ExprOutcome::Value) });
     }
@@ -1220,7 +1247,7 @@ pub fn eval_expr_flow<'a>(
     if span.is_some() {
         return Box::pin(async move {
             let res = eval_expr_flow(cur, env).await;
-            res.map_err(|err| with_span(err, span))
+            res.map_err(|err| with_diagnostic_span(err, span))
         });
     }
     Box::pin(async move {
@@ -1325,7 +1352,7 @@ pub fn eval_expr_flow<'a>(
                 // `$?` stays what it was while the rest of the word expands;
                 // the substitution's own status is recorded for an assignment.
                 let status_before = env.exit_code();
-                let mut hard: Option<EngineError> = None;
+                let mut hard: Option<Diagnostic> = None;
                 for stmt in stmts {
                     match stmt.unpack() {
                         // A bare value expression — a literal such as `true`, an
@@ -1382,7 +1409,10 @@ pub fn eval_expr_flow<'a>(
                     Ok(ExprOutcome::Value(val)) => val,
                     Ok(transfer) => return Ok(transfer),
                     // `${x:-default}` and friends exist to handle an unset name.
-                    Err(EngineError::VariableNotFound { .. }) if modifier.tolerates_unset() => {
+                    Err(error)
+                        if error.code() == fshell_core::diagnostic::ErrorCode::VariableNotFound
+                            && modifier.tolerates_unset() =>
+                    {
                         Val::Null
                     }
                     Err(error) => return Err(error),
@@ -1429,7 +1459,8 @@ pub fn eval_expr_flow<'a>(
                         return Err(EngineError::from(format!(
                             "process substitution: mkfifo: {}",
                             std::io::Error::last_os_error()
-                        )));
+                        ))
+                        .into());
                     }
 
                     let mut stages = Vec::with_capacity(pipeline.stages.len() + 1);
@@ -1458,7 +1489,7 @@ pub fn eval_expr_flow<'a>(
                                     fshell_tty::mark_cursor_state_unknown_for_stdout_output(&b);
                                     let _ = std::io::stdout().write_all(&b);
                                 }
-                                PipelinePayload::Structured(_) => {}
+                                PipelinePayload::Control(_) => {}
                             }
                         }
                         let _ = pipe.await;
@@ -1513,7 +1544,7 @@ pub fn eval_expr_flow<'a>(
                                 other => return Ok(other),
                             };
                         }
-                        other => match eval_stmt(other, env, false).await? {
+                        _ => match eval_stmt(stmt, env, false).await? {
                             Flow::Normal => {}
                             flow => return Ok(flow_into_outcome(flow)),
                         },
@@ -1535,6 +1566,7 @@ pub fn eval_expr_flow<'a>(
                 crate::arithmetic::eval_arithmetic_expr(&text, env)
                     .map(|value| ExprOutcome::Value(Val::Int(value)))
                     .map_err(crate::arithmetic::to_engine_error)
+                    .map_err(Diagnostic::from)
             }
         }
     })
@@ -1607,34 +1639,28 @@ fn drain_captured(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<PipelinePayload>,
     out: &mut Captured,
     env: &Env,
-    hard: &mut Option<EngineError>,
+    hard: &mut Option<Diagnostic>,
 ) {
     while let Ok(payload) = rx.try_recv() {
         match payload {
             PipelinePayload::Data(v) => out.push_value((*v).clone()),
             PipelinePayload::Bytes(b) => out.push_bytes(&b),
-            PipelinePayload::Structured(d) => {
-                // Command stderr stream content is output, not failure: pass
-                // it to the shell's stderr without recording anything.
-                if let Some(bytes) = d.stderr_bytes() {
-                    crate::write_stderr_bytes(bytes);
-                    continue;
-                }
-                if let Some(text) = d.stderr_text() {
-                    crate::write_stderr_stream(&text);
-                    continue;
-                }
-                crate::render_stage_diag(env, &d);
-                if let crate::PipelineFailure::Hard(diag) = crate::classify_diag(d)
+            PipelinePayload::Control(crate::ControlPayload::Stderr(
+                crate::StderrPayload::Bytes(bytes),
+            )) => {
+                crate::write_stderr_bytes(&bytes);
+            }
+            PipelinePayload::Control(crate::ControlPayload::Stderr(
+                crate::StderrPayload::Text(text),
+            )) => {
+                crate::write_stderr_stream(&text);
+            }
+            PipelinePayload::Control(crate::ControlPayload::Diagnostic(diag)) => {
+                crate::render_stage_diag(env, &diag);
+                if let Some(crate::PipelineFailure::Hard(diag)) = crate::classify_diag(&diag, env)
                     && hard.is_none()
                 {
-                    *hard = Some(match diag {
-                        Some(diag) => crate::engine_error_from_diag(&diag),
-                        None => EngineError::PipelineError {
-                            message: "a pipeline stage failed".to_string(),
-                            span: None,
-                        },
-                    });
+                    *hard = Some(diag);
                 }
             }
         }
@@ -1758,7 +1784,7 @@ fn values_equal(l: &Val, r: &Val) -> bool {
 /// How two values order under `<`, `<=`, `>` and `>=`: two Ints exactly, a
 /// number pair otherwise as Floats, strings lexically. `None` is unordered
 /// (a NaN), which makes every comparison false.
-fn order(l: &Val, r: &Val) -> Result<Option<std::cmp::Ordering>, EngineError> {
+fn order(l: &Val, r: &Val) -> Result<Option<std::cmp::Ordering>, Diagnostic> {
     match (l, r) {
         (Val::Int(a), Val::Int(b)) => Ok(Some(a.cmp(b))),
         (Val::Int(a), Val::Float(b)) => Ok((*a as f64).partial_cmp(b)),
@@ -1769,17 +1795,21 @@ fn order(l: &Val, r: &Val) -> Result<Option<std::cmp::Ordering>, EngineError> {
             expected: "Comparable types (Int, Float, or String)".to_string(),
             found: format!("{l:?}, {r:?}"),
             span: None,
-        }),
+        }
+        .into()),
     }
 }
 
-pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> {
+pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, Diagnostic> {
     match op {
         BinOp::Add => match (l, r) {
-            (Val::Int(a), Val::Int(b)) => a
-                .checked_add(b)
-                .map(Val::Int)
-                .ok_or_else(|| EngineError::from("Integer overflow in addition")),
+            (Val::Int(a), Val::Int(b)) => a.checked_add(b).map(Val::Int).ok_or_else(|| {
+                EngineError::NumericOverflow {
+                    message: "Integer overflow in addition".to_string(),
+                    span: None,
+                }
+                .into()
+            }),
             (Val::Float(a), Val::Float(b)) => Ok(Val::Float(a + b)),
             // Mixed Int+Float: promote Int to Float
             (Val::Int(a), Val::Float(b)) => Ok(Val::Float(a as f64 + b)),
@@ -1793,13 +1823,17 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
                 expected: "Int, Float, String, or List".to_string(),
                 found: operand_types(&other),
                 span: None,
-            }),
+            }
+            .into()),
         },
         BinOp::Sub => match (l, r) {
-            (Val::Int(a), Val::Int(b)) => a
-                .checked_sub(b)
-                .map(Val::Int)
-                .ok_or_else(|| EngineError::from("Integer overflow in subtraction")),
+            (Val::Int(a), Val::Int(b)) => a.checked_sub(b).map(Val::Int).ok_or_else(|| {
+                EngineError::NumericOverflow {
+                    message: "Integer overflow in subtraction".to_string(),
+                    span: None,
+                }
+                .into()
+            }),
             (Val::Float(a), Val::Float(b)) => Ok(Val::Float(a - b)),
             (Val::Int(a), Val::Float(b)) => Ok(Val::Float(a as f64 - b)),
             (Val::Float(a), Val::Int(b)) => Ok(Val::Float(a - b as f64)),
@@ -1807,13 +1841,17 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
                 expected: "Int or Float".to_string(),
                 found: operand_types(&other),
                 span: None,
-            }),
+            }
+            .into()),
         },
         BinOp::Mul => match (l, r) {
-            (Val::Int(a), Val::Int(b)) => a
-                .checked_mul(b)
-                .map(Val::Int)
-                .ok_or_else(|| EngineError::from("Integer overflow in multiplication")),
+            (Val::Int(a), Val::Int(b)) => a.checked_mul(b).map(Val::Int).ok_or_else(|| {
+                EngineError::NumericOverflow {
+                    message: "Integer overflow in multiplication".to_string(),
+                    span: None,
+                }
+                .into()
+            }),
             (Val::Float(a), Val::Float(b)) => Ok(Val::Float(a * b)),
             (Val::Int(a), Val::Float(b)) => Ok(Val::Float(a as f64 * b)),
             (Val::Float(a), Val::Int(b)) => Ok(Val::Float(a * b as f64)),
@@ -1821,35 +1859,40 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
                 expected: "Int or Float".to_string(),
                 found: operand_types(&other),
                 span: None,
-            }),
+            }
+            .into()),
         },
         BinOp::Div => match (l, r) {
             (Val::Int(a), Val::Int(b)) => {
                 if b == 0 {
-                    Err(EngineError::DivisionByZero { span: None })
+                    Err(EngineError::DivisionByZero { span: None }.into())
                 } else {
-                    a.checked_div(b)
-                        .map(Val::Int)
-                        .ok_or_else(|| EngineError::from("Integer overflow in division"))
+                    a.checked_div(b).map(Val::Int).ok_or_else(|| {
+                        EngineError::NumericOverflow {
+                            message: "Integer overflow in division".to_string(),
+                            span: None,
+                        }
+                        .into()
+                    })
                 }
             }
             (Val::Float(a), Val::Float(b)) => {
                 if b == 0.0 {
-                    Err(EngineError::DivisionByZero { span: None })
+                    Err(EngineError::DivisionByZero { span: None }.into())
                 } else {
                     Ok(Val::Float(a / b))
                 }
             }
             (Val::Int(a), Val::Float(b)) => {
                 if b == 0.0 {
-                    Err(EngineError::DivisionByZero { span: None })
+                    Err(EngineError::DivisionByZero { span: None }.into())
                 } else {
                     Ok(Val::Float(a as f64 / b))
                 }
             }
             (Val::Float(a), Val::Int(b)) => {
                 if b == 0 {
-                    Err(EngineError::DivisionByZero { span: None })
+                    Err(EngineError::DivisionByZero { span: None }.into())
                 } else {
                     Ok(Val::Float(a / b as f64))
                 }
@@ -1858,7 +1901,8 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
                 expected: "Int or Float".to_string(),
                 found: operand_types(&other),
                 span: None,
-            }),
+            }
+            .into()),
         },
         BinOp::Eq => Ok(Val::Bool(values_equal(&l, &r))),
         BinOp::Neq => Ok(Val::Bool(!values_equal(&l, &r))),
@@ -1868,7 +1912,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, EngineError> 
         BinOp::Gte => order(&l, &r).map(|o| Val::Bool(o.is_some_and(|o| o.is_ge()))),
         BinOp::ReMatch => crate::patterns::regex(&r.to_text())
             .map(|re| regex_matches(&l, &re))
-            .map_err(invalid_regex),
+            .map_err(|error| invalid_regex(error).into()),
         BinOp::And => {
             let a = val_to_bool(&l)?;
             let b = val_to_bool(&r)?;
@@ -1892,25 +1936,28 @@ pub(crate) fn invalid_regex(error: regex::Error) -> EngineError {
 }
 
 /// Check for SIGINT at loop boundaries.
-pub(crate) fn check_sigint(env: &Env) -> Result<(), EngineError> {
+pub(crate) fn check_sigint(env: &Env) -> bool {
     if env.pipeline_cancelled() {
-        env.job_control
-            .sigint_pending
-            .store(false, Ordering::SeqCst);
-        Err(EngineError::Interrupted { span: None })
+        env.take_pending_sigint();
+        env.set_exit_code(130);
+        true
     } else {
-        Ok(())
+        false
     }
 }
 
 /// Evaluate a list of statements as a loop body iteration.
-/// Returns `Ok(Flow::Normal)` to keep looping, `Ok(Flow::Break)` to stop,
-/// `Ok(Flow::Continue)` to start the next iteration, or any other flow /
+/// Returns `Ok(Flow::Normal)` to keep looping, `Ok(Flow::Break(_))` to stop,
+/// `Ok(Flow::Continue(_))` to start the next iteration, or any other flow /
 /// error propagates to the loop's caller.
-pub(crate) async fn eval_loop_body(body: &[Stmt], env: &Env) -> Result<Flow, EngineError> {
-    check_sigint(env)?;
+pub(crate) async fn eval_loop_body(body: &[Stmt], env: &Env) -> Result<Flow, Diagnostic> {
+    if check_sigint(env) {
+        return Ok(Flow::Interrupted);
+    }
     for stmt in body {
-        check_sigint(env)?;
+        if check_sigint(env) {
+            return Ok(Flow::Interrupted);
+        }
         let res = if let Some(r) = try_eval_stmt_sync(stmt, env, false) {
             r
         } else {
@@ -1922,15 +1969,17 @@ pub(crate) async fn eval_loop_body(body: &[Stmt], env: &Env) -> Result<Flow, Eng
                     return Ok(exit);
                 }
                 if env.exit_code() == 130 {
-                    return Err(check_sigint(env)
-                        .err()
-                        .unwrap_or(EngineError::Interrupted { span: None }));
+                    return Ok(Flow::Interrupted);
                 }
-                check_sigint(env)?;
+                if check_sigint(env) {
+                    return Ok(Flow::Interrupted);
+                }
             }
-            Ok(Flow::Break) => {
-                check_sigint(env)?;
-                return Ok(Flow::Break);
+            Ok(flow @ Flow::Break(_)) => {
+                if check_sigint(env) {
+                    return Ok(Flow::Interrupted);
+                }
+                return Ok(flow);
             }
             Ok(flow) => return Ok(flow),
             Err(e) => return Err(e),
@@ -1967,7 +2016,7 @@ fn bind_let(
     name: &str,
     ty: Option<&fshell_core::ast::TypeConstraint>,
     value: Val,
-) -> Result<Flow, EngineError> {
+) -> Result<Flow, Diagnostic> {
     if let Some(constraint) = ty {
         crate::pipeline::check_type_constraint(&value, constraint)?;
     }
@@ -2006,7 +2055,7 @@ fn bind_assignment(env: &Env, name: &str, value: Val) -> Flow {
 }
 
 /// Publish the outcome of a value statement: `_`, its exit status, and `errexit`.
-fn publish_value_status(env: &Env, value: &Val) -> Result<Flow, EngineError> {
+fn publish_value_status(env: &Env, value: &Val) -> Result<Flow, Diagnostic> {
     remember_result(env, value);
     let code = match value {
         Val::Bool(false) => 1,
@@ -2036,19 +2085,22 @@ pub(crate) fn try_eval_stmt_sync(
     stmt: &Stmt,
     env: &Env,
     _unsafe_context: bool,
-) -> Option<Result<Flow, EngineError>> {
+) -> Option<Result<Flow, Diagnostic>> {
     let (cur, span) = strip_stmt_spans(stmt);
     let res = stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
         try_eval_stmt_sync_inner(cur, env, _unsafe_context)
     })?;
-    Some(res.map_err(|err| with_span(err, span)))
+    Some(
+        res.map(|flow| flow.located(span.as_ref()))
+            .map_err(|err| with_diagnostic_span(err, span)),
+    )
 }
 
 fn try_eval_stmt_sync_inner(
     stmt: &Stmt,
     env: &Env,
     _unsafe_context: bool,
-) -> Option<Result<Flow, EngineError>> {
+) -> Option<Result<Flow, Diagnostic>> {
     match stmt {
         Stmt::Local { name, ty, expr } => {
             let val = if let Some(expr) = expr {
@@ -2102,15 +2154,15 @@ fn try_eval_stmt_sync_inner(
             };
             Some(update_variable(env, name, *op, val).map(|()| Flow::Normal))
         }
-        Stmt::Break => Some(Ok(Flow::Break)),
-        Stmt::Continue => Some(Ok(Flow::Continue)),
+        Stmt::Break => Some(Ok(Flow::Break(None))),
+        Stmt::Continue => Some(Ok(Flow::Continue(None))),
         Stmt::Return(expr) => {
             let val_res = try_eval_sync(expr, env)?;
             let val = match val_res {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
-            Some(Ok(Flow::Return(val)))
+            Some(Ok(Flow::Return(val, None)))
         }
         Stmt::Exit(expr_opt) => {
             let code = if let Some(expr) = expr_opt {
@@ -2121,7 +2173,7 @@ fn try_eval_stmt_sync_inner(
                 };
                 match requested_exit_status(&val) {
                     Ok(code) => code,
-                    Err(error) => return Some(Err(error)),
+                    Err(error) => return Some(Err(error.into())),
                 }
             } else {
                 // A bare `exit` leaves with the last command's status.
@@ -2207,7 +2259,7 @@ pub fn eval_stmt<'a>(
     stmt: &'a Stmt,
     env: &'a Env,
     unsafe_context: bool,
-) -> Pin<Box<dyn Future<Output = Result<Flow, EngineError>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<Flow, Diagnostic>> + Send + 'a>> {
     if let Some(res) = try_eval_stmt_sync(stmt, env, unsafe_context) {
         return Box::pin(async move { res });
     }
@@ -2215,7 +2267,8 @@ pub fn eval_stmt<'a>(
     if span.is_some() {
         return Box::pin(async move {
             let res = eval_stmt(cur, env, unsafe_context).await;
-            res.map_err(|err| with_span(err, span))
+            res.map(|flow| flow.located(span.as_ref()))
+                .map_err(|err| with_diagnostic_span(err, span))
         });
     }
     Box::pin(async move { eval_stmt_inner(cur, env, unsafe_context).await })
@@ -2274,6 +2327,83 @@ pub(crate) fn complete_statement(stmt: &Stmt, env: &Env) -> Flow {
     }
 }
 
+/// Run a `try` body: a statement's status is published exactly as at the top
+/// level, and only a real failure stops it.
+async fn eval_try_body(body: &[Stmt], env: &Env) -> Result<Flow, Diagnostic> {
+    env.set_exit_code(0);
+    for stmt in body {
+        match eval_stmt(stmt, env, false).await {
+            Ok(Flow::Normal) => {
+                if let exit @ Flow::Exit(_) = complete_statement(stmt, env) {
+                    return Ok(exit);
+                }
+            }
+            Ok(flow) => return Ok(flow),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Flow::Normal)
+}
+
+/// Run a `finally` body, then decide what the statement yields.
+///
+/// A control transfer in `finally` wins. A failure there becomes the cause of
+/// the original failure, or the result when the body succeeded. An interrupt
+/// cannot be replaced: cleanup runs, its failure is shown, and 130 stands.
+async fn run_finally(
+    env: &Env,
+    finally_body: Option<&[Stmt]>,
+    outcome: Result<Flow, Diagnostic>,
+) -> Result<Flow, Diagnostic> {
+    let Some(body) = finally_body else {
+        return outcome;
+    };
+    let interrupted = matches!(&outcome, Ok(Flow::Interrupted));
+    let mut transfer = Flow::Normal;
+    let mut failure = None;
+    for stmt in body {
+        // A second Ctrl+C aborts cleanup immediately.
+        if interrupted && check_sigint(env) {
+            break;
+        }
+        match eval_stmt(stmt, env, false).await {
+            Ok(Flow::Normal) => {
+                if let exit @ Flow::Exit(_) = complete_statement(stmt, env) {
+                    transfer = exit;
+                    break;
+                }
+            }
+            Ok(Flow::ConditionFalse) => {}
+            Ok(flow) => {
+                transfer = flow;
+                break;
+            }
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    if interrupted {
+        if let Some(error) = failure {
+            env.render_diagnostic(&error);
+        }
+        env.set_exit_code(130);
+        return Ok(Flow::Interrupted);
+    }
+    if let Some(error) = failure {
+        return match outcome {
+            Err(original) => Err(original.with_cause(error)),
+            Ok(_) => Err(error),
+        };
+    }
+    if transfer.is_normal() {
+        outcome
+    } else {
+        Ok(transfer)
+    }
+}
+
 /// Run a `{ ... }` body the way the script driver runs a script: every statement
 /// that completes publishes its status.
 ///
@@ -2285,7 +2415,7 @@ pub(crate) async fn eval_publishing_block(
     body: &[Stmt],
     env: &Env,
     unsafe_context: bool,
-) -> Result<Flow, EngineError> {
+) -> Result<Flow, Diagnostic> {
     let mut completed = false;
     for stmt in body {
         match eval_stmt(stmt, env, unsafe_context).await? {
@@ -2306,7 +2436,7 @@ pub(crate) async fn eval_publishing_block(
 /// `source`: run a local file or a URL in this shell. The text is read
 /// once; that one copy is checked against the capabilities, matched against
 /// the trust profile and executed.
-async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineError> {
+async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, Diagnostic> {
     let content = if spelled.starts_with("http://") || spelled.starts_with("https://") {
         match fetch_source(spelled, env).await? {
             Ok(content) => SourceText::Remote(content),
@@ -2323,21 +2453,32 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineErro
         env.enforce_capability("source", crate::CapAction::ReadFile(path.clone()))?;
         match tokio::fs::read_to_string(&path).await {
             Ok(content) => SourceText::Local(path, content),
-            Err(error) => return source_failure(env, format!("{spelled}: {error}")),
+            Err(error) => return source_failure(env, Diagnostic::from_io(spelled, &error)),
         }
     };
     let text = content.text();
+    let source_name = match &content {
+        SourceText::Local(path, _) => path.to_string_lossy().into_owned(),
+        SourceText::Remote(_) => spelled.to_string(),
+    };
 
     if bash || crate::login::looks_like_posix(text) {
         let Some(handler) = crate::posix_handler() else {
-            return source_failure(env, "the POSIX engine is not registered");
+            return source_failure(
+                env,
+                Diagnostic::engine(
+                    fshell_core::diagnostic::ErrorCode::EngineFailure,
+                    format!("{spelled}: the POSIX engine is not registered"),
+                ),
+            );
         };
-        return match handler(text.to_string(), Vec::new(), env.clone(), false).await {
+        let file = Arc::new(fshell_core::span::SourceFile::new(source_name, text));
+        return match handler(file, Vec::new(), env.clone(), false).await {
             Ok((code, _)) => {
                 env.set_exit_code(code as i64);
                 Ok(Flow::Normal)
             }
-            Err(error) => source_failure(env, format!("{spelled}: {error}")),
+            Err(error) => source_failure(env, error.diagnostic()),
         };
     }
 
@@ -2347,7 +2488,13 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineErro
     };
     let stmts: Arc<[Stmt]> = match cached {
         Some(stmts) => stmts,
-        None => match fshell_core::Parser::new(text).parse_statements() {
+        None => match fshell_core::Parser::new(text)
+            .with_source(Arc::new(fshell_core::span::SourceFile::new(
+                source_name,
+                text,
+            )))
+            .parse_statements()
+        {
             Ok(mut stmts) => {
                 merge_adjacent_setopt(&mut stmts);
                 let stmts: Arc<[Stmt]> = stmts.into();
@@ -2358,7 +2505,7 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineErro
                 }
                 stmts
             }
-            Err(error) => return source_failure(env, format!("{spelled}: {error}")),
+            Err(error) => return source_failure(env, EngineError::from(error).diagnostic()),
         },
     };
     if env.options.read().noexec {
@@ -2398,13 +2545,16 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, EngineErro
 /// Fetch a `source` URL. The outer error is a capability denial; the inner one
 /// is a fetch failure reported like any other unreadable source.
 #[cfg(feature = "http")]
-async fn fetch_source(spelled: &str, env: &Env) -> Result<Result<String, String>, EngineError> {
+async fn fetch_source(spelled: &str, env: &Env) -> Result<Result<String, Diagnostic>, EngineError> {
     let host = spelled
         .parse::<ureq::http::Uri>()
         .ok()
         .and_then(|uri| uri.host().map(str::to_string));
     let Some(host) = host else {
-        return Ok(Err(format!("{spelled}: invalid URL")));
+        return Ok(Err(Diagnostic::for_code(
+            fshell_core::diagnostic::ErrorCode::InvalidArgument,
+            format!("{spelled}: invalid URL"),
+        )));
     };
     env.enforce_capability("source", crate::CapAction::Network(host))?;
     let url = spelled.to_string();
@@ -2420,8 +2570,13 @@ async fn fetch_source(spelled: &str, env: &Env) -> Result<Result<String, String>
         })
         .await
         {
-            Ok(result) => result,
-            Err(error) => Err(format!("task failed: {error}")),
+            Ok(result) => result.map_err(|message| {
+                Diagnostic::for_code(fshell_core::diagnostic::ErrorCode::IoError, message)
+            }),
+            Err(error) => Err(Diagnostic::engine(
+                fshell_core::diagnostic::ErrorCode::EngineFailure,
+                format!("{spelled}: fetch task failed: {error}"),
+            )),
         },
     )
 }
@@ -2429,9 +2584,13 @@ async fn fetch_source(spelled: &str, env: &Env) -> Result<Result<String, String>
 /// Without the `http` feature the binary carries no HTTP or TLS stack, so a
 /// URL is refused before any capability or network decision is made.
 #[cfg(not(feature = "http"))]
-async fn fetch_source(spelled: &str, _env: &Env) -> Result<Result<String, String>, EngineError> {
-    Ok(Err(format!(
-        "{spelled}: sourcing a URL requires fsh built with the `http` feature"
+async fn fetch_source(
+    spelled: &str,
+    _env: &Env,
+) -> Result<Result<String, Diagnostic>, EngineError> {
+    Ok(Err(Diagnostic::for_code(
+        fshell_core::diagnostic::ErrorCode::InvalidArgument,
+        format!("{spelled}: sourcing a URL requires fsh built with the `http` feature"),
     )))
 }
 
@@ -2452,19 +2611,17 @@ impl SourceText {
 /// a failing status. A missing or malformed sourced file must not abort the
 /// rest of the script, so `source missing || fallback` can recover exactly as
 /// it does in a POSIX shell.
-fn source_failure(env: &Env, message: impl Into<String>) -> Result<Flow, EngineError> {
-    crate::write_stderr_stream(&format!("source: {}", message.into()));
+/// A file `source` could not read or parse is the statement's failure, not
+/// an unwinding error: it is reported and leaves status 1.
+fn source_failure(env: &Env, diagnostic: Diagnostic) -> Result<Flow, Diagnostic> {
+    env.report_diagnostic(&diagnostic);
     env.set_exit_code(1);
     Ok(Flow::Normal)
 }
 
-async fn eval_stmt_inner(
-    stmt: &Stmt,
-    env: &Env,
-    unsafe_context: bool,
-) -> Result<Flow, EngineError> {
+async fn eval_stmt_inner(stmt: &Stmt, env: &Env, unsafe_context: bool) -> Result<Flow, Diagnostic> {
     let (cur, span) = strip_stmt_spans(stmt);
-    let res: Result<Flow, EngineError> = match cur {
+    let res: Result<Flow, Diagnostic> = match cur {
         Stmt::Spanned { .. } => unreachable!("Spanned should have been stripped"),
         Stmt::Local { name, ty, expr } => {
             let val = if let Some(expr) = expr {
@@ -2550,9 +2707,13 @@ async fn eval_stmt_inner(
             };
             match res {
                 // Signals other than logical false propagate untouched.
-                Ok(flow @ (Flow::Break | Flow::Continue | Flow::Return(_) | Flow::Exit(_))) => {
-                    Ok(flow)
-                }
+                Ok(
+                    flow @ (Flow::Break(_)
+                    | Flow::Continue(_)
+                    | Flow::Return(..)
+                    | Flow::Exit(_)
+                    | Flow::Interrupted),
+                ) => Ok(flow),
                 // A normal completion consults $?; only logical false runs
                 // the right side. Hard errors remain structured errors so
                 // `||` cannot hide diagnostics or bypass `try`/`catch`.
@@ -2601,43 +2762,42 @@ async fn eval_stmt_inner(
         },
         Stmt::TryCatch {
             try_body,
-            catch_var,
-            catch_body,
+            catch,
+            finally_body,
         } => {
-            let mut caught_err: Option<EngineError> = None;
-            // A `try` whose body runs nothing, or whose failure the catch handles,
-            // completes successfully unless the catch body says otherwise.
-            env.set_exit_code(0);
-            for s in try_body {
-                // Control-flow signals propagate through try/catch — only
-                // real errors are caught.
-                match eval_stmt(s, env, false).await {
-                    Ok(Flow::Normal) => {
-                        if let exit @ Flow::Exit(_) = complete_statement(s, env) {
-                            return Ok(exit);
+            let catching_status = catch.as_ref().is_some_and(|catch| catch.status);
+            let body_env = if catching_status {
+                let mut scoped = env.clone();
+                scoped.catch_command_failures = true;
+                scoped
+            } else {
+                env.clone()
+            };
+            let outcome = eval_try_body(try_body, &body_env).await;
+            let outcome = match outcome {
+                Ok(flow) => Ok(flow),
+                Err(diag) => {
+                    let effective = env.classify(&diag);
+                    let caught = match effective.class {
+                        fshell_core::diagnostic::FailureClass::Engine => true,
+                        fshell_core::diagnostic::FailureClass::Command { .. } => catching_status,
+                        fshell_core::diagnostic::FailureClass::Advisory => false,
+                    };
+                    match catch.as_ref().filter(|_| caught) {
+                        Some(catch) => {
+                            env.record_diagnostic(&diag);
+                            let err_val = env.diagnostic_record(&diag);
+                            // The binding is scoped to the catch body, and
+                            // `return`/`exit`/`break` inside it propagates.
+                            let catch_env =
+                                env.push_scope(crate::Frame::single(&catch.var, err_val));
+                            eval_publishing_block(&catch.body, &catch_env, false).await
                         }
-                    }
-                    Ok(flow) => return Ok(flow),
-                    Err(e) => {
-                        caught_err = Some(e);
-                        break;
+                        None => Err(diag),
                     }
                 }
-            }
-            if let Some(e) = caught_err {
-                let diag = FshDiag::new(e);
-                env.set_last_error(diag.clone());
-                let err_val = diag.to_val();
-                // The catch binding is scoped to the catch body instead of
-                // leaking into the surrounding environment, and control flow
-                // (`return`/`exit`/`break`) inside it propagates.
-                let catch_env = env.push_scope(crate::Frame::single(catch_var, err_val));
-                match eval_publishing_block(catch_body, &catch_env, false).await? {
-                    Flow::Normal => {}
-                    flow => return Ok(flow),
-                }
-            }
-            Ok(Flow::Normal)
+            };
+            run_finally(env, finally_body.as_deref(), outcome).await
         }
         Stmt::WithCaps { caps, body } => {
             // Build a scoped capability registry: the current grants plus the
@@ -2648,7 +2808,7 @@ async fn eval_stmt_inner(
             let mut granted = Vec::new();
             for cap_expr in caps {
                 let span = match cap_expr {
-                    Expr::Spanned { span, .. } => Some(*span),
+                    Expr::Spanned { span, .. } => Some(span.clone()),
                     _ => None,
                 };
                 let val = eval_rhs!(cap_expr, env);
@@ -2664,15 +2824,16 @@ async fn eval_stmt_inner(
                                 expected: "a capability tag such as `fs.read:/etc` or `net.all`"
                                     .to_string(),
                                 found: format!("`{tag}`"),
-                                span,
+                                span: span.clone(),
                             }
                         })?,
                         other => {
                             return Err(EngineError::TypeMismatch {
                                 expected: "a capability or a capability tag".to_string(),
                                 found: other.type_name().to_string(),
-                                span,
-                            });
+                                span: span.clone(),
+                            }
+                            .into());
                         }
                     });
                 }
@@ -2686,7 +2847,8 @@ async fn eval_stmt_inner(
                             "{handle}, which the script's approved manifest does not include"
                         ),
                         span: None,
-                    });
+                    }
+                    .into());
                 }
             }
             let mut scoped_env = env.clone();
@@ -2729,7 +2891,7 @@ async fn eval_stmt_inner(
                                 name
                             ),
                             span: None,
-                        });
+                        }.into());
                     }
                 }
             }
@@ -2794,7 +2956,7 @@ async fn eval_stmt_inner(
                 }
             }
             if !matched {
-                return Err(EngineError::MatchNonExhaustive { span: None });
+                return Err(EngineError::MatchNonExhaustive { span: None }.into());
             }
             Ok(Flow::Normal)
         }
@@ -2805,7 +2967,8 @@ async fn eval_stmt_inner(
                     expected: "String".to_string(),
                     found: path_val.type_name().to_string(),
                     span: None,
-                });
+                }
+                .into());
             };
             source(&path_str, *bash, env).await
         }
@@ -2818,7 +2981,9 @@ async fn eval_stmt_inner(
                 opts.errexit
             };
             loop {
-                check_sigint(env)?;
+                if check_sigint(env) {
+                    return Ok(Flow::Interrupted);
+                }
                 let cond_val = if let Some(res) = try_eval_sync(condition, env) {
                     res?
                 } else {
@@ -2840,10 +3005,12 @@ async fn eval_stmt_inner(
                     break;
                 }
                 match eval_loop_body(body, env).await? {
-                    Flow::Normal | Flow::Continue => {
-                        check_sigint(env)?;
+                    Flow::Normal | Flow::Continue(_) => {
+                        if check_sigint(env) {
+                            return Ok(Flow::Interrupted);
+                        }
                     }
-                    Flow::Break => return Ok(Flow::Normal),
+                    Flow::Break(_) => return Ok(Flow::Normal),
                     flow => return Ok(flow),
                 }
             }
@@ -2869,30 +3036,35 @@ async fn eval_stmt_inner(
                             expected: "List or String (iterable)".to_string(),
                             found: other.type_name().to_string(),
                             span: None,
-                        });
+                        }
+                        .into());
                     }
                 }
             };
             for item in items {
-                check_sigint(env)?;
+                if check_sigint(env) {
+                    return Ok(Flow::Interrupted);
+                }
                 let loop_env = env.push_scope(crate::Frame::single(var, item));
                 match eval_loop_body(body, &loop_env).await? {
-                    Flow::Normal | Flow::Continue => {
-                        check_sigint(env)?;
+                    Flow::Normal | Flow::Continue(_) => {
+                        if check_sigint(env) {
+                            return Ok(Flow::Interrupted);
+                        }
                     }
-                    Flow::Break => break,
+                    Flow::Break(_) => break,
                     flow => return Ok(flow),
                 }
             }
             Ok(Flow::Normal)
         }
         // Loop control-flow signals
-        Stmt::Break => Ok(Flow::Break),
-        Stmt::Continue => Ok(Flow::Continue),
+        Stmt::Break => Ok(Flow::Break(None)),
+        Stmt::Continue => Ok(Flow::Continue(None)),
         // Return signal
         Stmt::Return(expr) => {
             let val = eval_rhs!(expr, env);
-            Ok(Flow::Return(val))
+            Ok(Flow::Return(val, None))
         }
         // Exit signal — propagates through all frames, only caught by REPL loop
         Stmt::Exit(expr) => {
@@ -2944,7 +3116,9 @@ async fn eval_stmt_inner(
             };
 
             loop {
-                check_sigint(env)?;
+                if check_sigint(env) {
+                    return Ok(Flow::Interrupted);
+                }
 
                 // Header for each tick — makes the stream scannable and
                 // distinguishes ticks when the underlying data hasn't changed.
@@ -2953,7 +3127,10 @@ async fn eval_stmt_inner(
                 // Use stderr for the header so that `every 5s { ps | @json }`
                 // remains machine-readable on stdout.
                 let header = format!("— every {}{} @ {} —", duration, unit_label, ts);
-                if fshell_render::stderr_color_enabled(env.options.read().error_color) {
+                if fshell_render::color_enabled(
+                    env.options.read().error_color,
+                    std::io::IsTerminal::is_terminal(&std::io::stderr()),
+                ) {
                     eprintln!("\x1b[2m{header}\x1b[0m");
                 } else {
                     eprintln!("{header}");
@@ -2963,15 +3140,15 @@ async fn eval_stmt_inner(
                 // output and publish their status, `continue` waits for the
                 // next tick and `break` ends the loop.
                 match eval_loop_body(body, env).await? {
-                    Flow::Normal | Flow::Continue => {}
-                    Flow::Break => return Ok(Flow::Normal),
+                    Flow::Normal | Flow::Continue(_) => {}
+                    Flow::Break(_) => return Ok(Flow::Normal),
                     flow => return Ok(flow),
                 }
                 tokio::select! {
                     _ = interval.tick() => {}
                     () = env.wait_pipeline_cancelled() => {
-                        check_sigint(env)?;
-                        return Err(EngineError::Interrupted { span: None });
+                        check_sigint(env);
+                        return Ok(Flow::Interrupted);
                     }
                 }
             }
@@ -3047,7 +3224,9 @@ async fn eval_stmt_inner(
                         // A failed tick must not replace a valid snapshot with
                         // partial data. Keep polling so transient failures can
                         // recover, while making the diagnostic observable.
-                        Err(error) => env_clone.set_last_error(FshDiag::new(error)),
+                        Err(error) => {
+                            env_clone.record_diagnostic(&error);
+                        }
                     }
                 }
             });
@@ -3064,9 +3243,18 @@ async fn eval_stmt_inner(
             // engine can run.
             let mut block_env = env.clone();
             block_env.posix_explicit = true;
-            let (code, _) = handler(body.clone(), Vec::new(), block_env, false).await?;
-            env.set_exit_code(code as i64);
-            Ok(Flow::Normal)
+            let block = Arc::new(fshell_core::span::SourceFile::eval(body.as_str()));
+            match handler(block, Vec::new(), block_env, false).await {
+                Ok((code, _)) => {
+                    env.set_exit_code(code as i64);
+                    Ok(Flow::Normal)
+                }
+                Err(EngineError::Interrupted { .. }) => {
+                    env.set_exit_code(130);
+                    Ok(Flow::Interrupted)
+                }
+                Err(error) => Err(error.diagnostic()),
+            }
         }
         Stmt::Background(stmt) => {
             let cmd_str = fshell_core::source::stmt(stmt);
@@ -3084,7 +3272,16 @@ async fn eval_stmt_inner(
             env_for_task.is_captured = true;
             tokio::spawn(async move {
                 let result = Box::pin(eval_stmt(&stmt, &env_for_task, false)).await;
-                let status = if result.is_ok() { 0 } else { 1 };
+                let status = match result {
+                    Ok(Flow::Exit(code)) => code,
+                    Ok(_) => 0,
+                    Err(diag) => {
+                        // The job's notification point is where its failure
+                        // becomes visible and where `$last_error` records it.
+                        env_for_task.report_diagnostic(&diag);
+                        1
+                    }
+                };
                 if let Some(crate::jobs::Change::Finished { job, status }) =
                     env_for_task.job_control.finish_task(job_id, status)
                 {
@@ -3094,7 +3291,8 @@ async fn eval_stmt_inner(
             Ok(Flow::Normal)
         }
     };
-    res.map_err(|err| with_span(err, span))
+    res.map(|flow| flow.located(span.as_ref()))
+        .map_err(|err| with_diagnostic_span(err, span))
 }
 
 pub(crate) fn is_query_stage(
@@ -3153,10 +3351,9 @@ async fn boundary_permit() -> tokio::sync::OwnedSemaphorePermit {
 /// Report a boundary-stage failure the same way every operator does: mark the
 /// stage failed and surface the message as a structured payload.
 async fn report_decode_error(out_tx: &Sender<PipelinePayload>, env: &Env, message: String) {
-    env.report_stage_error();
-    let _ = out_tx
-        .send(PipelinePayload::Structured(message.into()))
-        .await;
+    let diag = Diagnostic::engine(fshell_core::diagnostic::ErrorCode::PipelineError, message);
+    env.record_stage_failure(diag.clone());
+    let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
 }
 
 pub(crate) fn run_boundary_operator<F, G, H>(
@@ -3182,33 +3379,49 @@ pub(crate) fn run_boundary_operator<F, G, H>(
                         Val::String(s) => match decode_str(&s) {
                             Ok(parsed) => PipelinePayload::Data(Arc::new(parsed)),
                             Err(e) => {
-                                env.report_stage_error();
-                                PipelinePayload::Structured(e.into())
+                                let diag = Diagnostic::engine(
+                                    fshell_core::diagnostic::ErrorCode::PipelineError,
+                                    e,
+                                );
+                                env.record_stage_failure(diag.clone());
+                                PipelinePayload::diagnostic(diag)
                             }
                         },
                         Val::Blob(b) => match decode_bytes(&b) {
                             Ok(parsed) => PipelinePayload::Data(Arc::new(parsed)),
                             Err(e) => {
-                                env.report_stage_error();
-                                PipelinePayload::Structured(e.into())
+                                let diag = Diagnostic::engine(
+                                    fshell_core::diagnostic::ErrorCode::PipelineError,
+                                    e,
+                                );
+                                env.record_stage_failure(diag.clone());
+                                PipelinePayload::diagnostic(diag)
                             }
                         },
                         other => match encode_val(other) {
                             Ok(p) => p,
                             Err(e) => {
-                                env.report_stage_error();
-                                PipelinePayload::Structured(e.into())
+                                let diag = Diagnostic::engine(
+                                    fshell_core::diagnostic::ErrorCode::PipelineError,
+                                    e,
+                                );
+                                env.record_stage_failure(diag.clone());
+                                PipelinePayload::diagnostic(diag)
                             }
                         },
                     },
                     PipelinePayload::Bytes(b) => match decode_bytes(&b) {
                         Ok(parsed) => PipelinePayload::Data(Arc::new(parsed)),
                         Err(e) => {
-                            env.report_stage_error();
-                            PipelinePayload::Structured(e.into())
+                            let diag = Diagnostic::engine(
+                                fshell_core::diagnostic::ErrorCode::PipelineError,
+                                e,
+                            );
+                            env.record_stage_failure(diag.clone());
+                            PipelinePayload::diagnostic(diag)
                         }
                     },
-                    PipelinePayload::Structured(d) => PipelinePayload::Structured(d),
+                    PipelinePayload::Control(control) => PipelinePayload::Control(control),
                 };
                 let _ = out_tx.send(result).await;
             }
@@ -3293,8 +3506,8 @@ pub(crate) fn run_json_boundary(
                         .await;
                     }
                 },
-                PipelinePayload::Structured(document) => {
-                    let _ = out_tx.send(PipelinePayload::Structured(document)).await;
+                PipelinePayload::Control(control) => {
+                    let _ = out_tx.send(PipelinePayload::Control(control)).await;
                 }
             }
         }
@@ -3385,8 +3598,8 @@ pub(crate) fn run_document_boundary<D, E>(
                         .await;
                     }
                 },
-                PipelinePayload::Structured(document) => {
-                    let _ = out_tx.send(PipelinePayload::Structured(document)).await;
+                PipelinePayload::Control(control) => {
+                    let _ = out_tx.send(PipelinePayload::Control(control)).await;
                 }
             }
         }

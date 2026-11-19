@@ -14,8 +14,10 @@
 
 use crate::pipeline::{binds_outside_record, projection_column, referenced_idents};
 use crate::{EngineError, Env};
+use fshell_core::diagnostic::{Applicability, Diagnostic, Edit, Fix};
+use fshell_core::span::SpanRange;
 use fshell_core::{Expr, Pipeline, PipelineStage, StringPart, Val};
-use miette::SourceSpan;
+use std::sync::Arc;
 
 /// The fields of the records leaving `pipeline`, when they are known.
 pub fn output_fields(pipeline: &Pipeline, env: &Env) -> Option<Vec<String>> {
@@ -24,12 +26,12 @@ pub fn output_fields(pipeline: &Pipeline, env: &Env) -> Option<Vec<String>> {
 
 /// Reject `pipeline` when one of its stages names a field that none of the
 /// records reaching it carries.
-pub fn check(pipeline: &Pipeline, env: &Env) -> Result<(), EngineError> {
+pub fn check(pipeline: &Pipeline, env: &Env) -> Result<(), Diagnostic> {
     walk(pipeline, env).map(|_| ())
 }
 
 /// The record fields after every stage, `None` once they are unknown.
-fn walk(pipeline: &Pipeline, env: &Env) -> Result<Option<Vec<String>>, EngineError> {
+fn walk(pipeline: &Pipeline, env: &Env) -> Result<Option<Vec<String>>, Diagnostic> {
     let mut fields: Option<Vec<String>> = None;
     let mut producer = true;
     for stage in &pipeline.stages {
@@ -70,7 +72,7 @@ fn walk(pipeline: &Pipeline, env: &Env) -> Result<Option<Vec<String>>, EngineErr
                 if let Some(fields) = &fields
                     && !fields.contains(column)
                 {
-                    return Err(unknown_field(column, fields, Some(*span), false));
+                    return Err(unknown_field(column, fields, Some(span.clone()), false));
                 }
             }
             PipelineStage::Mark { .. } | PipelineStage::Limit { .. } => {}
@@ -112,7 +114,7 @@ fn literal_words(args: &[Expr], env: &Env) -> Option<Vec<Val>> {
 /// A `filter` keeps a record only when every name its condition reads is a
 /// field of the record or bound outside it, so a name that is neither drops
 /// every record.
-fn check_filter(condition: &Expr, fields: &[String], env: &Env) -> Result<(), EngineError> {
+fn check_filter(condition: &Expr, fields: &[String], env: &Env) -> Result<(), Diagnostic> {
     let mut names: Vec<String> = referenced_idents(condition).into_iter().collect();
     names.sort();
     match names
@@ -132,7 +134,7 @@ fn check_filter(condition: &Expr, fields: &[String], env: &Env) -> Result<(), En
 /// A projection that names a field, alone or at the root of a dotted path,
 /// reads it from the record. A computed projection reads its names as a
 /// value does, so it is not a field reference.
-fn check_projection(projection: &Expr, fields: &[String]) -> Result<(), EngineError> {
+fn check_projection(projection: &Expr, fields: &[String]) -> Result<(), Diagnostic> {
     let mut root = projection;
     while let Expr::MemberAccess { expr, .. } = root.unpack() {
         root = expr;
@@ -145,18 +147,18 @@ fn check_projection(projection: &Expr, fields: &[String]) -> Result<(), EngineEr
     }
 }
 
-fn spanned_at(expr: &Expr) -> Option<SourceSpan> {
+fn spanned_at(expr: &Expr) -> Option<fshell_core::span::Span> {
     match expr {
-        Expr::Spanned { span, .. } => Some(*span),
+        Expr::Spanned { span, .. } => Some(span.clone()),
         _ => None,
     }
 }
 
 /// Where the bare name `name` is first written in `expr`.
-fn name_span(expr: &Expr, name: &str) -> Option<SourceSpan> {
+fn name_span(expr: &Expr, name: &str) -> Option<fshell_core::span::Span> {
     match expr {
         Expr::Spanned { expr: inner, span } => match inner.as_ref() {
-            Expr::Ident(ident) if ident == name => Some(*span),
+            Expr::Ident(ident) if ident == name => Some(span.clone()),
             inner => name_span(inner, name),
         },
         Expr::BinaryOp { lhs, rhs, .. } => name_span(lhs, name).or_else(|| name_span(rhs, name)),
@@ -177,11 +179,12 @@ fn name_span(expr: &Expr, name: &str) -> Option<SourceSpan> {
 fn unknown_field(
     name: &str,
     fields: &[String],
-    span: Option<SourceSpan>,
+    span: Option<fshell_core::span::Span>,
     in_filter: bool,
-) -> EngineError {
+) -> Diagnostic {
+    let suggestion = crate::suggestions::closest(name, fields.iter().map(String::as_str));
     let mut help = String::new();
-    if let Some(field) = crate::suggestions::closest(name, fields.iter().map(String::as_str)) {
+    if let Some(field) = &suggestion {
         help.push_str(&format!("Did you mean `{field}`? "));
     } else if in_filter {
         help.push_str(&format!(
@@ -189,9 +192,30 @@ fn unknown_field(
         ));
     }
     help.push_str(&format!("The records carry: {}.", fields.join(", ")));
-    EngineError::UnknownField {
+    let mut diagnostic: Diagnostic = EngineError::UnknownField {
         field: name.to_string(),
         help,
-        span,
+        span: span.clone(),
     }
+    .into();
+    // The field name is exactly what the span covers, so replacing it with the
+    // suggested field is an edit the line editor can apply without guessing.
+    if let Some(field) = &suggestion
+        && let Some(span) = &span
+        && let Some(source) = span.source()
+    {
+        let range = SpanRange::new(span.offset(), span.len());
+        if source.slice(range) == Some(name) {
+            diagnostic = diagnostic.with_fix(Fix::new(
+                format!("replace `{name}` with `{field}`"),
+                Applicability::MachineApplicable,
+                vec![Edit {
+                    source: Arc::clone(source),
+                    range,
+                    replacement: field.clone(),
+                }],
+            ));
+        }
+    }
+    diagnostic
 }

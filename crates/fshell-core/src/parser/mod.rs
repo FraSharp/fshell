@@ -2,28 +2,18 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::ast::*;
-use crate::diagnostic::DiagnosticExt;
-use miette::{Diagnostic, SourceSpan};
+use crate::span::Span;
 use thiserror::Error;
 
 pub mod expr;
 pub mod lexer;
 pub mod stmt;
 
-/// Parse error with detailed line/column information and miette reporting.
-#[derive(Error, Debug, Diagnostic, Clone, PartialEq)]
+/// Parse error with detailed line/column information.
+#[derive(Error, Debug, Clone, PartialEq)]
 pub enum ParseError {
     #[error("Unexpected end of input")]
-    #[diagnostic(
-        code = "FSH-PARSE-003",
-        help(
-            "This expression is incomplete. Try adding a value after the operator or closing the bracket."
-        )
-    )]
-    UnexpectedEof {
-        #[label("input ended here")]
-        span: SourceSpan,
-    },
+    UnexpectedEof { span: Span },
 
     /// The input ended inside a construct that a continuation can complete.
     ///
@@ -32,71 +22,97 @@ pub enum ParseError {
     /// [`crate::validate_input`] can classify completeness without scanning the
     /// text a second time.
     #[error("{message}")]
-    #[diagnostic(
-        code = "FSH-PARSE-003",
-        help("The input ends inside an open construct. Add the missing closing text.")
-    )]
     Incomplete {
         construct: &'static str,
         message: String,
-        #[label("input ended here")]
-        span: SourceSpan,
+        span: Span,
     },
 
     #[error("Expected character '{expected}', found '{found}'")]
-    #[diagnostic(
-        code = "FSH-PARSE-004",
-        help("Check the syntax around this position for missing or incorrect characters.")
-    )]
     ExpectedChar {
         expected: char,
         found: char,
-        #[label("here")]
-        span: SourceSpan,
+        span: Span,
     },
 
     #[error("Expected {expected}, found {found}")]
-    #[diagnostic(
-        code = "FSH-PARSE-005",
-        help("Check the syntax around this position. Did you miss an operator or a value?")
-    )]
     ExpectedToken {
         expected: String,
         found: String,
-        #[label("here")]
-        span: SourceSpan,
+        span: Span,
     },
 
     #[error("{message}")]
-    #[diagnostic(
-        code = "FSH-PARSE-002",
-        help(
-            "Review the syntax at the marked location. This might be a misplaced character or missing operator."
-        )
-    )]
-    SyntaxError {
-        message: String,
-        #[label("error here")]
-        span: SourceSpan,
-    },
+    SyntaxError { message: String, span: Span },
 }
 
 impl ParseError {
-    pub fn span(&self) -> SourceSpan {
+    /// Convert to the user-visible diagnostic. The label takes its source from
+    /// the span; a detached span produces no label.
+    pub fn diagnostic(&self) -> crate::diagnostic::Diagnostic {
+        use crate::diagnostic::{Code, Diagnostic, Label};
+        use crate::span::SpanRange;
+        let (code, help, label) = match self {
+            ParseError::UnexpectedEof { .. } => (
+                Code::UnexpectedEof,
+                "This expression is incomplete. Try adding a value after the operator or closing the bracket.",
+                "input ended here",
+            ),
+            ParseError::Incomplete { .. } => (
+                Code::UnexpectedEof,
+                "The input ends inside an open construct. Add the missing closing text.",
+                "input ended here",
+            ),
+            ParseError::ExpectedChar { .. } => (
+                Code::ExpectedChar,
+                "Check the syntax around this position for missing or incorrect characters.",
+                "here",
+            ),
+            ParseError::ExpectedToken { .. } => (
+                Code::ExpectedToken,
+                "Check the syntax around this position. Did you miss an operator or a value?",
+                "here",
+            ),
+            ParseError::SyntaxError { .. } => (
+                Code::SyntaxError,
+                "Review the syntax at the marked location. This might be a misplaced character or missing operator.",
+                "error here",
+            ),
+        };
+        let mut diagnostic = Diagnostic::engine(code, self.to_string()).with_help(help);
+        if let Some(source) = self.span().source() {
+            diagnostic = diagnostic.with_label(
+                Label::new(
+                    std::sync::Arc::clone(source),
+                    SpanRange::new(self.span().offset(), self.span().len()),
+                )
+                .with_text(label),
+            );
+        }
+        diagnostic
+    }
+
+    pub fn span(&self) -> crate::span::Span {
         match self {
             ParseError::UnexpectedEof { span }
             | ParseError::Incomplete { span, .. }
             | ParseError::ExpectedChar { span, .. }
             | ParseError::ExpectedToken { span, .. }
-            | ParseError::SyntaxError { span, .. } => *span,
+            | ParseError::SyntaxError { span, .. } => span.clone(),
         }
+    }
+}
+
+impl From<ParseError> for crate::diagnostic::Diagnostic {
+    fn from(error: ParseError) -> Self {
+        error.diagnostic()
     }
 }
 
 pub struct Parser {
     input: Vec<char>,
     /// Byte offset of each `input[i]` (plus a final entry for end-of-input).
-    /// miette `SourceSpan`s are byte offsets, while `pos` counts chars, so spans
+    /// Spans are byte offsets, while `pos` counts chars, so spans
     /// must be translated or diagnostics mis-point on non-ASCII input.
     byte_offsets: Vec<usize>,
     pos: usize,
@@ -136,6 +152,9 @@ pub struct Parser {
     /// parse with this set is a native error, not an invitation to reinterpret
     /// the whole input as POSIX.
     saw_native_construct: bool,
+    /// The file the spans of this parse belong to. `None` produces detached
+    /// spans: a caller that knows the origin supplies it with `with_source`.
+    source: Option<std::sync::Arc<crate::span::SourceFile>>,
 }
 
 /// A `<<DELIM` / `<<-DELIM` header whose body has not been read yet.
@@ -210,10 +229,7 @@ pub(crate) struct RecursionGuard {
 }
 
 impl RecursionGuard {
-    pub(crate) fn new(
-        depth: &std::cell::Cell<usize>,
-        span: miette::SourceSpan,
-    ) -> Result<Self, ParseError> {
+    pub(crate) fn new(depth: &std::cell::Cell<usize>, span: Span) -> Result<Self, ParseError> {
         let d = depth.get();
         if d >= MAX_PARSER_RECURSION {
             return Err(ParseError::SyntaxError {
@@ -241,25 +257,9 @@ impl Drop for RecursionGuard {
     }
 }
 
-impl DiagnosticExt for ParseError {
-    fn category(&self) -> &'static str {
-        "syntax"
-    }
-
-    fn code_enum(&self) -> Option<crate::diagnostic::ErrorCode> {
-        match self {
-            ParseError::UnexpectedEof { .. } | ParseError::Incomplete { .. } => {
-                Some(crate::diagnostic::ErrorCode::UnexpectedEof)
-            }
-            ParseError::ExpectedChar { .. } => Some(crate::diagnostic::ErrorCode::ExpectedChar),
-            ParseError::ExpectedToken { .. } => Some(crate::diagnostic::ErrorCode::ExpectedToken),
-            ParseError::SyntaxError { .. } => Some(crate::diagnostic::ErrorCode::SyntaxError),
-        }
-    }
-}
 // Standalone helper functions
 /// Interpret C-style escape sequences in ANSI-C quoted strings ($'...').
-fn parse_ansi_escapes(s: &str, base_span: SourceSpan) -> Result<String, ParseError> {
+fn parse_ansi_escapes(s: &str, base_span: Span) -> Result<String, ParseError> {
     crate::ansi_c::unescape(s).map_err(|message| ParseError::SyntaxError {
         message,
         span: base_span,
@@ -450,7 +450,7 @@ pub fn scan_heredoc_delimiter(input: &str) -> Option<HeredocDelimiter> {
 /// and heredocs carry raw text (JSON, nginx configs, SQL) where braces are
 /// literal. Use double-quoted strings for `{expr}` interpolation, or `<<'EOF'` /
 /// `'''...'''` for a fully raw body.
-fn parse_string_parts(s: &str, base_span: SourceSpan) -> Result<Vec<StringPart>, ParseError> {
+fn parse_string_parts(s: &str, base_span: Span) -> Result<Vec<StringPart>, ParseError> {
     parse_string_parts_inner(s).map_err(|e| ParseError::SyntaxError {
         message: format!("Invalid interpolation: {e}"),
         span: base_span,
@@ -1951,14 +1951,14 @@ mod tests {
 
     #[test]
     fn test_parse_string_parts_no_interp() {
-        let parts = parse_string_parts("hello world", SourceSpan::new(0.into(), 0)).unwrap();
+        let parts = parse_string_parts("hello world", Span::detached()).unwrap();
         assert_eq!(parts.len(), 1);
         assert!(matches!(&parts[0], StringPart::Lit { text: s, .. } if s == "hello world"));
     }
 
     #[test]
     fn test_parse_string_parts_var_interp() {
-        let parts = parse_string_parts("hello $name", SourceSpan::new(0.into(), 0)).unwrap();
+        let parts = parse_string_parts("hello $name", Span::detached()).unwrap();
         assert_eq!(parts.len(), 2);
         assert!(matches!(&parts[0], StringPart::Lit { text: s, .. } if s == "hello "));
         assert!(matches!(&parts[1], StringPart::Expr { .. }));
@@ -1968,14 +1968,14 @@ mod tests {
     fn test_parse_string_parts_dollar_interp() {
         // `${...}` uses the parameter-expansion grammar, exactly like a
         // double-quoted string.
-        let parts = parse_string_parts("count: ${name}", SourceSpan::new(0.into(), 0)).unwrap();
+        let parts = parse_string_parts("count: ${name}", Span::detached()).unwrap();
         assert_eq!(parts.len(), 2);
         assert!(matches!(&parts[0], StringPart::Lit { text: s, .. } if s == "count: "));
         assert!(matches!(&parts[1], StringPart::Expr { .. }));
 
         // Modifiers like `${path:t}` must expand, not be parsed as a generic
         // expression (which used to fail on the `:t`).
-        let modifier = parse_string_parts("${path:t}", SourceSpan::new(0.into(), 0)).unwrap();
+        let modifier = parse_string_parts("${path:t}", Span::detached()).unwrap();
         assert_eq!(modifier.len(), 1);
         assert!(matches!(
             &modifier[0],
@@ -1990,7 +1990,7 @@ mod tests {
         ));
 
         // Special parameters and command substitution also work in text bodies.
-        let special = parse_string_parts("argv: $@", SourceSpan::new(0.into(), 0)).unwrap();
+        let special = parse_string_parts("argv: $@", Span::detached()).unwrap();
         assert_eq!(special.len(), 2);
         assert!(matches!(
             &special[1],
@@ -1998,8 +1998,7 @@ mod tests {
         ));
 
         // Bare braces stay literal text (nginx/JSON bodies).
-        let literal_brace =
-            parse_string_parts("server { listen 80; }", SourceSpan::new(0.into(), 0)).unwrap();
+        let literal_brace = parse_string_parts("server { listen 80; }", Span::detached()).unwrap();
         assert_eq!(literal_brace.len(), 1);
         assert!(
             matches!(&literal_brace[0], StringPart::Lit { text: s, .. } if s == "server { listen 80; }")
@@ -3580,7 +3579,7 @@ mod tests {
     #[test]
     fn test_error_spans_use_byte_offsets() {
         // `ü` is two bytes (char index 4, byte offset 4, and the `)` after it is
-        // char 8 but byte 9). miette spans are byte offsets, so the reported
+        // char 8 but byte 9). Spans are byte offsets, so the reported
         // offset must be 9 or diagnostics would mis-point on non-ASCII input.
         let err = Parser::new("let ü = )").parse_statements().unwrap_err();
         assert_eq!(
@@ -3702,7 +3701,12 @@ mod tests {
     }
 
     fn last_stage_of(src: &str) -> PipelineStage {
-        let stmts = Parser::new(src).parse_statements().unwrap();
+        let stmts = Parser::new(src)
+            .with_source(std::sync::Arc::new(crate::span::SourceFile::command_line(
+                src,
+            )))
+            .parse_statements()
+            .unwrap();
         let pipeline = match stmts.first().map(|s| s.unpack()) {
             Some(Stmt::Expr(e)) => match e.unpack() {
                 Expr::Pipeline(p) => p.clone(),
@@ -4373,5 +4377,64 @@ mod tests {
             vec!["two\n".to_string()],
             "following command body"
         );
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_conversion_tests {
+    use super::*;
+    use crate::diagnostic::Code;
+    use crate::span::{SourceFile, SpanRange};
+    use std::sync::Arc;
+
+    #[test]
+    fn every_parse_error_keeps_its_code_help_and_label() {
+        let source = Arc::new(SourceFile::new("build.fsh", "echo 'open"));
+        let span = Span::new(Arc::clone(&source), SpanRange::new(5, 5));
+        let cases = [
+            (
+                ParseError::UnexpectedEof { span: span.clone() },
+                Code::UnexpectedEof,
+            ),
+            (
+                ParseError::Incomplete {
+                    construct: "quote",
+                    message: "unterminated quote".into(),
+                    span: span.clone(),
+                },
+                Code::UnexpectedEof,
+            ),
+            (
+                ParseError::ExpectedChar {
+                    expected: '}',
+                    found: '\n',
+                    span: span.clone(),
+                },
+                Code::ExpectedChar,
+            ),
+            (
+                ParseError::ExpectedToken {
+                    expected: "value".into(),
+                    found: "end of input".into(),
+                    span: span.clone(),
+                },
+                Code::ExpectedToken,
+            ),
+            (
+                ParseError::SyntaxError {
+                    message: "unexpected token".into(),
+                    span: span.clone(),
+                },
+                Code::SyntaxError,
+            ),
+        ];
+        for (error, expected) in cases {
+            let diagnostic = error.diagnostic();
+            assert_eq!(diagnostic.code(), expected, "{error:?}");
+            assert!(diagnostic.help().is_some(), "{error:?}");
+            assert_eq!(diagnostic.labels().len(), 1, "{error:?}");
+            assert_eq!(diagnostic.labels()[0].source.name(), "build.fsh");
+            assert_eq!(diagnostic.labels()[0].range, SpanRange::new(5, 5));
+        }
     }
 }

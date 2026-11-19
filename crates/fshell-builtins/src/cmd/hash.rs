@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::io::Read;
 use std::sync::Arc;
 
@@ -14,8 +14,8 @@ pub fn hash_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut algo = "256".to_string();
     let mut xof_len = 32;
     let mut files = Vec::new();
@@ -54,22 +54,22 @@ pub fn hash_builtin(
                                     return Err(BuiltinError::InvalidArgument {
                                         cmd: "hash".into(),
                                         arg: format!("invalid -o value: {}", n),
-                                        span,
+                                        span: span.clone(),
                                     }
                                     .into());
                                 };
-                                xof_len = validate_xof_len(parsed_len, span)?;
+                                xof_len = validate_xof_len(parsed_len, span.clone())?;
                                 i += 2;
                             }
                             Val::String(n_str) => {
                                 if let Ok(n) = n_str.parse::<usize>() {
-                                    xof_len = validate_xof_len(n, span)?;
+                                    xof_len = validate_xof_len(n, span.clone())?;
                                     i += 2;
                                 } else {
                                     return Err(BuiltinError::InvalidArgument {
                                         cmd: "hash".into(),
                                         arg: format!("invalid -o value: {}", n_str),
-                                        span,
+                                        span: span.clone(),
                                     }
                                     .into());
                                 }
@@ -78,7 +78,7 @@ pub fn hash_builtin(
                                 return Err(BuiltinError::InvalidArgument {
                                     cmd: "hash".into(),
                                     arg: format!("invalid -o value: {:?}", other),
-                                    span,
+                                    span: span.clone(),
                                 }
                                 .into());
                             }
@@ -90,7 +90,7 @@ pub fn hash_builtin(
                     return Err(BuiltinError::InvalidArgument {
                         cmd: "hash".into(),
                         arg: format!("unknown option '{}'", s),
-                        span,
+                        span: span.clone(),
                     }
                     .into());
                 } else {
@@ -127,7 +127,9 @@ pub fn hash_builtin(
                 let mut hasher = match make_hasher(&algo, xof_len) {
                     Ok(res) => res,
                     Err(e) => {
-                        let _ = tx.send(PipelinePayload::Structured(e.into())).await;
+                        let _ = tx
+                            .send(PipelinePayload::diagnostic(Diagnostic::from(e)))
+                            .await;
                         return;
                     }
                 };
@@ -146,7 +148,7 @@ pub fn hash_builtin(
                         PipelinePayload::Bytes(bytes) => {
                             hasher.update(&bytes);
                         }
-                        PipelinePayload::Structured(_) => {}
+                        PipelinePayload::Control(_) => {}
                     }
                 }
                 let digest = hasher.finalize();
@@ -175,7 +177,9 @@ pub fn hash_builtin(
                         let mut hasher = match make_hasher(&algo, xof_len) {
                             Ok(res) => res,
                             Err(e) => {
-                                let _ = tx.send(PipelinePayload::Structured(e.into())).await;
+                                let _ = tx
+                                    .send(PipelinePayload::diagnostic(Diagnostic::from(e)))
+                                    .await;
                                 return;
                             }
                         };
@@ -241,7 +245,7 @@ fn make_hasher(algo: &str, xof_len: usize) -> Result<fshell_hash::Hasher, Builti
     Ok(fshell_hash::Hasher::new(mode))
 }
 
-fn validate_xof_len(len: usize, span: Option<SourceSpan>) -> Result<usize, BuiltinError> {
+fn validate_xof_len(len: usize, span: Option<Span>) -> Result<usize, BuiltinError> {
     if len > fshell_core::MAX_HASH_XOF_OUTPUT_BYTES {
         return Err(BuiltinError::InvalidArgument {
             cmd: "hash".into(),
@@ -249,7 +253,7 @@ fn validate_xof_len(len: usize, span: Option<SourceSpan>) -> Result<usize, Built
                 "XOF output length exceeds the {} byte shell limit",
                 fshell_core::MAX_HASH_XOF_OUTPUT_BYTES
             ),
-            span,
+            span: span.clone(),
         });
     }
     Ok(len)

@@ -507,7 +507,11 @@ fn every_loop() -> io::Result<()> {
 fn parse_error_report() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     fixture.create_file("build.fsh", b"let x = [1, 2,, 3]\n")?;
-    let output = command(&fixture)?.args(["build.fsh"]).run();
+    // The README quotes a terminal session; a captured stderr is a pipe and
+    // `Auto` would choose the compact form.
+    let output = command(&fixture)?
+        .args(["--error-format", "human", "build.fsh"])
+        .run();
     let output = output.map_err(|error| io::Error::other(error.to_string()))?;
     assert_eq!(output.status.code(), Some(1));
     let report = stderr(&output);
@@ -535,7 +539,16 @@ FSH-PARSE-005
 fn misspelt_field_is_reported_before_running() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     fixture.create_file("a.txt", b"a\n")?;
-    let output = native(&fixture, "ls | sort sise")?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "--error-format",
+            "human",
+            "-c",
+            "ls | sort sise",
+        ])
+        .run()
+        .map_err(io::Error::other)?;
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(stdout(&output), "");
     assert_eq!(
@@ -544,12 +557,14 @@ fn misspelt_field_is_reported_before_running() -> io::Result<()> {
 FSH-PIPE-004
 
   × no record reaching this stage has a field `sise`
-   ╭─[command:1:11]
+   ╭─[<command-line>:1:11]
  1 │ ls | sort sise
    ·           ──┬─
    ·             ╰── not a field of these records
    ╰────
-  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions, git_status, is_executable, is_symlink."
+  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions,
+        git_status, is_executable, is_symlink.
+  fix: replace `sise` with `size`"
     );
     let output = native(&fixture, "ls | filter type == \"file\" | map name | @json")?;
     assert_success(&output);
@@ -568,8 +583,14 @@ fn error_codes_and_json_reports() -> io::Result<()> {
         "the explanation names the code: {explanation}"
     );
     assert!(
-        explanation.contains("help:"),
-        "the explanation repeats the help: {explanation}"
+        explanation.contains("A required keyword, identifier, or token was missing."),
+        "the explanation repeats the code's description: {explanation}"
+    );
+    assert!(
+        explanation.contains(
+            "docs: https://github.com/FraSharp/fshell/blob/HEAD/docs/ERRORS.md#fsh-parse-005"
+        ),
+        "the explanation links the index: {explanation}"
     );
 
     let output = native(&fixture, "explain --list")?;

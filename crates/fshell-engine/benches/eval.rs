@@ -3,8 +3,8 @@
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use fshell_core::{
-    BinOp, Expr, FxIndexMap, LiteralPattern, MatchArm, MatchPattern, QuoteKind, Stmt, StringPart,
-    Val,
+    BinOp, CatchClause, Expr, FxIndexMap, LiteralPattern, MatchArm, MatchPattern, QuoteKind, Stmt,
+    StringPart, Val,
 };
 use fshell_engine::{Env, eval_expr, eval_stmt};
 use fshell_hash::FxBuildHasher;
@@ -242,8 +242,12 @@ fn eval_statements(c: &mut Criterion) {
         },
         Stmt::TryCatch {
             try_body: vec![Stmt::Expr(Expr::Int(42))],
-            catch_var: "e".to_string(),
-            catch_body: vec![],
+            catch: Some(CatchClause {
+                var: "e".to_string(),
+                status: false,
+                body: vec![],
+            }),
+            finally_body: None,
         },
         Stmt::TryCatch {
             try_body: vec![Stmt::Expr(Expr::BinaryOp {
@@ -251,8 +255,12 @@ fn eval_statements(c: &mut Criterion) {
                 lhs: Box::new(Expr::Int(5)),
                 rhs: Box::new(Expr::Int(0)),
             })],
-            catch_var: "e".to_string(),
-            catch_body: vec![Stmt::Expr(Expr::Int(0))],
+            catch: Some(CatchClause {
+                var: "e".to_string(),
+                status: false,
+                body: vec![Stmt::Expr(Expr::Int(0))],
+            }),
+            finally_body: None,
         },
         Stmt::WithCaps {
             caps: vec![],

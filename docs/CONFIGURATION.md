@@ -12,6 +12,8 @@ this document describes fshell (`fsh`) configuration files, shell options, promp
 - [shell options](#shell-options)
   - [boolean options (`setopt` / `unsetopt`)](#boolean-options-setopt--unsetopt)
   - [value options (`config set`)](#value-options-config-set)
+  - [how errors are written](#how-errors-are-written)
+  - [error policy (`error_policy`)](#error-policy-error_policy)
   - [saving settings (`settings.toml`)](#saving-settings-settingstoml)
 - [prompt customization (`prompt.toml`)](#prompt-customization-prompttoml)
   - [segment types](#segment-types)
@@ -57,8 +59,10 @@ fshell resolves its configuration directory in the following order of precedence
 | `--login` | `-l` | | run as login shell (sources the login profiles; see [startup files](#startup-files)) |
 | `--interactive` | `-i` | | run as an interactive shell: `-c` or a script also runs the interactive startup files |
 | `--resume[=ID]` | `-r` | `ID`, attached | resume the saved session ID; alone, show the session picker |
-| `--error-format` | | `graphical`, `compact` or `json` | how errors are written |
-| `--no-color` | | | write errors without colour |
+| `--explain` | | `CODE` | describe an error code and exit; runs nothing, so it takes no `-c` or `SCRIPT` |
+| `--error-format` | | `auto`, `human`, `compact`, `explain`, `json` or `posix` | how errors are written |
+| `--no-color` | | | write errors without colour (sets `error_color` to `never`) |
+| `--ascii` | | | draw diagnostic frames with ASCII instead of Unicode box characters |
 | `--no-dym` | | | disable "did you mean" typo suggestions |
 | `--suggestion-mode` | | `blocking` or `deferred` | when a typo suggestion is shown |
 | `--help` | `-h` | | show the options |
@@ -76,7 +80,7 @@ a shell started with neither `--login` nor an interactive session (`fsh -c`, `fs
 2. a login shell (`-l`, or a program name starting with `-`) sources, with the POSIX engine, `/etc/profile`, then the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, then `~/.zprofile`;
 3. an interactive shell (a terminal, or `-i`) then sources the host rc files the `host_rc` option names, the functions in `functions/`, defines the saved aliases, sources `init.fsh`, and registers the saved hooks.
 
-`init.fsh` runs last, so what it sets wins over `settings.toml`. a file that fails, or an entry of `settings.toml` that cannot be applied, is reported on stderr as `fsh: PATH: problem`, and startup goes on. `doctor` reports the same problems without starting a shell.
+`init.fsh` runs last, so what it sets wins over `settings.toml`. a file that fails is reported on stderr with its location, and startup goes on: a host rc file or login profile the way a POSIX shell names it (`PATH: line N: syntax error`), a failure inside `init.fsh` or a saved function with its own code and location, and an entry of `settings.toml` that cannot be applied as an `FSH-CFG-001` diagnostic naming the file (`error[FSH-CFG-001]: PATH: problem` on a pipe). `doctor` reports the same problems without starting a shell.
 
 fsh does not source `~/.bashrc` or `~/.zshrc` on its own: they are usually written for that shell (`setopt`, `autoload`, `shopt`) and fail or misbehave elsewhere. to source one anyway:
 
@@ -113,7 +117,7 @@ unsetopt pipefail   # disable option
 | `nounset` | `true` | treat unset variable references as errors (`set -u`) |
 | `did_you_mean` | `true` | suggest corrections when commands are not found |
 | `expand_aliases` | `true` | expand a command-position alias in the editor when you type the space after it |
-| `error_color` | `true` | colorize error diagnostics |
+| `ascii` | `false` | draw diagnostic frames with ASCII (the same as `--ascii`; `TERM=dumb` does it too) |
 | `json_auto_parse`| `true` | automatically parse external JSON stdout into `Val` objects when a downstream stage consumes a value |
 | `status_bar` | `false` | display the inline status panel below the prompt and active overlays in FTUI |
 | `confirm_destructive` | `true` | require confirmation for destructive commands (`rm -rf /` etc.) |
@@ -148,7 +152,9 @@ config list          # every option, in the form settings.toml takes
 | `stderr_max_bytes` | `1048576` | 1,024–104,857,600 | max bytes retained from subprocess stderr |
 | `notify_threshold` | `10` | 1–3,600 | execution duration threshold (seconds) for task notifications |
 | `sandbox_mode` | `"prompt"` | `String` | sandbox enforcement mode (`prompt`, `deny-all`, `monitor`, `off`)|
-| `error_format` | `"auto"`| `String` | error display style (`auto`, `graphical`, `compact`, `explain`, `json`) |
+| `error_format` | `"auto"`| `String` | error display style (`auto`, `human`, `compact`, `explain`, `json`, `posix`; `graphical` is an alias of `human`) |
+| `error_color` | `"auto"` | `auto`, `always`, `never` | colour diagnostics: `auto` on a terminal, `always` even through a pipe, `never` (the earlier `true` and `false` are read as `auto` and `never`) |
+| `error_policy` | `{}` | record | the level of each advisory code: `allow` (silent), `warn`, or `deny` (a command failure with status 1) |
 | `suggestion_mode` | `"deferred"` | `String` | suggestion engine behavior (`blocking`, `deferred`) |
 | `clear_on_reload` | `"ask"` | `String` | clear screen on reload (`ask`, `always`, `never`) |
 | `session_restore` | `"none"` | `String` | resume a saved session at startup (`none`, `auto`, `picker`, `ask`) |
@@ -158,6 +164,32 @@ config list          # every option, in the form settings.toml takes
 | `disabled_builtins` | `[]` | list | builtins to turn off, so a command of the same name runs instead |
 | `command_binaries` | `{}` | record | the program a command name runs |
 | `host_rc` | `[]` | list | host shell rc files an interactive shell sources at startup |
+
+### how errors are written
+
+one destination chooses one format. `auto` is `human` on a terminal and `compact` everywhere else, so a redirected log is grep-able while an interactive shell still draws the source excerpt. under `auto`, `2>file` is compact and colourless; `2>&1` follows the stdout it joins (human for a terminal, compact for a pipe). `--error-format` and `error_format` override that choice for every destination; a file redirection always writes without colour.
+
+```fsh
+fsh --error-format json build.fsh      # one JSON object per diagnostic, for an editor
+fsh --error-format human build.fsh     # the framed report, even through a pipe
+config set --save error_format compact # scripts and CI stay one line per failure
+```
+
+`error_color` is `auto` by default: colour only on a terminal, never when `NO_COLOR` is set, and never on a terminal whose `TERM` is `dumb`. `ascii` (or `--ascii`) selects ASCII box drawing for reports that need it, and `TERM=dumb` selects it too. `always` colours a pipe too, but `NO_COLOR` still wins; `never` is `--no-color`. the saved spelling accepts the earlier booleans: `true` is `auto`, `false` is `never`.
+
+the width comes from `COLUMNS`, then the terminal's own width, then 100 columns. JSON output does not depend on any of it: it is one line per diagnostic, always with `schema_version`, the record and a deterministic `rendered` report at width 100.
+
+### error policy (`error_policy`)
+
+the linter's diagnostics and any future advisory code can be configured by code. only a code whose default class is advisory may appear: an engine or command failure is not a setting, and naming one is `FSH-CFG-001`.
+
+```fsh
+config set error_policy { "FSH-LNT-002": "deny" }   # a trailing pipe fails the command
+config set error_policy { "FSH-LNT-002": "allow" }  # and is silent
+config set error_policy {}                          # every advisory code at its default
+```
+
+the change applies to this shell; `config set --save error_policy ...` keeps it for later shells.
 
 ### saving settings (`settings.toml`)
 

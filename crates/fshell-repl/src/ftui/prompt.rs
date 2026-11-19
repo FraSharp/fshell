@@ -76,7 +76,9 @@ impl PromptWidget {
             let _running_guard = RunningFlagGuard {
                 flag: is_running.clone(),
             };
-            let mut parser = fshell_core::Parser::new(&cmd);
+            let mut parser = fshell_core::Parser::new(&cmd).with_source(std::sync::Arc::new(
+                fshell_core::span::SourceFile::eval(cmd.as_str()),
+            ));
             let output = match parser.parse_statements() {
                 Ok(stmts) => {
                     if let Some(stmt) = stmts.first() {
@@ -91,7 +93,7 @@ impl PromptWidget {
                                         })
                                         .collect::<Vec<_>>()
                                         .join(" "),
-                                    Err(e) => format!("widget-error: {}", e),
+                                    Err(e) => format!("widget-error: {}", e.message()),
                                 }
                             } else {
                                 "invalid-expr".to_string()

@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tempfile::TempDir;
 
+use fshell_core::diagnostic::Diagnostic;
 use fshell_core::{Parser, Stmt, Val, set_var};
-use fshell_engine::{EngineError, Env, eval_expr, eval_stmt};
+use fshell_engine::{Env, eval_expr, eval_stmt};
 
 use super::guard::{CwdGuard, EnvVarGuard};
 
@@ -92,10 +93,10 @@ impl TestContext {
         Ok(path)
     }
 
-    /// Parse a single expression script and evaluate it, returning `Result<Val, EngineError>`.
-    pub async fn eval(&self, script: &str) -> Result<Val, EngineError> {
+    /// Parse a single expression script and evaluate it.
+    pub async fn eval(&self, script: &str) -> Result<Val, Diagnostic> {
         let mut parser = Parser::new(script);
-        let stmts = parser.parse_statements().map_err(EngineError::Parse)?;
+        let stmts = parser.parse_statements().map_err(Diagnostic::from)?;
         if stmts.is_empty() {
             return Ok(Val::Null);
         }
@@ -114,9 +115,9 @@ impl TestContext {
     }
 
     /// Execute a multi-statement script.
-    pub async fn eval_script(&self, script: &str) -> Result<(), EngineError> {
+    pub async fn eval_script(&self, script: &str) -> Result<(), Diagnostic> {
         let mut parser = Parser::new(script);
-        let stmts = parser.parse_statements().map_err(EngineError::Parse)?;
+        let stmts = parser.parse_statements().map_err(Diagnostic::from)?;
         for stmt in &stmts {
             eval_stmt(stmt, &self.env, false).await?;
         }
@@ -145,7 +146,7 @@ impl TestContext {
 
     /// Run a POSIX script using the POSIX engine and return the exit code.
     pub async fn eval_posix(&self, script: &str) -> Result<i32, String> {
-        let parsed = fshell_posix::parser::parse_posix_script(script)?;
+        let parsed = fshell_posix::parser::parse_posix_script(script).map_err(|e| e.to_string())?;
         let cfg = fshell_posix::eval::EvalConfig::default();
         fshell_posix::eval::eval_source(&parsed, &self.env, &cfg)
             .await
@@ -153,7 +154,7 @@ impl TestContext {
     }
 
     /// Collect all items from a pipeline evaluation into a `Vec<Val>`.
-    pub async fn collect_pipeline(&self, script: &str) -> Result<Vec<Val>, EngineError> {
+    pub async fn collect_pipeline(&self, script: &str) -> Result<Vec<Val>, Diagnostic> {
         let val = self.eval(script).await?;
         match val {
             Val::List(items) => Ok(items),

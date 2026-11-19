@@ -2,15 +2,15 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
 };
 use fshell_engine::jobs::{Disposition, JobState, WaitTarget};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 pub static JOBS: CommandSpec = CommandSpec {
@@ -33,8 +33,8 @@ pub fn jobs_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let lines: Vec<String> = env
         .job_control
         .jobs
@@ -138,7 +138,7 @@ pub static DISOWN: CommandSpec = job_command(
     }],
 );
 
-fn resolve_job(args: &Arguments, env: &Env, cmd: &str) -> Result<(usize, i32, String), ShellError> {
+fn resolve_job(args: &Arguments, env: &Env, cmd: &str) -> Result<(usize, i32, String), Diagnostic> {
     let job_id = if let Some(Val::Int(n)) = args.operand("JOB") {
         usize::try_from(*n).unwrap_or(usize::MAX)
     } else {
@@ -162,8 +162,8 @@ pub fn fg_builtin(
     args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let (job_id, pgid, cmd) = resolve_job(&args, env, "fg")?;
 
     println!("Resuming foreground: {}", cmd);
@@ -257,8 +257,8 @@ pub fn bg_builtin(
     args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let (job_id, pgid, cmd) = resolve_job(&args, env, "bg")?;
 
     println!("[{}] + Resuming background {}", job_id, cmd);
@@ -320,7 +320,7 @@ const SIGNAL_NAMES: &[&str] = &[
     "VTALRM", "PROF", "WINCH", "IO", "SYS",
 ];
 
-fn invalid_signal(spec: &str, span: Option<SourceSpan>) -> ShellError {
+fn invalid_signal(spec: &str, span: Option<Span>) -> Diagnostic {
     BuiltinError::InvalidArgument {
         cmd: "kill".into(),
         arg: format!("invalid signal '{spec}'"),
@@ -365,8 +365,8 @@ pub fn kill_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     // POSIX: `kill [-s signal | -n number | -signal] pid...`. A signal option
     // is only recognised before the first operand, so `kill -9 -1234` treats
     // `-1234` as a (process-group) target, not another signal.
@@ -386,16 +386,18 @@ pub fn kill_builtin(
                 }
                 Val::String(flag) if flag == "-s" || flag == "-n" => {
                     let spec = args.get(index + 1).ok_or_else(|| {
-                        ShellError::from(format!("kill: {flag} requires a signal argument"))
+                        Diagnostic::from(format!("kill: {flag} requires a signal argument"))
                     })?;
                     let spec = spec.to_text();
-                    signal = parse_signal_spec(&spec).ok_or_else(|| invalid_signal(&spec, span))?;
+                    signal = parse_signal_spec(&spec)
+                        .ok_or_else(|| invalid_signal(&spec, span.clone()))?;
                     index += 2;
                     continue;
                 }
                 Val::String(flag) if flag.starts_with('-') && flag.len() > 1 => {
                     let spec = &flag[1..];
-                    signal = parse_signal_spec(spec).ok_or_else(|| invalid_signal(spec, span))?;
+                    signal = parse_signal_spec(spec)
+                        .ok_or_else(|| invalid_signal(spec, span.clone()))?;
                     index += 1;
                     continue;
                 }
@@ -427,7 +429,7 @@ pub fn kill_builtin(
                         .iter()
                         .find(|name| parse_signal_spec(name) == Some(number))
                 })
-                .ok_or_else(|| invalid_signal(&target.to_text(), span))?;
+                .ok_or_else(|| invalid_signal(&target.to_text(), span.clone()))?;
             names.push(*name);
         }
         let line = if names.is_empty() {
@@ -463,7 +465,7 @@ pub fn kill_builtin(
                         job_ref.parse().map_err(|_| BuiltinError::InvalidArgument {
                             cmd: "kill".into(),
                             arg: format!("invalid job ID: {s}"),
-                            span,
+                            span: span.clone(),
                         })?;
                     signal_job(env, job_id, signal)
                 } else if let Ok(pid) = s.parse::<libc::pid_t>() {
@@ -472,7 +474,7 @@ pub fn kill_builtin(
                     return Err(BuiltinError::InvalidArgument {
                         cmd: "kill".into(),
                         arg: format!("invalid PID or job ID: {s}"),
-                        span,
+                        span: span.clone(),
                     }
                     .into());
                 }
@@ -526,8 +528,8 @@ pub fn wait_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let env = env.clone();
     let operands: Vec<String> = args.rest().iter().map(Val::to_text).collect();
     tokio::spawn(async move {
@@ -548,21 +550,21 @@ pub fn wait_builtin(
                 (_, Some(code)) => code,
                 (Some(WaitTarget::Pid(pid)), None) => {
                     env.record_command_failure(
-                        ShellError::new(
+                        Diagnostic::command(
                             ErrorCode::NotFound,
                             format!("wait: pid {pid} is not a child of this shell"),
                         )
-                        .with_exit_status(127),
+                        .with_status(fshell_core::diagnostic::ExitStatus::new(127)),
                     );
                     return;
                 }
                 _ => {
                     env.record_command_failure(
-                        ShellError::new(
+                        Diagnostic::command(
                             ErrorCode::NotFound,
                             format!("wait: {operand}: no such job"),
                         )
-                        .with_exit_status(127),
+                        .with_status(fshell_core::diagnostic::ExitStatus::new(127)),
                     );
                     return;
                 }
@@ -578,8 +580,8 @@ pub fn disown_builtin(
     args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let (job_id, _, _) = resolve_job(&args, env, "disown")?;
     // Like every shell's, `disown` is silent.
     env.job_control.disown(job_id);

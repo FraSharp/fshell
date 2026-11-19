@@ -2,12 +2,12 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::{Env, PipeSender, PipeStream};
 use fshell_sandbox::{SandboxMode, SandboxProfile};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 /// `sandbox [options] command …`: run an external command under an explicit
@@ -17,8 +17,8 @@ pub async fn sandbox_builtin(
     args: Vec<Val>,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.is_empty() {
         return Err("usage: sandbox [options] <command> [args...]
 
@@ -87,7 +87,7 @@ Options:
 
     if arg_idx >= args.len() {
         return Err(
-            ShellError::new(ErrorCode::MissingArgument, "sandbox: missing command")
+            Diagnostic::for_code(ErrorCode::MissingArgument, "sandbox: missing command")
                 .maybe_with_span(span),
         );
     }
@@ -113,8 +113,8 @@ pub async fn unsafe_builtin(
     args: Vec<Val>,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.is_empty() {
         return Err("usage: unsafe <command> [args...]".into());
     }
@@ -142,8 +142,8 @@ async fn confined(
     input: Option<PipeStream>,
     mut env: Env,
     output: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     env.confinement = Some(Arc::new(profile));
     crate::external::launch(name, args, input, env, output, span).await
 }

@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Shadowing, Signature, Value,
     ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use ustr::ustr;
@@ -64,15 +64,15 @@ pub async fn ps_builtin(
     args: Arguments,
     env: Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     // Check process spawn capability (we delegate to ps command)
     env.enforce_capability("ps", fshell_engine::CapAction::ProcessSpawn)?;
     let pids: Vec<String> = args.values("pid").iter().map(Val::to_text).collect();
     run_ps(args.flag("all"), &pids, tx).await
 }
 
-async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), ShellError> {
+async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), Diagnostic> {
     // Use native ps command with structured output.
     // `args` must be last (otherwise BSD truncates it to column width) and we
     // force wide output (`ww`) so long command lines are not clipped at $COLUMNS.

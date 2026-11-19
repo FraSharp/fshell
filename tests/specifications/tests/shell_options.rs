@@ -1,7 +1,7 @@
 //! Every shell option is read, set and checked by name through `Env`, and
 //! `$options` always shows their current values.
 
-use fshell_core::diagnostic::{DiagnosticExt, ErrorCode};
+use fshell_core::diagnostic::ErrorCode;
 use fshell_core::{FxIndexMap, Val};
 use fshell_engine::{Env, ShellOptions};
 use ustr::ustr;
@@ -31,6 +31,8 @@ fn every_kind_of_option_reads_back_what_it_was_set_to() {
         ("sort_max_items", Val::Int(500_000)),
         ("sandbox_mode", text("deny-all")),
         ("error_format", text("compact")),
+        ("error_color", text("always")),
+        ("ascii", Val::Bool(true)),
         ("suggestion_mode", text("blocking")),
         ("clear_on_reload", text("never")),
         ("session_restore", text("auto")),
@@ -103,7 +105,7 @@ fn an_invalid_value_is_refused_and_changes_nothing() {
     ] {
         let before = env.options_record();
         let error = env.set_option(key, &value).expect_err(key);
-        assert_eq!(error.code_enum(), Some(ErrorCode::InvalidArgument), "{key}");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{key}");
         assert_eq!(error.to_string(), message, "{key}");
         assert_eq!(env.options_record(), before, "{key}");
     }

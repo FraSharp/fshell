@@ -76,12 +76,14 @@ $ ls | sort sise
 FSH-PIPE-004
 
   × no record reaching this stage has a field `sise`
-   ╭─[command:1:11]
+   ╭─[<command-line>:1:11]
  1 │ ls | sort sise
    ·           ──┬─
    ·             ╰── not a field of these records
    ╰────
-  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions, git_status, is_executable, is_symlink.
+  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions,
+        git_status, is_executable, is_symlink.
+  fix: replace `sise` with `size`
 ```
 
 an unquoted word in a `filter` names a field too: `ls | filter type == dir` is rejected, and the text is written `"dir"`.
@@ -209,7 +211,7 @@ FSH-PARSE-005
   help: Check the syntax around this position. Did you miss an operator or a value?
 ```
 
-every error has a code: `explain FSH-PARSE-005` describes it in more detail, and `explain --list` lists them all. `fsh --error-format json` prints errors as JSON, for editors and CI.
+every error has a code: `explain FSH-PARSE-005` describes it in more detail, and `explain --list` lists them all. `fsh --explain FSH-PARSE-005` answers without starting a shell, and `fsh --error-format json` prints errors as JSON, for editors and CI.
 
 ### `mark` and `grep`
 

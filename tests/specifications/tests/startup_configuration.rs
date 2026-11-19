@@ -165,7 +165,7 @@ fn an_option_of_one_session_cannot_be_saved() -> io::Result<()> {
         &output,
         2,
         "",
-        "FSH-BLT-002\n\n  × xtrace applies to this session only and cannot be saved\n\n",
+        "error[FSH-BLT-002]: xtrace applies to this session only and cannot be saved\n",
     );
     assert_eq!(configuration_files(&fixture)?, Vec::<String>::new());
     fixture.close()
@@ -329,11 +329,11 @@ fn startup_reports_and_skips_what_it_cannot_apply() -> io::Result<()> {
         0,
         "true\n",
         &format!(
-            "fsh: {path}: alias: unknown section; expected one of options, aliases, hooks\n\
-             fsh: {path}: options.frobnicate: unknown option\n\
-             fsh: {path}: options.xtrace: applies to one session only and is not applied at startup\n\
-             fsh: {path}: options.sort_max_items: sort_max_items takes an integer, not 'many'\n\
-             fsh: {path}: hooks.precmd: function 'missing' is not defined\n"
+            "error[FSH-CFG-001]: {path}: alias: unknown section; expected one of options, aliases, hooks\n\
+             error[FSH-CFG-001]: {path}: options.frobnicate: unknown option\n\
+             error[FSH-CFG-001]: {path}: options.xtrace: applies to one session only and is not applied at startup\n\
+             error[FSH-CFG-001]: {path}: options.sort_max_items: sort_max_items takes an integer, not 'many'\n\
+             error[FSH-CFG-001]: {path}: hooks.precmd: function 'missing' is not defined\n"
         ),
     );
     fixture.close()
@@ -347,7 +347,7 @@ fn a_settings_file_that_does_not_parse_is_never_overwritten() -> io::Result<()> 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.capture.stdout, b"started\n", "{output:?}");
     let prefix = format!(
-        "fsh: {}: TOML parse error",
+        "error[FSH-CFG-001]: {}: TOML parse error",
         settings_path(&fixture).display()
     );
     assert!(
@@ -451,7 +451,7 @@ fn the_options_screen_needs_an_interactive_shell() -> io::Result<()> {
         &fsh(&fixture, &["--native", "-c", "config tui"])?,
         1,
         "",
-        "FSH-GEN-001\n\n  × config tui: interactive configuration is only available in an interactive REPL session\n\n",
+        "error[FSH-GEN-001]: config tui: interactive configuration is only available in an interactive REPL session\n",
     );
     fixture.close()
 }
@@ -501,6 +501,24 @@ fn login_shells_source_the_first_bash_profile_then_zprofile() -> io::Result<()> 
 }
 
 #[test]
+fn an_init_fsh_failure_keeps_its_code_and_location() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let init = fixture.config().join("init.fsh");
+    std::fs::write(&init, "let r = 1 / 0\n")?;
+    assert_output(
+        &fsh(&fixture, &["--native", "-i", "-c", "echo after"])?,
+        0,
+        "after\n",
+        &format!(
+            "{}:1:8: error[FSH-MATH-001]: Division by zero\n  \
+             help: Ensure the divisor is not zero before dividing.\n",
+            init.display()
+        ),
+    );
+    fixture.close()
+}
+
+#[test]
 fn a_startup_file_that_fails_is_named_and_startup_goes_on() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let profile = fixture.home().join(".profile");
@@ -509,10 +527,9 @@ fn a_startup_file_that_fails_is_named_and_startup_goes_on() -> io::Result<()> {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.capture.stdout, b"after\n", "{output:?}");
     let stderr = String::from_utf8_lossy(&output.capture.stderr);
-    let report = stderr
-        .lines()
-        .find(|line| line.starts_with(&format!("fsh: {}: ", profile.display())));
-    assert!(report.is_some(), "{output:?}");
+    // `/etc/profile` also runs, so only this file's report is pinned.
+    let expected = format!("{}: line 1: syntax error", profile.display());
+    assert!(stderr.lines().any(|line| line == expected), "{output:?}");
     fixture.close()
 }
 

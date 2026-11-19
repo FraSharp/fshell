@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::CapAction;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Positional, Shadowing, Signature, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 use ustr::ustr;
 
 enum DiffError {
-    Failure(ShellError),
+    Failure(Diagnostic),
     DownstreamClosed,
 }
 
-impl From<ShellError> for DiffError {
-    fn from(error: ShellError) -> Self {
+impl From<Diagnostic> for DiffError {
+    fn from(error: Diagnostic) -> Self {
         Self::Failure(error)
     }
 }
@@ -72,8 +72,8 @@ pub fn diff_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let file = |name| args.operand(name).map(Val::to_text).unwrap_or_default();
     let (file1, file2) = (file("FILE1"), file("FILE2"));
     let file1 = env.resolve_path(file1);
@@ -84,10 +84,12 @@ pub fn diff_builtin(
     tokio::spawn(async move {
         match run_diff(&file1, &file2, &tx).await {
             Err(DiffError::Failure(error)) => {
-                env.report_stage_error();
-                let _ = tx
-                    .send(PipelinePayload::Structured(error.to_string().into()))
-                    .await;
+                let diag = fshell_core::diagnostic::Diagnostic::engine(
+                    fshell_core::diagnostic::ErrorCode::PipelineError,
+                    error.to_string(),
+                );
+                env.record_stage_failure(diag.clone());
+                let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
             }
             Err(DiffError::DownstreamClosed) | Ok(()) => {}
         }
@@ -103,10 +105,10 @@ async fn run_diff(
 ) -> Result<(), DiffError> {
     let content1 = tokio::fs::read_to_string(file1)
         .await
-        .map_err(|e| ShellError::from(format!("Failed to read {}: {}", file1.display(), e)))?;
+        .map_err(|e| Diagnostic::from(format!("Failed to read {}: {}", file1.display(), e)))?;
     let content2 = tokio::fs::read_to_string(file2)
         .await
-        .map_err(|e| ShellError::from(format!("Failed to read {}: {}", file2.display(), e)))?;
+        .map_err(|e| Diagnostic::from(format!("Failed to read {}: {}", file2.display(), e)))?;
 
     let lines1: Vec<&str> = content1.lines().collect();
     let lines2: Vec<&str> = content2.lines().collect();

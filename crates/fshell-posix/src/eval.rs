@@ -204,7 +204,7 @@ pub async fn run_exit_trap(env: &Env) -> Result<(), EngineError> {
         env,
         code: env.exit_code(),
     };
-    let parsed = crate::parser::parse_posix_script(&handler).inspect_err(|_| {
+    let parsed = crate::parser::parse_posix_script_named(&handler, "<eval>").inspect_err(|_| {
         status.code = 1;
     })?;
     // Keep control transfers visible: a normally finishing handler preserves
@@ -436,7 +436,7 @@ async fn emit_bytes(env: &Env, builtin: &str, bytes: &[u8]) -> Result<i32, Posix
                 env,
                 &format!(
                     "{builtin}: write error: {}",
-                    crate::redirect::os_message(&error)
+                    fshell_core::diagnostic::os_message(&error)
                 ),
             )
             .await;
@@ -2557,8 +2557,8 @@ async fn eval_simple_command_inner(
             if args.is_empty() {
                 return Ok(0);
             }
-            let parsed =
-                crate::parser::parse_posix_script(&args.join(" ")).map_err(PosixError::Engine)?;
+            let parsed = crate::parser::parse_posix_script_named(&args.join(" "), "<eval>")
+                .map_err(PosixError::Engine)?;
             return eval_program(&parsed.program, env, cfg).await;
         }
         "test" | "[" => {
@@ -2919,14 +2919,16 @@ async fn eval_simple_command_inner(
                         env,
                         &format!(
                             "{cmd_name}: {path}: {}",
-                            crate::redirect::os_message(&error)
+                            fshell_core::diagnostic::os_message(&error)
                         ),
                     )
                     .await;
                     return Ok(1);
                 }
             };
-            let parsed = crate::parser::parse_posix_script(&content).map_err(PosixError::Engine)?;
+            let parsed =
+                crate::parser::parse_posix_script_named(&content, &source_path.to_string_lossy())
+                    .map_err(PosixError::Engine)?;
             // Operands become the positional parameters for the duration of the
             // file; without operands it sees the caller's.
             let operands = &args[1..];
@@ -3196,7 +3198,7 @@ async fn run_external_command(
         .collect();
     if let Err(error) = fshell_bridge::preflight_external(cmd_name, &preflight_args, env, None) {
         return Err(PosixError::Engine(EngineError::Generic {
-            message: error.message,
+            message: error.message().to_string(),
             span: None,
         }));
     }
@@ -3235,7 +3237,7 @@ async fn run_external_command(
     cmd.args(args);
     if let Err(error) = fshell_bridge::confine_external(cmd_name, &program, env, &mut cmd) {
         return Err(PosixError::Engine(EngineError::Generic {
-            message: error.message,
+            message: error.message().to_string(),
             span: None,
         }));
     }
@@ -3254,7 +3256,7 @@ async fn run_external_command(
             let (code, reason) = match error.kind() {
                 std::io::ErrorKind::NotFound => (127, "command not found".to_string()),
                 std::io::ErrorKind::PermissionDenied => (126, "Permission denied".to_string()),
-                _ => (126, crate::redirect::os_message(&error)),
+                _ => (126, fshell_core::diagnostic::os_message(&error)),
             };
             report(env, &format!("{cmd_name}: {reason}")).await;
             Ok(code)
@@ -3321,7 +3323,7 @@ async fn spawn_supervised(
 ) -> Result<i32, SpawnError> {
     let io_error = |error: std::io::Error| {
         SpawnError::Shell(PosixError::Engine(EngineError::IoError {
-            message: format!("{label}: {}", crate::redirect::os_message(&error)),
+            message: format!("{label}: {}", fshell_core::diagnostic::os_message(&error)),
             span: None,
         }))
     };
@@ -3427,7 +3429,7 @@ pub(crate) fn spawn_process_substitution(
         PosixError::Engine(EngineError::IoError {
             message: format!(
                 "process substitution: {}",
-                crate::redirect::os_message(&error)
+                fshell_core::diagnostic::os_message(&error)
             ),
             span: None,
         })
@@ -3458,7 +3460,7 @@ pub(crate) fn spawn_process_substitution(
         SpawnError::Shell(PosixError::Engine(EngineError::IoError {
             message: format!(
                 "process substitution: {}",
-                crate::redirect::os_message(&error)
+                fshell_core::diagnostic::os_message(&error)
             ),
             span: None,
         }))
@@ -3468,7 +3470,7 @@ pub(crate) fn spawn_process_substitution(
             SpawnError::Launch(error) => PosixError::Engine(EngineError::IoError {
                 message: format!(
                     "process substitution: {}",
-                    crate::redirect::os_message(&error)
+                    fshell_core::diagnostic::os_message(&error)
                 ),
                 span: None,
             }),
@@ -3522,7 +3524,7 @@ async fn run_child_shell(
     match result {
         Ok(code) => Ok(code),
         Err(SpawnError::Launch(error)) => Err(PosixError::Engine(EngineError::IoError {
-            message: format!("subshell: {}", crate::redirect::os_message(&error)),
+            message: format!("subshell: {}", fshell_core::diagnostic::os_message(&error)),
             span: None,
         })),
         Err(SpawnError::Shell(error)) => Err(error),
@@ -3844,10 +3846,6 @@ mod exit_trap_status {
         *env.posix_exit_trap.write() = Some("false; jobs".into());
         let lease = std::sync::Arc::new(std::sync::Mutex::new(None));
         let handler_lease = lease.clone();
-        #[expect(
-            clippy::result_large_err,
-            reason = "production BuiltinHandler error type"
-        )]
         let handler: fshell_engine::BuiltinHandler = std::sync::Arc::new(move |_, _, _, tx, _| {
             *handler_lease.lock().expect("lease") = Some(tx);
             Ok(())
@@ -3948,10 +3946,6 @@ mod redirection_ownership {
         env.options.write().errexit = false;
         let lease = std::sync::Arc::new(std::sync::Mutex::new(None));
         let handler_lease = lease.clone();
-        #[expect(
-            clippy::result_large_err,
-            reason = "production BuiltinHandler error type"
-        )]
         let handler: fshell_engine::BuiltinHandler = std::sync::Arc::new(move |_, _, _, tx, _| {
             *handler_lease.lock().expect("lease") = Some(tx);
             Ok(())

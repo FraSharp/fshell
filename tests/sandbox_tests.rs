@@ -106,7 +106,7 @@ async fn test_fsh_script_catches_destructive_command() {
         res.is_err(),
         "expected .fsh script running rm -rf / to be blocked"
     );
-    let err_str = res.unwrap_err().to_string();
+    let err_str = res.unwrap_err().message().to_string();
     assert!(
         err_str.contains("Dangerous operation")
             && err_str.contains("blocked by default safety guard"),
@@ -123,7 +123,7 @@ async fn test_fsh_script_catches_dd_raw_disk() {
     let res = fshell_engine::run_script(script, &env).await;
 
     assert!(res.is_err(), "expected dd of=/dev/sda to be blocked");
-    let err_str = res.unwrap_err().to_string();
+    let err_str = res.unwrap_err().message().to_string();
     assert!(
         err_str.contains("Dangerous operation") && err_str.contains("raw block device write"),
         "expected dd block device error, got: {err_str}"
@@ -139,7 +139,7 @@ async fn test_fsh_script_catches_mkfs() {
     let res = fshell_engine::run_script(script, &env).await;
 
     assert!(res.is_err(), "expected mkfs to be blocked");
-    let err_str = res.unwrap_err().to_string();
+    let err_str = res.unwrap_err().message().to_string();
     assert!(
         err_str.contains("Dangerous operation") && err_str.contains("disk formatting"),
         "expected mkfs error, got: {err_str}"
@@ -155,7 +155,7 @@ async fn test_fsh_script_catches_chmod_root() {
     let res = fshell_engine::run_script(script, &env).await;
 
     assert!(res.is_err(), "expected chmod -R 777 / to be blocked");
-    let err_str = res.unwrap_err().to_string();
+    let err_str = res.unwrap_err().message().to_string();
     assert!(
         err_str.contains("Dangerous operation") && err_str.contains("recursive permission change"),
         "expected chmod error, got: {err_str}"

@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, Positional, Signature, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 use ustr::ustr;
 
@@ -84,11 +84,11 @@ pub async fn replace_builtin(
     args: Arguments,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let text = |name| args.operand(name).map(Val::to_text).unwrap_or_default();
     let globs = globs(&args).ok_or_else(|| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             "replace: the files follow `in`, as in `replace OLD NEW in GLOB`",
         )
@@ -117,7 +117,7 @@ async fn run_replace(
     dry_run: bool,
     env: &Env,
     tx: PipeSender,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     if !globs.is_empty() {
         // Expand globs and process files directly
         for glob in globs {
@@ -132,8 +132,10 @@ async fn run_replace(
                     // Bytes payloads are dropped by this stage.
                     continue;
                 }
-                PipelinePayload::Structured(d) => {
-                    eprintln!("replace: warning: {}", d.report);
+                // A diagnostic in the input belongs to the upstream stage and
+                // is forwarded on the same channel, not consumed here.
+                PipelinePayload::Control(control) => {
+                    let _ = tx.send(PipelinePayload::Control(control)).await;
                     continue;
                 }
             };
@@ -163,7 +165,7 @@ async fn process_glob(
     dry_run: bool,
     env: &Env,
     tx: &PipeSender,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     let paths = if fshell_core::glob_utils::has_active_wildcard(pattern) {
         fshell_engine::glob::expand_pattern(pattern, env)?
             .into_iter()
@@ -185,7 +187,7 @@ async fn process_file(
     dry_run: bool,
     env: &Env,
     tx: &PipeSender,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     let file_path = env.resolve_path(path);
 
     // Capability checks

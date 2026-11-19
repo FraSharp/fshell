@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 fn help_text() -> String {
@@ -46,8 +46,8 @@ pub fn self_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     // Normalize args to strings for flag parsing
     let str_args: Vec<String> = args
         .iter()
@@ -106,14 +106,14 @@ pub fn self_builtin(
             }
             s if s.starts_with('-') && !flag_exec => {
                 // Unknown flag: surface error (preserves long-term strictness)
-                return Err(ShellError::invalid_argument("self", s, span)
+                return Err(Diagnostic::invalid_argument("self", s, span)
                     .with_help("Try 'self --help' for usage"));
             }
             _ => {
                 if flag_exec {
                     exec_args.push(a.clone());
                 } else {
-                    return Err(ShellError::invalid_argument("self", a, span)
+                    return Err(Diagnostic::invalid_argument("self", a, span)
                         .with_help("Try 'self --help' for usage"));
                 }
             }
@@ -123,7 +123,7 @@ pub fn self_builtin(
     if flag_exec {
         // Flags like --pid/--version are mutually exclusive with --exec
         if flag_pid || flag_version || flag_info || flag_exe {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 "self: --exec cannot be combined with --pid/--version/--info/--exe",
             )
@@ -164,7 +164,7 @@ pub fn self_builtin(
         .filter(|&&b| b)
         .count();
     if selector_count > 1 {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             "self: --exe/--pid/--version are mutually exclusive",
         )
@@ -211,7 +211,7 @@ pub fn self_builtin(
     Ok(())
 }
 
-fn do_exec(args: Vec<String>, env: &Env, span: Option<SourceSpan>) -> Result<(), ShellError> {
+fn do_exec(args: Vec<String>, env: &Env, span: Option<Span>) -> Result<(), Diagnostic> {
     // This replaces the current process. On success it never returns.
     // On failure we surface the OS error as a builtin error.
     if let Some(trace_span) = env.trace.span(
@@ -226,7 +226,7 @@ fn do_exec(args: Vec<String>, env: &Env, span: Option<SourceSpan>) -> Result<(),
     match fshell_engine::exe::exec_self(&args) {
         Ok(()) => unreachable!("exec_self should not return on success"),
         Err(e) => Err(
-            ShellError::new(ErrorCode::CommandFailed, format!("self exec: {e}"))
+            Diagnostic::for_code(ErrorCode::CommandFailed, format!("self exec: {e}"))
                 .with_help("Check that the executable path and arguments are valid")
                 .maybe_with_span(span),
         ),
@@ -340,6 +340,6 @@ mod tests {
         let (tx, _rx) = mpsc::channel(10);
         let err =
             self_builtin(None, vec![Val::String("--bogus".into())], &env, tx, None).unwrap_err();
-        assert!(err.message.contains("invalid argument") || err.message.contains("--bogus"));
+        assert!(err.message().contains("invalid argument") || err.message().contains("--bogus"));
     }
 }

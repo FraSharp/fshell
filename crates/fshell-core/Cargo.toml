@@ -16,7 +16,6 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 indexmap = { workspace = true }
 fshell-hash = { workspace = true, features = ["std"] }
-miette = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
 toml_edit = { workspace = true }

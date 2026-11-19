@@ -4,13 +4,13 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
 use crate::cmdnotfound::{lookup_cached, spawn_background_search};
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::{
     Env, PipeSender, PipeStream, PipelinePayload, StdioTarget, resolve_cached_command_path_at,
 };
-use miette::SourceSpan;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::io::FromRawFd;
@@ -140,7 +140,7 @@ fn confinement_for(
     name: &str,
     resolved: &str,
     env: &Env,
-) -> Result<Option<fshell_sandbox::Confinement>, ShellError> {
+) -> Result<Option<fshell_sandbox::Confinement>, Diagnostic> {
     use fshell_sandbox::{ConfinementError, SandboxMode, SandboxProfile};
 
     let profile = match &env.confinement {
@@ -164,7 +164,10 @@ fn confinement_for(
         }
     };
     let cwd = env.cwd();
-    let profile = fshell_sandbox::confirm(&profile, name, &cwd).map_err(ShellError::from)?;
+    let profile = fshell_sandbox::confirm(&profile, name, &cwd).map_err(|message| {
+        Diagnostic::for_code(ErrorCode::SandboxError, format!("{name}: {message}"))
+            .with_help("Allow the command to run sandboxed, or change the sandbox policy.")
+    })?;
     match fshell_sandbox::Confinement::prepare(&profile, &cwd) {
         Ok(confinement) => Ok(confinement),
         // The configured policy degrades where the kernel has no sandbox, and
@@ -176,7 +179,11 @@ fn confinement_for(
             });
             Ok(None)
         }
-        Err(error) => Err(ShellError::from(format!("{name}: {error}"))),
+        Err(error) => Err(Diagnostic::for_code(
+            ErrorCode::SandboxError,
+            format!("{name}: {error}"),
+        )
+        .with_help("Check the sandbox profile, or choose a mode this kernel supports.")),
     }
 }
 
@@ -188,7 +195,7 @@ pub fn confine_external(
     resolved: &str,
     env: &Env,
     cmd: &mut std::process::Command,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     if let Some(confinement) = confinement_for(name, resolved, env)? {
         confinement.install(cmd);
     }
@@ -386,8 +393,8 @@ pub fn check_destructive_command(
     name: &str,
     args: &[Val],
     env: &Env,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     // Under an approved manifest the guard cannot be switched off.
     let confirm_destructive = env.options.read().confirm_destructive || env.caps.caps.read().sealed;
 
@@ -506,7 +513,7 @@ pub fn check_destructive_command(
         if std::io::stdin().read_line(&mut input).is_ok() && input.trim() == "yes" {
             Ok(())
         } else {
-            Err(ShellError::new(
+            Err(Diagnostic::for_code(
                 fshell_core::diagnostic::ErrorCode::Cancelled,
                 format!(
                     "Cancelled dangerous operation: {name} {}",
@@ -516,7 +523,7 @@ pub fn check_destructive_command(
             .maybe_with_span(span))
         }
     } else {
-        Err(ShellError::new(
+        Err(Diagnostic::for_code(
             fshell_core::diagnostic::ErrorCode::PermissionDenied,
             format!(
                 "Dangerous operation '{name} {}' ({warning_detail}) blocked by default safety guard. Confirm it at a terminal, or turn the guard off with `unsetopt confirm_destructive`.",
@@ -537,11 +544,11 @@ pub fn preflight_external(
     name: &str,
     args: &[Val],
     env: &Env,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     check_destructive_command(name, args, env, span)?;
     env.enforce_capability(name, fshell_engine::CapAction::ProcessSpawn)
-        .map_err(ShellError::from)?;
+        .map_err(Diagnostic::from)?;
 
     let is_net_cmd = matches!(
         name,
@@ -576,13 +583,13 @@ pub fn preflight_external(
             && let Some(host) = extract_host_from_arg(text)
         {
             env.enforce_capability(name, fshell_engine::CapAction::Network(host))
-                .map_err(ShellError::from)?;
+                .map_err(Diagnostic::from)?;
             checked_net = true;
         }
     }
     if (is_net_cmd || is_git_remote) && !checked_net {
         env.enforce_capability(name, fshell_engine::CapAction::Network("any".to_string()))
-            .map_err(ShellError::from)?;
+            .map_err(Diagnostic::from)?;
     }
     Ok(())
 }
@@ -628,9 +635,9 @@ pub fn exec_external(
     name: &str,
     args: Vec<Val>,
     env: &Env,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
-    preflight_external(name, &args, env, span)?;
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    preflight_external(name, &args, env, span.clone())?;
     let resolved = resolved_program(name, env);
     let mut cmd = std::process::Command::new(&resolved);
     let cwd = env.cwd();
@@ -658,8 +665,8 @@ pub fn exec_external(
     // The new image inherits the shell's descriptor table: redirections that
     // apply to the `exec` command are already bound there.
     let failure = |error: std::io::Error| {
-        ShellError::new(ErrorCode::CommandFailed, format!("exec: {name}: {error}"))
-            .maybe_with_span(span)
+        Diagnostic::for_code(ErrorCode::CommandFailed, format!("exec: {name}: {error}"))
+            .maybe_with_span(span.clone())
     };
     fshell_engine::descriptors::ChildDescriptors::prepare(&env.descriptors.read())
         .map_err(failure)?
@@ -670,24 +677,24 @@ pub fn exec_external(
     let error = cmd.exec();
     Err(match error.raw_os_error() {
         Some(libc::ENOENT) => {
-            let mut not_found = ShellError::new(
+            let mut not_found = Diagnostic::for_code(
                 ErrorCode::CommandNotFound,
                 format!("Command not found: {name}"),
             )
             .with_help(
                 "Check the command name, PATH variable, or type `help` for available builtins.",
             )
-            .maybe_with_span(span);
+            .maybe_with_span(span.clone());
             if let Some(suggestion) = lookup_cached(name) {
                 not_found = not_found.with_suggestion(suggestion);
             }
             not_found
         }
-        Some(libc::EACCES) => ShellError::new(
+        Some(libc::EACCES) => Diagnostic::for_code(
             ErrorCode::PermissionDenied,
             format!("{name}: permission denied"),
         )
-        .maybe_with_span(span),
+        .maybe_with_span(span.clone()),
         _ => failure(error),
     })
 }
@@ -699,8 +706,8 @@ pub async fn run_external(
     env: &Env,
     tx: PipeSender,
     has_next: bool,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let cnf_debug = std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1");
     let ext_start = std::time::Instant::now();
     if cnf_debug {
@@ -720,7 +727,7 @@ pub async fn run_external(
         env.trace_mode,
         serde_json::Map::new(),
     );
-    let preflight = preflight_external(name, &args, env, span);
+    let preflight = preflight_external(name, &args, env, span.clone());
     if let Some(trace_span) = capability_span.take() {
         trace_span.finish(if preflight.is_ok() {
             fshell_engine::trace::SpanOutcome::Ok
@@ -851,7 +858,7 @@ pub async fn run_external(
 
     if let Some(plan) = env.stdio_plan.clone() {
         let wire_error = |error: std::io::Error| {
-            ShellError::new(
+            Diagnostic::for_code(
                 ErrorCode::CommandFailed,
                 format!("failed to wire child stdio: {error}"),
             )
@@ -995,15 +1002,14 @@ pub async fn run_external(
                 // filter condition `size > 100` followed by a pipeline stage `KB`.
                 // The size literal must be written without a space: `100KB`.
                 if is_size_unit(name) {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::CommandNotFound,
                         format!("Command not found: {name}"),
                     )
                     .with_help(
                         "Hint: size literals must not have a space — use 100KB not 100 KB. Valid units: B, KB (1000), MB, GB, TB, PB, EB and KiB (1024), MiB, GiB, TiB, PiB, EiB, or shorthand K/M/G/T/P/E (1024-based). Example: ls | filter size > 10KB",
                     )
-                    .with_fix(format!("remove the space: 100{name}"))
-                    .with_suggestion(format!("remove the space: 100{name}"))
+                    .with_fix_text(format!("remove the space: 100{name}"))
                     .maybe_with_span(span));
                 }
                 let cache_start = std::time::Instant::now();
@@ -1017,7 +1023,7 @@ pub async fn run_external(
                             cache_start.elapsed()
                         );
                     }
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::CommandNotFound,
                         format!("Command not found: {name}"),
                     )
@@ -1043,7 +1049,7 @@ pub async fn run_external(
                         total_elapsed
                     );
                 }
-                return Err(ShellError::new(
+                return Err(Diagnostic::for_code(
                     ErrorCode::CommandNotFound,
                     format!("Command not found: {name}"),
                 )
@@ -1052,7 +1058,7 @@ pub async fn run_external(
                 )
                 .maybe_with_span(span));
             }
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::CommandNotExecutable,
                 format!("Failed to spawn {name}: {e}"),
             )
@@ -1157,7 +1163,7 @@ pub async fn run_external(
                 None,
                 None,
                 None,
-                Some(ShellError::new(
+                Some(Diagnostic::for_code(
                     ErrorCode::CommandFailed,
                     format!("failed to register child I/O pipes: {error}"),
                 )),
@@ -1184,7 +1190,7 @@ pub async fn run_external(
                             break;
                         }
                     }
-                    PipelinePayload::Structured(_) => {}
+                    PipelinePayload::Control(_) => {}
                 }
             }
         }));
@@ -1313,7 +1319,10 @@ pub async fn run_external(
         io_tasks.push(tokio::spawn(async move {
             if let Err(error) = stderr::forward(async_stderr, tx_diag, stderr_limit).await {
                 if error.kind() != std::io::ErrorKind::BrokenPipe {
-                    stderr_env.report_stage_error();
+                    stderr_env.record_stage_failure(fshell_core::diagnostic::Diagnostic::engine(
+                        fshell_core::diagnostic::ErrorCode::ShellIoError,
+                        format!("external command stderr could not be read: {error}"),
+                    ));
                 }
                 if !output_cancelled_clone.swap(true, Ordering::AcqRel) {
                     terminate_process_group(pid);
@@ -1343,7 +1352,7 @@ pub async fn run_external(
         }
     });
     let wait_result = wait_task.await.map_err(|error| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::CommandFailed,
             format!("external command waiter failed: {error}"),
         )
@@ -1387,8 +1396,11 @@ pub async fn run_external(
     let mut io_error = None;
     for task in io_tasks {
         if let Err(error) = task.await {
-            env.report_stage_error();
-            io_error = Some(ShellError::new(
+            env.record_stage_failure(fshell_core::diagnostic::Diagnostic::engine(
+                fshell_core::diagnostic::ErrorCode::ShellIoError,
+                format!("external command I/O task failed: {error}"),
+            ));
+            io_error = Some(Diagnostic::for_code(
                 ErrorCode::CommandFailed,
                 format!("external command I/O task failed: {error}"),
             ));
@@ -1657,6 +1669,15 @@ mod tests {
         assert_eq!(
             coerce_val_to_bytes_for_cmd(&Val::String("text\n".to_string()), "git"),
             b"text\n"
+        );
+    }
+
+    #[test]
+    fn test_coerce_blob_for_cmd_is_unframed() {
+        let blob = Val::Blob(vec![0x00, 0x01, 0xff, b'A', b'\n', b'B']);
+        assert_eq!(
+            coerce_val_to_bytes_for_cmd(&blob, "cat"),
+            vec![0x00, 0x01, 0xff, b'A', b'\n', b'B']
         );
     }
 

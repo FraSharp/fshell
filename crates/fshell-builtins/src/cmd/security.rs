@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_core::{ResourceHandle, Val};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,8 +15,8 @@ pub fn fs_readwrite_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let path_str = if !args.is_empty() {
         match &args[0] {
             Val::String(s) => s.clone(),
@@ -27,7 +27,7 @@ pub fn fs_readwrite_builtin(
             }
         }
     } else {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::MissingArgument,
             "fs-readwrite: missing path operand",
         )
@@ -55,8 +55,8 @@ pub fn net_all_builtin(
     _args: Vec<Val>,
     _env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     tokio::spawn(async move {
         let _ = tx
             .send(PipelinePayload::Data(Arc::new(Val::Capability(
@@ -72,8 +72,8 @@ pub fn process_spawn_builtin(
     _args: Vec<Val>,
     _env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     tokio::spawn(async move {
         let _ = tx
             .send(PipelinePayload::Data(Arc::new(Val::Capability(
@@ -89,8 +89,8 @@ pub fn caps_audit_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let action = match args.first() {
         Some(Val::String(s)) => s.as_str(),
         _ => "log",
@@ -164,7 +164,7 @@ pub fn caps_audit_builtin(
     if action == "clean" {
         let mut caps = env.caps.caps.write();
         if caps.sealed {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::CapabilityDenied,
                 "caps-audit: a script running under an approved manifest cannot replace its grants",
             )
@@ -209,8 +209,8 @@ pub async fn strict_builtin(
     args: Vec<Val>,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let action = match args.first() {
         Some(Val::String(s)) => s.as_str(),
         _ => {
@@ -228,7 +228,7 @@ pub async fn strict_builtin(
     if action == "off" {
         let mut caps = env.caps.caps.write();
         if caps.sealed {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::CapabilityDenied,
                 "strict: a script running under an approved manifest cannot leave strict mode",
             )
@@ -241,7 +241,7 @@ pub async fn strict_builtin(
     let name = match &args[0] {
         Val::String(s) => s.clone(),
         _ => {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 "strict: command name must be a string",
             )
@@ -261,7 +261,7 @@ pub async fn strict_builtin(
         tokio::task::spawn_blocking(move || handler(in_rx, cmd_args, &handler_env, tx, span))
             .await
             .map_err(|error| {
-                ShellError::new(
+                Diagnostic::for_code(
                     ErrorCode::CommandFailed,
                     format!("strict builtin failed: {error}"),
                 )
@@ -275,13 +275,13 @@ pub async fn strict_builtin(
         })
         .await
         .map_err(|error| {
-            ShellError::new(
+            Diagnostic::for_code(
                 ErrorCode::CommandFailed,
                 format!("strict fallback failed: {error}"),
             )
         })?
     } else {
-        Err(ShellError::command_not_found(&name, span))
+        Err(Diagnostic::command_not_found(&name, span))
     };
 
     env.caps
@@ -295,13 +295,7 @@ pub async fn strict_builtin(
 pub fn make_path_cap_builtin(
     name: &'static str,
     variant: fn(PathBuf) -> ResourceHandle,
-) -> impl Fn(
-    Option<PipeStream>,
-    Vec<Val>,
-    &Env,
-    PipeSender,
-    Option<SourceSpan>,
-) -> Result<(), ShellError>
+) -> impl Fn(Option<PipeStream>, Vec<Val>, &Env, PipeSender, Option<Span>) -> Result<(), Diagnostic>
 + Send
 + Sync
 + 'static {
@@ -342,13 +336,7 @@ pub fn make_path_cap_builtin(
 pub fn make_str_cap_builtin(
     name: &'static str,
     variant: fn(String) -> ResourceHandle,
-) -> impl Fn(
-    Option<PipeStream>,
-    Vec<Val>,
-    &Env,
-    PipeSender,
-    Option<SourceSpan>,
-) -> Result<(), ShellError>
+) -> impl Fn(Option<PipeStream>, Vec<Val>, &Env, PipeSender, Option<Span>) -> Result<(), Diagnostic>
 + Send
 + Sync
 + 'static {

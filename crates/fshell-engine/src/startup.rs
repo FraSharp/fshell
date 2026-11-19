@@ -13,10 +13,12 @@
 //!    names, the functions saved in `functions/`, defines the saved aliases,
 //!    sources `init.fsh`, and registers the saved hooks.
 //!
-//! A file that fails is reported on stderr with its path, and startup goes on.
+//! A file that fails is reported on stderr as a diagnostic naming it, and
+//! startup goes on.
 
 use crate::Env;
 use crate::settings::{self, Settings};
+use fshell_core::diagnostic::{Diagnostic, ErrorCode};
 use fshell_core::{Expr, Stmt, StringPart, Val};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -63,8 +65,12 @@ impl Report {
     }
 }
 
-fn report(source: &Path, message: impl std::fmt::Display) -> Outcome {
-    eprintln!("fsh: {}: {message}", source.display());
+/// A configuration entry the shell skipped, as a configuration diagnostic.
+fn report_configuration(env: &Env, source: &Path, message: impl std::fmt::Display) -> Outcome {
+    env.report_diagnostic(&Diagnostic::for_code(
+        ErrorCode::ConfigurationError,
+        format!("{}: {message}", source.display()),
+    ));
     Outcome { clean: false }
 }
 
@@ -106,14 +112,32 @@ fn host_rc_files(env: &Env, home: &Path) -> Vec<PathBuf> {
 async fn source_host_file(env: &Env, path: &Path) -> Outcome {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
-        Err(e) => return report(path, e),
+        Err(error) => {
+            env.report_diagnostic(&Diagnostic::from_io(path.display(), &error));
+            return Outcome { clean: false };
+        }
     };
     let Some(handler) = crate::posix_handler() else {
-        return report(path, "the POSIX engine is not available to source it");
+        env.report_diagnostic(&Diagnostic::engine(
+            ErrorCode::EngineFailure,
+            format!(
+                "{}: the POSIX engine is not available to source it",
+                path.display()
+            ),
+        ));
+        return Outcome { clean: false };
     };
-    match handler(content, Vec::new(), env.clone(), false).await {
+    let source = std::sync::Arc::new(fshell_core::span::SourceFile::new(
+        path.to_string_lossy(),
+        content,
+    ));
+    match handler(source, Vec::new(), env.clone(), false).await {
         Ok(_) => Outcome::CLEAN,
-        Err(e) => report(path, e),
+        // The diagnostic's label names the file and line.
+        Err(error) => {
+            env.report_posix_diagnostic(&error.diagnostic());
+            Outcome { clean: false }
+        }
     }
 }
 
@@ -127,7 +151,11 @@ async fn source_fsh_file(env: &Env, path: &Path) -> Outcome {
     };
     match crate::eval_stmt(&statement, env, false).await {
         Ok(_) => Outcome::CLEAN,
-        Err(e) => report(path, e),
+        // The diagnostic's label already names the file and line.
+        Err(error) => {
+            env.report_diagnostic(&error);
+            Outcome { clean: false }
+        }
     }
 }
 
@@ -154,7 +182,7 @@ pub fn apply_saved_options(env: &Env) -> SavedSettings {
     let settings = match Settings::read(&path) {
         Ok(settings) => settings,
         Err(e) => {
-            eprintln!("fsh: {e}");
+            env.report_diagnostic(&Diagnostic::for_code(ErrorCode::ConfigurationError, e));
             return SavedSettings {
                 settings: Settings::default(),
                 outcome: Outcome { clean: false },
@@ -163,11 +191,15 @@ pub fn apply_saved_options(env: &Env) -> SavedSettings {
     };
     let mut outcome = Outcome::CLEAN;
     for problem in settings.problems() {
-        outcome = outcome.and(report(&path, problem));
+        outcome = outcome.and(report_configuration(env, &path, problem));
     }
     for (key, value) in settings.applicable_options() {
         if let Err(e) = env.set_option(&key, &value) {
-            outcome = outcome.and(report(&path, format!("options.{key}: {e}")));
+            outcome = outcome.and(report_configuration(
+                env,
+                &path,
+                format!("options.{key}: {e}"),
+            ));
         }
     }
     SavedSettings { settings, outcome }
@@ -211,7 +243,7 @@ async fn load_configuration_files(env: &Env, settings: &Settings) -> Outcome {
         return outcome;
     };
     if let Err(e) = crate::load_completions(env) {
-        outcome = outcome.and(report(&dir, e));
+        outcome = outcome.and(report_configuration(env, &dir, e));
     }
     let settings_path = dir.join(settings::FILE_NAME);
 
@@ -222,7 +254,7 @@ async fn load_configuration_files(env: &Env, settings: &Settings) -> Outcome {
             }
         }
         Err(e) => {
-            outcome = outcome.and(report(&dir.join("functions"), e));
+            outcome = outcome.and(report_configuration(env, &dir.join("functions"), e));
         }
     }
 
@@ -248,9 +280,14 @@ async fn load_configuration_files(env: &Env, settings: &Settings) -> Outcome {
         };
         for function in functions {
             if let Err(e) = crate::register_hook(&event, &function, env) {
-                outcome = outcome.and(report(&settings_path, format!("hooks.{event}: {e}")));
+                outcome = outcome.and(report_configuration(
+                    env,
+                    &settings_path,
+                    format!("hooks.{event}: {e}"),
+                ));
             } else if !env.fns.read().contains_key(&function) {
-                outcome = outcome.and(report(
+                outcome = outcome.and(report_configuration(
+                    env,
                     &settings_path,
                     format!("hooks.{event}: function '{function}' is not defined"),
                 ));
@@ -303,7 +340,7 @@ pub async fn run_after_options(env: &Env, invocation: Invocation, saved: &SavedS
 /// typically extend variables such as `PATH` each time they run.
 pub async fn reload(env: &Env) -> Outcome {
     if let Err(e) = env.reset_saveable_options() {
-        eprintln!("fsh: {e}");
+        env.report_diagnostic(&e);
     }
     let saved = apply_saved_options(env);
     saved

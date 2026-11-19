@@ -8,14 +8,14 @@
 //! interactive handler in `fshell-repl` keeps the full-screen explorer and
 //! delegates the rest here.
 
-use fshell_core::{FxIndexMap, ShellError, Val};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, FxIndexMap, Val};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
     ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_history as history;
-use miette::SourceSpan;
 use std::sync::Arc;
 use ustr::ustr;
 
@@ -179,7 +179,7 @@ pub fn history_query(options: &HistoryOptions) -> history::HistoryQuery {
     }
 }
 
-fn history_ledger() -> Result<Arc<history::HistoryStore>, ShellError> {
+fn history_ledger() -> Result<Arc<history::HistoryStore>, Diagnostic> {
     // A one-shot process records its own invocation on a worker thread and
     // never installs the shared handle, so the query opens the ledger itself.
     history::init().map_err(|error| error.to_string().into())
@@ -204,8 +204,8 @@ pub fn history_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let options = HistoryOptions::from_arguments(&args, env);
 
     if options.stats {

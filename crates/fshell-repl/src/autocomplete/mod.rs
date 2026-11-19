@@ -765,7 +765,8 @@ impl FshellCompleter {
         }
 
         let common_keywords = [
-            "let", "fn", "match", "try", "catch", "with", "caps", "true", "false", "null", "unsafe",
+            "let", "fn", "match", "try", "catch", "finally", "with", "caps", "true", "false",
+            "null", "unsafe",
         ];
         for kw in &common_keywords {
             suggestions.push(

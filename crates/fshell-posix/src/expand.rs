@@ -902,16 +902,24 @@ impl Expander<'_> {
             } => match self.tested(parameter, test_type) {
                 (value, true) => self.value(parameter, value, quoted, out),
                 (_, false) => {
+                    let standard_message = || match test_type {
+                        word::ParameterTestType::UnsetOrNull => {
+                            format!("parameter {parameter} is unset or null")
+                        }
+                        word::ParameterTestType::Unset => {
+                            format!("parameter {parameter} is unset")
+                        }
+                    };
                     let message = match error_message {
-                        Some(word) => self.text(word)?,
-                        None => match test_type {
-                            word::ParameterTestType::UnsetOrNull => {
-                                format!("parameter {parameter} is unset or null")
+                        Some(word) => {
+                            let text = self.text(word)?;
+                            if text.is_empty() {
+                                standard_message()
+                            } else {
+                                text
                             }
-                            word::ParameterTestType::Unset => {
-                                format!("parameter {parameter} is unset")
-                            }
-                        },
+                        }
+                        None => standard_message(),
                     };
                     Err(fshell_engine::EngineError::ParameterExpansion {
                         parameter: parameter.to_string(),
@@ -1255,7 +1263,7 @@ fn run_command_subst(
     env: &fshell_engine::Env,
 ) -> Result<String, fshell_engine::EngineError> {
     let child_env = crate::bridge::fork_env_for_subshell(env);
-    let parsed = crate::parser::parse_posix_script(cmd)?;
+    let parsed = crate::parser::parse_posix_script_named(cmd, "<eval>")?;
     let (code, bytes) = std::thread::scope(|scope| {
         scope
             .spawn(|| {

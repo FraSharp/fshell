@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
-use fshell_core::diagnostic::{ErrorCode, FshDiag};
+use fshell_core::diagnostic::{Code, RetiredCode};
+use fshell_core::span::Span;
 use fshell_core::val::FxIndexMap;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, Positional, Signature, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_hash::FxBuildHasher;
-use fshell_render::{RenderConfig, RenderFormat};
-use miette::SourceSpan;
+use fshell_render::{Destination, RenderFormat, RenderSettings, Sink};
 use std::str::FromStr;
 use std::sync::Arc;
 use ustr::ustr;
@@ -51,151 +51,119 @@ pub static EXPLAIN: CommandSpec = CommandSpec {
     contract: Contract::NONE,
 };
 
-pub fn explain_builtin(
+/// The code's metadata as one record, so a pipeline can filter and sort the
+/// table.
+fn code_record(info: &fshell_core::diagnostic::CodeInfo) -> Val {
+    let mut record = FxIndexMap::with_hasher(FxBuildHasher::default());
+    record.insert(ustr("code"), Val::String(info.id.to_string()));
+    record.insert(ustr("name"), Val::String(info.name.to_string()));
+    record.insert(ustr("category"), Val::String(info.category.to_string()));
+    record.insert(
+        ustr("severity"),
+        Val::String(info.default_severity.as_str().to_string()),
+    );
+    record.insert(
+        ustr("class"),
+        Val::String(info.default_class.as_str().to_string()),
+    );
+    record.insert(
+        ustr("status"),
+        match info.default_class.status() {
+            Some(status) => Val::Int(i64::from(status.get())),
+            None => Val::Null,
+        },
+    );
+    record.insert(
+        ustr("description"),
+        Val::String(info.description.to_string()),
+    );
+    record.insert(
+        ustr("aliases"),
+        Val::List(
+            info.aliases
+                .iter()
+                .map(|alias| Val::String((*alias).to_string()))
+                .collect(),
+        ),
+    );
+    record.insert(
+        ustr("related"),
+        Val::List(
+            info.related
+                .iter()
+                .map(|code| Val::String(code.code_str().to_string()))
+                .collect(),
+        ),
+    );
+    record.insert(ustr("docs_url"), Val::String(info.code.docs_url()));
+    Val::Map(record)
+}
+
+/// Send one already-computed value downstream. A closed downstream stage is
+/// not this builtin's failure.
+async fn emit(tx: &PipeSender, value: Val) {
+    let _ = tx.send(PipelinePayload::Data(Arc::new(value))).await;
+}
+
+pub async fn explain_builtin(
     _in_rx: Option<PipeStream>,
     args: Arguments,
-    env: &Env,
+    env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
-    let opts = env.options.read();
-    let color = opts.error_color;
-    let config = RenderConfig {
-        format: RenderFormat::Explain,
-        color,
-        is_interactive: false,
-    };
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    let sink = Sink::new(
+        Destination::Buffer,
+        RenderSettings {
+            format: RenderFormat::Explain,
+            ..env.render_settings()
+        },
+    );
 
     if args.flag("list") {
-        let all_codes = [
-            ErrorCode::General,
-            ErrorCode::ParseError,
-            ErrorCode::SyntaxError,
-            ErrorCode::UnexpectedEof,
-            ErrorCode::ExpectedChar,
-            ErrorCode::ExpectedToken,
-            ErrorCode::UnclosedQuote,
-            ErrorCode::VariableNotFound,
-            ErrorCode::FunctionNotFound,
-            ErrorCode::ImmutableVariable,
-            ErrorCode::TypeError,
-            ErrorCode::TypeErrorArgCount,
-            ErrorCode::TypeConstraintError,
-            ErrorCode::DivisionByZero,
-            ErrorCode::NumericOverflow,
-            ErrorCode::InvalidNumber,
-            ErrorCode::CommandNotFound,
-            ErrorCode::RuntimeError,
-            ErrorCode::CapabilityDenied,
-            ErrorCode::ConditionFalse,
-            ErrorCode::CommandFailed,
-            ErrorCode::FileNotFound,
-            ErrorCode::PermissionDenied,
-            ErrorCode::IoError,
-            ErrorCode::AlreadyExists,
-            ErrorCode::IsDirectory,
-            ErrorCode::NotDirectory,
-            ErrorCode::NetworkError,
-            ErrorCode::Timeout,
-            ErrorCode::ConnectionRefused,
-            ErrorCode::PipelineError,
-            ErrorCode::SortTooManyItems,
-            ErrorCode::BrokenPipe,
-            ErrorCode::UnknownField,
-            ErrorCode::SandboxDenied,
-            ErrorCode::SandboxError,
-            ErrorCode::BuiltinError,
-            ErrorCode::InvalidArgument,
-            ErrorCode::MissingArgument,
-            ErrorCode::NotFound,
-            ErrorCode::Unsupported,
-            ErrorCode::LockPoisoned,
-            ErrorCode::Cancelled,
-            ErrorCode::CycleDetected,
-            ErrorCode::LintParseError,
-            ErrorCode::LintEmptyStage,
-            ErrorCode::LintEmptyPipeline,
-            ErrorCode::InternalError,
-            ErrorCode::Unimplemented,
-        ];
-
-        let list: Vec<Val> = all_codes
-            .iter()
-            .map(|c| {
-                let mut m = FxIndexMap::with_hasher(FxBuildHasher::default());
-                m.insert(ustr("code"), Val::String(c.code_str().to_string()));
-                m.insert(ustr("name"), Val::String(c.name().to_string()));
-                m.insert(ustr("category"), Val::String(c.category().to_string()));
-                m.insert(
-                    ustr("description"),
-                    Val::String(c.default_description().to_string()),
-                );
-                if let Some(url) = c.docs_url() {
-                    m.insert(ustr("docs_url"), Val::String(url));
-                }
-                Val::Map(m)
-            })
-            .collect();
-
-        tokio::spawn(async move {
-            for record in list {
-                if tx
-                    .send(PipelinePayload::Data(Arc::new(record)))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        for code in fshell_core::diagnostic::ALL {
+            emit(&tx, code_record(code.info())).await;
+        }
         return Ok(());
     }
 
-    if let Some(target_code_str) = args.operand("CODE").map(Val::to_text).as_ref() {
-        let code_res = ErrorCode::from_str(target_code_str);
-        match code_res {
-            Ok(code) => {
-                let help = if let Some(url) = code.docs_url() {
-                    format!("Refer to the documentation at {url}")
-                } else {
-                    code.default_description().to_string()
-                };
-                let diag = FshDiag::from(
-                    ShellError::new(code, code.default_description())
-                        .with_help(help)
-                        .maybe_with_span(span),
-                );
-                let rendered = fshell_render::render(diag, None, "explain", &config);
-                let payload = Arc::new(Val::String(rendered));
-                tokio::spawn(async move {
-                    let _ = tx.send(PipelinePayload::Data(payload)).await;
-                });
-                return Ok(());
-            }
-            Err(_) => {
-                return Err(
-                    ShellError::invalid_argument("explain", target_code_str, span).with_help(
-                        "Provide a valid error code (e.g. FSH-TYPE-001) or run `explain --list`.",
-                    ),
-                );
-            }
+    if let Some(target) = args.operand("CODE").map(Val::to_text) {
+        let target = target.trim();
+        if let Ok(code) = Code::from_str(target) {
+            // The occurrence of the code the user asked about, when it is the
+            // one the session last failed with.
+            let last = env
+                .get_last_error()
+                .filter(|diagnostic| diagnostic.code() == code);
+            let diagnostic =
+                last.unwrap_or_else(|| Diagnostic::engine(code, code.default_description()));
+            // A code is explained as documented, whatever this shell's policy
+            // says about its own diagnostics.
+            let rendered = sink.render(&diagnostic, &()).unwrap_or_default();
+            emit(&tx, Val::String(rendered)).await;
+            return Ok(());
         }
+        if let Some(retired) = RetiredCode::find(target) {
+            let rendered = sink.render_retired(retired).unwrap_or_default();
+            emit(&tx, Val::String(rendered)).await;
+            return Ok(());
+        }
+        return Err(Diagnostic::for_code(
+            fshell_core::diagnostic::ErrorCode::InvalidArgument,
+            format!("explain: unknown error code '{target}'"),
+        )
+        .with_help("Pass a code from `explain --list`; retired codes are listed there too.")
+        .maybe_with_span(span));
     }
 
-    // No args: explain last error
-    if let Some(last_err) = env.get_last_error() {
-        let rendered = fshell_render::render(last_err, None, "explain", &config);
-        let payload = Arc::new(Val::String(rendered));
-        tokio::spawn(async move {
-            let _ = tx.send(PipelinePayload::Data(payload)).await;
-        });
-        Ok(())
-    } else {
-        let msg = "No error has occurred in this session.";
-        let payload = Arc::new(Val::String(msg.to_string()));
-        tokio::spawn(async move {
-            let _ = tx.send(PipelinePayload::Data(payload)).await;
-        });
-        Ok(())
-    }
+    let rendered = match env.get_last_error() {
+        Some(last) => sink.render(&last, &env),
+        None => Some("No error has occurred in this session.".to_string()),
+    };
+    emit(
+        &tx,
+        Val::String(rendered.unwrap_or_else(|| "No error has occurred in this session.".into())),
+    )
+    .await;
+    Ok(())
 }

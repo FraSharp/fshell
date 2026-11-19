@@ -187,15 +187,24 @@ impl Writer {
             Stmt::Match { expr, arms } => self.match_stmt(expr, arms),
             Stmt::TryCatch {
                 try_body,
-                catch_var,
-                catch_body,
+                catch,
+                finally_body,
             } => {
                 self.push("try ");
+                if catch.as_ref().is_some_and(|catch| catch.status) {
+                    self.push("--status ");
+                }
                 self.block(try_body);
-                self.push(" catch ");
-                self.push(catch_var);
-                self.push(" ");
-                self.block(catch_body);
+                if let Some(catch) = catch {
+                    self.push(" catch ");
+                    self.push(&catch.var);
+                    self.push(" ");
+                    self.block(&catch.body);
+                }
+                if let Some(finally_body) = finally_body {
+                    self.push(" finally ");
+                    self.block(finally_body);
+                }
             }
             Stmt::WithCaps { caps, body } => {
                 self.push("with caps(");
@@ -733,7 +742,12 @@ impl Writer {
             Expr::List(items) => {
                 let mark = self.mark();
                 self.list(items, false);
-                if crate::Parser::new(&self.out[mark.0..]).is_bracket_command() {
+                if crate::Parser::new(&self.out[mark.0..])
+                    .with_source(std::sync::Arc::new(crate::span::SourceFile::internal(
+                        &self.out[mark.0..],
+                    )))
+                    .is_bracket_command()
+                {
                     self.rewind(mark);
                     self.list(items, true);
                 }
@@ -2051,7 +2065,7 @@ mod tests {
                     quote: QuoteKind::Double,
                 }])],
                 env: Vec::new(),
-                span: miette::SourceSpan::new(0.into(), 0),
+                span: crate::span::Span::detached(),
             },
         ])));
         let written = stmts(std::slice::from_ref(&stmt));

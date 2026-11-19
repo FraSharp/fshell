@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::command::{Arguments, CommandSpec, Contract, Signature};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream};
-use miette::SourceSpan;
 
 pub static EVAL_DIRENV: CommandSpec = CommandSpec {
     name: "eval_direnv",
@@ -26,8 +26,8 @@ pub fn eval_direnv_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     // Check process spawn capability
     env.enforce_capability("eval_direnv", CapAction::ProcessSpawn)?;
 
@@ -122,12 +122,12 @@ pub fn load_env_file_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     load_env_file_internal(env, tx)
 }
 
-fn load_env_file_internal(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn load_env_file_internal(env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let current_dir = env.cwd();
     let dotenv_path = current_dir.join(".env");
 

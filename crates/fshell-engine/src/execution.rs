@@ -17,7 +17,7 @@
 //! per-stage data.
 
 use fshell_core::RwLock;
-use fshell_core::diagnostic::FshDiag;
+use fshell_core::diagnostic::Diagnostic;
 use std::sync::Arc;
 
 /// The part of a pipeline an `Env` records into.
@@ -81,7 +81,14 @@ impl PipelineOutcomes {
 
     /// Record a status for `slot`.
     pub(crate) fn record_status(&self, slot: Slot, status: i64) {
-        self.with_slot(slot, |outcome| outcome.status = Some(status));
+        self.with_slot(slot, |outcome| {
+            // A slot that already failed keeps the failure's status: an input
+            // redirection shares its command's slot, and the command running
+            // with no input must not erase the redirection failure.
+            if outcome.failure.is_none() {
+                outcome.status = Some(status);
+            }
+        });
     }
 
     /// Record a failure for `slot`: its class decides what the statement does
@@ -150,7 +157,7 @@ impl PipelineOutcomes {
 #[derive(Debug)]
 pub struct ExecutionState {
     exit_code: RwLock<i64>,
-    last_error: RwLock<Option<FshDiag>>,
+    last_error: RwLock<Option<Diagnostic>>,
     substitution_status: RwLock<Option<i64>>,
 }
 
@@ -181,11 +188,11 @@ impl ExecutionState {
         *self.exit_code.write() = code;
     }
 
-    pub fn last_error(&self) -> Option<FshDiag> {
+    pub fn last_error(&self) -> Option<Diagnostic> {
         self.last_error.read().clone()
     }
 
-    pub fn set_last_error(&self, diag: FshDiag) {
+    pub fn set_last_error(&self, diag: Diagnostic) {
         *self.last_error.write() = Some(diag);
     }
 

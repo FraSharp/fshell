@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::{ErrorCode, ShellError, Val};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, ErrorCode, Val};
 use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, OptionSyntax, Signature};
 use fshell_engine::{Env, PipeSender, PipeStream};
-use miette::SourceSpan;
 
 pub static COMMAND: CommandSpec = CommandSpec {
     name: "command",
@@ -37,19 +37,19 @@ pub async fn command_builtin(
     args: Arguments,
     env: Env,
     output: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let name = args
         .operand("COMMAND")
         .map(Val::to_text)
         .unwrap_or_default();
     if name.is_empty() {
-        return Err(ShellError::new(
+        return Err(Diagnostic::command(
             ErrorCode::InvalidArgument,
             "command: expected an external command name",
         )
-        .with_exit_status(2)
-        .maybe_with_span(span));
+        .with_status(fshell_core::diagnostic::ExitStatus::new(2))
+        .maybe_with_span(span.clone()));
     }
     launch(&name, args.rest().to_vec(), input, env, output, span).await
 }
@@ -62,14 +62,14 @@ pub(crate) async fn launch(
     input: Option<PipeStream>,
     env: Env,
     output: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let handler = env.get_async_fallback_handler().ok_or_else(|| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::CommandNotFound,
             "external command execution is unavailable",
         )
-        .maybe_with_span(span)
+        .maybe_with_span(span.clone())
     })?;
     let has_next = !env.is_last_stage;
     handler(name, args, input, env, output, has_next, span).await

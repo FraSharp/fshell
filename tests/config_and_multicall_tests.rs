@@ -22,7 +22,10 @@ async fn test_s035_setopt_options() {
         let mut parser = Parser::new("$nonexistent_var");
         let stmts = parser.parse_statements().unwrap();
         let res = eval_stmt(&stmts[0], &env, false).await;
-        assert!(matches!(res, Err(EngineError::VariableNotFound { .. })));
+        assert_eq!(
+            res.expect_err("undefined binding").code(),
+            fshell_core::diagnostic::ErrorCode::VariableNotFound
+        );
 
         // Unsetopt nounset
         let mut parser = Parser::new("unsetopt nounset");

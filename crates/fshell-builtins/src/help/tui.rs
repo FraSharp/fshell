@@ -4,7 +4,7 @@
 //! Modern, two-pane interactive help reference browser built on Ratatui.
 
 use crate::help::{HelpTopic, help_topics};
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::theme::{Theme, ThemeColor};
 use fshell_engine::Env;
 use fshell_terminal::input::{InputEvent, InputPoll, Key, KeyAction, Modifiers, UnixEventSource};
@@ -108,7 +108,7 @@ pub fn get_matching_topics(query: &str) -> Vec<&'static HelpTopic> {
     matched.into_iter().map(|(t, _)| t).collect()
 }
 
-pub fn run_tui(env: &Env) -> Result<(), ShellError> {
+pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
     if fshell_engine::is_test_mode() {
         return Ok(());
     }
@@ -125,11 +125,11 @@ pub fn run_tui(env: &Env) -> Result<(), ShellError> {
     };
 
     let mut session =
-        TerminalSession::enter(device, options).map_err(|e| ShellError::from(e.to_string()))?;
+        TerminalSession::enter(device, options).map_err(|e| Diagnostic::from(e.to_string()))?;
     session
         .terminal_mut()
         .clear()
-        .map_err(|e| ShellError::from(e.to_string()))?;
+        .map_err(|e| Diagnostic::from(e.to_string()))?;
 
     let theme = env.active_theme();
     let mut query = String::new();
@@ -429,12 +429,12 @@ pub fn run_tui(env: &Env) -> Result<(), ShellError> {
 
                 f.render_widget(Paragraph::new(Line::from(footer_spans)), footer_row);
             })
-            .map_err(|e| ShellError::from(e.to_string()))?;
+            .map_err(|e| Diagnostic::from(e.to_string()))?;
 
         // Read input
         let key = match input
             .poll(std::time::Duration::from_millis(100))
-            .map_err(|e| ShellError::from(e.to_string()))?
+            .map_err(|e| Diagnostic::from(e.to_string()))?
         {
             InputPoll::Event(InputEvent::Key(key)) => key,
             InputPoll::Event(_) | InputPoll::Timeout => continue,

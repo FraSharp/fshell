@@ -22,7 +22,6 @@ serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 rmp-serde = { workspace = true }
 notify = { workspace = true }
-miette = { workspace = true }
 thiserror = { workspace = true }
 toml_edit = { workspace = true }
 indexmap = { workspace = true }

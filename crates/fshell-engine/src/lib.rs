@@ -4,10 +4,9 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
 use fshell_capabilities::CapsRegistry;
-use fshell_core::diagnostic::{DiagnosticExt, ErrorCode};
-use fshell_core::{FshDiag, PromptConfig, ShellError, Stmt, Val};
+use fshell_core::diagnostic::{Diagnostic, ErrorCode, ErrorPolicy, PolicyLevel, PolicyLookup};
+use fshell_core::{PromptConfig, Stmt, Val};
 use fshell_hash::FxHashMap;
-use miette::SourceSpan;
 pub mod ast_cache;
 pub mod error;
 pub mod execution;
@@ -20,31 +19,28 @@ pub use flow::Flow;
 // a cyclic dependency fshell-engine -> fshell-posix -> fshell-engine.
 use std::future::Future;
 use std::pin::Pin;
+type PosixFuture =
+    Pin<Box<dyn Future<Output = Result<(i32, Option<Vec<u8>>), EngineError>> + Send>>;
+
+/// Runs POSIX source: the named source, positional parameters, the shell, and
+/// whether to capture stdout. The source carries its name so a syntax error
+/// points at the file it came from.
 type PosixHandler = Arc<
-    dyn Fn(
-            String,
-            Vec<String>,
-            Env,
-            bool,
-        )
-            -> Pin<Box<dyn Future<Output = Result<(i32, Option<Vec<u8>>), EngineError>> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(Arc<fshell_core::span::SourceFile>, Vec<String>, Env, bool) -> PosixFuture + Send + Sync,
 >;
 static POSIX_HANDLER: fshell_core::RwLock<Option<PosixHandler>> = fshell_core::RwLock::new(None);
 
 pub fn register_posix_handler<F, Fut>(handler: F)
 where
-    F: Fn(String, Vec<String>, Env, bool) -> Fut + Send + Sync + 'static,
+    F: Fn(Arc<fshell_core::span::SourceFile>, Vec<String>, Env, bool) -> Fut
+        + Send
+        + Sync
+        + 'static,
     Fut: Future<Output = Result<(i32, Option<Vec<u8>>), EngineError>> + Send + 'static,
 {
-    let wrapped: PosixHandler = Arc::new(
-        move |content: String, args: Vec<String>, env: Env, capture: bool| {
-            let fut = handler(content, args, env, capture);
-            Box::pin(fut)
-                as Pin<Box<dyn Future<Output = Result<(i32, Option<Vec<u8>>), EngineError>> + Send>>
-        },
-    );
+    let wrapped: PosixHandler = Arc::new(move |source, args, env, capture| {
+        Box::pin(handler(source, args, env, capture)) as PosixFuture
+    });
     *POSIX_HANDLER.write() = Some(wrapped);
 }
 
@@ -113,15 +109,6 @@ pub use scope::{ConfigTuiHandler, FnDef, FnTable, Frame, LocalScope};
 pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;
 
-impl From<EngineError> for ShellError {
-    /// The engine's own taxonomy is the single source of the code: a second
-    /// table here drifted, reporting division by zero as a runtime error and a
-    /// missing variable as a generic one.
-    fn from(e: EngineError) -> Self {
-        let code = e.code_enum().unwrap_or(ErrorCode::General);
-        ShellError::new(code, e.to_string())
-    }
-}
 use fshell_core::RwLock;
 use fshell_core::lock::{Condvar, Mutex};
 use std::path::PathBuf;
@@ -716,22 +703,62 @@ macro_rules! lock_caches {
 }
 
 #[derive(Debug, Clone)]
+pub enum StderrPayload {
+    /// Command stderr text that gains a record newline when it lacks one.
+    Text(String),
+    /// Subprocess stderr bytes: chunks may split UTF-8 and carry no
+    /// newline convention.
+    Bytes(bytes::Bytes),
+}
+
+/// What a stage emits besides data.
+///
+/// stderr and diagnostics share this channel so a destination sees them in
+/// the order they were emitted, and a redirection decides presentation
+/// without deciding whether the stage failed.
+#[derive(Debug, Clone)]
+pub enum ControlPayload {
+    Stderr(StderrPayload),
+    Diagnostic(fshell_core::diagnostic::Diagnostic),
+}
+
+#[derive(Debug, Clone)]
 pub enum PipelinePayload {
     /// Native structured value stream (fsh typed pipelines).
     Data(Arc<Val>),
     /// Raw unformatted byte stream (POSIX tools, binary streams).
     Bytes(bytes::Bytes),
-    /// Diagnostic error marker flowing in-band.
-    Structured(FshDiag),
+    /// stderr content or a diagnostic, in band with the data stream.
+    Control(ControlPayload),
 }
 
 impl PipelinePayload {
+    pub fn stderr_text(text: impl Into<String>) -> Self {
+        PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Text(text.into())))
+    }
+
+    pub fn stderr_bytes(bytes: impl Into<bytes::Bytes>) -> Self {
+        PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Bytes(bytes.into())))
+    }
+
+    pub fn diagnostic(diagnostic: impl Into<fshell_core::diagnostic::Diagnostic>) -> Self {
+        PipelinePayload::Control(ControlPayload::Diagnostic(diagnostic.into()))
+    }
+
     /// Convert any payload to its textual representation for display.
     pub fn to_text(&self) -> String {
         match self {
             PipelinePayload::Data(v) => v.to_text(),
             PipelinePayload::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
-            PipelinePayload::Structured(d) => d.to_string(),
+            PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Text(text))) => {
+                text.clone()
+            }
+            PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Bytes(bytes))) => {
+                String::from_utf8_lossy(bytes).into_owned()
+            }
+            PipelinePayload::Control(ControlPayload::Diagnostic(diagnostic)) => {
+                diagnostic.message().to_string()
+            }
         }
     }
 }
@@ -753,7 +780,7 @@ pub struct CapPromptRequest {
 }
 
 /// Answers a cell's declaration once its first evaluation is done.
-pub type CellReady = tokio::sync::oneshot::Sender<Result<(), EngineError>>;
+pub type CellReady = tokio::sync::oneshot::Sender<Result<(), Diagnostic>>;
 
 #[derive(Debug)]
 pub enum ReactiveEvent {
@@ -792,7 +819,12 @@ pub struct ShellOptions {
     pub json_auto_parse: bool,
     pub sandbox_mode: String,
     pub error_format: fshell_render::RenderFormat,
-    pub error_color: bool,
+    pub error_color: fshell_render::ColorChoice,
+    /// Draw diagnostic frames with ASCII instead of Unicode box characters.
+    pub ascii: bool,
+    /// The configured level of each advisory code.
+    #[serde(default)]
+    pub error_policy: ErrorPolicy,
     pub did_you_mean: bool,
     /// Expand command-position aliases in the line editor as the word
     /// terminator is typed (`gco ` -> `git checkout `).
@@ -856,7 +888,9 @@ impl Default for ShellOptions {
             json_auto_parse: true,
             sandbox_mode: "prompt".into(),
             error_format: fshell_render::RenderFormat::Auto,
-            error_color: true,
+            error_color: fshell_render::ColorChoice::Auto,
+            ascii: false,
+            error_policy: ErrorPolicy::default(),
             did_you_mean: true,
             expand_aliases: true,
             suggestion_mode: SuggestionMode::default(),
@@ -930,7 +964,7 @@ shell_bool_options! {
     notify,
     status_bar,
     json_auto_parse,
-    error_color,
+    ascii,
     did_you_mean,
     expand_aliases,
     errexit,
@@ -1193,6 +1227,9 @@ pub struct Env {
     /// How many function calls, native or POSIX, enclose this environment.
     pub call_depth: usize,
     pub is_captured: bool,
+    /// True while evaluating the body of a `try --status`: a command failure
+    /// is handed to the enclosing `try` instead of being reported in place.
+    pub catch_command_failures: bool,
     /// True for the environment a `sh { … }` block runs in: POSIX is the
     /// engine chosen for the block, not an outcome of routing, so builtins that
     /// describe commands report only what this frontend can run.
@@ -1274,6 +1311,12 @@ impl CapAction {
             CapAction::WriteEnv(var) => format!("WriteEnv({})", var),
             CapAction::ProcessSpawn => "ProcessSpawn".to_string(),
         }
+    }
+}
+
+impl PolicyLookup for Env {
+    fn level(&self, code: ErrorCode) -> Option<PolicyLevel> {
+        self.options.read().error_policy.level(code)
     }
 }
 
@@ -1584,6 +1627,9 @@ impl Env {
         let mut invocation = self.clone();
         invocation.execution = Arc::new(execution::ExecutionState::new(self.exit_code()));
         invocation.is_invocation = true;
+        // A `try --status` scope ends at the invocation boundary: the failure
+        // of a subshell or background job is not the enclosing `try`'s to catch.
+        invocation.catch_command_failures = false;
         invocation
     }
 
@@ -1593,6 +1639,7 @@ impl Env {
     pub fn with_isolated_execution(&self) -> Self {
         let mut clone = self.clone();
         clone.execution = Arc::new(execution::ExecutionState::new(self.exit_code()));
+        clone.catch_command_failures = false;
         clone
     }
 
@@ -1695,36 +1742,103 @@ impl Env {
             .and_then(|stage| stage.outcomes.recorded_status(stage.slot))
     }
 
-    /// Record this stage's failure as an engine-level one.
-    ///
-    /// Used where the stage knows the failure but has no diagnostic to hand to
-    /// the collector — the text travels separately, and may be redirected away or
-    /// swallowed by a later stage. The class is what the pipeline's finalizer acts
-    /// on, so it is recorded here where the failure happens.
-    pub(crate) fn record_hard_stage_failure(&self) {
-        if let Some(stage) = &self.stage {
-            stage
-                .outcomes
-                .record_failure(stage.slot, PipelineFailure::Hard(None));
-        }
-    }
-
     /// Record this stage's failure.
     ///
     /// The failure travels here and not in the diagnostic's text: the text is
     /// routed, and a redirect may send it to a file or nowhere at all, while
-    /// whether the command failed is a fact about the command.
-    pub(crate) fn record_stage_failure(&self, diag: FshDiag) {
-        if let Some(stage) = &self.stage {
-            stage
-                .outcomes
-                .record_failure(stage.slot, classify_diag(diag));
+    /// whether the command failed is a fact about the command. A warning or
+    /// note records nothing: it is not a failure.
+    pub fn record_stage_failure(&self, diag: fshell_core::diagnostic::Diagnostic) {
+        if let Some(stage) = &self.stage
+            && let Some(failure) = classify_diag(&diag, self)
+        {
+            stage.outcomes.record_failure(stage.slot, failure);
         }
     }
 
+    /// How this shell writes diagnostics, before a destination resolves it.
+    pub fn render_settings(&self) -> fshell_render::RenderSettings {
+        let opts = self.options.read();
+        fshell_render::RenderSettings {
+            format: opts.error_format,
+            color: opts.error_color,
+            ascii: opts.ascii,
+        }
+    }
+
+    /// Write `diagnostic` to the shell's own stderr in the configured format.
+    ///
+    /// For a failure no caller is left to propagate: the top-level drivers,
+    /// hooks, startup files and cleanup that cannot replace the outcome it
+    /// runs for. A pipeline stage routes through its statement's fd 2 instead.
+    pub fn render_diagnostic(&self, diagnostic: &Diagnostic) {
+        self.render_with(diagnostic, self.render_settings());
+    }
+
+    /// Write a POSIX-frontend failure to the shell's own stderr: POSIX text,
+    /// unless the user chose a format explicitly.
+    pub fn render_posix_diagnostic(&self, diagnostic: &Diagnostic) {
+        let configured = self.render_settings();
+        let format = match configured.format {
+            fshell_render::RenderFormat::Auto => fshell_render::RenderFormat::Posix,
+            explicit => explicit,
+        };
+        self.render_with(
+            diagnostic,
+            fshell_render::RenderSettings {
+                format,
+                ..configured
+            },
+        );
+    }
+
+    fn render_with(&self, diagnostic: &Diagnostic, settings: fshell_render::RenderSettings) {
+        let sink = fshell_render::Sink::new(fshell_render::Destination::Stderr, settings);
+        if let Some(rendered) = sink.render(diagnostic, self) {
+            write_stderr_stream(&rendered);
+        }
+    }
+
+    /// Record a top-level failure as `$last_error` and write it to the
+    /// shell's stderr.
+    pub fn report_diagnostic(&self, diagnostic: &Diagnostic) {
+        self.record_diagnostic(diagnostic);
+        self.render_diagnostic(diagnostic);
+    }
+
+    /// Record a top-level POSIX-frontend failure and write it as POSIX text.
+    pub fn report_posix_diagnostic(&self, diagnostic: &Diagnostic) {
+        self.record_diagnostic(diagnostic);
+        self.render_posix_diagnostic(diagnostic);
+    }
+
+    /// The effective class and severity of `diagnostic` in this shell.
+    pub fn classify(
+        &self,
+        diagnostic: &Diagnostic,
+    ) -> fshell_core::diagnostic::EffectiveDiagnostic {
+        diagnostic.classify(self)
+    }
+
+    /// Record `diagnostic` as `$last_error` when it is an error a person must
+    /// see: severity `Error` or higher and not allowed by policy.
+    ///
+    /// Warnings never replace the last error, and a suppressed diagnostic is
+    /// not a failure at all.
+    pub fn record_diagnostic(
+        &self,
+        diagnostic: &Diagnostic,
+    ) -> fshell_core::diagnostic::EffectiveDiagnostic {
+        let effective = self.classify(diagnostic);
+        if effective.severity.is_error() && !effective.suppressed {
+            self.set_last_error(diagnostic.clone());
+        }
+        effective
+    }
+
     /// Record a diagnostic as the last active failure in the shell session.
-    pub fn set_last_error(&self, diag: fshell_core::diagnostic::FshDiag) {
-        let val = diag.to_val();
+    pub fn set_last_error(&self, diag: fshell_core::diagnostic::Diagnostic) {
+        let val = self.diagnostic_record(&diag);
         self.execution.set_last_error(diag);
         {
             let mut vars = self.vars.write();
@@ -1733,18 +1847,8 @@ impl Env {
         }
     }
 
-    pub fn set_last_error_with_source(
-        &self,
-        diag: fshell_core::diagnostic::FshDiag,
-        source: String,
-        source_name: String,
-    ) {
-        let diag = diag.with_source(source, source_name);
-        self.set_last_error(diag);
-    }
-
     /// Retrieve the most recent diagnostic recorded in the session.
-    pub fn get_last_error(&self) -> Option<fshell_core::diagnostic::FshDiag> {
+    pub fn get_last_error(&self) -> Option<fshell_core::diagnostic::Diagnostic> {
         self.execution.last_error()
     }
 
@@ -1753,26 +1857,36 @@ impl Env {
         self.execution.clear_last_error();
     }
 
-    /// Mark the command being evaluated as failed and record its status.
+    /// The record a `catch` binding and `$last_error` expose.
     ///
-    /// The status belongs to the stage that reported it: within a pipeline every
-    /// stage keeps its own, so an earlier command's failure is visible to
-    /// `pipefail` instead of being overwritten by whatever ran last.
-    ///
-    /// This records the stage's own slot, never `$?`: a stage's status becomes
-    /// observable only when the statement finalizer commits it.
-    pub fn report_stage_error(&self) {
-        self.record_hard_stage_failure();
+    /// It is the JSON record plus the text of the report, so a script can show
+    /// or log exactly what the shell printed.
+    pub fn diagnostic_record(&self, diagnostic: &Diagnostic) -> fshell_core::Val {
+        let mut record = diagnostic.record_json(self);
+        let sink = fshell_render::Sink::with_context(
+            fshell_render::Destination::Buffer,
+            fshell_render::RenderContext::deterministic(),
+        );
+        if let Some(rendered) = sink.render(diagnostic, self)
+            && let Some(object) = record.as_object_mut()
+        {
+            object.insert("rendered".into(), serde_json::Value::String(rendered));
+        }
+        fshell_core::Val::from(record)
+    }
+
+    /// Restore the structured last error a handoff carried.
+    pub fn restore_last_error(&self, diagnostic: fshell_core::diagnostic::SerializedDiagnostic) {
+        self.set_last_error(Diagnostic::from(diagnostic));
     }
 
     /// Record a failure a builtin discovers after its handler returned (in
     /// the task streaming its output), classified as a returned error would
     /// be. The caller sends the returned diagnostic downstream so it reaches
     /// the stage's stderr.
-    pub fn record_command_failure(&self, error: ShellError) -> FshDiag {
-        let diag = FshDiag::new(builtin_failure(error));
-        self.record_stage_failure(diag.clone());
-        diag
+    pub fn record_command_failure(&self, error: Diagnostic) -> Diagnostic {
+        self.record_stage_failure(error.clone());
+        error
     }
 
     pub fn report_stage_error_code(&self, code: i64) {
@@ -2168,6 +2282,7 @@ impl Env {
             stage: None,
             call_depth: 0,
             is_captured: false,
+            catch_command_failures: false,
             posix_explicit: false,
             is_subshell: false,
             output: None,
@@ -2320,6 +2435,7 @@ impl Env {
             stage: None,
             call_depth: 0,
             is_captured: false,
+            catch_command_failures: false,
             posix_explicit: false,
             is_subshell: false,
             output: None,
@@ -2419,6 +2535,7 @@ impl Env {
             stage: self.stage.clone(),
             call_depth: self.call_depth,
             is_captured: self.is_captured,
+            catch_command_failures: self.catch_command_failures,
             posix_explicit: self.posix_explicit,
             is_subshell: self.is_subshell,
             output: self.output.clone(),
@@ -2490,11 +2607,17 @@ impl Env {
     /// blocking pool.
     pub fn register_async_builtin<F, Fut>(&self, name: &str, handler: F)
     where
-        F: Fn(Option<PipeStream>, Vec<Val>, Env, PipeSender, Option<SourceSpan>) -> Fut
+        F: Fn(
+                Option<PipeStream>,
+                Vec<Val>,
+                Env,
+                PipeSender,
+                Option<fshell_core::span::Span>,
+            ) -> Fut
             + Send
             + Sync
             + 'static,
-        Fut: Future<Output = Result<(), ShellError>> + Send + 'static,
+        Fut: Future<Output = Result<(), Diagnostic>> + Send + 'static,
     {
         let handler: AsyncBuiltinHandler = Arc::new(move |input, args, env, output, span| {
             Box::pin(handler(input, args, env, output, span))
@@ -2533,8 +2656,8 @@ impl Env {
                 crate::command::Arguments,
                 &Env,
                 PipeSender,
-                Option<SourceSpan>,
-            ) -> Result<(), ShellError>
+                Option<fshell_core::span::Span>,
+            ) -> Result<(), Diagnostic>
             + Send
             + Sync
             + 'static,
@@ -2545,7 +2668,7 @@ impl Env {
                 move |input, args, env, output, span| match spec.parse(&args) {
                     Ok(Invocation::Run(arguments)) => handler(input, arguments, env, output, span),
                     Ok(Invocation::Help(spec)) => env.emit_help(spec, output),
-                    Err(error) => Err(ShellError::from(error).maybe_with_span(span)),
+                    Err(error) => Err(Diagnostic::from(error).maybe_with_span(span)),
                 },
             );
         for name in spec.names() {
@@ -2565,12 +2688,12 @@ impl Env {
                 crate::command::Arguments,
                 Env,
                 PipeSender,
-                Option<SourceSpan>,
+                Option<fshell_core::span::Span>,
             ) -> Fut
             + Send
             + Sync
             + 'static,
-        Fut: Future<Output = Result<(), ShellError>> + Send + 'static,
+        Fut: Future<Output = Result<(), Diagnostic>> + Send + 'static,
     {
         use crate::command::Invocation;
         let handler = Arc::new(handler);
@@ -2578,7 +2701,7 @@ impl Env {
             let handler = handler.clone();
             self.register_async_builtin(name, move |input, args, env, output, span| {
                 let ready =
-                    |result| -> Pin<Box<dyn Future<Output = Result<(), ShellError>> + Send>> {
+                    |result| -> Pin<Box<dyn Future<Output = Result<(), Diagnostic>> + Send>> {
                         Box::pin(std::future::ready(result))
                     };
                 match spec.parse(&args) {
@@ -2586,7 +2709,7 @@ impl Env {
                         Box::pin(handler(input, arguments, env, output, span))
                     }
                     Ok(Invocation::Help(spec)) => ready(env.emit_help(spec, output)),
-                    Err(error) => ready(Err(ShellError::from(error).maybe_with_span(span))),
+                    Err(error) => ready(Err(Diagnostic::from(error).maybe_with_span(span))),
                 }
             });
         }
@@ -2615,13 +2738,13 @@ impl Env {
         &self,
         spec: &crate::command::CommandSpec,
         output: PipeSender,
-    ) -> Result<(), ShellError> {
+    ) -> Result<(), Diagnostic> {
         let text = spec.help_text();
         if self.writes_directly() {
             use std::io::Write;
             return match std::io::stdout().lock().write_all(text.as_bytes()) {
                 Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
-                    Err(ShellError::new(
+                    Err(Diagnostic::for_code(
                         ErrorCode::IoError,
                         format!("cannot write to stdout: {error}"),
                     ))
@@ -2924,13 +3047,14 @@ impl Env {
     ///
     /// Suspends session logging so the real terminal TTY is available, executes the handler,
     /// and restores the terminal context on exit.
-    pub fn run_config_tui(&self) -> Result<(), ShellError> {
+    pub fn run_config_tui(&self) -> Result<(), Diagnostic> {
         let handler = self.get_config_tui_handler();
         if let Some(h) = handler {
             crate::suspend_session_logging();
-            h(self).map_err(|e| ShellError::from(format!("config tui: {e}")))
+            h(self).map_err(|e| Diagnostic::engine(ErrorCode::General, format!("config tui: {e}")))
         } else {
-            Err(ShellError::from(
+            Err(Diagnostic::engine(
+                ErrorCode::General,
                 "config tui: interactive configuration is only available in an interactive REPL session",
             ))
         }
@@ -3138,8 +3262,8 @@ pub type BuiltinHandler = Arc<
             Vec<Val>,
             &Env,
             PipeSender,
-            Option<SourceSpan>,
-        ) -> Result<(), ShellError>
+            Option<fshell_core::span::Span>,
+        ) -> Result<(), Diagnostic>
         + Send
         + Sync,
 >;
@@ -3151,8 +3275,8 @@ pub type AsyncBuiltinHandler = Arc<
             Vec<Val>,
             Env,
             PipeSender,
-            Option<SourceSpan>,
-        ) -> Pin<Box<dyn Future<Output = Result<(), ShellError>> + Send>>
+            Option<fshell_core::span::Span>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Diagnostic>> + Send>>
         + Send
         + Sync,
 >;
@@ -3179,30 +3303,31 @@ pub fn pipeline_channel_size(env: &Env) -> usize {
 pub(crate) enum PipelineFailure {
     ConditionFalse,
     /// The command failed as a command. It is not an engine failure, so the
-    /// statement continues with `status` instead of unwinding.
+    /// statement continues with `status` instead of unwinding. The diagnostic
+    /// travels with it so a `try --status` can hand it to its catch.
     Reported {
         status: i64,
+        diagnostic: fshell_core::diagnostic::Diagnostic,
     },
-    /// The engine failed. The diagnostic is carried when there is one to show.
+    /// The engine failed. The diagnostic travels with the failure.
     ///
     /// A stage records the class whether or not its diagnostic text ever reached
     /// the collector: routing and consumption move diagnostics around without
     /// changing what happened, so classification must not depend on arrival.
-    Hard(Option<fshell_core::FshDiag>),
+    Hard(fshell_core::diagnostic::Diagnostic),
 }
 
 impl PipelineFailure {
     /// The status this failure leaves behind.
     ///
-    /// A reported failure carries the command's own status. Everything else is a
-    /// plain failure, except that a hard error still keeps whatever status its
-    /// diagnostic named.
+    /// A reported failure carries the command's own status. An engine failure
+    /// aborts, so it leaves a plain failure behind whatever its code's default
+    /// status says.
     pub(crate) fn status(&self) -> i64 {
         match self {
             PipelineFailure::ConditionFalse => 1,
-            PipelineFailure::Reported { status } => *status,
-            PipelineFailure::Hard(Some(diag)) => diag.reported_status().unwrap_or(1),
-            PipelineFailure::Hard(None) => 1,
+            PipelineFailure::Reported { status, .. } => *status,
+            PipelineFailure::Hard(_) => 1,
         }
     }
 }
@@ -3217,18 +3342,17 @@ impl PipelineFailure {
 pub(crate) struct PipelineOutcome {
     pub exit_code: i64,
     pub failure: Option<PipelineFailure>,
+    /// Every failing diagnostic the pipeline emitted, in ledger order.
+    ///
+    /// The ledger selects one failure for the status and `$last_error`; the
+    /// engine failures among the others are attached to it as related reports,
+    /// so no stage's report is suppressed by another stage's failure.
+    pub reports: Vec<fshell_core::diagnostic::Diagnostic>,
 }
 
-/// Remember a hard failure, preferring one that can be shown to the user.
-///
-/// A later diagnostic-bearing failure replaces an earlier one, but a failure
-/// recorded without its diagnostic never replaces one that has text: the class is
-/// the same either way, and only one of them can be rendered.
 fn note_hard(last_hard: &mut Option<PipelineFailure>, failure: &PipelineFailure) {
-    match (last_hard.as_ref(), failure) {
-        (Some(PipelineFailure::Hard(Some(_))), PipelineFailure::Hard(None)) => {}
-        (_, PipelineFailure::Hard(_)) => *last_hard = Some(failure.clone()),
-        _ => {}
+    if matches!(failure, PipelineFailure::Hard(_)) {
+        *last_hard = Some(failure.clone());
     }
 }
 
@@ -3262,11 +3386,22 @@ pub(crate) fn pipeline_finalize(
     let mut last_hard: Option<PipelineFailure> = None;
     let mut last_reported: Option<i64> = None;
     let mut saw_condition_false = false;
+    let mut reports: Vec<fshell_core::diagnostic::Diagnostic> = Vec::new();
     for failure in &failures {
         match failure {
             PipelineFailure::ConditionFalse => saw_condition_false = true,
-            PipelineFailure::Reported { status } => last_reported = Some(*status),
-            PipelineFailure::Hard(_) => note_hard(&mut last_hard, failure),
+            PipelineFailure::Reported { status, diagnostic } => {
+                last_reported = Some(*status);
+                if !reports.contains(diagnostic) {
+                    reports.push(diagnostic.clone());
+                }
+            }
+            PipelineFailure::Hard(diag) => {
+                note_hard(&mut last_hard, failure);
+                if !reports.contains(diag) {
+                    reports.push(diag.clone());
+                }
+            }
         }
     }
     // A failure recorded by a stage keeps its class even when the diagnostic's
@@ -3274,8 +3409,18 @@ pub(crate) fn pipeline_finalize(
     for stage in &stages {
         match stage.failure() {
             Some(PipelineFailure::ConditionFalse) => saw_condition_false = true,
-            Some(PipelineFailure::Reported { status }) => last_reported = Some(*status),
-            Some(failure @ PipelineFailure::Hard(_)) => note_hard(&mut last_hard, failure),
+            Some(PipelineFailure::Reported { status, diagnostic }) => {
+                last_reported = Some(*status);
+                if !reports.contains(diagnostic) {
+                    reports.push(diagnostic.clone());
+                }
+            }
+            Some(failure @ PipelineFailure::Hard(diag)) => {
+                note_hard(&mut last_hard, failure);
+                if !reports.contains(diag) {
+                    reports.push(diag.clone());
+                }
+            }
             None => {}
         }
     }
@@ -3304,35 +3449,98 @@ pub(crate) fn pipeline_finalize(
     if let Some(failure) = outcomes.boundary_outcome().failure() {
         match failure {
             PipelineFailure::ConditionFalse => saw_condition_false = true,
-            PipelineFailure::Reported { status } => last_reported = Some(*status),
-            failure @ PipelineFailure::Hard(_) => note_hard(&mut last_hard, failure),
+            PipelineFailure::Reported { status, diagnostic } => {
+                last_reported = Some(*status);
+                if !reports.contains(diagnostic) {
+                    reports.push(diagnostic.clone());
+                }
+            }
+            failure @ PipelineFailure::Hard(diag) => {
+                note_hard(&mut last_hard, failure);
+                if !reports.contains(diag) {
+                    reports.push(diag.clone());
+                }
+            }
         }
         exit_code = exit_code.max(1);
     }
 
     let failure = if last_hard.is_some() {
         last_hard
-    } else if let Some(status) = last_reported {
-        Some(PipelineFailure::Reported { status })
+    } else if let Some(reported) = reports.iter().rev().find(|diagnostic| {
+        matches!(
+            diagnostic.class(),
+            fshell_core::diagnostic::FailureClass::Command { .. }
+        )
+    }) {
+        Some(PipelineFailure::Reported {
+            status: last_reported.unwrap_or(i64::from(
+                reported
+                    .class()
+                    .status()
+                    .map_or(1, fshell_core::diagnostic::ExitStatus::get),
+            )),
+            diagnostic: reported.clone(),
+        })
     } else if saw_condition_false {
         Some(PipelineFailure::ConditionFalse)
     } else {
         None
     };
-    PipelineOutcome { exit_code, failure }
+    PipelineOutcome {
+        exit_code,
+        failure,
+        reports,
+    }
 }
 
 /// Apply a finalized pipeline outcome to shell control flow.
 ///
-/// This is deliberately the only engine-level conversion from pipeline
-/// failures to `Flow`/`EngineError`. Callers may render the returned error at
-/// their UI boundary, but the pipeline evaluator never renders diagnostics
-/// while it is still collecting stage results.
+/// A hard failure returns the diagnostic itself, so the caller's control-flow
+/// path never converts it back into a typed error and never loses its code,
+/// labels or class. Every other hard report is attached as a related
+/// diagnostic, because the ledger selects one failure for the status and
+/// `$last_error` but does not suppress the others.
 pub(crate) fn apply_pipeline_outcome(
     env: &Env,
     outcome: PipelineOutcome,
-) -> Result<Flow, EngineError> {
+) -> Result<Flow, fshell_core::diagnostic::Diagnostic> {
     env.set_exit_code(outcome.exit_code);
+    // Ctrl+C is flow, not a failure: it passes through `catch` untouched and
+    // leaves 130 behind for `$?`.
+    if env.take_pending_sigint() {
+        env.set_exit_code(130);
+        return Ok(Flow::Interrupted);
+    }
+    // `$last_error` is the last error a foreground statement classified. A
+    // warning never replaces it, and neither does a diagnostic policy allowed.
+    for report in &outcome.reports {
+        env.record_diagnostic(report);
+    }
+    // An engine failure is an error whether or not `errexit` is on: a `try`
+    // around it must see the error, and a caller that does not catch it exits.
+    if let Some(PipelineFailure::Hard(diag)) = &outcome.failure {
+        let mut diag = diag.clone();
+        for report in outcome.reports {
+            if report == diag {
+                continue;
+            }
+            if matches!(
+                env.classify(&report).class,
+                fshell_core::diagnostic::FailureClass::Engine
+            ) {
+                diag = diag.with_related(report);
+            }
+        }
+        return Err(diag);
+    }
+    // A `try --status` hands the command failure to its catch before `errexit`
+    // can end the shell.
+    if env.catch_command_failures
+        && let Some(PipelineFailure::Reported { diagnostic, .. }) = &outcome.failure
+    {
+        return Err(diagnostic.clone());
+    }
     if env.options.read().errexit && outcome.exit_code != 0 {
         return Ok(Flow::Exit(outcome.exit_code as i32));
     }
@@ -3345,27 +3553,7 @@ pub(crate) fn apply_pipeline_outcome(
         // A reported failure has already reached the user and its status is
         // committed above: a command's failure is not a reason to unwind.
         Some(PipelineFailure::Reported { .. }) => Ok(Flow::Normal),
-        Some(PipelineFailure::Hard(Some(diag))) => Err(engine_error_from_diag(&diag)),
-        // The class was recorded without its diagnostic: the failure still
-        // aborts, it simply has no text of its own to show.
-        Some(PipelineFailure::Hard(None)) => Err(EngineError::PipelineError {
-            message: "a pipeline stage failed".to_string(),
-            span: None,
-        }),
-        None => Ok(Flow::Normal),
-    }
-}
-
-/// Recover an `EngineError` from a hard stage diagnostic. Prefers the typed
-/// error carried by the report; falls back to a generic error carrying the
-/// rendered message.
-pub(crate) fn engine_error_from_diag(diag: &fshell_core::FshDiag) -> EngineError {
-    if let Some(e) = diag.report.downcast_ref::<EngineError>() {
-        return e.clone();
-    }
-    EngineError::PipelineError {
-        message: diag.report.to_string(),
-        span: None,
+        Some(PipelineFailure::Hard(_)) | None => Ok(Flow::Normal),
     }
 }
 
@@ -3467,32 +3655,11 @@ pub fn get_hooks(event: &str, env: &Env) -> Vec<String> {
     hooks.get(event).cloned().unwrap_or_default()
 }
 
-/// True iff the given `FshDiag` represents a logical `false` condition
-/// (exit 1, no error line), regardless of whether it was wrapped as a
-/// `ShellError::ConditionFalse`. Centralizes the only place where the
-/// false-vs-hard-error distinction is made so collectors and `&&`/`||`
-/// don't string-match.
-#[allow(clippy::result_large_err)]
-pub fn is_condition_false_diag(diag: &fshell_core::FshDiag) -> bool {
+/// True iff the diagnostic is a logical `false` condition: status 1, no
+/// report. Centralizes the false-versus-failure distinction so collectors and
+/// `&&`/`||` never inspect diagnostic text.
+pub fn is_condition_false_diag(diag: &fshell_core::diagnostic::Diagnostic) -> bool {
     diag.is_condition_false()
-}
-
-/// A builtin that returns an error about the world it acted on has failed
-/// *as a command*: like any utility it leaves a status (2 for a usage error, 1
-/// otherwise) and its message is a diagnostic on its own stderr, so
-/// `2>/dev/null` silences it and the script carries on. An error of an
-/// engine class ([`ErrorCode::is_engine_failure`]) stays the shell's failure.
-pub(crate) fn builtin_failure(mut error: ShellError) -> ShellError {
-    if error.exit_status.is_none() && !error.is_condition_false() && !error.code.is_engine_failure()
-    {
-        error.exit_status = Some(match error.code {
-            ErrorCode::TypeErrorArgCount
-            | ErrorCode::InvalidArgument
-            | ErrorCode::MissingArgument => 2,
-            _ => 1,
-        });
-    }
-    error
 }
 
 /// Classify a stage diagnostic into the failure it represents.
@@ -3503,14 +3670,29 @@ pub(crate) fn builtin_failure(mut error: ShellError) -> ShellError {
 /// * a *reported* failure (a command that could not be found) is an observation
 ///   about the command, which the shell prints and carries on from;
 /// * anything else is an engine-level error, which aborts the statement.
-pub(crate) fn classify_diag(diag: fshell_core::FshDiag) -> PipelineFailure {
-    if is_condition_false_diag(&diag) {
-        return PipelineFailure::ConditionFalse;
+///
+/// The class and severity come from [`Env::classify`], so a policy that denies
+/// an advisory produces a reported failure here and nowhere else.
+pub(crate) fn classify_diag(
+    diag: &fshell_core::diagnostic::Diagnostic,
+    env: &Env,
+) -> Option<PipelineFailure> {
+    use fshell_core::diagnostic::FailureClass;
+    if diag.is_condition_false() {
+        return Some(PipelineFailure::ConditionFalse);
     }
-    if let Some(status) = diag.reported_status() {
-        return PipelineFailure::Reported { status };
+    let effective = env.classify(diag);
+    if effective.suppressed {
+        return None;
     }
-    PipelineFailure::Hard(Some(diag))
+    match effective.class {
+        FailureClass::Engine => Some(PipelineFailure::Hard(diag.clone())),
+        FailureClass::Command { status } => Some(PipelineFailure::Reported {
+            status: i64::from(status.get()),
+            diagnostic: diag.clone(),
+        }),
+        FailureClass::Advisory => None,
+    }
 }
 
 /// Print a stage diagnostic where routing sent it.
@@ -3520,22 +3702,16 @@ pub(crate) fn classify_diag(diag: fshell_core::FshDiag) -> PipelineFailure {
 /// is for — while an engine-level error is the shell's own report, rendered by
 /// whoever handles the abort. Either way the failure is already recorded in the
 /// pipeline's ledger, so the text can go anywhere, including nowhere.
-pub(crate) fn render_stage_diag(env: &Env, diag: &fshell_core::FshDiag) {
-    if diag.reported_status().is_none() {
+pub(crate) fn render_stage_diag(env: &Env, diag: &fshell_core::diagnostic::Diagnostic) {
+    use fshell_core::diagnostic::FailureClass;
+    let effective = env.classify(diag);
+    if diag.is_condition_false()
+        || matches!(effective.class, FailureClass::Engine)
+        || (matches!(effective.class, FailureClass::Command { .. }) && env.catch_command_failures)
+    {
         return;
     }
-    let config = {
-        let opts = env.options.read();
-        fshell_render::RenderConfig {
-            format: opts.error_format,
-            color: fshell_render::stderr_color_enabled(opts.error_color),
-            // Match the surface the message lands on: an interactive shell
-            // renders compactly, a script or a pipe gets the full block.
-            is_interactive: std::io::IsTerminal::is_terminal(&std::io::stderr()),
-        }
-    };
-    let rendered = fshell_render::render(diag.clone(), None, "", &config);
-    eprintln!("{rendered}");
+    env.render_diagnostic(diag);
 }
 
 /// Write command stderr stream content to the shell's stderr.
@@ -3591,7 +3767,12 @@ pub async fn run_hooks(event: &str, env: &Env) -> Option<i32> {
         let def = lock_fns!(env.fns.read()).get(&fn_name).cloned();
         if let Some(def) = def {
             if !def.params.is_empty() {
-                eprintln!("hook '{event}' ignored: function '{fn_name}' takes parameters");
+                env.render_diagnostic(&Diagnostic::warning(
+                    ErrorCode::TypeErrorArgCount,
+                    format!(
+                        "`{event}` hook `{fn_name}` ignored: a hook function takes no parameters"
+                    ),
+                ));
                 continue;
             }
             match crate::function::call(&fn_name, &def, Vec::new(), env).await {
@@ -3600,18 +3781,22 @@ pub async fn run_hooks(event: &str, env: &Env) -> Option<i32> {
                     ..
                 }) => return Some(code),
                 Ok(_) => {}
-                Err(diag) => eprintln!(
-                    "hook '{event}' ({fn_name}): {}",
-                    crate::engine_error_from_diag(&diag)
+                Err(diag) => env.report_diagnostic(
+                    &diag.with_note(format!("in the `{event}` hook `{fn_name}`")),
                 ),
             }
         } else if let Some(builtin) = env.get_builtin(&fn_name) {
             let (tx, _rx) = tokio::sync::mpsc::channel(100);
-            if let Err(e) = builtin(None, vec![], env, tx, None) {
-                eprintln!("hook '{event}' ({fn_name}): {e}");
+            if let Err(diag) = builtin(None, vec![], env, tx, None) {
+                env.report_diagnostic(
+                    &diag.with_note(format!("in the `{event}` hook `{fn_name}`")),
+                );
             }
         } else {
-            eprintln!("hook '{event}' ignored: function '{fn_name}' not found");
+            env.render_diagnostic(&Diagnostic::warning(
+                ErrorCode::FunctionNotFound,
+                format!("`{event}` hook `{fn_name}` ignored: no such function"),
+            ));
         }
     }
     None
@@ -3688,17 +3873,48 @@ pub type FallbackHandler = Arc<
             &Env,
             PipeSender,
             bool,
-            Option<SourceSpan>,
-        ) -> Result<(), ShellError>
+            Option<fshell_core::span::Span>,
+        ) -> Result<(), Diagnostic>
         + Send
         + Sync,
 >;
 
+/// The diagnostic for a name the shell reserves for itself, if `name` is one.
+///
+/// A reserved name is never a user variable: a value bound to it would either
+/// be ignored or hide what the shell reports.
+pub fn reserved_variable(name: &str) -> Option<Diagnostic> {
+    match name {
+        "env" => Some(
+            Diagnostic::engine(
+                ErrorCode::ImmutableVariable,
+                "`env` is the shell's environment and cannot be assigned",
+            )
+            .with_help("Use `export NAME=value` to change one of its variables."),
+        ),
+        "options" => Some(
+            Diagnostic::engine(
+                ErrorCode::ImmutableVariable,
+                "`options` is the shell's options and cannot be assigned",
+            )
+            .with_help("Use `setopt`, `unsetopt` or `config set` to change one."),
+        ),
+        "last_error" | "err" => Some(
+            Diagnostic::engine(
+                ErrorCode::ImmutableVariable,
+                format!("`{name}` records the last diagnostic and is set only by the shell"),
+            )
+            .with_help("Read it; the shell sets it when a foreground error is classified."),
+        ),
+        _ => None,
+    }
+}
+
 /// The status a shell leaves with when `exec` cannot run its command, as POSIX
 /// assigns it: 127 when the command was not found, 126 when it was found but
 /// could not be executed.
-pub fn exec_failure_status(error: &ShellError) -> i32 {
-    match error.code {
+pub fn exec_failure_status(error: &Diagnostic) -> i32 {
+    match error.code() {
         fshell_core::diagnostic::ErrorCode::CommandNotFound => 127,
         _ => 126,
     }
@@ -3707,8 +3923,11 @@ pub fn exec_failure_status(error: &ShellError) -> i32 {
 /// Replace the shell process with `name`, or say why the command cannot run.
 ///
 /// A handler returns only on failure: on success the process image is gone.
-pub type ExecHandler =
-    Arc<dyn Fn(&str, Vec<Val>, &Env, Option<SourceSpan>) -> Result<(), ShellError> + Send + Sync>;
+pub type ExecHandler = Arc<
+    dyn Fn(&str, Vec<Val>, &Env, Option<fshell_core::span::Span>) -> Result<(), Diagnostic>
+        + Send
+        + Sync,
+>;
 
 #[allow(clippy::type_complexity)]
 pub type AsyncFallbackHandler = Arc<
@@ -3719,8 +3938,8 @@ pub type AsyncFallbackHandler = Arc<
             Env,
             PipeSender,
             bool,
-            Option<SourceSpan>,
-        ) -> Pin<Box<dyn Future<Output = Result<(), ShellError>> + Send>>
+            Option<fshell_core::span::Span>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Diagnostic>> + Send>>
         + Send
         + Sync,
 >;
@@ -3753,8 +3972,8 @@ pub use eval::{
 };
 pub use ordering::cmp_vals;
 pub use pipeline::{
-    collect_pipeline, execute_pipeline, populate_env_from_host, run_script, run_statements,
-    spawn_pipeline_stream,
+    collect_pipeline, execute_pipeline, populate_env_from_host, run_script, run_script_named,
+    run_statements, spawn_pipeline_stream,
 };
 pub use suggestions::{get_suggested_command, is_script_trusted, parse_json_value};
 
@@ -3793,6 +4012,13 @@ impl Env {
             .sigint_pending
             .store(true, Ordering::Release);
         self.job_control.cancellation_notify.notify_waiters();
+    }
+
+    /// Consume a pending Ctrl+C: true once per signal.
+    pub fn take_pending_sigint(&self) -> bool {
+        self.job_control
+            .sigint_pending
+            .swap(false, Ordering::AcqRel)
     }
 
     pub fn request_prompt_customizer(&self) {
@@ -3991,7 +4217,7 @@ async fn trigger_eval(
     deps: &mut FxHashMap<String, std::collections::HashSet<String>>,
     file_watcher: &std::sync::mpsc::Sender<reactive::WatchRequest>,
     env: &Env,
-) -> Result<(), EngineError> {
+) -> Result<(), Diagnostic> {
     let Some((pipeline, tx)) = cells.get(name) else {
         return Ok(());
     };
@@ -4067,8 +4293,8 @@ pub async fn run_reactive_scheduler(env: Env, mut rx: tokio::sync::mpsc::Receive
         let all_names: std::collections::HashSet<String> = cells.keys().cloned().collect();
         let order = match topological_sort(&all_names, &deps) {
             Ok(o) => o,
-            Err(_) => {
-                eprintln!("\x1b[1;31mReactive cell cycle detected — skipping evaluation.\x1b[0m");
+            Err(error) => {
+                env.render_diagnostic(&error.diagnostic());
                 continue;
             }
         };
@@ -4096,7 +4322,9 @@ pub async fn run_reactive_scheduler(env: Env, mut rx: tokio::sync::mpsc::Receive
                     // Keep the last successful snapshot visible. A transient
                     // failure must be observable as a structured diagnostic,
                     // not as an empty value that looks like a query result.
-                    (None, Err(error)) => env.set_last_error(FshDiag::new(error)),
+                    (None, Err(error)) => {
+                        env.record_diagnostic(&error);
+                    }
                     (None, Ok(())) => {}
                 }
             }
@@ -4141,13 +4369,13 @@ mod shell_error_mapping {
             },
         ];
         for error in errors {
-            let expected = error.code_enum().expect("every engine error names a code");
+            let expected = error.diagnostic().code();
             let message = error.to_string();
-            let converted = ShellError::from(error);
-            assert_eq!(converted.code, expected, "{message}");
+            let converted = Diagnostic::from(error);
+            assert_eq!(converted.code(), expected, "{message}");
         }
         assert_eq!(
-            ShellError::from(EngineError::DivisionByZero { span: None }).code,
+            Diagnostic::from(EngineError::DivisionByZero { span: None }).code(),
             ErrorCode::DivisionByZero
         );
     }

@@ -8,16 +8,16 @@
 //! There is deliberately no `execute_shell(string)` entry point here: the only input is a
 //! typed semantic action.
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_semantic::{
     Action, Intent, IntentMode, Platform, RiskLevel, ShellTarget, all_specs, lower_fsh,
     lower_posix, render_clarification, render_fsh, render_info, render_posix, render_risk,
     tools_json, validate_intent,
 };
-use miette::SourceSpan;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::sync::Arc;
@@ -66,8 +66,8 @@ pub fn intent_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let Some(options) = parse_options(&args)? else {
         send_string(&tx, HELP.to_string());
         return Ok(());
@@ -94,7 +94,7 @@ pub fn intent_builtin(
 
     let json = if let Some(path) = &options.file {
         std::fs::read_to_string(path).map_err(|error| {
-            ShellError::new(
+            Diagnostic::for_code(
                 ErrorCode::IoError,
                 format!("intent: cannot read '{path}': {error}"),
             )
@@ -108,7 +108,7 @@ pub fn intent_builtin(
     process(&json, &options, env, &tx)
 }
 
-fn parse_options(args: &[Val]) -> Result<Option<Options>, ShellError> {
+fn parse_options(args: &[Val]) -> Result<Option<Options>, Diagnostic> {
     let raw: Vec<String> = args.iter().map(Val::to_text).collect();
     let mut options = Options {
         json: None,
@@ -142,7 +142,7 @@ fn parse_options(args: &[Val]) -> Result<Option<Options>, ShellError> {
             "--target" => {
                 let value = required_value(&raw, index, "--target")?;
                 options.target = ShellTarget::parse(&value).ok_or_else(|| {
-                    ShellError::new(
+                    Diagnostic::for_code(
                         ErrorCode::InvalidArgument,
                         format!("intent: unknown target '{value}' (expected fsh or posix)"),
                     )
@@ -174,7 +174,7 @@ fn parse_options(args: &[Val]) -> Result<Option<Options>, ShellError> {
                 index += 1;
             }
             other if other.starts_with("--") => {
-                return Err(ShellError::new(
+                return Err(Diagnostic::for_code(
                     ErrorCode::InvalidArgument,
                     format!("intent: unknown flag '{other}'"),
                 ));
@@ -192,9 +192,9 @@ fn parse_options(args: &[Val]) -> Result<Option<Options>, ShellError> {
     Ok(Some(options))
 }
 
-fn required_value(raw: &[String], index: usize, flag: &str) -> Result<String, ShellError> {
+fn required_value(raw: &[String], index: usize, flag: &str) -> Result<String, Diagnostic> {
     raw.get(index + 1).cloned().ok_or_else(|| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             format!("intent: {flag} requires a value"),
         )
@@ -219,7 +219,7 @@ fn collect_stream(in_rx: Option<PipeStream>) -> String {
                     PipelinePayload::Bytes(bytes) => {
                         buffer.push_str(&String::from_utf8_lossy(&bytes));
                     }
-                    PipelinePayload::Structured(_) => {}
+                    PipelinePayload::Control(_) => {}
                 }
             }
             buffer
@@ -227,10 +227,10 @@ fn collect_stream(in_rx: Option<PipeStream>) -> String {
     })
 }
 
-fn process(json: &str, options: &Options, env: &Env, tx: &PipeSender) -> Result<(), ShellError> {
+fn process(json: &str, options: &Options, env: &Env, tx: &PipeSender) -> Result<(), Diagnostic> {
     let json = json.trim();
     if json.is_empty() {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             "intent: no Intent supplied (use --json, --file, or pipe one in)",
         ));
@@ -262,7 +262,7 @@ fn process(json: &str, options: &Options, env: &Env, tx: &PipeSender) -> Result<
         }
         IntentMode::Perform | IntentMode::Explain => {
             let Some(action) = intent.action.as_ref() else {
-                return Err(ShellError::new(
+                return Err(Diagnostic::for_code(
                     ErrorCode::InvalidArgument,
                     "intent: a perform/explain request needs an action",
                 ));
@@ -276,7 +276,7 @@ fn process(json: &str, options: &Options, env: &Env, tx: &PipeSender) -> Result<
             if !issues.is_empty() {
                 send_string(tx, render_clarification(&intent));
                 if options.run {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::InvalidArgument,
                         "intent: cannot run an incomplete action; information is missing",
                     ));
@@ -310,11 +310,11 @@ fn process(json: &str, options: &Options, env: &Env, tx: &PipeSender) -> Result<
     }
 }
 
-fn parse_intent(json: &str) -> Result<Intent, ShellError> {
+fn parse_intent(json: &str) -> Result<Intent, Diagnostic> {
     // Accept either a full Intent envelope or a bare Action. The envelope is detected by
     // the presence of an `action`/`mode`/`info` key; a bare action by its `kind` tag.
     let value: serde_json::Value = serde_json::from_str(json).map_err(|error| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             format!("intent: invalid JSON: {error}"),
         )
@@ -323,21 +323,21 @@ fn parse_intent(json: &str) -> Result<Intent, ShellError> {
         value.get("action").is_some() || value.get("mode").is_some() || value.get("info").is_some();
     if is_envelope {
         serde_json::from_value(value).map_err(|error| {
-            ShellError::new(
+            Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 format!("intent: invalid Intent: {error}"),
             )
         })
     } else if value.get("kind").is_some() {
         let action: Action = serde_json::from_value(value).map_err(|error| {
-            ShellError::new(
+            Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 format!("intent: invalid Action: {error}"),
             )
         })?;
         Ok(Intent::perform(action))
     } else {
-        Err(ShellError::new(
+        Err(Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             "intent: JSON must be an Intent (with an action) or an Action (with a kind)",
         ))
@@ -351,12 +351,12 @@ fn execute(
     target: ShellTarget,
     env: &Env,
     tx: &PipeSender,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     let handle = tokio::runtime::Handle::current();
     match target {
         ShellTarget::Fsh => {
             let pipeline =
-                lower_fsh(action, platform).map_err(|e| ShellError::from(e.to_string()))?;
+                lower_fsh(action, platform).map_err(|e| Diagnostic::from(e.to_string()))?;
             let env = env.clone();
             // Drain the pipeline to completion and forward every payload: some builtins
             // (e.g. `ff`, `ps`) spawn their producer, so the stream only closes once that
@@ -376,15 +376,20 @@ fn execute(
         }
         ShellTarget::Posix => {
             let script =
-                lower_posix(action, platform).map_err(|e| ShellError::from(e.to_string()))?;
+                lower_posix(action, platform).map_err(|e| Diagnostic::from(e.to_string()))?;
             let handler = fshell_engine::posix_handler().ok_or_else(|| {
-                ShellError::from("intent: the POSIX handler is not registered in this build")
+                Diagnostic::from("intent: the POSIX handler is not registered in this build")
             })?;
             let env = env.clone();
             let result = tokio::task::block_in_place(move || {
-                handle.block_on(handler(script, Vec::new(), env, true))
+                handle.block_on(handler(
+                    std::sync::Arc::new(fshell_core::span::SourceFile::internal(script)),
+                    Vec::new(),
+                    env,
+                    true,
+                ))
             })
-            .map_err(|e| ShellError::from(e.to_string()))?;
+            .map_err(|e| Diagnostic::from(e.to_string()))?;
             if let (_, Some(bytes)) = result {
                 // Emit the captured output one line per record so downstream stages
                 // (`count`, `grep`, ...) compose the same way as on the fsh target.

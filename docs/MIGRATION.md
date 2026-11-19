@@ -14,11 +14,13 @@ this guide is a practical side-by-side migration reference for converting muscle
   - [column projection](#column-projection)
   - [sorting & limiting](#sorting--limiting)
   - [aggregation & counting](#aggregation--counting)
+  - [records at the external boundary](#records-at-the-external-boundary)
 - [functions & parameters](#functions--parameters)
 - [control flow & loops](#control-flow--loops)
 - [string manipulation & parameter modifiers](#string-manipulation--parameter-modifiers)
 - [shell options (`set` vs `setopt`)](#shell-options-set-vs-setopt)
 - [startup files & configuration](#startup-files--configuration)
+- [errors and diagnostics](#errors-and-diagnostics)
 - [zero-rewrite migration with posix blocks](#zero-rewrite-migration-with-posix-blocks)
 
 ---
@@ -155,6 +157,17 @@ ls | wc -l
 cat server.log | grep "ERROR" | count
 ls | filter size == 0 | count
 ```
+
+### records at the external boundary
+
+a pipeline hands an external command one record per line. an empty string value is one empty record, so it arrives as a blank line:
+
+```fsh
+let s = ""
+$s | /usr/bin/wc -c    # 1
+```
+
+a command that writes bytes keeps its byte count: `printf '' | wc -c` is 0. the difference is between a value (a record) and a byte stream.
 
 ---
 
@@ -300,6 +313,44 @@ fshell supports the standard parameter expansion modifiers from bash/zsh:
 | command history | `~/.bash_history` | `~/.zsh_history` | `~/.local/share/fish/fish_history` | SQLite `~/.config/fsh/history.db` |
 
 a login fsh sources `/etc/profile`, the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile`, then `~/.zprofile`, so the `PATH` your old shell's login files set carries over. an interactive fsh does not source `~/.bashrc` or `~/.zshrc`, which are written for that shell; move what you need into `init.fsh`, or name a file to source with `config set --save host_rc "~/.bashrc"`. see [startup files](CONFIGURATION.md#startup-files).
+
+---
+
+## errors and diagnostics
+
+every failure is a diagnostic with a stable code (`FSH-*-###`), a severity, a class and a source location. `explain` describes the last one, and `explain FSH-TYPE-001` describes a code.
+
+```fsh
+try {
+    let port: Int = "8080"
+} catch |err| {
+    echo "failed [{err.code}]: {err.message}"
+} finally {
+    echo "done"
+}
+```
+
+- **`try` catches engine failures** (a type error, an unknown name, a denied capability); a command that fails, such as `cat` on a missing file, is a command failure and leaves `$?` set instead. `try --status` also catches command failures with no report, and gives the catch binding the command's status.
+- **`finally` runs on every way out**, including `return`, `exit`, `errexit` and Ctrl+C. Without an interrupt, a transfer inside it wins and its own failure becomes the original failure's cause; during an interrupt, cleanup runs but 130 stands.
+- **`$last_error` and `$err` are the same read-only record** the catch binding receives. They hold the last foreground error, never a warning, and the shell sets them.
+
+the catch binding, `$last_error` and a JSON diagnostic are the same record; it carries every key and a `rendered` field with the text the shell would have printed. `docs_url` is now always a link to that code's section in the generated error index, not `null`.
+
+`explain CODE` prints the code's metadata, description, related codes, documentation link and, when the session last failed with that code, the occurrence. `explain --list` is one record per live code with `code`, `name`, `category`, `severity`, `class`, `status`, `description`, `aliases`, `related` and `docs_url`; retired codes explain why they left. `fsh --explain CODE` answers without starting a shell, so an editor or a CI job can use it.
+
+the table keeps only codes a user can see. `FSH-PARSE-006` (an unterminated quote is incomplete input the editor continues), `FSH-EXEC-004` (a false condition is an outcome with status 1, not a report), `FSH-MATH-003`, `FSH-LNT-003` and `FSH-SBX-001` are retired; `explain` names each one and its replacement. `FSH-PARSE-001` is `DataParseError` now: a builtin could not parse its input, which is a command failure rather than a grammar error. `FSH-RT-004` is the generic engine fault, so `FSH-GEN-001` is the generic command failure; arithmetic overflow is `FSH-MATH-002`, and `extract` reports `FSH-ARC-001/002/003` for an unsafe entry, an exceeded limit and a destination conflict. A `break`, `continue` or `return` with no loop or function to end is `FSH-RT-005` wherever it surfaces, at the top level, in a function body or on a REPL line. The interactive hint after a bare `name=value` assignment declares a variable is the note `FSH-LNT-005`, which `error_policy` can allow, and a `settings.toml` entry startup skips is `FSH-CFG-001` instead of a plain `fsh: PATH:` line. A POSIX syntax error names where it is, as bash does: `script.sh: line 3: syntax error`, `fsh: -c: line 1: syntax error` for a command line, and `syntax error: unexpected end of file` when the input stops inside a construct. A stray `break`, `continue` or `return` is labelled at the keyword itself.
+
+error output follows the destination. `--error-format` (or `error_format`) chooses `auto`, `human`, `compact`, `explain`, `json` or `posix`; `graphical` is still accepted and means `human`. With `auto`, a terminal gets the framed human report and a pipe or file gets one compact line per diagnostic:
+
+```console
+$ fsh --native -c 'let r = 1 / 0'
+<command-line>:1:8: error[FSH-MATH-001]: Division by zero
+  help: Ensure the divisor is not zero before dividing.
+```
+
+in the library, `fshell_core::diagnostic::ErrorCode` is still the name the code type is re-exported under, for one release; new code uses `Code`.
+
+`json` is now NDJSON: one object per diagnostic per line, with `schema_version` and a deterministic `rendered` report, so a build log with several failures is one object per line. `posix` writes POSIX shell text with no code or frame, and a run through the POSIX engine uses it unless a format was chosen. `error_color` is `auto`, `always` or `never` (`true` and `false` are still read); `NO_COLOR` and `TERM=dumb` are honoured.
 
 ---
 

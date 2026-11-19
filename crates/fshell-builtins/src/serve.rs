@@ -7,13 +7,13 @@
 //! It listens on the loopback interface unless an address is given, and
 //! never serves a dotfile or anything that resolves outside the directory.
 
-use fshell_core::{ShellError, Val};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, Val};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
     ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream};
-use miette::SourceSpan;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
@@ -75,8 +75,8 @@ pub async fn serve_builtin(
     args: Arguments,
     env: Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let address = args.text("bind").unwrap_or("127.0.0.1").to_string();
     let port = match args.operand("PORT") {
         Some(Val::Int(port)) => {

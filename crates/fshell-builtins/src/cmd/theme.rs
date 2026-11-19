@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_core::theme::Theme;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, Positional, Signature, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 fn theme_config_dir() -> std::path::PathBuf {
@@ -118,8 +118,8 @@ pub fn theme_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let Some(sub) = args.subcommand() else {
         let theme = env.active_theme();
         return send_string(tx, &format!("Active theme: {}", theme.name));
@@ -161,7 +161,7 @@ pub fn theme_builtin(
     }
 }
 
-fn send_string(tx: PipeSender, s: &str) -> Result<(), ShellError> {
+fn send_string(tx: PipeSender, s: &str) -> Result<(), Diagnostic> {
     let _ = tx.try_send(PipelinePayload::Data(Arc::new(Val::String(s.to_string()))));
     Ok(())
 }

@@ -3,8 +3,8 @@
 
 use crate::ast::*;
 use crate::expand_braces;
+use crate::span::SpanRange;
 use crate::{ParseError, Parser};
-use miette::SourceSpan;
 
 use super::PendingHeredoc;
 
@@ -15,7 +15,7 @@ use super::PendingHeredoc;
 /// input a parse error, which is what hands it to the POSIX frontend — for
 /// execution and for the editor's continuation prompt alike — instead of
 /// running a nonexistent `case` command.
-fn reject_posix_reserved_word(name: &str, span: SourceSpan) -> Result<(), ParseError> {
+fn reject_posix_reserved_word(name: &str, span: crate::span::Span) -> Result<(), ParseError> {
     if matches!(
         name,
         "case"
@@ -188,11 +188,21 @@ fn assign_stmt_heredocs(stmt: &mut Stmt, bodies: &mut impl Iterator<Item = Expr>
         }
         Stmt::TryCatch {
             try_body,
-            catch_body,
-            ..
+            catch,
+            finally_body,
         } => {
-            for stmt in try_body.iter_mut().chain(catch_body.iter_mut()) {
+            for stmt in try_body.iter_mut() {
                 assign_stmt_heredocs(stmt, bodies);
+            }
+            if let Some(catch) = catch {
+                for stmt in &mut catch.body {
+                    assign_stmt_heredocs(stmt, bodies);
+                }
+            }
+            if let Some(finally_body) = finally_body {
+                for stmt in finally_body {
+                    assign_stmt_heredocs(stmt, bodies);
+                }
             }
         }
         Stmt::WithCaps { caps, body } => {
@@ -382,7 +392,7 @@ impl Parser {
     }
 
     pub fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_statement_inner())
     }
@@ -401,7 +411,7 @@ impl Parser {
                 comment_content.push(c);
                 self.next_char();
             }
-            let span = self.span_from(start);
+            let span = self.ast_span_from(start);
             return Ok(Stmt::Spanned {
                 stmt: Box::new(Stmt::Comment(comment_content)),
                 span,
@@ -415,13 +425,13 @@ impl Parser {
         {
             self.next_char(); // consume &
             let stmt = Stmt::Background(Box::new(stmt));
-            let span = self.span_from(start);
+            let span = self.ast_span_from(start);
             return Ok(Stmt::Spanned {
                 stmt: Box::new(stmt),
                 span,
             });
         }
-        let span = self.span_from(start);
+        let span = self.ast_span_from(start);
         Ok(Stmt::Spanned {
             stmt: Box::new(stmt),
             span,
@@ -497,7 +507,7 @@ impl Parser {
     }
 
     pub(crate) fn parse_statement_body(&mut self) -> Result<Stmt, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_statement_body_inner())
     }
@@ -776,28 +786,47 @@ impl Parser {
                 body,
             })
         } else if self.match_keyword("try") {
+            let status = self.match_token("--status");
             self.expect('{')?;
             let try_body = self.parse_block_statements()?;
-            self.expect_str("catch")?;
-            self.skip_whitespace();
-            let catch_var = if self.peek() == Some('|') {
-                // try { ... } catch |e| { ... }
-                self.next_char(); // consume |
-                let var = self.parse_identifier()?;
+            let catch = if self.match_keyword("catch") {
                 self.skip_whitespace();
-                self.expect('|')?;
-                var
+                let var = if self.peek() == Some('|') {
+                    // try { ... } catch |e| { ... }
+                    self.next_char(); // consume |
+                    let var = self.parse_identifier()?;
+                    self.skip_whitespace();
+                    self.expect('|')?;
+                    var
+                } else {
+                    // try { ... } catch e { ... }
+                    self.parse_identifier()?
+                };
+                self.skip_whitespace();
+                self.expect('{')?;
+                let body = self.parse_block_statements()?;
+                Some(CatchClause { var, status, body })
             } else {
-                // try { ... } catch e { ... }
-                self.parse_identifier()?
+                None
             };
-            self.skip_whitespace();
-            self.expect('{')?;
-            let catch_body = self.parse_block_statements()?;
+            let finally_body = if self.match_keyword("finally") {
+                self.skip_whitespace();
+                self.expect('{')?;
+                Some(self.parse_block_statements()?)
+            } else {
+                None
+            };
+            if catch.is_none() && finally_body.is_none() {
+                return Err(ParseError::ExpectedToken {
+                    expected: "catch or finally".to_string(),
+                    found: "end of try".to_string(),
+                    span: self.ast_span(self.current_span()),
+                });
+            }
             Ok(Stmt::TryCatch {
                 try_body,
-                catch_var,
-                catch_body,
+                catch,
+                finally_body,
             })
         } else if self.match_keyword("match") {
             let expr = self.parse_expr_with_pipeline_bool(false)?;
@@ -857,7 +886,7 @@ impl Parser {
                 message: format!(
                     "`{keyword} {{ ... }}` is no longer a block keyword; use `sh {{ ... }}`"
                 ),
-                span: self.current_span(),
+                span: self.error_span(),
             })
         } else if self.peek_posix_block() {
             // Consume the keyword and opening brace, then capture body
@@ -866,7 +895,7 @@ impl Parser {
             if self.peek() != Some('{') {
                 return Err(ParseError::SyntaxError {
                     message: "Expected '{' after POSIX block keyword".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
             self.next_char(); // consume '{'
@@ -898,7 +927,7 @@ impl Parser {
             if self.at_posix_continuation("do") {
                 return Err(ParseError::SyntaxError {
                     message: "POSIX `while ...; do ... done` is not native syntax; use `while cond { ... }` or wrap the loop in `sh { ... }`".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
             self.expect('{')?;
@@ -912,7 +941,7 @@ impl Parser {
             if !self.match_keyword("in") {
                 return Err(ParseError::SyntaxError {
                     message: "Expected 'in' after loop variable in 'for' statement".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
             let iter_start = self.pos;
@@ -932,7 +961,7 @@ impl Parser {
             if self.at_posix_continuation("do") || self.line_has_posix_do(iter_start) {
                 return Err(ParseError::SyntaxError {
                     message: "POSIX `for ...; do ... done` is not native syntax; use `for x in values { ... }` or wrap the loop in `sh { ... }`".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
             self.expect('{')?;
@@ -957,12 +986,12 @@ impl Parser {
             if num_str.is_empty() {
                 return Err(ParseError::SyntaxError {
                     message: "Expected duration number after 'every'".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
             let duration: u64 = num_str.parse().map_err(|_| ParseError::SyntaxError {
                 message: "Invalid duration number".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             })?;
             self.skip_horizontal_whitespace();
             let unit = match self.peek() {
@@ -982,7 +1011,7 @@ impl Parser {
                     return Err(ParseError::SyntaxError {
                         message: "Expected duration unit ('s', 'm', or 'h') after number"
                             .to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
             };
@@ -1055,12 +1084,12 @@ impl Parser {
                     if num_str.is_empty() {
                         return Err(ParseError::SyntaxError {
                             message: "Expected duration number after 'every'".to_string(),
-                            span: self.current_span(),
+                            span: self.error_span(),
                         });
                     }
                     let duration: u64 = num_str.parse().map_err(|_| ParseError::SyntaxError {
                         message: "Invalid duration number".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?;
                     self.skip_horizontal_whitespace();
                     let unit = match self.peek() {
@@ -1080,7 +1109,7 @@ impl Parser {
                             return Err(ParseError::SyntaxError {
                                 message: "Expected duration unit ('s', 'm', or 'h') after number"
                                     .to_string(),
-                                span: self.current_span(),
+                                span: self.error_span(),
                             });
                         }
                     };
@@ -1350,7 +1379,7 @@ impl Parser {
             return Err(ParseError::Incomplete {
                 construct: "posix",
                 message: "Unclosed POSIX block — missing '}'".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
 
@@ -1379,7 +1408,7 @@ impl Parser {
                 message:
                     "a here-document inside an inline `sh { ... }` block must end the block's line"
                         .to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         self.consume_line_ending();
@@ -1404,7 +1433,7 @@ impl Parser {
         &mut self,
         terminator: char,
     ) -> Result<Vec<Stmt>, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
         let saved = self.statement_terminator;
         self.statement_terminator = terminator;
@@ -1514,7 +1543,7 @@ impl Parser {
         let start = self.byte_offset(at);
         Err(ParseError::SyntaxError {
             message: "expected `;` or a newline before the next statement".to_string(),
-            span: SourceSpan::new(start.into(), self.byte_offset(at + 1) - start),
+            span: self.ast_span(SpanRange::new(start, self.byte_offset(at + 1) - start)),
         })
     }
 
@@ -1661,7 +1690,7 @@ impl Parser {
         if let Some(message) = self.posix_only_redirection() {
             return Err(ParseError::SyntaxError {
                 message,
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
 
@@ -1791,7 +1820,7 @@ impl Parser {
                             "Expected file descriptor number (0..=9) or '-' after '{}>&', got {:?}",
                             src_fd, other
                         ),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
             }
@@ -1887,7 +1916,7 @@ impl Parser {
                             StringPart::Expr { .. } => {
                                 return Err(ParseError::SyntaxError {
                                     message: "Unexpected expression in command path".to_string(),
-                                    span: self.current_span(),
+                                    span: self.error_span(),
                                 });
                             }
                         }
@@ -1896,7 +1925,7 @@ impl Parser {
                 }
                 _ => Err(ParseError::SyntaxError {
                     message: "Expected path string for command name".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 }),
             }
         } else if self.peek() == Some('[') {
@@ -1906,14 +1935,14 @@ impl Parser {
             } else {
                 Err(ParseError::SyntaxError {
                     message: "Expected command name".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 })
             }
         } else {
             let mut name = String::new();
             if self.peek() == Some('$') {
                 name.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                    span: self.current_span(),
+                    span: self.error_span(),
                 })?);
             }
             name.push_str(&self.parse_identifier()?);
@@ -1923,7 +1952,7 @@ impl Parser {
             while let Some(c) = self.peek() {
                 if c.is_alphanumeric() || matches!(c, '_' | '-' | '+' | '.') {
                     name.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?);
                 } else {
                     break;
@@ -1958,7 +1987,7 @@ impl Parser {
                         other => {
                             return Err(ParseError::SyntaxError {
                                 message: format!("unknown hash algorithm: {}", other),
-                                span: self.current_span(),
+                                span: self.error_span(),
                             });
                         }
                     }
@@ -1973,7 +2002,7 @@ impl Parser {
                                     "XOF output length exceeds the {} byte shell limit",
                                     MAX_HASH_XOF_OUTPUT_BYTES
                                 ),
-                                span: self.current_span(),
+                                span: self.error_span(),
                             });
                         }
                         xof_len = len;
@@ -1983,14 +2012,14 @@ impl Parser {
                     } else {
                         return Err(ParseError::SyntaxError {
                             message: format!("invalid XOF output length: {}", len_str),
-                            span: self.current_span(),
+                            span: self.error_span(),
                         });
                     }
                 }
                 other => {
                     return Err(ParseError::SyntaxError {
                         message: format!("unexpected argument for hash stage: {}", other),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
             }
@@ -2054,14 +2083,14 @@ impl Parser {
                 _ => {
                     return Err(ParseError::SyntaxError {
                         message: format!("Unknown serialization format: {}", format_name),
-                        span: self.span_from(start),
+                        span: self.error_span_from(start),
                     });
                 }
             };
             return Ok(PipelineStage::BoundaryOperator { format });
         }
         let name = self.parse_command_name()?;
-        reject_posix_reserved_word(&name, self.span_from(start))?;
+        reject_posix_reserved_word(&name, self.ast_span_from(start))?;
         self.skip_horizontal_whitespace();
         let has_flag = {
             let mut p = self.pos;
@@ -2072,7 +2101,7 @@ impl Parser {
         };
         let mut stage = self.parse_stage_inner(name, has_flag, inline_env)?;
         if let PipelineStage::CommandCall { span, .. } = &mut stage {
-            *span = self.span_from(start);
+            *span = self.ast_span_from(start);
         }
         Ok(stage)
     }
@@ -2084,7 +2113,7 @@ impl Parser {
         self.skip_whitespace();
         let start = self.pos;
         let name = self.parse_command_name()?;
-        reject_posix_reserved_word(&name, self.span_from(start))?;
+        reject_posix_reserved_word(&name, self.ast_span_from(start))?;
         self.skip_horizontal_whitespace();
         let has_flag = {
             let mut p = self.pos;
@@ -2095,7 +2124,7 @@ impl Parser {
         };
         let mut stage = self.parse_stage_inner(name, has_flag, inline_env)?;
         if let PipelineStage::CommandCall { span, .. } = &mut stage {
-            *span = self.span_from(start);
+            *span = self.ast_span_from(start);
         }
         Ok(stage)
     }
@@ -2151,7 +2180,7 @@ impl Parser {
                 let mut descending = false;
                 let start = self.pos;
                 let mut col = self.parse_identifier()?;
-                let span = self.span_from(start);
+                let span = self.ast_span_from(start);
                 if col.starts_with('-') {
                     descending = true;
                     col = col.trim_start_matches('-').to_string();
@@ -2242,7 +2271,7 @@ impl Parser {
                         ) {
                             return Err(ParseError::SyntaxError {
                                 message: "invalid finder comparison".into(),
-                                span: self.span_from(op_start),
+                                span: self.error_span_from(op_start),
                             });
                         }
                         args.push(Expr::String(vec![StringPart::unquoted(operator)]));
@@ -2312,7 +2341,7 @@ impl Parser {
                     name,
                     args,
                     env: inline_env,
-                    span: SourceSpan::new(0.into(), 0),
+                    span: crate::span::Span::detached(),
                 })
             }
         }
@@ -2357,9 +2386,15 @@ pub(crate) fn brace_iterable(iter: Expr) -> Expr {
 mod command_locations {
     use super::*;
 
+    fn parser(source: &str) -> Parser {
+        Parser::new(source).with_source(std::sync::Arc::new(crate::span::SourceFile::command_line(
+            source,
+        )))
+    }
+
     #[test]
     fn ordinary_command_stages_use_exact_unicode_byte_ranges() {
-        let actual = Parser::new("echo 'é'|other")
+        let actual = parser("echo 'é'|other")
             .parse_pipeline()
             .expect("command pipeline");
         assert_eq!(
@@ -2390,9 +2425,7 @@ mod command_locations {
     #[test]
     fn inline_environment_prefix_is_included_in_the_pipeline_command_range() {
         let source = "VALUE=x echo 'é'";
-        let actual = Parser::new(source)
-            .parse_pipeline()
-            .expect("prefixed command");
+        let actual = parser(source).parse_pipeline().expect("prefixed command");
         assert_eq!(
             actual,
             Pipeline {
@@ -2420,7 +2453,7 @@ mod command_locations {
             "VALUE".into(),
             Expr::String(vec![StringPart::unquoted("x")]),
         )];
-        let actual = Parser::new(source)
+        let actual = parser(source)
             .parse_pipeline_stage_with_env(env.clone())
             .expect("command stage");
         assert_eq!(

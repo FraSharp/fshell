@@ -138,7 +138,7 @@ impl<'a> Redirected<'a> {
         let file = here_document(body).map_err(|error| {
             failure(format!(
                 "cannot create here-document: {}",
-                os_message(&error)
+                fshell_core::diagnostic::os_message(&error)
             ))
         })?;
         self.bind(fd, Some(Descriptor::File(Arc::new(file))));
@@ -207,9 +207,12 @@ impl<'a> Redirected<'a> {
             fshell_engine::undo::preserve(&path, write)
                 .map_err(|error| failure(format!("{name}: cannot keep an undo copy: {error}")))?;
         }
-        options
-            .open(&path)
-            .map_err(|error| failure(format!("{name}: {}", os_message(&error))))
+        options.open(&path).map_err(|error| {
+            failure(format!(
+                "{name}: {}",
+                fshell_core::diagnostic::os_message(&error)
+            ))
+        })
     }
 }
 
@@ -236,15 +239,6 @@ fn parse_fd(text: &str) -> Result<i32, PosixError> {
         .ok()
         .filter(|fd| *fd >= 0)
         .ok_or_else(|| failure(format!("{text}: ambiguous redirect")))
-}
-
-/// The system's description of an I/O error, without Rust's "(os error N)".
-pub(crate) fn os_message(error: &std::io::Error) -> String {
-    let text = error.to_string();
-    match text.rfind(" (os error ") {
-        Some(index) => text[..index].to_string(),
-        None => text,
-    }
 }
 
 /// Expand a redirection word to exactly one field: no splitting, no globbing.

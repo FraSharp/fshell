@@ -26,7 +26,7 @@ The Cargo workspace contains the root `fshell` package, 17 crates under `crates/
 | `fshell-history` | The command ledger: SQLite storage and queries behind prompt history |
 | `fshell-ls` | Git-aware directory listing library |
 | `fshell-disk` | Filesystem primitives: dirent/stat normalization, disk usage, mount-table space |
-| `fshell-render` | Structured shell error rendering |
+| `fshell-render` | Diagnostic rendering |
 | `fshell-tty` | Unix terminal input, raw mode, ANSI primitives, and lifecycle guards |
 | `fshell-terminal` | Ratatui backend, terminal sessions, and TUI runner |
 | `fshell-sandbox` | Linux Landlock and macOS Seatbelt sandboxing |
@@ -63,7 +63,7 @@ Build profiles: `dev` keeps line tables (file:line in backtraces) for workspace 
 
 At minimum, check formatting and run the tests that directly cover your change. Contributors are not expected to reproduce the full multi-platform CI matrix locally; run broader workspace tests, fuzz checks, audits, or benchmarks when the change warrants them.
 
-The root package contains the command-line application and domain-split integration tests. Each `tests/*_tests.rs` file is a module of one test binary, `integration` (`tests/integration.rs`), so the workspace links once for the whole suite; a new file must be declared there, and a test in that binary fails if one is not. Filter by module path. `cargo test` runs that package; `cargo test --workspace` also runs available tests across workspace members.
+The root package contains the command-line application and domain-split integration tests. Each `tests/*_tests.rs` file is a module of one test binary, `integration` (`tests/integration.rs`), so the workspace links once for the whole suite; a new file must be declared there, and a test in that binary fails if one is not. Filter by module path. That binary is being retired in favour of the specification infrastructure under `tests/specifications` (run with `fshell-test-runner`), which observes the built shell through a fixture instead of production test-mode branches; new behaviour belongs there, and a legacy file whose contract is specified is deleted rather than extended. `cargo test` runs the root package; `cargo test --workspace` also runs available tests across workspace members.
 
 | Command | What it checks |
 |---|---|
@@ -106,6 +106,20 @@ cargo publish --workspace --exclude fshell-fuzz
 ```
 
 `cargo publish --workspace` walks the dependency order and waits for each crate to appear in the index. Before the first release the siblings do not exist in the registry yet, so `--dry-run` cannot complete; review the packaged trees with `cargo package --list` instead. `include` patterns are gitignore-style, so the root package anchors its paths with a leading `/` — a bare `LICENSE` or `README.md` matches at any depth and drags unrelated files into the crate. Published versions can be yanked but never replaced. `fuzz/` is `publish = false`.
+
+## Error codes
+
+`crates/fshell-core/src/diagnostic/index.rs` is the only table of codes. Each entry in `define_codes!` declares the id, name, category, default severity and class, description, aliases and related codes; `Code::ALL`, `explain` and the generated `docs/ERRORS.md` read that table, so they cannot drift. A code that no longer has a producer moves to `RETIRED` with a reason and a replacement, never back into the live table: an id is never reused, and an old note stays explainable.
+
+Adding a code means adding it to `define_codes!`, deciding its `Code::posix_presentation`, and regenerating the index:
+
+```sh
+cargo run -p fshell-test-support --bin error-index -- --write docs/ERRORS.md
+```
+
+The `error_index` specification compares the committed file byte-for-byte with the generator, and `error_explanations` checks `explain` against the same table. A diagnostic carries a `Code`, never a code string, and its `docs_url` links to that code's section.
+
+`Diagnostic::engine` is a failure that aborts the statement; `Diagnostic::command` is a failure that leaves its status and carries on; `Diagnostic::warning` is an advisory, configurable through `error_policy`. Notes, help, suggestions, related diagnostics and a machine-applicable `Fix` are part of the same value, so every renderer and the JSON record see them.
 
 ## Treat shell compatibility as test data
 

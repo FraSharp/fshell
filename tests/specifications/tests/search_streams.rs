@@ -167,7 +167,7 @@ async fn grep(payloads: Vec<PipelinePayload>, args: &[&str]) -> Vec<Val> {
     assert!(
         result
             .as_ref()
-            .map_or_else(|e| e.is_condition_false(), |()| true),
+            .map_or_else(|e| e.is_condition_false(), |()| true,),
         "{result:?}"
     );
     producer.await.expect("the producer finished");

@@ -154,7 +154,11 @@ const POSIX_LIBRARY_FAMILIES: &[&str] = &[
     "eval::redirection_ownership::",
     "eval::exit_trap_status::",
 ];
-const CORE_LIBRARY_FAMILIES: &[&str] = &["parser::stmt::command_locations::"];
+const CORE_LIBRARY_FAMILIES: &[&str] = &[
+    "diagnostic::model::tests::",
+    "linter::tests::",
+    "parser::stmt::command_locations::",
+];
 const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "pipeline_completion::",
     "pipeline::expression_diagnostics::",
@@ -171,6 +175,7 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
 /// widget windows, how a scroll offset is clamped, and how terminal output is
 /// highlighted, styled and captured as text.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
+    "fixes::",
     "format::tests::",
     "ftui::ansi::tests::",
     "ftui::capture::tests::",
@@ -569,6 +574,7 @@ pub fn bin_artifact(output: &[u8], name: &str) -> io::Result<PathBuf> {
 pub const INSTRUMENTS: &[(&str, &str)] = &[
     ("argvdump", "FSHELL_TEST_ARGVDUMP"),
     ("emit", "FSHELL_TEST_EMIT"),
+    ("error-index", "FSHELL_TEST_ERROR_INDEX"),
 ];
 
 /// Reference shells the compatibility specifications judge fsh against, as

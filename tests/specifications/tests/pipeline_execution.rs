@@ -2,10 +2,11 @@
 //! Registered async handlers expose controlled stage inputs/results; the engine
 //! owns all inter-stage forks, cancellation propagation, routes and status slots.
 
-use fshell_core::diagnostic::{ErrorCode, StderrStream};
-use fshell_core::{Expr, FshDiag, Pipeline, PipelineStage, ShellError, Stmt, StringPart, Val};
+use fshell_core::diagnostic::{Diagnostic, ErrorCode};
+use fshell_core::{Expr, Pipeline, PipelineStage, Stmt, StringPart, Val};
 use fshell_engine::{
-    Env, Flow, PipeStream, PipelinePayload, eval_stmt, execute_pipeline, send_with_backpressure,
+    ControlPayload, Env, Flow, PipeStream, PipelinePayload, StderrPayload, eval_stmt,
+    execute_pipeline, send_with_backpressure,
 };
 use fshell_test_support::fixture::ShellFixture;
 use std::future::{Future, poll_fn};
@@ -63,10 +64,7 @@ async fn execute(pipeline: &Pipeline, env: &Env) -> Vec<PipelinePayload> {
 async fn statement(
     pipeline: Pipeline,
     mut env: Env,
-) -> (
-    Result<Flow, fshell_engine::EngineError>,
-    Vec<PipelinePayload>,
-) {
+) -> (Result<Flow, Diagnostic>, Vec<PipelinePayload>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     env.output = Some(tx);
     let result = bounded(eval_stmt(
@@ -107,8 +105,8 @@ fn register_forward(env: &Env) {
         let mut input = input.expect("inter-stage input");
         while let Some(payload) = input.recv().await {
             assert!(
-                !matches!(payload, PipelinePayload::Structured(_)),
-                "diagnostics must bypass data consumers"
+                !matches!(payload, PipelinePayload::Control(_)),
+                "control payloads must bypass data consumers"
             );
             tx.send(payload).await.expect("forward output open");
         }
@@ -123,11 +121,11 @@ fn assert_data(payload: &PipelinePayload, expected: &Val) {
     assert_eq!(actual.as_ref(), expected);
 }
 
-fn assert_diagnostic(payload: &PipelinePayload, expected: &ShellError) {
-    let PipelinePayload::Structured(actual) = payload else {
+fn assert_diagnostic(payload: &PipelinePayload, expected: &Diagnostic) {
+    let PipelinePayload::Control(ControlPayload::Diagnostic(actual)) = payload else {
         unreachable!("expected diagnostic: {payload:?}")
     };
-    assert_eq!(actual.report.downcast_ref::<ShellError>(), Some(expected));
+    assert_eq!(actual, expected);
 }
 
 #[tokio::test]
@@ -168,17 +166,17 @@ async fn multi_stage_transport_preserves_types_binary_chunks_and_data_order() {
 #[tokio::test]
 async fn diagnostics_bypass_data_consumers_and_keep_the_complete_typed_report() {
     let env = environment();
-    let error = ShellError::new(ErrorCode::CommandFailed, "utility failed")
-        .with_exit_status(23)
-        .with_span((4, 6).into())
+    let error = Diagnostic::command(ErrorCode::CommandFailed, "utility failed")
+        .with_status(fshell_core::diagnostic::ExitStatus::new(23))
+        .maybe_with_span(Some((4, 6).into()))
         .with_help("help text")
-        .with_fix("fix text")
+        .with_fix_text("fix text")
         .with_suggestion("suggestion");
     register_source(
         &env,
         vec![
             data(Val::Int(1)),
-            PipelinePayload::Structured(FshDiag::new(error.clone())),
+            PipelinePayload::diagnostic(error.clone()),
             data(Val::Int(2)),
         ],
     );
@@ -201,7 +199,12 @@ async fn diagnostics_bypass_data_consumers_and_keep_the_complete_typed_report() 
     assert_eq!(values, [Val::Int(1), Val::Int(2)]);
     let diagnostics: Vec<_> = output
         .iter()
-        .filter(|payload| matches!(payload, PipelinePayload::Structured(_)))
+        .filter(|payload| {
+            matches!(
+                payload,
+                PipelinePayload::Control(ControlPayload::Diagnostic(_))
+            )
+        })
         .collect();
     assert_eq!(output.len(), 3);
     assert_eq!(diagnostics.len(), 1);
@@ -391,7 +394,7 @@ async fn hard_failure_cancels_a_producer_proven_to_be_blocked_on_the_real_stage_
             unreachable!("holding the consumer input must backpressure the source");
         }
     });
-    let error = ShellError::new(ErrorCode::DivisionByZero, "hard stage failure");
+    let error = Diagnostic::for_code(ErrorCode::DivisionByZero, "hard stage failure");
     let failure = error.clone();
     let lease = retained_input.clone();
     env.register_async_builtin("failure-stage", move |input, _, _, _, _| {
@@ -500,7 +503,7 @@ async fn pipefail_chooses_the_rightmost_nonzero_stage_not_the_largest_status() {
 #[tokio::test]
 async fn downstream_success_does_not_turn_a_hard_failure_into_command_success() {
     let env = environment();
-    let failure = ShellError::new(ErrorCode::DivisionByZero, "hard stage failure");
+    let failure = Diagnostic::for_code(ErrorCode::DivisionByZero, "hard stage failure");
     let error = failure.clone();
     env.register_async_builtin("failure-stage", move |_, _, _, _, _| {
         let error = error.clone();
@@ -512,10 +515,13 @@ async fn downstream_success_does_not_turn_a_hard_failure_into_command_success() 
         env.clone(),
     )
     .await;
-    assert!(
-        matches!(result, Err(fshell_engine::EngineError::PipelineError { ref message, span: None }) if message == "hard stage failure"),
-        "hard errors must unwind: {result:?}"
+    let error = result.expect_err("hard errors must unwind");
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::DivisionByZero,
+        "{error:?}"
     );
+    assert_eq!(error.message(), "hard stage failure");
     assert_eq!(env.exit_code(), 1);
     assert_eq!(output.len(), 1);
     assert_diagnostic(&output[0], &failure);
@@ -525,7 +531,7 @@ async fn downstream_success_does_not_turn_a_hard_failure_into_command_success() 
 async fn upstream_logical_false_leaves_a_successful_last_stage_successful_without_pipefail() {
     let env = environment();
     env.register_async_builtin("false-stage", |_, _, _, _, _| async {
-        Err(ShellError::condition_false())
+        Err(Diagnostic::condition_false())
     });
     env.register_async_builtin("last-stage", |_, _, _, _, _| async { Ok(()) });
     let (result, output) = statement(
@@ -535,8 +541,7 @@ async fn upstream_logical_false_leaves_a_successful_last_stage_successful_withou
     .await;
     assert_eq!(env.exit_code(), 0);
     assert_eq!(result.expect("last stage succeeded"), Flow::Normal);
-    assert_eq!(output.len(), 1);
-    assert_diagnostic(&output[0], &ShellError::condition_false());
+    assert!(output.is_empty(), "logical false is flow, not a report");
 }
 
 #[tokio::test]
@@ -544,7 +549,8 @@ async fn redirected_diagnostic_text_does_not_erase_the_stage_failure() -> std::i
     let fixture = ShellFixture::new()?;
     let env = environment();
     env.set_cwd(fixture.workspace());
-    let failure = ShellError::new(ErrorCode::CommandFailed, "utility failed").with_exit_status(23);
+    let failure = Diagnostic::command(ErrorCode::CommandFailed, "utility failed")
+        .with_status(fshell_core::diagnostic::ExitStatus::new(23));
     let error = failure.clone();
     env.register_async_builtin("failure-stage", move |_, _, _, _, _| {
         let error = error.clone();
@@ -569,7 +575,10 @@ async fn redirected_diagnostic_text_does_not_erase_the_stage_failure() -> std::i
         output.is_empty(),
         "redirected diagnostics must not leak to the captured stream"
     );
-    assert_eq!(fixture.read_file("diagnostic.txt")?, b"utility failed\n");
+    assert_eq!(
+        fixture.read_file("diagnostic.txt")?,
+        "error[FSH-EXEC-005]: utility failed\n".as_bytes()
+    );
     fixture.close()
 }
 
@@ -578,10 +587,7 @@ async fn stderr_stream_content_is_not_a_failure_or_a_typed_data_record() {
     let env = environment();
     register_source(
         &env,
-        vec![
-            PipelinePayload::Structured(FshDiag::new(StderrStream("warning\n".into()))),
-            data(Val::Int(7)),
-        ],
+        vec![PipelinePayload::stderr_text("warning\n"), data(Val::Int(7))],
     );
     register_forward(&env);
     let (result, output) = statement(
@@ -595,15 +601,17 @@ async fn stderr_stream_content_is_not_a_failure_or_a_typed_data_record() {
     let diagnostics: Vec<_> = output
         .iter()
         .filter_map(|payload| {
-            if let PipelinePayload::Structured(diag) = payload {
-                Some(diag)
+            if let PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Text(text))) =
+                payload
+            {
+                Some(text)
             } else {
                 None
             }
         })
         .collect();
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].stderr_text(), Some("warning\n".into()));
+    assert_eq!(diagnostics[0], "warning\n");
     let values: Vec<_> = output
         .iter()
         .filter_map(|payload| {
@@ -622,7 +630,7 @@ async fn successful_last_stage_allows_the_following_and_branch_to_execute() {
     let env = environment();
     env.vars.write().insert("followed".into(), Val::Bool(false));
     env.register_async_builtin("false-stage", |_, _, _, _, _| async {
-        Err(ShellError::condition_false())
+        Err(Diagnostic::condition_false())
     });
     env.register_async_builtin("last-stage", |_, _, _, _, _| async { Ok(()) });
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -656,8 +664,7 @@ async fn successful_last_stage_allows_the_following_and_branch_to_execute() {
         output
     })
     .await;
-    assert_eq!(output.len(), 1);
-    assert_diagnostic(&output[0], &ShellError::condition_false());
+    assert!(output.is_empty(), "logical false is flow, not a report");
 }
 
 #[tokio::test]
@@ -665,8 +672,8 @@ async fn reported_failure_keeps_its_status_and_diagnostic_without_aborting_later
     for pipefail in [false, true] {
         let env = environment();
         env.options.write().pipefail = pipefail;
-        let error =
-            ShellError::new(ErrorCode::CommandFailed, "utility failed").with_exit_status(23);
+        let error = Diagnostic::command(ErrorCode::CommandFailed, "utility failed")
+            .with_status(fshell_core::diagnostic::ExitStatus::new(23));
         let reported = error.clone();
         env.register_async_builtin("failure-stage", move |_, _, _, _, _| {
             let reported = reported.clone();
@@ -729,7 +736,7 @@ async fn hard_failure_wakes_waiting_stages_without_cancelling_the_shell_or_next_
             Ok(())
         }
     });
-    let failure = ShellError::new(ErrorCode::DivisionByZero, "hard stage failure");
+    let failure = Diagnostic::for_code(ErrorCode::DivisionByZero, "hard stage failure");
     let error = failure.clone();
     env.register_async_builtin("failure-stage", move |_, _, _, _, _| {
         let source_ready = source_ready.clone();
@@ -812,7 +819,10 @@ async fn intrinsic_filter_and_map_shadow_record_fields_but_retain_enclosing_bind
 async fn intrinsic_expression_failures_keep_error_type_and_original_source_span() {
     let missing = Expr::Spanned {
         expr: Box::new(Expr::Variable("missing_field".into())),
-        span: (7, 13).into(),
+        span: fshell_core::span::Span::new(
+            Arc::new(fshell_core::span::SourceFile::eval("0123456789abcdefghij")),
+            fshell_core::span::SpanRange::new(7, 13),
+        ),
     };
     for (stage, input) in [
         (
@@ -841,17 +851,29 @@ async fn intrinsic_expression_failures_keep_error_type_and_original_source_span(
             env.clone(),
         )
         .await;
-        assert!(
-            matches!(result, Err(fshell_engine::EngineError::VariableNotFound { ref name, span: Some(span) }) if name == "missing_field" && span == (7, 13).into()),
-            "lost typed error: {result:?}"
+        let error = result.expect_err("a stage expression failure unwinds");
+        assert_eq!(
+            error.code(),
+            fshell_core::diagnostic::ErrorCode::VariableNotFound,
+            "lost typed error: {error:?}"
+        );
+        assert!(error.message().contains("missing_field"), "{error:?}");
+        assert_eq!(
+            error.labels().first().map(|label| label.range),
+            Some(fshell_core::span::SpanRange::new(7, 13))
         );
         assert_eq!(env.exit_code(), 1);
         assert_eq!(output.len(), 1);
-        let PipelinePayload::Structured(diag) = &output[0] else {
+        let PipelinePayload::Control(ControlPayload::Diagnostic(diag)) = &output[0] else {
             unreachable!("expected diagnostic")
         };
-        assert!(
-            matches!(diag.report.downcast_ref::<fshell_engine::EngineError>(), Some(fshell_engine::EngineError::VariableNotFound { name, span: Some(span) }) if name == "missing_field" && *span == (7, 13).into())
+        assert_eq!(
+            diag.code(),
+            fshell_core::diagnostic::ErrorCode::VariableNotFound
+        );
+        assert_eq!(
+            diag.labels().first().map(|label| label.range),
+            Some(fshell_core::span::SpanRange::new(7, 13))
         );
     }
 }
@@ -941,13 +963,19 @@ async fn nonboolean_filter_predicates_are_typed_failures_not_silent_drops() {
             env.clone(),
         )
         .await;
-        let expected = ShellError::new(
+        let expected = Diagnostic::for_code(
             ErrorCode::TypeError,
             "filter predicate must evaluate to Bool, got Int",
         );
-        assert!(
-            matches!(result, Err(fshell_engine::EngineError::PipelineError { ref message, span: None }) if message == &expected.message),
-            "{result:?}"
+        let error = result.expect_err("non-boolean predicate is a hard failure");
+        assert_eq!(
+            error.code(),
+            fshell_core::diagnostic::ErrorCode::TypeError,
+            "{error:?}"
+        );
+        assert_eq!(
+            error.message(),
+            "filter predicate must evaluate to Bool, got Int"
         );
         assert_eq!(env.exit_code(), 1);
         assert_eq!(output.len(), 1);

@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
 };
 use fshell_engine::handoff::HandoffState;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 const CMD: &str = "session";
@@ -104,8 +104,8 @@ pub fn session_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let Some(sub) = args.subcommand() else {
         return cmd_resume(None, env, tx);
     };
@@ -122,7 +122,7 @@ pub fn session_builtin(
     }
 }
 // resume — spawn a nested fsh process
-fn cmd_resume(id: Option<&str>, env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn cmd_resume(id: Option<&str>, env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let exe = std::env::current_exe().map_err(|e| BuiltinError::InternalError {
         cmd: CMD.into(),
         message: format!("Cannot determine fsh binary path: {e}"),
@@ -191,7 +191,7 @@ fn cmd_resume(id: Option<&str>, env: &Env, tx: PipeSender) -> Result<(), ShellEr
     Ok(())
 }
 // list — enumerate saved sessions
-fn cmd_list(tx: PipeSender) -> Result<(), ShellError> {
+fn cmd_list(tx: PipeSender) -> Result<(), Diagnostic> {
     let sessions = load_sessions()?;
 
     if sessions.is_empty() {
@@ -257,7 +257,7 @@ fn cmd_list(tx: PipeSender) -> Result<(), ShellError> {
     Ok(())
 }
 // save — tag current session with a display name
-fn cmd_save(name: &str, env: &Env) -> Result<(), ShellError> {
+fn cmd_save(name: &str, env: &Env) -> Result<(), Diagnostic> {
     if name.is_empty() {
         return Err(BuiltinError::InvalidArgument {
             cmd: CMD.into(),
@@ -272,7 +272,7 @@ fn cmd_save(name: &str, env: &Env) -> Result<(), ShellError> {
     Ok(())
 }
 // delete — remove session files
-fn cmd_delete(id: &str) -> Result<(), ShellError> {
+fn cmd_delete(id: &str) -> Result<(), Diagnostic> {
     let dir = sessions_dir().ok_or_else(|| BuiltinError::InternalError {
         cmd: CMD.into(),
         message: "Cannot determine config directory".into(),
@@ -309,7 +309,7 @@ fn cmd_delete(id: &str) -> Result<(), ShellError> {
     Ok(())
 }
 // rename — change display name in a saved session
-fn cmd_rename(id: &str, name: &str) -> Result<(), ShellError> {
+fn cmd_rename(id: &str, name: &str) -> Result<(), Diagnostic> {
     let dir = sessions_dir().ok_or_else(|| BuiltinError::InternalError {
         cmd: CMD.into(),
         message: "Cannot determine config directory".into(),
@@ -356,7 +356,7 @@ fn sessions_dir() -> Option<std::path::PathBuf> {
 }
 
 fn load_sessions()
--> Result<Vec<(std::path::PathBuf, HandoffState, std::time::SystemTime)>, ShellError> {
+-> Result<Vec<(std::path::PathBuf, HandoffState, std::time::SystemTime)>, Diagnostic> {
     let dir = sessions_dir().ok_or_else(|| BuiltinError::InternalError {
         cmd: CMD.into(),
         message: "Cannot determine config directory".into(),
@@ -476,6 +476,7 @@ mod tests {
             hooks: fshell_hash::FxHashMap::default(),
             last_exit_code: 0,
             last_duration_secs: 0.0,
+            last_error: None,
             undo_step: None,
         };
 
@@ -533,7 +534,7 @@ mod tests {
     async fn test_session_save_empty_name() {
         let env = init_env();
         let err = cmd_save("", &env).unwrap_err();
-        assert!(err.message.contains("cannot be empty"), "got: {err}");
+        assert!(err.message().contains("cannot be empty"), "got: {err}");
     }
 
     #[tokio::test]
@@ -552,7 +553,7 @@ mod tests {
     async fn test_session_delete_not_found() {
         let _sd = setup();
         let err = cmd_delete("nonexistent").unwrap_err();
-        assert!(err.message.contains("not found"), "got: {err}");
+        assert!(err.message().contains("not found"), "got: {err}");
     }
 
     #[tokio::test]
@@ -576,7 +577,7 @@ mod tests {
     async fn test_session_rename_not_found() {
         let _sd = setup();
         let err = cmd_rename("nonexistent", "x").unwrap_err();
-        assert!(err.message.contains("not found"), "got: {err}");
+        assert!(err.message().contains("not found"), "got: {err}");
     }
 
     #[tokio::test]
@@ -586,7 +587,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(100);
         let session = env.get_builtin("session").unwrap();
         let err = session(None, vec![Val::String("blargh".into())], &env, tx, None).unwrap_err();
-        assert_eq!(err.message, "session: unknown subcommand 'blargh'");
+        assert_eq!(err.message(), "session: unknown subcommand 'blargh'");
     }
 
     #[test]

@@ -111,6 +111,11 @@ impl UnixFd {
     }
 }
 
+/// The size of the terminal open on `fd`, in columns and rows.
+pub fn terminal_size(fd: i32) -> Option<(u16, u16)> {
+    window_size(fd as RawFd)
+}
+
 #[allow(clippy::useless_conversion)]
 fn window_size(fd: RawFd) -> Option<(u16, u16)> {
     unsafe {

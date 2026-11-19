@@ -12,7 +12,8 @@
 
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
-use fshell_core::{FxIndexMap, ShellError};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, FxIndexMap};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
     Value, ValueKind,
@@ -21,7 +22,6 @@ use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_git::objects::CommitInfo;
 use fshell_git::repo::Repository;
 use fshell_git::status::Status;
-use miette::SourceSpan;
 use std::path::Path;
 use std::sync::Arc;
 use ustr::ustr;
@@ -194,13 +194,13 @@ fn number(value: u64) -> Val {
     Val::Int(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
-fn not_repository(path: &Path) -> ShellError {
+fn not_repository(path: &Path) -> Diagnostic {
     // 128 is the status `git` itself reports outside a repository.
-    ShellError::new(
+    Diagnostic::command(
         ErrorCode::CommandFailed,
         format!("git: {} is not inside a repository", path.display()),
     )
-    .with_exit_status(128)
+    .with_status(fshell_core::diagnostic::ExitStatus::new(128))
 }
 
 /// What one invocation answers with: records for the shell to consume, or
@@ -216,10 +216,10 @@ pub async fn git_builtin(
     args: Arguments,
     env: Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let Some(sub) = args.subcommand() else {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::MissingArgument,
             "git: missing subcommand",
         ));
@@ -233,8 +233,8 @@ pub async fn git_builtin(
     let output = tokio::task::spawn_blocking(move || {
         let repository = Repository::discover(&cwd).map_err(|error| match error {
             fshell_git::repo::Error::NotFound => not_repository(&cwd),
-            other => ShellError::new(ErrorCode::CommandFailed, format!("git: {other}"))
-                .with_exit_status(128),
+            other => Diagnostic::command(ErrorCode::CommandFailed, format!("git: {other}"))
+                .with_status(fshell_core::diagnostic::ExitStatus::new(128)),
         })?;
         let output = match subcommand {
             "status" => Output::Records(status_records(&repository)?),
@@ -248,17 +248,17 @@ pub async fn git_builtin(
                     .collect(),
             ),
             other => {
-                return Err(ShellError::new(
+                return Err(Diagnostic::for_code(
                     ErrorCode::InvalidArgument,
                     format!("git: '{other}' is not implemented by this builtin"),
                 ));
             }
         };
-        Ok::<_, ShellError>(output)
+        Ok::<_, Diagnostic>(output)
     })
     .await
     .map_err(|error| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::General,
             format!("git: the repository task stopped: {error}"),
         )
@@ -280,10 +280,10 @@ pub async fn git_builtin(
     Ok(())
 }
 
-fn status_records(repository: &Repository) -> Result<Vec<Val>, ShellError> {
+fn status_records(repository: &Repository) -> Result<Vec<Val>, Diagnostic> {
     let mut pairs: Vec<(std::path::PathBuf, fshell_git::status::StatusPair)> = repository
         .status_pairs()
-        .map_err(|error| ShellError::new(ErrorCode::CommandFailed, format!("git: {error}")))?
+        .map_err(|error| Diagnostic::for_code(ErrorCode::CommandFailed, format!("git: {error}")))?
         .into_iter()
         // `git status` reports changes only; an ignored path is not one.
         .filter(|(_, pair)| {
@@ -310,10 +310,10 @@ fn status_records(repository: &Repository) -> Result<Vec<Val>, ShellError> {
         .collect())
 }
 
-fn branch_records(repository: &Repository) -> Result<Vec<Val>, ShellError> {
+fn branch_records(repository: &Repository) -> Result<Vec<Val>, Diagnostic> {
     let mut branches = repository
         .branches()
-        .map_err(|error| ShellError::new(ErrorCode::CommandFailed, format!("git: {error}")))?;
+        .map_err(|error| Diagnostic::for_code(ErrorCode::CommandFailed, format!("git: {error}")))?;
     branches.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(branches
         .into_iter()
@@ -330,10 +330,10 @@ fn branch_records(repository: &Repository) -> Result<Vec<Val>, ShellError> {
         .collect())
 }
 
-fn head_records(repository: &Repository) -> Result<Vec<Val>, ShellError> {
+fn head_records(repository: &Repository) -> Result<Vec<Val>, Diagnostic> {
     let head = repository
         .head()
-        .map_err(|error| ShellError::new(ErrorCode::CommandFailed, format!("git: {error}")))?;
+        .map_err(|error| Diagnostic::for_code(ErrorCode::CommandFailed, format!("git: {error}")))?;
     Ok(vec![record(&[
         ("branch", text(head.branch.clone().unwrap_or_default())),
         ("label", text(head.label())),
@@ -357,9 +357,9 @@ fn head_records(repository: &Repository) -> Result<Vec<Val>, ShellError> {
 fn log_commits(
     repository: &Repository,
     depth: usize,
-) -> Result<Vec<([u8; 20], CommitInfo)>, ShellError> {
+) -> Result<Vec<([u8; 20], CommitInfo)>, Diagnostic> {
     let failed = |error: fshell_git::repo::Error| {
-        ShellError::new(ErrorCode::CommandFailed, format!("git: {error}"))
+        Diagnostic::for_code(ErrorCode::CommandFailed, format!("git: {error}"))
     };
     let mut oid = repository.head().map_err(failed)?.oid;
     let mut commits = Vec::new();

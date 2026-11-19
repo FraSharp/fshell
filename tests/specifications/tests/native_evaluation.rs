@@ -2,10 +2,13 @@
 
 use fshell_core::{Expr, Parser, Stmt, Val};
 use fshell_engine::eval::{ExprOutcome, eval_expr_flow};
-use fshell_engine::{EngineError, Env, Flow, eval_expr, eval_stmt};
+use fshell_engine::{Env, Flow, eval_expr, eval_stmt};
 
 fn expression(source: &str) -> Expr {
     let statements = Parser::new(source)
+        .with_source(std::sync::Arc::new(fshell_core::span::SourceFile::eval(
+            source,
+        )))
         .parse_statements()
         .expect("valid native expression");
     assert_eq!(
@@ -56,12 +59,52 @@ async fn zero_division_retains_error_identity_and_source_span() {
     let error = eval_expr(&expression("9 / 0"), &env)
         .await
         .expect_err("division by zero");
-    assert!(
-        matches!(error, EngineError::DivisionByZero { span: Some(_) }),
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::DivisionByZero,
         "{error:?}"
     );
-    let span = error.span().expect("native source span");
+    let span = error.labels().first().expect("native source label").range;
     assert!(span.offset() + span.len() <= "9 / 0".len());
+}
+
+#[tokio::test]
+async fn a_type_mismatch_names_the_operation_and_is_an_engine_failure() {
+    let env = Env::for_command();
+    let error = eval_expr(&expression("\"hello\" * 5"), &env)
+        .await
+        .expect_err("a string has no integer multiplication");
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::TypeError,
+        "{error:?}"
+    );
+    assert_eq!(
+        error.class(),
+        fshell_core::diagnostic::FailureClass::Engine,
+        "{error:?}"
+    );
+    assert!(
+        error.message().contains("expected Int or Float"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_record_field_is_an_engine_failure_not_a_silent_null() {
+    let env = Env::for_command();
+    let error = fshell_engine::run_script(
+        "let user = { name: \"Alice\" }\nlet missing = $user.non_existent_key",
+        &env,
+    )
+    .await
+    .expect_err("the record has no such field");
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::EngineFailure,
+        "{error:?}"
+    );
+    assert!(error.message().contains("non_existent_key"), "{error:?}");
 }
 
 #[tokio::test]
@@ -70,21 +113,25 @@ async fn missing_variable_is_not_an_untyped_generic_error() {
     let error = eval_expr(&expression("$undefined_binding"), &env)
         .await
         .expect_err("undefined binding");
-    assert!(
-        matches!(error, EngineError::VariableNotFound { ref name, span: Some(_) } if name == "undefined_binding"),
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::VariableNotFound,
         "{error:?}"
     );
+    assert!(error.message().contains("undefined_binding"), "{error:?}");
+    assert!(!error.labels().is_empty(), "{error:?}");
 }
 
 #[tokio::test]
 async fn control_transfer_inside_a_value_if_stays_in_the_success_channel() {
     let env = Env::for_command();
     let expr = expression("if true { return 9 }");
-    assert_eq!(
-        eval_expr_flow(&expr, &env)
-            .await
-            .expect("return is flow, not error"),
-        ExprOutcome::Return(Val::Int(9))
+    let outcome = eval_expr_flow(&expr, &env)
+        .await
+        .expect("return is flow, not error");
+    assert!(
+        matches!(outcome, ExprOutcome::Return(Val::Int(9), _)),
+        "{outcome:?}"
     );
     assert!(
         eval_expr(&expr, &env).await.is_err(),
@@ -163,14 +210,21 @@ async fn compound_append_extends_strings_and_lists_and_starts_unset_names() {
 async fn match_without_a_fitting_arm_is_a_located_non_exhaustive_failure() {
     let env = Env::for_command();
     let source = "match 42 { 99 => { let hit = true } }";
-    let statements = Parser::new(source).parse_statements().expect("match");
+    let statements = Parser::new(source)
+        .with_source(std::sync::Arc::new(fshell_core::span::SourceFile::eval(
+            source,
+        )))
+        .parse_statements()
+        .expect("match");
     let error = eval_stmt(&statements[0], &env, false)
         .await
         .expect_err("no arm fits");
-    assert!(
-        matches!(error, EngineError::MatchNonExhaustive { span: Some(_) }),
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::RuntimeError,
         "{error:?}"
     );
+    assert!(!error.labels().is_empty(), "{error:?}");
     assert!(!env.vars.read().contains_key("hit"));
 }
 

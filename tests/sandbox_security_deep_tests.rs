@@ -60,10 +60,10 @@ async fn test_destructive_patterns_blocked_in_non_interactive() {
         );
         let err = res.unwrap_err();
         assert!(
-            err.contains("Dangerous operation")
-                || err.contains("destructive")
-                || err.contains("blocked"),
-            "Error should mention destructive/blocked guard: {err}"
+            err.message().contains("Dangerous operation")
+                || err.message().contains("destructive")
+                || err.message().contains("blocked"),
+            "Error should mention destructive/blocked guard: {err:?}"
         );
     }
 }

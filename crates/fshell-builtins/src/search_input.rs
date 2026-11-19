@@ -112,8 +112,8 @@ impl Read for ByteSegment<'_> {
                     self.chunk = bytes;
                     self.position = 0;
                 }
-                Some(PipelinePayload::Structured(diag)) => {
-                    if !self.output.send(PipelinePayload::Structured(diag)) {
+                Some(PipelinePayload::Control(diag)) => {
+                    if !self.output.send(PipelinePayload::Control(diag)) {
                         return Ok(0);
                     }
                 }

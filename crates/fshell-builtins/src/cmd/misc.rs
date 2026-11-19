@@ -3,15 +3,15 @@
 
 use crate::error::BuiltinError;
 use crate::utils::{get_home_dir, val_to_display_string};
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
     Shadowing, Signature, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use nu_ansi_term::Color;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ fn find_workspace_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn clone_workspace_root() -> Result<PathBuf, ShellError> {
+fn clone_workspace_root() -> Result<PathBuf, Diagnostic> {
     let repo_url = option_env!("FSHELL_REPO_URL").unwrap_or("https://github.com/FraSharp/fshell");
 
     let home = get_home_dir().ok_or("Could not determine home directory")?;
@@ -147,8 +147,8 @@ pub fn reload_builtin(
     args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let is_build_debug = args.text("profile") == Some("debug");
     let is_build_release = args.text("profile") == Some("release");
     let is_build = args.flag("build") || args.flag("profile");
@@ -271,7 +271,7 @@ pub fn reload_builtin(
         libc::execvp(c_exe.as_ptr(), argv.as_ptr());
     }
 
-    Err(ShellError::new(
+    Err(Diagnostic::for_code(
         ErrorCode::CommandFailed,
         format!("execvp failed: {}", std::io::Error::last_os_error()),
     )
@@ -310,8 +310,8 @@ pub fn which_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut paths = Vec::new();
     let current_path = Some(env.vars.read())
         .and_then(|vars| {
@@ -376,8 +376,8 @@ pub fn caps_profile_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut curr = env.cwd();
     let mut caps_yaml_path = None;
     let mut base_dir = None;
@@ -439,7 +439,7 @@ pub fn caps_profile_builtin(
     let target_profile = match &args[0] {
         Val::String(s) => s,
         _ => {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 "caps: profile name must be a string",
             )
@@ -480,7 +480,7 @@ pub fn caps_profile_builtin(
         let mut caps = env.caps.caps.write();
         for handle in profile_handles {
             if !caps.grant(handle.clone()) {
-                return Err(ShellError::new(
+                return Err(Diagnostic::for_code(
                     ErrorCode::CapabilityDenied,
                     format!("caps-profile: {handle} is beyond the script's approved manifest"),
                 ));
@@ -731,15 +731,15 @@ pub fn test_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.is_empty() {
         emit_predicate(env, tx, false);
-        return Err(ShellError::condition_false());
+        return Err(Diagnostic::condition_false());
     }
 
     let mut parser = TestParser::new(&args, env);
-    let res = parser.parse_or().map_err(ShellError::from)?;
+    let res = parser.parse_or().map_err(Diagnostic::from)?;
 
     if parser.pos < args.len() {
         return Err(BuiltinError::UnexpectedArgument {
@@ -755,7 +755,7 @@ pub fn test_builtin(
     if res {
         Ok(())
     } else {
-        Err(ShellError::condition_false())
+        Err(Diagnostic::condition_false())
     }
 }
 
@@ -764,10 +764,10 @@ pub fn bracket_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.last().is_none_or(|a| val_to_display_string(a) != "]") {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             "[: expected ']' to close bracket test",
         )
@@ -786,17 +786,18 @@ pub fn printf_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let mut args: Vec<String> = args.iter().map(val_to_display_string).collect();
     if args.first().map(String::as_str) == Some("--") {
         args.remove(0);
     }
     if args.is_empty() {
-        return Err(
-            ShellError::new(ErrorCode::MissingArgument, "printf: missing format string")
-                .maybe_with_span(span),
-        );
+        return Err(Diagnostic::for_code(
+            ErrorCode::MissingArgument,
+            "printf: missing format string",
+        )
+        .maybe_with_span(span));
     }
     let result = fshell_core::printf::printf(&args[0], &args[1..]);
     let env = env.clone();
@@ -804,9 +805,10 @@ pub fn printf_builtin(
         let _ = tx.send(PipelinePayload::Bytes(result.output.into())).await;
         for diagnostic in result.diagnostics {
             let diag = env.record_command_failure(
-                ShellError::new(ErrorCode::InvalidArgument, diagnostic).with_exit_status(1),
+                Diagnostic::command(ErrorCode::InvalidArgument, diagnostic)
+                    .with_status(fshell_core::diagnostic::ExitStatus::new(1)),
             );
-            let _ = tx.send(PipelinePayload::Structured(diag)).await;
+            let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
         }
     });
     Ok(())
@@ -853,8 +855,8 @@ pub fn true_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     emit_predicate(env, tx, true);
     Ok(())
 }
@@ -864,15 +866,15 @@ pub fn false_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     emit_predicate(env, tx, false);
-    Err(ShellError::condition_false())
+    Err(Diagnostic::condition_false())
 }
 
 /// A `sleep` duration: a non-negative number of seconds, or of the unit its
 /// suffix names (`ms`, `s`, `m`, `h`).
-fn parse_duration(s: &str) -> Result<std::time::Duration, ShellError> {
+fn parse_duration(s: &str) -> Result<std::time::Duration, Diagnostic> {
     let s = s.trim();
     let (number, scale) = [("ms", 0.001), ("s", 1.0), ("m", 60.0), ("h", 3600.0)]
         .into_iter()
@@ -926,8 +928,8 @@ pub fn sleep_builtin(
     args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let seconds = match args.operand("DURATION") {
         Some(Val::Float(seconds)) => *seconds,
         _ => 0.0,
@@ -951,70 +953,69 @@ pub fn sleep_builtin(
     Ok(())
 }
 
-pub fn lint_builtin(
+pub static LINT: CommandSpec = CommandSpec {
+    name: "lint",
+    aliases: &[],
+    summary: "Check shell source without running it",
+    description: "Checks a file, or source text when the argument names no file, and \
+        reports what would not run as written as advisory diagnostics. Nothing \
+        is executed. A policy entry for a lint code decides whether its \
+        diagnostic is shown, silenced or treated as a failure.",
+    signature: Signature {
+        positionals: &[Positional {
+            name: "SOURCE",
+            kind: ValueKind::Text,
+            description: "A file path, or source text when it names no file",
+            required: true,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "lint script.fsh",
+        explanation: "Report what in script.fsh would not run as written.",
+    }],
+    related: &[],
+    contract: Contract::NONE,
+};
+
+pub async fn lint_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
-    env: &Env,
+    args: Arguments,
+    env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
-    let source = if args.is_empty() {
-        return Err("lint: requires a file path or inline source".into());
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    let spelled = args
+        .operand("SOURCE")
+        .map(Val::to_text)
+        .ok_or_else(|| Diagnostic::missing_argument("lint", "SOURCE", span.clone()))?;
+    let path = env.resolve_path(&spelled);
+    let (source, origin) = if path.is_file() {
+        let source = std::fs::read_to_string(&path).map_err(|error| {
+            Diagnostic::for_code(
+                ErrorCode::IoError,
+                format!("lint: cannot read {spelled}: {error}"),
+            )
+            .maybe_with_span(span.clone())
+        })?;
+        (source, path.to_string_lossy().into_owned())
     } else {
-        match &args[0] {
-            Val::String(s) => {
-                let path = env.resolve_path(s);
-                if path.exists() {
-                    std::fs::read_to_string(&path)
-                        .map_err(|e| format!("lint: failed to read {}: {}", s, e))?
-                } else {
-                    s.clone()
-                }
-            }
-            _ => {
-                return Err(ShellError::new(
-                    ErrorCode::InvalidArgument,
-                    "lint: argument must be a string",
-                )
-                .maybe_with_span(span));
-            }
-        }
+        (spelled, "<argument>".to_string())
     };
-
-    let diagnostics = fshell_core::linter::lint(&source);
-
-    let send_result = move |msg: String, tx: PipeSender| {
-        tokio::spawn(async move {
-            let _ = tx
-                .send(PipelinePayload::Data(Arc::new(Val::String(msg))))
-                .await;
-        });
-    };
+    let diagnostics = fshell_core::linter::lint(&source, &origin);
     if diagnostics.is_empty() {
-        send_result("No issues found".to_string(), tx);
-    } else {
-        for diag in &diagnostics {
-            let level = match diag.level {
-                fshell_core::linter::LintLevel::Error => "error",
-                fshell_core::linter::LintLevel::Warning => "warning",
-                fshell_core::linter::LintLevel::Info => "info",
-            };
-            let line_info = match &diag.span {
-                Some(span) => {
-                    let (line, _) = fshell_core::linter::offset_to_line_col(&source, span.offset());
-                    if line > 0 {
-                        format!(" (line {})", line)
-                    } else {
-                        String::new()
-                    }
-                }
-                None => String::new(),
-            };
-            let msg = format!("[{}] {}{}: {}", level, diag.code, line_info, diag.message);
-            send_result(msg, tx.clone());
-        }
+        let _ = tx
+            .send(PipelinePayload::Data(Arc::new(Val::String(
+                "No issues found".to_string(),
+            ))))
+            .await;
+        return Ok(());
     }
-
+    for diagnostic in diagnostics {
+        let payload = PipelinePayload::diagnostic(diagnostic.clone());
+        env.record_stage_failure(diagnostic);
+        let _ = tx.send(payload).await;
+    }
     Ok(())
 }
 
@@ -1146,8 +1147,8 @@ pub fn prompt_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let sub = args.subcommand();
     let operand = |name| sub.and_then(|sub| sub.operand(name)).map(Val::to_text);
     let side = operand("SIDE").unwrap_or_else(|| "left".to_string());
@@ -1316,7 +1317,7 @@ pub fn prompt_builtin(
         Some("add") => {
             let type_name = operand("TYPE").unwrap_or_default();
             let st = fshell_core::SegmentType::from_name(&type_name)
-                .ok_or_else(|| ShellError::invalid_argument("prompt add", &type_name, span))?;
+                .ok_or_else(|| Diagnostic::invalid_argument("prompt add", &type_name, span))?;
 
             let mut config = env.prompt_config.write();
             let new_seg = fshell_core::SegmentConfig::new(st, None, false);
@@ -1344,7 +1345,7 @@ pub fn prompt_builtin(
 
             if let Ok(idx) = target.parse::<usize>() {
                 if idx == 0 || idx > segs.len() {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::InvalidArgument,
                         format!(
                             "prompt remove: index {} out of range (1-{})",
@@ -1386,7 +1387,7 @@ pub fn prompt_builtin(
                     });
                     Ok(())
                 }
-                None => Err(ShellError::new(
+                None => Err(Diagnostic::for_code(
                     ErrorCode::NotFound,
                     format!(
                         "prompt remove: no segment named '{}' found on {} side",
@@ -1474,8 +1475,8 @@ pub async fn exec_builtin(
     args: Arguments,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let Some(command) = args.operand("COMMAND") else {
         return Ok(());
     };
@@ -1514,7 +1515,7 @@ pub async fn exec_builtin(
         })
         .await
         .map_err(|error| {
-            ShellError::new(
+            Diagnostic::for_code(
                 fshell_core::diagnostic::ErrorCode::CommandFailed,
                 format!("exec fallback failed: {error}"),
             )

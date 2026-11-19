@@ -51,7 +51,9 @@ impl Drop for Invocation {
 }
 
 async fn evaluate(expr: &str, env: &Env) -> Vec<String> {
-    let mut parser = fshell_core::Parser::new(expr);
+    let mut parser = fshell_core::Parser::new(expr).with_source(std::sync::Arc::new(
+        fshell_core::span::SourceFile::eval(expr),
+    ));
     let Ok(stmts) = parser.parse_statements() else {
         return Vec::new();
     };

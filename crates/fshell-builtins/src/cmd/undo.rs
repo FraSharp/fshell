@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use fshell_core::diagnostic::ErrorCode;
-use fshell_core::{ShellError, Val};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, Val};
 use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Signature};
 use fshell_engine::undo::{self, Restoration, UndoError};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -34,8 +34,8 @@ pub fn undo_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let cwd = env.cwd();
     let undone = undo::undo().map_err(|error| {
         let message = match error {
@@ -48,7 +48,8 @@ pub fn undo_builtin(
             }
             other => other.to_string(),
         };
-        ShellError::new(ErrorCode::CommandFailed, format!("undo: {message}")).maybe_with_span(span)
+        Diagnostic::for_code(ErrorCode::CommandFailed, format!("undo: {message}"))
+            .maybe_with_span(span)
     })?;
     let lines: Vec<String> = undone
         .files

@@ -130,11 +130,12 @@ fn stmt_uses_native_command(stmt: &Stmt, env: &Env) -> bool {
         | Stmt::Every { body, .. } => body.iter().any(|stmt| stmt_uses_native_command(stmt, env)),
         Stmt::TryCatch {
             try_body,
-            catch_body,
-            ..
+            catch,
+            finally_body,
         } => try_body
             .iter()
-            .chain(catch_body.iter())
+            .chain(catch.iter().flat_map(|catch| catch.body.iter()))
+            .chain(finally_body.iter().flat_map(|body| body.iter()))
             .any(|stmt| stmt_uses_native_command(stmt, env)),
         Stmt::Match { expr, arms } => {
             expr_uses_native_command(expr, env)

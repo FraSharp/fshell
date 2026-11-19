@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
     Signature, Value, ValueKind,
 };
 use fshell_engine::settings;
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload, ShellOptions};
-use miette::SourceSpan;
 use nu_ansi_term::Color;
 use std::sync::Arc;
 
@@ -21,12 +21,12 @@ const SAVE: Flag = Flag::switch(
     "Also save the change in settings.toml for later interactive shells",
 );
 
-fn setopt_impl(args: &Arguments, env: &Env, value: bool) -> Result<(), ShellError> {
+fn setopt_impl(args: &Arguments, env: &Env, value: bool) -> Result<(), Diagnostic> {
     let names: Vec<String> = args.rest().iter().map(Val::to_text).collect();
     let save = args.flag("save");
     if save {
         if names.is_empty() {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::MissingArgument,
                 "--save needs the OPTION to save",
             ));
@@ -101,8 +101,8 @@ pub fn setopt_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.rest().is_empty() && !args.flag("save") {
         let opts = env.options.read();
         let on_off = |on: bool| if on { "on" } else { "off" };
@@ -133,8 +133,8 @@ pub fn unsetopt_builtin(
     args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     setopt_impl(&args, env, false)
 }
 
@@ -185,12 +185,15 @@ pub fn unset_builtin(
     args: Arguments,
     env: &Env,
     _tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     env.ensure_env_populated();
     let unset_fns_only = args.text("kind") == Some("function");
 
     for name in args.rest().iter().map(Val::to_text) {
+        if !unset_fns_only && let Some(error) = fshell_engine::reserved_variable(&name) {
+            return Err(error);
+        }
         if unset_fns_only {
             let mut fns = env.fns.write();
             fns.remove(&name);
@@ -210,8 +213,8 @@ pub fn set_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.is_empty() {
         return set_list(env, tx);
     }
@@ -227,7 +230,7 @@ pub fn set_builtin(
             let key = match &args[0] {
                 Val::String(s) => s.as_str(),
                 _ => {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::InvalidArgument,
                         "set: key must be a string",
                     )
@@ -240,7 +243,7 @@ pub fn set_builtin(
             let key = match &args[0] {
                 Val::String(s) => s.as_str(),
                 _ => {
-                    return Err(ShellError::new(
+                    return Err(Diagnostic::for_code(
                         ErrorCode::InvalidArgument,
                         "set: key must be a string",
                     )
@@ -252,7 +255,7 @@ pub fn set_builtin(
     }
 }
 
-fn set_flags_or_positional(args: &[Val], env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn set_flags_or_positional(args: &[Val], env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let mut i = 0;
     let mut positional = Vec::new();
     let mut has_positional_specifier = false;
@@ -306,7 +309,7 @@ fn set_flags_or_positional(args: &[Val], env: &Env, tx: PipeSender) -> Result<()
                     'C' => opts.noclobber = is_set,
                     'f' => opts.nullglob = is_set,
                     _ => {
-                        return Err(ShellError::invalid_argument(
+                        return Err(Diagnostic::invalid_argument(
                             "set",
                             &format!("-{c}"),
                             None,
@@ -339,7 +342,7 @@ fn set_flags_or_positional(args: &[Val], env: &Env, tx: PipeSender) -> Result<()
     Ok(())
 }
 
-fn set_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn set_list(env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let vars = env.vars.read();
     let opts = env.options.read();
 
@@ -390,15 +393,15 @@ fn set_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
     Ok(())
 }
 
-fn set_show(key: &str, env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn set_show(key: &str, env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let val = env.option_value(key)?;
     let _ = tx.try_send(PipelinePayload::Data(Arc::new(val)));
     Ok(())
 }
 
-fn set_apply(key: &str, vals: &[Val], env: &Env) -> Result<(), ShellError> {
+fn set_apply(key: &str, vals: &[Val], env: &Env) -> Result<(), Diagnostic> {
     let Some(value) = vals.first() else {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::MissingArgument,
             "set: missing value",
         ));
@@ -410,22 +413,22 @@ fn bare_key(key: &str) -> &str {
     key.strip_prefix("options.").unwrap_or(key)
 }
 
-fn settings_error(message: String) -> ShellError {
-    ShellError::io_error(message, None)
+fn settings_error(message: String) -> Diagnostic {
+    Diagnostic::io_error(message, None)
 }
 
 /// Refuse, before anything changes, an option that does not exist or applies
 /// to one session only.
-fn check_savable(keys: &[String]) -> Result<(), ShellError> {
+fn check_savable(keys: &[String]) -> Result<(), Diagnostic> {
     for key in keys.iter().map(|key| bare_key(key)) {
         if !ShellOptions::is_key(key) {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 format!("unknown option '{key}'"),
             ));
         }
         if ShellOptions::is_session_only(key) {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 format!("{key} applies to this session only and cannot be saved"),
             ));
@@ -437,7 +440,7 @@ fn check_savable(keys: &[String]) -> Result<(), ShellError> {
 /// Save the current value of each option in `keys` to `settings.toml`. An
 /// option at its default is removed from the file instead, so it follows the
 /// default from then on.
-pub fn save_options(env: &Env, keys: &[String]) -> Result<(), ShellError> {
+pub fn save_options(env: &Env, keys: &[String]) -> Result<(), Diagnostic> {
     check_savable(keys)?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys.iter().map(|key| bare_key(key)) {
@@ -458,10 +461,10 @@ pub fn save_options(env: &Env, keys: &[String]) -> Result<(), ShellError> {
     .map_err(settings_error)
 }
 
-fn forget_options(keys: &[String]) -> Result<(), ShellError> {
+fn forget_options(keys: &[String]) -> Result<(), Diagnostic> {
     for key in keys.iter().map(|key| bare_key(key)) {
         if !ShellOptions::is_key(key) {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::InvalidArgument,
                 format!("unknown option '{key}'"),
             ));
@@ -478,14 +481,14 @@ fn forget_options(keys: &[String]) -> Result<(), ShellError> {
 
 /// Return the saved options to what `settings.toml` says and load the saved
 /// configuration and `init.fsh` again; fails when any of it did not load.
-pub fn reload_configuration(env: &Env) -> Result<(), ShellError> {
+pub fn reload_configuration(env: &Env) -> Result<(), Diagnostic> {
     let outcome = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(fshell_engine::startup::reload(env))
     });
     if outcome.clean {
         Ok(())
     } else {
-        Err(ShellError::io_error(
+        Err(Diagnostic::io_error(
             "the configuration did not load cleanly",
             None,
         ))
@@ -493,7 +496,7 @@ pub fn reload_configuration(env: &Env) -> Result<(), ShellError> {
 }
 
 /// Every option and its value, in the form `settings.toml` takes.
-fn config_list(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn config_list(env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let mut listing = settings::Settings::default();
     for key in ShellOptions::keys() {
         listing
@@ -615,8 +618,8 @@ pub fn config_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let Some(sub) = args.subcommand() else {
         return config_list(env, tx);
     };
@@ -628,7 +631,7 @@ pub fn config_builtin(
         "set" => {
             let key = key();
             let value = sub.operand("VALUE").cloned().ok_or_else(|| {
-                ShellError::new(ErrorCode::MissingArgument, "config set: missing VALUE")
+                Diagnostic::for_code(ErrorCode::MissingArgument, "config set: missing VALUE")
             })?;
             let save = sub.flag("save");
             if save {
@@ -718,8 +721,8 @@ pub fn alias_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let save = args.flag("save");
     if let Some(name) = args.text("delete") {
         let removed = env.remove_alias(name).is_some();
@@ -727,10 +730,11 @@ pub fn alias_builtin(
             && settings::update(|settings| Ok(settings.remove_alias(name)))
                 .map_err(settings_error)?;
         if !removed && !forgotten {
-            return Err(
-                ShellError::new(ErrorCode::NotFound, format!("alias: {name}: not found"))
-                    .maybe_with_span(span),
-            );
+            return Err(Diagnostic::for_code(
+                ErrorCode::NotFound,
+                format!("alias: {name}: not found"),
+            )
+            .maybe_with_span(span));
         }
         drop(tx);
         return Ok(());
@@ -751,18 +755,19 @@ pub fn alias_builtin(
     // A lone NAME: show its expansion, or with --save save it.
     if str_args.len() <= 1 && str_args.iter().all(|arg| !arg.contains('=')) {
         let Some(name) = str_args.first() else {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::MissingArgument,
                 "alias: --save needs the NAME to save",
             )
             .maybe_with_span(span));
         };
         let Some(expansion) = env.get_alias(name) else {
-            return Err(
-                ShellError::new(ErrorCode::NotFound, format!("alias: {name}: not found"))
-                    .with_help(format!("Define with `alias {name} = <expansion>`"))
-                    .maybe_with_span(span),
-            );
+            return Err(Diagnostic::for_code(
+                ErrorCode::NotFound,
+                format!("alias: {name}: not found"),
+            )
+            .with_help(format!("Define with `alias {name} = <expansion>`"))
+            .maybe_with_span(span));
         };
         if save {
             settings::update(|settings| settings.set_alias(name, &expansion))
@@ -804,7 +809,7 @@ fn strip_quotes(s: &str) -> &str {
     }
 }
 
-fn parse_alias_args(str_args: &[String]) -> Result<Vec<(String, String)>, ShellError> {
+fn parse_alias_args(str_args: &[String]) -> Result<Vec<(String, String)>, Diagnostic> {
     let mut results = Vec::new();
 
     // Check if tokens use lone `=`: e.g. `alias name = expansion ...`
@@ -870,7 +875,7 @@ fn parse_alias_args(str_args: &[String]) -> Result<Vec<(String, String)>, ShellE
     )
 }
 
-fn register_alias_entry(name: &str, expansion: &str, env: &Env) -> Result<(), ShellError> {
+fn register_alias_entry(name: &str, expansion: &str, env: &Env) -> Result<(), Diagnostic> {
     if name.is_empty() {
         return Err("alias: name cannot be empty".to_string().into());
     }
@@ -965,14 +970,14 @@ pub fn hook_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let event = args.operand("EVENT").map(Val::to_text);
     let function = args.operand("FUNCTION").map(Val::to_text);
     let (event, function) = match (event, function) {
         (Some(event), Some(function)) => (event, function),
         (Some(_), None) => {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::MissingArgument,
                 "hook: missing operand FUNCTION",
             )
@@ -980,7 +985,7 @@ pub fn hook_builtin(
             .maybe_with_span(span));
         }
         _ if args.flag("delete") => {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::MissingArgument,
                 "hook: --delete needs EVENT and FUNCTION",
             )
@@ -1010,7 +1015,7 @@ pub fn hook_builtin(
     Ok(())
 }
 
-fn list_hooks(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn list_hooks(env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let mut found = false;
     for event in &fshell_engine::HOOK_EVENTS {
         for h in &fshell_engine::get_hooks(event, env) {
@@ -1055,8 +1060,8 @@ pub fn funced_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let name = &args
         .operand("FUNCTION")
         .map(Val::to_text)
@@ -1064,7 +1069,7 @@ pub fn funced_builtin(
 
     // 1. Retrieve function from memory
     let Some(def) = env.fns.read().get(name).cloned() else {
-        return Err(ShellError::function_not_found(name, span));
+        return Err(Diagnostic::function_not_found(name, span));
     };
 
     // 2. Format the function to source code
@@ -1179,7 +1184,9 @@ pub fn funced_builtin(
     let _ = std::fs::remove_file(&tmp_path);
 
     // 7. Parse the edited content
-    let mut parser = fshell_core::Parser::new(&edited);
+    let mut parser = fshell_core::Parser::new(&edited).with_source(std::sync::Arc::new(
+        fshell_core::span::SourceFile::eval(edited.as_str()),
+    ));
     let stmts = parser
         .parse_statements()
         .map_err(|e| format!("funced: failed to parse edited function: {:?}", e))?;
@@ -1202,7 +1209,7 @@ pub fn funced_builtin(
     };
 
     if parsed_name != name {
-        return Err(ShellError::new(
+        return Err(Diagnostic::for_code(
             ErrorCode::InvalidArgument,
             format!("funced: cannot rename function from '{name}' to '{parsed_name}'"),
         )
@@ -1264,8 +1271,8 @@ pub fn funcsave_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let name = args
         .operand("FUNCTION")
         .map(Val::to_text)
@@ -1273,7 +1280,7 @@ pub fn funcsave_builtin(
 
     if args.flag("delete") {
         if !settings::forget_function(&name).map_err(settings_error)? {
-            return Err(ShellError::new(
+            return Err(Diagnostic::for_code(
                 ErrorCode::NotFound,
                 format!("funcsave: no saved function '{name}'"),
             )
@@ -1284,7 +1291,7 @@ pub fn funcsave_builtin(
     }
 
     let Some(def) = env.fns.read().get(&name).cloned() else {
-        return Err(ShellError::function_not_found(&name, span));
+        return Err(Diagnostic::function_not_found(&name, span));
     };
     let source =
         fshell_core::source::function(&name, &def.params, def.ret_type.as_deref(), &def.body);

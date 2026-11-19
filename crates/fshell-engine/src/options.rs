@@ -6,7 +6,7 @@
 
 use crate::{Env, ShellOptions, SuggestionMode};
 use fshell_core::diagnostic::ErrorCode;
-use fshell_core::{FxIndexMap, ShellError, Val};
+use fshell_core::{Diagnostic, FxIndexMap, Val};
 use fshell_render::RenderFormat;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -21,12 +21,14 @@ const SESSION_ONLY: &[&str] = &["errexit", "noexec", "xtrace", "verbose"];
 const VALUE_KEYS: &[&str] = &[
     "sandbox_mode",
     "error_format",
+    "error_color",
     "suggestion_mode",
     "clear_on_reload",
     "session_restore",
     "theme",
     "disabled_builtins",
     "command_binaries",
+    "error_policy",
     "host_rc",
     "prompt",
     "prompt_right",
@@ -43,18 +45,14 @@ fn variable_of(key: &str) -> Option<&'static str> {
     }
 }
 
-fn error_format_name(format: RenderFormat) -> &'static str {
-    match format {
-        RenderFormat::Auto => "auto",
-        RenderFormat::Graphical => "graphical",
-        RenderFormat::Compact => "compact",
-        RenderFormat::Explain => "explain",
-        RenderFormat::Json => "json",
-    }
+fn invalid(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::for_code(ErrorCode::InvalidArgument, message)
 }
 
-fn invalid(message: impl Into<String>) -> ShellError {
-    ShellError::new(ErrorCode::InvalidArgument, message)
+/// A configuration value the shell cannot apply.
+fn misconfigured(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::for_code(ErrorCode::ConfigurationError, message)
+        .with_help("Change the value or remove the entry, then apply it again.")
 }
 
 impl ShellOptions {
@@ -89,7 +87,8 @@ impl ShellOptions {
             |items: &[String]| Val::List(items.iter().cloned().map(Val::String).collect());
         Some(match key {
             "sandbox_mode" => Val::String(self.sandbox_mode.clone()),
-            "error_format" => Val::String(error_format_name(self.error_format).into()),
+            "error_format" => Val::String(self.error_format.name().into()),
+            "error_color" => Val::String(self.error_color.name().into()),
             "suggestion_mode" => Val::String(
                 match self.suggestion_mode {
                     SuggestionMode::Blocking => "blocking",
@@ -111,6 +110,7 @@ impl ShellOptions {
                 }
                 Val::Map(map)
             }
+            "error_policy" => self.error_policy.to_val(),
             "prompt" | "prompt_right" => {
                 variable(variable_of(key)?).unwrap_or_else(|| Val::String(String::new()))
             }
@@ -127,7 +127,7 @@ impl ShellOptions {
     }
 }
 
-fn parse_bool(key: &str, value: &Val) -> Result<bool, ShellError> {
+fn parse_bool(key: &str, value: &Val) -> Result<bool, Diagnostic> {
     match value {
         Val::Bool(b) => Ok(*b),
         Val::String(s) => match s.as_str() {
@@ -142,7 +142,7 @@ fn parse_bool(key: &str, value: &Val) -> Result<bool, ShellError> {
     }
 }
 
-fn parse_int(key: &str, value: &Val) -> Result<i64, ShellError> {
+fn parse_int(key: &str, value: &Val) -> Result<i64, Diagnostic> {
     match value {
         Val::Int(i) => Ok(*i),
         Val::String(s) => s
@@ -155,7 +155,7 @@ fn parse_int(key: &str, value: &Val) -> Result<i64, ShellError> {
     }
 }
 
-fn parse_text(key: &str, value: &Val) -> Result<String, ShellError> {
+fn parse_text(key: &str, value: &Val) -> Result<String, Diagnostic> {
     match value {
         Val::String(s) => Ok(s.clone()),
         other => Err(invalid(format!(
@@ -165,7 +165,7 @@ fn parse_text(key: &str, value: &Val) -> Result<String, ShellError> {
     }
 }
 
-fn parse_choice(key: &str, value: &Val, choices: &[&str]) -> Result<String, ShellError> {
+fn parse_choice(key: &str, value: &Val, choices: &[&str]) -> Result<String, Diagnostic> {
     let text = parse_text(key, value)?;
     if choices.contains(&text.as_str()) {
         Ok(text)
@@ -178,7 +178,7 @@ fn parse_choice(key: &str, value: &Val, choices: &[&str]) -> Result<String, Shel
 }
 
 /// A list of words, given as a list or as one comma-separated text.
-fn parse_words(key: &str, value: &Val) -> Result<Vec<String>, ShellError> {
+fn parse_words(key: &str, value: &Val) -> Result<Vec<String>, Diagnostic> {
     match value {
         Val::List(items) => items
             .iter()
@@ -205,7 +205,7 @@ fn parse_words(key: &str, value: &Val) -> Result<Vec<String>, ShellError> {
 
 impl Env {
     /// The current value of the option `key` (`options.` may prefix it).
-    pub fn option_value(&self, key: &str) -> Result<Val, ShellError> {
+    pub fn option_value(&self, key: &str) -> Result<Val, Diagnostic> {
         let key = key.strip_prefix("options.").unwrap_or(key);
         let variable = variable_of(key).and_then(|name| self.vars.read().get(name).cloned());
         self.options
@@ -216,7 +216,7 @@ impl Env {
 
     /// Set the option `key` (`options.` may prefix it) to `value` in this
     /// shell, checking the value and applying what it changes.
-    pub fn set_option(&self, key: &str, value: &Val) -> Result<(), ShellError> {
+    pub fn set_option(&self, key: &str, value: &Val) -> Result<(), Diagnostic> {
         let key = key.strip_prefix("options.").unwrap_or(key);
         if ShellOptions::bool_keys().contains(&key) {
             let on = parse_bool(key, value)?;
@@ -239,18 +239,26 @@ impl Env {
                         parse_choice(key, value, &["prompt", "deny-all", "monitor", "off"])?;
                 }
                 "error_format" => {
-                    let name = parse_choice(
-                        key,
-                        value,
-                        &["auto", "graphical", "compact", "explain", "json"],
-                    )?;
-                    self.options.write().error_format = match name.as_str() {
-                        "graphical" => RenderFormat::Graphical,
-                        "compact" => RenderFormat::Compact,
-                        "explain" => RenderFormat::Explain,
-                        "json" => RenderFormat::Json,
-                        _ => RenderFormat::Auto,
+                    let name = parse_choice(key, value, RenderFormat::NAMES)?;
+                    let format = RenderFormat::from_name(&name)
+                        .ok_or_else(|| invalid(format!("unknown error format '{name}'")))?;
+                    self.options.write().error_format = format;
+                }
+                "error_color" => {
+                    let choice = match value {
+                        Val::Bool(true) => fshell_render::ColorChoice::Auto,
+                        Val::Bool(false) => fshell_render::ColorChoice::Never,
+                        other => {
+                            let name = parse_choice(
+                                key,
+                                other,
+                                &["auto", "always", "never", "true", "false", "on", "off"],
+                            )?;
+                            fshell_render::ColorChoice::from_name(&name)
+                                .ok_or_else(|| invalid(format!("unknown colour choice '{name}'")))?
+                        }
                     };
+                    self.options.write().error_color = choice;
                 }
                 "suggestion_mode" => {
                     let name = parse_choice(key, value, &["blocking", "deferred"])?;
@@ -292,6 +300,11 @@ impl Env {
                     }
                     self.options.write().host_rc = files;
                 }
+                "error_policy" => {
+                    let policy = fshell_core::diagnostic::ErrorPolicy::from_val(value)
+                        .map_err(misconfigured)?;
+                    self.options.write().error_policy = policy;
+                }
                 "command_binaries" => {
                     let Val::Map(entries) = value else {
                         return Err(invalid(format!(
@@ -329,7 +342,7 @@ impl Env {
 
     /// Return every option that can be saved to its default, leaving the
     /// session-only ones and what the invocation chose (`-i`, the engine).
-    pub fn reset_saveable_options(&self) -> Result<(), ShellError> {
+    pub fn reset_saveable_options(&self) -> Result<(), Diagnostic> {
         for key in ShellOptions::keys().filter(|key| !ShellOptions::is_session_only(key)) {
             let Some(default) = ShellOptions::default_value(key) else {
                 continue;

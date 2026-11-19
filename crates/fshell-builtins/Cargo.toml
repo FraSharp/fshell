@@ -26,7 +26,6 @@ fshell-render = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
-miette = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 indexmap = { workspace = true }

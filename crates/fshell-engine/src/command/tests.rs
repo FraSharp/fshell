@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use super::*;
-use fshell_core::{ErrorCode, ShellError};
+use fshell_core::{Diagnostic, ErrorCode};
 
 const fn spec(name: &'static str, signature: Signature) -> CommandSpec {
     CommandSpec {
@@ -490,19 +490,19 @@ fn an_argument_error_is_a_shell_error_with_usage_and_suggestion() -> Result<(), 
         return Err("an unknown option parsed");
     };
     assert_eq!(error.command, "git log");
-    let shell_error = ShellError::from(error);
-    assert_eq!(shell_error.code, ErrorCode::InvalidArgument);
-    assert_eq!(shell_error.message, "git log: unknown option '--max-cuont'");
+    let shell_error = Diagnostic::from(error);
+    assert_eq!(shell_error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
-        shell_error.help.as_deref(),
-        Some("usage: git log [OPTION]...")
+        shell_error.message(),
+        "git log: unknown option '--max-cuont'"
     );
-    assert_eq!(shell_error.suggestions, ["--max-count"]);
+    assert_eq!(shell_error.help(), Some("usage: git log [OPTION]..."));
+    assert_eq!(shell_error.suggestions(), ["--max-count"]);
 
     let Err(error) = DIFF.parse(&[]) else {
         return Err("missing operands parsed");
     };
-    assert_eq!(ShellError::from(error).code, ErrorCode::MissingArgument);
+    assert_eq!(Diagnostic::from(error).code(), ErrorCode::MissingArgument);
     Ok(())
 }
 
@@ -663,13 +663,24 @@ fn registration_parses_before_the_handler_and_owns_the_contract() -> Result<(), 
     let (output, _input) = tokio::sync::mpsc::channel(1);
     assert!(handler(None, words(&["-3"]), &env, output.clone(), None).is_ok());
 
-    let span = miette::SourceSpan::from((4, 2));
+    let file = std::sync::Arc::new(fshell_core::SourceFile::command_line("head -x"));
+    let span = fshell_core::Span::new(file.clone(), fshell_core::SpanRange::new(4, 2));
     let error = handler(None, words(&["-x"]), &env, output, Some(span)).err();
     assert_eq!(
-        error.as_ref().map(|e| e.code),
+        error.as_ref().map(|e| e.code()),
         Some(ErrorCode::InvalidArgument)
     );
-    assert_eq!(error.and_then(|e| e.span), Some(span));
+    let reported = error
+        .as_ref()
+        .and_then(|e| e.labels().first().map(|label| label.range))
+        .expect("handler error span");
+    assert_eq!((reported.offset(), reported.len()), (4, 2));
+    assert!(
+        error
+            .as_ref()
+            .and_then(|e| e.labels().first().map(|label| label.source.clone()))
+            .is_some_and(|source| std::sync::Arc::ptr_eq(&source, &file))
+    );
 
     // Registering a plain handler under the name drops the specification.
     env.register_builtin("head", std::sync::Arc::new(|_, _, _, _, _| Ok(())));
@@ -746,15 +757,26 @@ async fn async_registration_parses_before_the_future_runs() -> Result<(), &'stat
     let ran = handler(None, words(&["-3"]), env.clone(), output.clone(), None).await;
     assert!(ran.is_ok());
 
-    let span = miette::SourceSpan::from((4, 2));
+    let file = std::sync::Arc::new(fshell_core::SourceFile::command_line("head -x"));
+    let span = fshell_core::Span::new(file.clone(), fshell_core::SpanRange::new(4, 2));
     let error = handler(None, words(&["-x"]), env.clone(), output, Some(span))
         .await
         .err();
     assert_eq!(
-        error.as_ref().map(|e| e.code),
+        error.as_ref().map(|e| e.code()),
         Some(ErrorCode::InvalidArgument)
     );
-    assert_eq!(error.and_then(|e| e.span), Some(span));
+    let reported = error
+        .as_ref()
+        .and_then(|e| e.labels().first().map(|label| label.range))
+        .expect("handler error span");
+    assert_eq!((reported.offset(), reported.len()), (4, 2));
+    assert!(
+        error
+            .as_ref()
+            .and_then(|e| e.labels().first().map(|label| label.source.clone()))
+            .is_some_and(|source| std::sync::Arc::ptr_eq(&source, &file))
+    );
 
     env.register_async_builtin("head", |_, _, _, _, _| async { Ok(()) });
     assert!(env.command_spec("head").is_none());

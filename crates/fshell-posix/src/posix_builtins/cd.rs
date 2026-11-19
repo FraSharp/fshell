@@ -80,7 +80,10 @@ pub fn cd_posix(args: &[String], env: &Env) -> Result<Option<String>, (i32, Stri
         Err(error) => {
             return Err((
                 1,
-                format!("cd: {directory}: {}", crate::redirect::os_message(&error)),
+                format!(
+                    "cd: {directory}: {}",
+                    fshell_core::diagnostic::os_message(&error)
+                ),
             ));
         }
     }
@@ -88,7 +91,10 @@ pub fn cd_posix(args: &[String], env: &Env) -> Result<Option<String>, (i32, Stri
         target.canonicalize().map_err(|e| {
             (
                 1,
-                format!("cd: {directory}: {}", crate::redirect::os_message(&e)),
+                format!(
+                    "cd: {directory}: {}",
+                    fshell_core::diagnostic::os_message(&e)
+                ),
             )
         })?
     } else {
@@ -116,9 +122,12 @@ pub fn pwd_posix(args: &[String], env: &Env) -> Result<String, (i32, String)> {
         }
     }
     let path = if physical {
-        env.cwd()
-            .canonicalize()
-            .map_err(|e| (1, format!("pwd: {}", crate::redirect::os_message(&e))))?
+        env.cwd().canonicalize().map_err(|e| {
+            (
+                1,
+                format!("pwd: {}", fshell_core::diagnostic::os_message(&e)),
+            )
+        })?
     } else {
         logical_cwd(env)
     };

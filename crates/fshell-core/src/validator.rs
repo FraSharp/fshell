@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::parser::{ParseError, Parser, scan_heredoc_delimiter};
-use miette::SourceSpan;
+use crate::span::SpanRange;
 
 /// Result of validating a shell input buffer for completion status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub enum ValidationResult {
     /// The input is incomplete and requires continuation line(s).
     Incomplete { prompt_hint: &'static str },
     /// The input has a syntax error.
-    Invalid { message: String, span: SourceSpan },
+    Invalid { message: String, span: SpanRange },
 }
 
 /// One parser pass over an input buffer: completeness plus routing intent.
@@ -33,6 +33,8 @@ pub fn inspect_input(input: &str) -> InputInspection {
             native_intent: false,
         };
     }
+    // This reports only whether the buffer is complete; it returns no AST and
+    // no span, so it does not claim an origin for the caller's buffer.
     let mut parser = Parser::new(input);
     let result = match parser.parse_statements() {
         Ok(_) => ValidationResult::Complete,
@@ -79,7 +81,7 @@ fn classify_parse_error(input: &str, error: ParseError) -> ValidationResult {
         },
         other => ValidationResult::Invalid {
             message: other.to_string(),
-            span: other.span(),
+            span: other.span().range,
         },
     }
 }

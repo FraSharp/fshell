@@ -2,15 +2,59 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use fshell_core::Val;
-use fshell_core::diagnostic::FshDiag;
 use fshell_engine::command::Invocation;
 use fshell_engine::profiler::{ProfilerCategory, ProfilerState};
 use fshell_engine::trace::{SpanOutcome, TraceMode, TraceSink};
-use fshell_engine::{EngineError, Flow, PipelinePayload};
+use fshell_engine::{Flow, PipelinePayload};
 use std::sync::Arc;
 
 mod cli;
 use cli::Cli;
+
+/// `--explain CODE`: describe a code and leave.
+///
+/// It reads no configuration, sources no file and runs no script: the answer
+/// must not depend on the shell state the question was asked from.
+fn explain_code(cli: &Cli, spelling: &str) -> i32 {
+    use fshell_core::diagnostic::{Code, Diagnostic, RETIRED};
+    let settings = fshell_render::RenderSettings {
+        format: cli
+            .error_format
+            .unwrap_or(fshell_render::RenderFormat::Explain),
+        color: if cli.no_color {
+            fshell_render::ColorChoice::Never
+        } else {
+            fshell_render::ColorChoice::Auto
+        },
+        ascii: cli.ascii,
+    };
+    let spelling = spelling.trim();
+    let text = match spelling.parse::<Code>() {
+        Ok(code) => fshell_render::Sink::new(fshell_render::Destination::Stdout, settings)
+            .render(&Diagnostic::engine(code, code.default_description()), &())
+            .unwrap_or_default(),
+        Err(_) => match RETIRED.iter().find(|retired| retired.id == spelling) {
+            Some(retired) => fshell_render::Sink::new(fshell_render::Destination::Stdout, settings)
+                .render_retired(retired)
+                .unwrap_or_default(),
+            None => {
+                let diagnostic = Diagnostic::for_code(
+                    fshell_core::diagnostic::ErrorCode::InvalidArgument,
+                    format!("unknown error code '{spelling}'"),
+                )
+                .with_help("Pass a code from `explain --list`; retired codes are listed too.");
+                let rendered =
+                    fshell_render::Sink::new(fshell_render::Destination::Stderr, settings)
+                        .render(&diagnostic, &())
+                        .unwrap_or_default();
+                eprintln!("{rendered}");
+                return 2;
+            }
+        },
+    };
+    println!("{text}");
+    0
+}
 
 /// Apply the CLI's error-rendering and suggestion flags to shell options.
 /// Shared by the `-c` path and the script/REPL path.
@@ -20,7 +64,10 @@ fn apply_cli_render_options(env: &fshell_engine::Env, cli: &Cli) {
         opts.error_format = format;
     }
     if cli.no_color {
-        opts.error_color = false;
+        opts.error_color = fshell_render::ColorChoice::Never;
+    }
+    if cli.ascii {
+        opts.ascii = true;
     }
     if cli.no_dym {
         opts.did_you_mean = false;
@@ -124,6 +171,10 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         }
     };
     finish_span(&mut cli_parse, SpanOutcome::Ok);
+    if let Some(code) = cli.explain.as_deref() {
+        let status = explain_code(&cli, code);
+        exit_with_trace(&trace, status, TraceMode::Startup, SpanOutcome::Exit);
+    }
     let is_login = fshell_engine::login::detect_login(&raw_program_name, cli.login);
 
     // Command mode: lightweight startup — skip handoff, strict, reactive, etc.
@@ -215,18 +266,19 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             let mut timing = trace_span(&trace, "command.posix_execute", TraceMode::Posix);
             record_invocation(&env, fshell_history::Invocation::Posix, cmd);
             fshell_engine::undo::begin_step(cmd);
-            let parsed = fshell_posix::parser::parse_posix_script(cmd).unwrap_or_else(|e| {
-                eprintln!("POSIX parse error: {e}");
-                exit_with_trace(&trace, 2, TraceMode::Posix, SpanOutcome::Error);
-            });
+            let parsed = fshell_posix::parser::parse_posix_script_named(cmd, "<command-line>")
+                .unwrap_or_else(|error| {
+                    env.render_posix_diagnostic(&error.diagnostic());
+                    exit_with_trace(&trace, 2, TraceMode::Posix, SpanOutcome::Error);
+                });
             let code = fshell_posix::eval::eval_source(
                 &parsed,
                 &env,
                 &fshell_posix::eval::EvalConfig::default(),
             )
             .await
-            .unwrap_or_else(|e| {
-                eprintln!("POSIX execution error: {e}");
+            .unwrap_or_else(|error| {
+                env.render_posix_diagnostic(&error.diagnostic());
                 exit_with_trace(&trace, 1, TraceMode::Posix, SpanOutcome::Error);
             });
             finish_span(&mut timing, SpanOutcome::Ok);
@@ -250,13 +302,10 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         fshell_engine::undo::begin_step(cmd);
         let (code, outcome) = match fshell_engine::run_script(cmd, &command_env).await {
             Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
-            Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
-                eprintln!("error: stray control flow at top level");
-                (1, SpanOutcome::Error)
-            }
+            Ok(Flow::Interrupted) => (env.exit_code() as i32, SpanOutcome::Error),
             Ok(_) => (env.exit_code() as i32, SpanOutcome::Ok),
             Err(e) => {
-                render_error(e, cmd, "command", &env);
+                env.render_diagnostic(&e);
                 (1, SpanOutcome::Error)
             }
         };
@@ -415,7 +464,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                     };
                     fshell_engine::frontend::trace_engine("posix", reason);
                     let mut timing = trace_span(&trace, "script.posix_parse", TraceMode::Posix);
-                    match fshell_posix::parser::parse_posix_script(&content) {
+                    match fshell_posix::parser::parse_posix_script_named(&content, script_path) {
                         Ok(parsed) => {
                             finish_span(&mut timing, SpanOutcome::Ok);
                             let cfg = fshell_posix::eval::EvalConfig {
@@ -426,8 +475,8 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                                 trace_span(&trace, "script.posix_execute", TraceMode::Posix);
                             let code = fshell_posix::eval::eval_source(&parsed, &command_env, &cfg)
                                 .await
-                                .unwrap_or_else(|e| {
-                                    eprintln!("POSIX execution error: {e}");
+                                .unwrap_or_else(|error| {
+                                    command_env.render_posix_diagnostic(&error.diagnostic());
                                     finish_span(&mut command_span, SpanOutcome::Error);
                                     exit_with_trace(
                                         &trace,
@@ -441,24 +490,26 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                             fshell_history::end_invocation(Some(code as i64));
                             exit_with_trace(&trace, code, TraceMode::Posix, SpanOutcome::Exit);
                         }
-                        Err(e) => {
-                            eprintln!("POSIX parse error in '{script_path}': {e}");
+                        Err(error) => {
+                            command_env.render_posix_diagnostic(&error.diagnostic());
                             finish_span(&mut timing, SpanOutcome::Error);
                             exit_with_trace(&trace, 2, TraceMode::Posix, SpanOutcome::Error);
                         }
                     }
                 }
                 let mut timing = trace_span(&trace, "script.execute", TraceMode::Script);
-                let (code, outcome) = match fshell_engine::run_script(&content, &command_env).await
+                let (code, outcome) = match fshell_engine::run_script_named(
+                    &content,
+                    script_path,
+                    &command_env,
+                )
+                .await
                 {
                     Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
-                    Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Return(_)) => {
-                        eprintln!("error: stray control flow at top level in '{script_path}'");
-                        (1, SpanOutcome::Error)
-                    }
+                    Ok(Flow::Interrupted) => (env.exit_code() as i32, SpanOutcome::Error),
                     Ok(_) => (env.exit_code() as i32, SpanOutcome::Ok),
                     Err(e) => {
-                        render_error(e, &content, script_path, &env);
+                        env.render_diagnostic(&e);
                         (1, SpanOutcome::Error)
                     }
                 };
@@ -570,7 +621,7 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
             let code = fshell_posix::child::run_child_program(&program, env)
                 .await
                 .unwrap_or_else(|error| {
-                    eprintln!("fsh: {error}");
+                    env.render_posix_diagnostic(&error.diagnostic());
                     1
                 });
             (code, TraceMode::Posix)
@@ -580,9 +631,10 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
                 Ok(statements) => {
                     match fshell_engine::run_statements(&statements, env, None).await {
                         Ok(Flow::Exit(code)) => code,
+                        Ok(Flow::Interrupted) => env.exit_code() as i32,
                         Ok(_) => env.exit_code() as i32,
                         Err(error) => {
-                            eprintln!("fsh: {error}");
+                            env.render_diagnostic(&error);
                             1
                         }
                     }
@@ -664,6 +716,10 @@ fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff
         let mut opts = env.options.write();
         *opts = state.options;
     }
+    // After the options: the record snapshots the policy that classified it.
+    if let Some(diagnostic) = state.last_error {
+        env.restore_last_error(diagnostic);
+    }
     {
         let mut hooks = env.hooks.registry.write();
         for (k, v) in state.hooks {
@@ -675,20 +731,6 @@ fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff
         let mut dur = env.prompt.last_duration.write();
         *dur = std::time::Duration::from_secs_f64(state.last_duration_secs);
     }
-}
-
-fn render_error(e: EngineError, input: &str, src_path: &str, env: &fshell_engine::Env) {
-    let config = {
-        let opts = env.options.read();
-        fshell_render::RenderConfig {
-            format: opts.error_format,
-            color: fshell_render::stderr_color_enabled(opts.error_color),
-            is_interactive: false,
-        }
-    };
-    let diag = FshDiag::new(e);
-    let err_str = fshell_render::render(diag, Some(input), src_path, &config);
-    eprintln!("{}", err_str);
 }
 
 /// A utility's operands as text; an operand that is not UTF-8 ends the
@@ -765,7 +807,7 @@ async fn run_ls_utility(args: &[String], trace: Arc<TraceSink>) -> i32 {
             match fshell_builtins::ls_builtin(None, arguments, &env, tx, None) {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("ls: {}", e.message);
+                    eprintln!("ls: {}", e.message());
                     1
                 }
             }
@@ -880,7 +922,7 @@ mod tests {
         hooks.insert("precmd".to_string(), vec!["restored_hook".to_string()]);
         let options = fshell_engine::ShellOptions {
             error_format: fshell_render::RenderFormat::Compact,
-            error_color: false,
+            error_color: fshell_render::ColorChoice::Never,
             ..Default::default()
         };
 
@@ -899,6 +941,7 @@ mod tests {
                 last_exit_code: 37,
                 last_duration_secs: 0.25,
                 undo_step: None,
+                last_error: None,
             },
         );
 
@@ -934,7 +977,10 @@ mod tests {
             env.options.read().error_format,
             fshell_render::RenderFormat::Compact
         );
-        assert!(!env.options.read().error_color);
+        assert_eq!(
+            env.options.read().error_color,
+            fshell_render::ColorChoice::Never
+        );
         assert_eq!(
             env.hooks.registry.read().get("precmd"),
             Some(&vec!["restored_hook".to_string()])

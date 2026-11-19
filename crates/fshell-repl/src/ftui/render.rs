@@ -122,7 +122,10 @@ pub(crate) fn extract_columns_by_width(s: &str, start_col: usize, end_col: usize
 
 /// The characters to underline for a syntax error at the byte span `span`:
 /// at least one, and the last one when the error is at the end of the line.
-pub(crate) fn error_underline(text: &str, span: miette::SourceSpan) -> Option<(usize, usize)> {
+pub(crate) fn error_underline(
+    text: &str,
+    span: fshell_core::span::SpanRange,
+) -> Option<(usize, usize)> {
     let total = text.chars().count();
     if total == 0 {
         return None;
@@ -509,12 +512,18 @@ mod tests {
     fn a_syntax_error_underlines_characters_not_bytes() {
         let text = "echo \"日本語\" )";
         let paren = text.find(')').expect("paren");
-        assert_eq!(error_underline(text, (paren, 1).into()), Some((11, 12)));
         assert_eq!(
-            error_underline(text, (text.len(), 0).into()),
+            error_underline(text, fshell_core::span::SpanRange::new(paren, 1)),
             Some((11, 12))
         );
-        assert_eq!(error_underline("", (0, 0).into()), None);
+        assert_eq!(
+            error_underline(text, fshell_core::span::SpanRange::new(text.len(), 0)),
+            Some((11, 12))
+        );
+        assert_eq!(
+            error_underline("", fshell_core::span::SpanRange::new(0, 0)),
+            None
+        );
     }
 
     #[test]

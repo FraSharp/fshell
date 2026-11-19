@@ -24,27 +24,27 @@ pub mod printf;
 pub mod prompt_config;
 pub mod range;
 pub mod sandbox;
-pub mod shell_error;
 pub mod shell_glob;
 pub mod source;
+pub mod span;
 pub mod theme;
 pub mod val;
 pub mod validator;
 
 pub use ast::{
-    BinOp, Expr, HashMode, LiteralPattern, MAX_HASH_XOF_OUTPUT_BYTES, MatchArm, MatchPattern,
-    OnHandler, Param, ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection, QuoteKind,
-    SerializationFormat, Stmt, StringPart, TimeUnit, TypeConstraint,
+    BinOp, CatchClause, Expr, HashMode, LiteralPattern, MAX_HASH_XOF_OUTPUT_BYTES, MatchArm,
+    MatchPattern, OnHandler, Param, ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection,
+    QuoteKind, SerializationFormat, Stmt, StringPart, TimeUnit, TypeConstraint,
 };
 pub use completion::{CommandCompletion, DynamicProvider, FlagCompletion, SubcmdCompletion};
-pub use diagnostic::{DiagnosticExt, ErrorCode, FshDiag, ShellDiagnostic, StderrStream};
+pub use diagnostic::{Diagnostic, ErrorCode};
 pub use env_utils::{ThreadSafeEnv, expand_tilde, expand_tilde_str, get_var, remove_var, set_var};
 pub use glob_utils::{determine_base_dir, expand_braces, expand_glob, expand_glob_with_options};
 pub use lock::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 pub use parser::{HeredocDelimiter, ParseError, Parser, scan_heredoc_delimiter};
 pub use prompt_config::{ColorSpec, PromptConfig, SegmentConfig, SegmentType, SeparatorStyle};
 pub use range::IntRange;
-pub use shell_error::ShellError;
+pub use span::{Position, SourceFile, SourceText, Span, SpanRange, SpanSource};
 pub use val::{EdgeData, FxIndexMap, GraphStorage, NodeData, NodeId, ResourceHandle, Val};
 pub use validator::{
     InputInspection, ValidationResult, compute_indent_depth_at, inspect_input, validate_input,

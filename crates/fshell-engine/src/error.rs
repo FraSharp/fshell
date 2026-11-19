@@ -1,170 +1,86 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::diagnostic::{DiagnosticExt, ErrorCode, FshDiag};
-use miette::{Diagnostic, SourceSpan};
+use fshell_core::diagnostic::{Code, Diagnostic, Label};
+use fshell_core::span::{Span, SpanRange};
+use std::sync::Arc;
 use thiserror::Error;
 
-#[derive(Error, Diagnostic, Debug, Clone, PartialEq)]
+#[derive(Error, Debug, Clone, PartialEq)]
 pub enum EngineError {
     #[error("Variable '{name}' is not defined. Use `let` to declare variables before assignment.")]
-    #[diagnostic(
-        code = "FSH-SCOPE-001",
-        help("Declare with `let {name} = <value>` or check the spelling.")
-    )]
-    VariableNotFound {
-        name: String,
-        #[label("variable not found here")]
-        span: Option<SourceSpan>,
-    },
+    VariableNotFound { name: String, span: Option<Span> },
 
     #[error("Type mismatch: expected {expected}, found {found}")]
-    #[diagnostic(
-        code = "FSH-TYPE-001",
-        help(
-            "Check the types of the values involved; an operator only combines the types it names."
-        )
-    )]
     TypeMismatch {
         expected: String,
         found: String,
-        #[label("type mismatch here")]
-        span: Option<SourceSpan>,
+        span: Option<Span>,
     },
 
     #[error("{message}")]
-    #[diagnostic(
-        code = "FSH-TYPE-003",
-        help("Convert the value to the declared type, or change the annotation.")
-    )]
-    TypeConstraint {
-        message: String,
-        #[label("value does not match the declared type")]
-        span: Option<SourceSpan>,
-    },
+    TypeConstraint { message: String, span: Option<Span> },
 
     #[error("Capability denied: {cmd_name} requested {action}")]
-    #[diagnostic(
-        code = "FSH-EXEC-003",
-        help("Grant the capability with `with caps({action}) {{ ... }}` or run without --strict.")
-    )]
     CapabilityDenied {
         cmd_name: String,
         action: String,
-        #[label("permission denied here")]
-        span: Option<SourceSpan>,
+        span: Option<Span>,
     },
 
     #[error("Division by zero")]
-    #[diagnostic(
-        code = "FSH-MATH-001",
-        help("Ensure the divisor is not zero before dividing.")
-    )]
-    DivisionByZero {
-        #[label("division by zero here")]
-        span: Option<SourceSpan>,
-    },
+    DivisionByZero { span: Option<Span> },
 
     #[error("{message}")]
-    #[diagnostic(
-        code = "FSH-PIPE-001",
-        help("Check the pipeline arguments and structure.")
-    )]
-    PipelineError {
-        message: String,
-        #[label("error in pipeline stage")]
-        span: Option<SourceSpan>,
-    },
+    PipelineError { message: String, span: Option<Span> },
+
+    #[error("{message}")]
+    PipelinePlan { message: String, span: Option<Span> },
+
+    #[error("{message}")]
+    NumericOverflow { message: String, span: Option<Span> },
 
     #[error("no record reaching this stage has a field `{field}`")]
-    #[diagnostic(code = "FSH-PIPE-004")]
     UnknownField {
         field: String,
         /// What to write instead, and the fields the records carry.
-        #[help]
         help: String,
-        #[label("not a field of these records")]
-        span: Option<SourceSpan>,
+        span: Option<Span>,
     },
 
     #[error("Mutation not allowed: {message}")]
-    #[diagnostic(
-        code = "FSH-SCOPE-003",
-        help("Reactive cells are read-only. Use an `unsafe` block to mutate them.")
-    )]
-    MutationNotAllowed {
-        message: String,
-        #[label("unauthorized mutation here")]
-        span: Option<SourceSpan>,
-    },
+    MutationNotAllowed { message: String, span: Option<Span> },
 
     #[error("Parameter expansion failed for {parameter}: {message}")]
-    #[diagnostic(
-        code = "FSH-SHELL-001",
-        help(
-            "Set the parameter before expanding it, or use a default expansion such as `${{parameter:-value}}`."
-        )
-    )]
     ParameterExpansion {
         parameter: String,
         message: String,
-        #[label("required parameter is unset or empty")]
-        span: Option<SourceSpan>,
+        span: Option<Span>,
     },
 
     #[error("{message}")]
-    #[diagnostic(
-        code = "FSH-IO-003",
-        help("Check that the file path exists and is accessible.")
-    )]
-    IoError {
-        message: String,
-        #[label("io error here")]
-        span: Option<SourceSpan>,
-    },
+    IoError { message: String, span: Option<Span> },
 
     #[error("{message}")]
-    #[diagnostic(
-        code = "FSH-GEN-001",
-        help("Review the command syntax and parameters.")
-    )]
-    Generic {
-        message: String,
-        #[label("error here")]
-        span: Option<SourceSpan>,
-    },
+    Generic { message: String, span: Option<Span> },
 
     #[error("{0}")]
-    #[diagnostic(transparent)]
     Parse(fshell_core::ParseError),
+
+    /// The POSIX parser rejected the input. Its message is already the POSIX
+    /// layer's wording, with no debug formatting.
+    #[error("{message}")]
+    PosixSyntax { message: String, span: Option<Span> },
 
     /// A cycle was detected in the reactive cell dependency graph.
     #[error("Cycle detected in reactive cell dependencies")]
-    #[diagnostic(
-        code = "FSH-RT-003",
-        help("Remove the circular dependency between reactive cells.")
-    )]
-    CycleDetected {
-        #[label("cycle detected here")]
-        span: Option<SourceSpan>,
-    },
+    CycleDetected { span: Option<Span> },
 
-    #[error("Match expression is non-exhaustive — no pattern matched the value")]
-    #[diagnostic(
-        code = "FSH-EXEC-002",
-        help("Add a catch-all arm (`_ =>`) to handle unmatched values.")
-    )]
-    MatchNonExhaustive {
-        #[label("non-exhaustive match here")]
-        span: Option<SourceSpan>,
-    },
+    #[error("Match expression is non-exhaustive: no pattern matched the value")]
+    MatchNonExhaustive { span: Option<Span> },
 
     #[error("Interrupted by signal")]
-    #[diagnostic(code = "FSH-RT-002", help("The command was interrupted by Ctrl+C."))]
-    Interrupted {
-        #[label("interrupted here")]
-        span: Option<SourceSpan>,
-    },
+    Interrupted { span: Option<Span> },
 }
 
 /// The parse error is forwarded transparently, so it carries no source of its
@@ -194,34 +110,31 @@ impl From<&str> for EngineError {
     }
 }
 
-impl From<EngineError> for String {
-    fn from(err: EngineError) -> Self {
-        err.to_string()
-    }
-}
-
 impl EngineError {
-    pub fn span(&self) -> Option<SourceSpan> {
+    pub fn span(&self) -> Option<Span> {
         match self {
-            EngineError::VariableNotFound { span, .. } => *span,
-            EngineError::TypeMismatch { span, .. } => *span,
-            EngineError::TypeConstraint { span, .. } => *span,
-            EngineError::CapabilityDenied { span, .. } => *span,
-            EngineError::DivisionByZero { span, .. } => *span,
-            EngineError::PipelineError { span, .. } => *span,
-            EngineError::UnknownField { span, .. } => *span,
-            EngineError::MutationNotAllowed { span, .. } => *span,
-            EngineError::ParameterExpansion { span, .. } => *span,
-            EngineError::IoError { span, .. } => *span,
-            EngineError::Generic { span, .. } => *span,
-            EngineError::Parse(_) => None,
-            EngineError::MatchNonExhaustive { span, .. } => *span,
-            EngineError::CycleDetected { span, .. } => *span,
-            EngineError::Interrupted { span, .. } => *span,
+            EngineError::VariableNotFound { span, .. } => span.clone(),
+            EngineError::TypeMismatch { span, .. } => span.clone(),
+            EngineError::TypeConstraint { span, .. } => span.clone(),
+            EngineError::CapabilityDenied { span, .. } => span.clone(),
+            EngineError::DivisionByZero { span, .. } => span.clone(),
+            EngineError::PipelineError { span, .. } => span.clone(),
+            EngineError::PipelinePlan { span, .. } => span.clone(),
+            EngineError::NumericOverflow { span, .. } => span.clone(),
+            EngineError::UnknownField { span, .. } => span.clone(),
+            EngineError::MutationNotAllowed { span, .. } => span.clone(),
+            EngineError::ParameterExpansion { span, .. } => span.clone(),
+            EngineError::IoError { span, .. } => span.clone(),
+            EngineError::Generic { span, .. } => span.clone(),
+            EngineError::Parse(error) => Some(error.span()),
+            EngineError::PosixSyntax { span, .. } => span.clone(),
+            EngineError::MatchNonExhaustive { span, .. } => span.clone(),
+            EngineError::CycleDetected { span, .. } => span.clone(),
+            EngineError::Interrupted { span, .. } => span.clone(),
         }
     }
 
-    pub fn set_span(&mut self, new_span: SourceSpan) {
+    pub fn set_span(&mut self, new_span: Span) {
         match self {
             EngineError::VariableNotFound { span, .. } => *span = Some(new_span),
             EngineError::TypeMismatch { span, .. } => *span = Some(new_span),
@@ -229,12 +142,15 @@ impl EngineError {
             EngineError::CapabilityDenied { span, .. } => *span = Some(new_span),
             EngineError::DivisionByZero { span, .. } => *span = Some(new_span),
             EngineError::PipelineError { span, .. } => *span = Some(new_span),
+            EngineError::PipelinePlan { span, .. } => *span = Some(new_span),
+            EngineError::NumericOverflow { span, .. } => *span = Some(new_span),
             EngineError::UnknownField { span, .. } => *span = Some(new_span),
             EngineError::MutationNotAllowed { span, .. } => *span = Some(new_span),
             EngineError::ParameterExpansion { span, .. } => *span = Some(new_span),
             EngineError::IoError { span, .. } => *span = Some(new_span),
             EngineError::Generic { span, .. } => *span = Some(new_span),
             EngineError::Parse(_) => {}
+            EngineError::PosixSyntax { span, .. } => *span = Some(new_span),
             EngineError::MatchNonExhaustive { span, .. } => *span = Some(new_span),
             EngineError::CycleDetected { span, .. } => *span = Some(new_span),
             EngineError::Interrupted { span, .. } => *span = Some(new_span),
@@ -246,76 +162,285 @@ impl EngineError {
     }
 }
 
-impl DiagnosticExt for EngineError {
-    fn category(&self) -> &'static str {
-        match self {
-            EngineError::VariableNotFound { .. } => "scope",
-            EngineError::TypeMismatch { .. } | EngineError::TypeConstraint { .. } => "types",
-            EngineError::CapabilityDenied { .. } => "security",
-            EngineError::DivisionByZero { .. } => "arithmetic",
-            EngineError::PipelineError { .. } | EngineError::UnknownField { .. } => "pipeline",
-            EngineError::MutationNotAllowed { .. } => "security",
-            EngineError::ParameterExpansion { .. } => "shell",
-            EngineError::IoError { .. } => "io",
-            EngineError::Generic { .. } => "general",
-            EngineError::Parse(p) => p.category(),
-            EngineError::MatchNonExhaustive { .. } => "pattern",
-            EngineError::CycleDetected { .. } => "reactive",
-            EngineError::Interrupted { .. } => "runtime",
-        }
-    }
-
-    fn code_enum(&self) -> Option<ErrorCode> {
-        match self {
-            EngineError::VariableNotFound { .. } => Some(ErrorCode::VariableNotFound),
-            EngineError::TypeMismatch { .. } => Some(ErrorCode::TypeError),
-            EngineError::TypeConstraint { .. } => Some(ErrorCode::TypeConstraintError),
-            EngineError::CapabilityDenied { .. } => Some(ErrorCode::CapabilityDenied),
-            EngineError::DivisionByZero { .. } => Some(ErrorCode::DivisionByZero),
-            EngineError::PipelineError { .. } => Some(ErrorCode::PipelineError),
-            EngineError::UnknownField { .. } => Some(ErrorCode::UnknownField),
-            EngineError::MutationNotAllowed { .. } => Some(ErrorCode::ImmutableVariable),
-            EngineError::ParameterExpansion { .. } => Some(ErrorCode::ParameterExpansion),
-            EngineError::IoError { .. } => Some(ErrorCode::IoError),
-            EngineError::Generic { .. } => Some(ErrorCode::General),
-            EngineError::Parse(p) => p.code_enum(),
-            EngineError::MatchNonExhaustive { .. } => Some(ErrorCode::RuntimeError),
-            EngineError::CycleDetected { .. } => Some(ErrorCode::CycleDetected),
-            EngineError::Interrupted { .. } => Some(ErrorCode::Cancelled),
-        }
-    }
-
-    fn fix(&self) -> Option<String> {
-        match self {
-            EngineError::VariableNotFound { name, .. } => Some(format!("let {name} = <value>")),
-            EngineError::DivisionByZero { .. } => Some("ensure divisor != 0".into()),
-            EngineError::MatchNonExhaustive { .. } => Some("_ => <default_value>".into()),
-            _ => None,
-        }
-    }
-
-    fn suggestions(&self) -> Vec<String> {
-        match self {
-            EngineError::VariableNotFound { name, .. } => {
-                vec![format!(
-                    "Declare with `let {name} = <value>` or check the spelling."
-                )]
+impl EngineError {
+    /// Convert to the user-visible diagnostic. The label comes from the
+    /// error's own span; without one, or with a detached span, the diagnostic
+    /// keeps its code, message and help and simply has no label.
+    pub fn diagnostic(&self) -> Diagnostic {
+        let (code, label) = match self {
+            EngineError::VariableNotFound { .. } => {
+                (Code::VariableNotFound, "variable not found here")
             }
-            EngineError::CapabilityDenied { action, .. } => {
-                vec![format!(
-                    "Wrap with `with caps({action}) {{ ... }}` or run without --strict."
-                )]
+            EngineError::TypeMismatch { .. } => (Code::TypeError, "type mismatch here"),
+            EngineError::TypeConstraint { .. } => (
+                Code::TypeConstraintError,
+                "value does not match the declared type",
+            ),
+            EngineError::CapabilityDenied { .. } => {
+                (Code::CapabilityDenied, "permission denied here")
             }
+            EngineError::DivisionByZero { .. } => (Code::DivisionByZero, "division by zero here"),
+            EngineError::PipelineError { .. } => (Code::PipelineError, "error in pipeline stage"),
+            EngineError::PipelinePlan { .. } => {
+                (Code::PipelinePlan, "pipeline cannot be planned here")
+            }
+            EngineError::NumericOverflow { .. } => {
+                (Code::NumericOverflow, "arithmetic overflow here")
+            }
+            EngineError::UnknownField { .. } => {
+                (Code::UnknownField, "not a field of these records")
+            }
+            EngineError::MutationNotAllowed { .. } => {
+                (Code::ImmutableVariable, "unauthorized mutation here")
+            }
+            EngineError::ParameterExpansion { .. } => (
+                Code::ParameterExpansion,
+                "required parameter is unset or empty",
+            ),
+            EngineError::IoError { .. } => (Code::IoError, "io error here"),
+            EngineError::Generic { .. } => (Code::EngineFailure, "engine failure here"),
+            EngineError::Parse(error) => return error.diagnostic(),
+            EngineError::PosixSyntax { .. } => (Code::PosixSyntaxError, "syntax error here"),
+            EngineError::CycleDetected { .. } => (Code::CycleDetected, "cycle detected here"),
+            EngineError::MatchNonExhaustive { .. } => {
+                (Code::RuntimeError, "non-exhaustive match here")
+            }
+            EngineError::Interrupted { .. } => (Code::Cancelled, "interrupted here"),
+        };
+        let help = match self {
+            EngineError::VariableNotFound { name, .. } => format!(
+                "Declare with `let {name} = <value>` or check the spelling."
+            ),
+            EngineError::TypeMismatch { .. } => {
+                "Check the types of the values involved; an operator only combines the types it names."
+                    .to_string()
+            }
+            EngineError::TypeConstraint { .. } => {
+                "Convert the value to the declared type, or change the annotation.".to_string()
+            }
+            EngineError::CapabilityDenied { action, .. } => format!(
+                "Grant the capability with `with caps({action}) {{ ... }}` or run without --strict."
+            ),
             EngineError::DivisionByZero { .. } => {
-                vec!["Check the divisor before dividing.".into()]
+                "Ensure the divisor is not zero before dividing.".to_string()
             }
-            _ => Vec::new(),
+            EngineError::PipelineError { .. } => {
+                "Check the pipeline arguments and structure.".to_string()
+            }
+            EngineError::PipelinePlan { .. } => {
+                "A pipeline needs one command per segment, and a redirection needs a command to attach to."
+                    .to_string()
+            }
+            EngineError::NumericOverflow { .. } => {
+                "The result does not fit in a 64-bit integer; use floats or restructure the arithmetic."
+                    .to_string()
+            }
+            EngineError::UnknownField { help, .. } => help.clone(),
+            EngineError::MutationNotAllowed { .. } => {
+                "Reactive cells are read-only. Use an `unsafe` block to mutate them.".to_string()
+            }
+            EngineError::ParameterExpansion { .. } => {
+                "Set the parameter before expanding it, or use a default expansion such as `${parameter:-value}`."
+                    .to_string()
+            }
+            EngineError::IoError { .. } => {
+                "Check that the file path exists and is accessible.".to_string()
+            }
+            EngineError::Generic { .. } => {
+                "Review the command syntax and parameters.".to_string()
+            }
+            EngineError::Parse(_) => String::new(),
+            EngineError::PosixSyntax { .. } => {
+                "Check the POSIX shell syntax at this position.".to_string()
+            }
+            EngineError::CycleDetected { .. } => {
+                "Remove the circular dependency between reactive cells.".to_string()
+            }
+            EngineError::MatchNonExhaustive { .. } => {
+                "Add a catch-all arm (`_ =>`) to handle unmatched values.".to_string()
+            }
+            EngineError::Interrupted { .. } => {
+                "The command was interrupted by Ctrl+C.".to_string()
+            }
+        };
+        let parsed = matches!(self, EngineError::Parse(_));
+        let mut diagnostic = Diagnostic::engine(code, self.to_string());
+        if !parsed {
+            diagnostic = diagnostic.with_help(help);
         }
+        if let Some(span) = self.span()
+            && let Some(source) = span.source()
+        {
+            diagnostic = diagnostic.with_label(
+                Label::new(
+                    Arc::clone(source),
+                    SpanRange::new(span.offset(), span.len()),
+                )
+                .with_text(label),
+            );
+        }
+        diagnostic
     }
 }
 
-impl From<EngineError> for FshDiag {
-    fn from(err: EngineError) -> Self {
-        FshDiag::new(err)
+impl From<EngineError> for Diagnostic {
+    fn from(error: EngineError) -> Self {
+        error.diagnostic()
+    }
+}
+
+impl From<&EngineError> for Diagnostic {
+    fn from(error: &EngineError) -> Self {
+        error.diagnostic()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fshell_core::diagnostic::FailureClass;
+
+    #[test]
+    fn every_variant_keeps_its_code_help_and_label() {
+        let source = Arc::new(fshell_core::span::SourceFile::eval("echo hi"));
+        let span = Some(Span::new(Arc::clone(&source), SpanRange::new(0, 4)));
+        let cases = [
+            (
+                EngineError::VariableNotFound {
+                    name: "x".into(),
+                    span: span.clone(),
+                },
+                Code::VariableNotFound,
+            ),
+            (
+                EngineError::TypeMismatch {
+                    expected: "Int".into(),
+                    found: "String".into(),
+                    span: span.clone(),
+                },
+                Code::TypeError,
+            ),
+            (
+                EngineError::TypeConstraint {
+                    message: "wrong".into(),
+                    span: span.clone(),
+                },
+                Code::TypeConstraintError,
+            ),
+            (
+                EngineError::CapabilityDenied {
+                    cmd_name: "cat".into(),
+                    action: "read".into(),
+                    span: span.clone(),
+                },
+                Code::CapabilityDenied,
+            ),
+            (
+                EngineError::DivisionByZero { span: span.clone() },
+                Code::DivisionByZero,
+            ),
+            (
+                EngineError::PipelineError {
+                    message: "broken".into(),
+                    span: span.clone(),
+                },
+                Code::PipelineError,
+            ),
+            (
+                EngineError::UnknownField {
+                    field: "size".into(),
+                    help: "The records carry: name.".into(),
+                    span: span.clone(),
+                },
+                Code::UnknownField,
+            ),
+            (
+                EngineError::MutationNotAllowed {
+                    message: "read-only".into(),
+                    span: span.clone(),
+                },
+                Code::ImmutableVariable,
+            ),
+            (
+                EngineError::ParameterExpansion {
+                    parameter: "x".into(),
+                    message: "unset".into(),
+                    span: span.clone(),
+                },
+                Code::ParameterExpansion,
+            ),
+            (
+                EngineError::IoError {
+                    message: "denied".into(),
+                    span: span.clone(),
+                },
+                Code::IoError,
+            ),
+            (
+                EngineError::Generic {
+                    message: "failure".into(),
+                    span: span.clone(),
+                },
+                Code::EngineFailure,
+            ),
+            (
+                EngineError::PipelinePlan {
+                    message: "no command".into(),
+                    span: span.clone(),
+                },
+                Code::PipelinePlan,
+            ),
+            (
+                EngineError::NumericOverflow {
+                    message: "too large".into(),
+                    span: span.clone(),
+                },
+                Code::NumericOverflow,
+            ),
+            (
+                EngineError::CycleDetected { span: span.clone() },
+                Code::CycleDetected,
+            ),
+            (
+                EngineError::MatchNonExhaustive { span: span.clone() },
+                Code::RuntimeError,
+            ),
+            (
+                EngineError::Interrupted { span: span.clone() },
+                Code::Cancelled,
+            ),
+        ];
+        for (error, expected) in cases {
+            let diagnostic = error.diagnostic();
+            assert_eq!(diagnostic.code(), expected, "{error:?}");
+            assert_eq!(diagnostic.class(), FailureClass::Engine, "{error:?}");
+            assert!(diagnostic.help().is_some(), "{error:?}");
+            assert_eq!(diagnostic.labels().len(), 1, "{error:?}");
+            assert_eq!(diagnostic.labels()[0].source.name(), "<eval>");
+            assert_eq!(diagnostic.labels()[0].range, SpanRange::new(0, 4));
+            assert!(!diagnostic.message().contains('\u{2014}'), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_conversion_without_a_source_keeps_everything_but_the_label() {
+        let error = EngineError::DivisionByZero {
+            span: Some(Span::from((0, 4))),
+        };
+        let diagnostic = error.diagnostic();
+        assert_eq!(diagnostic.code(), Code::DivisionByZero);
+        assert!(diagnostic.labels().is_empty());
+    }
+
+    #[test]
+    fn a_parse_error_converts_through_the_same_path() {
+        let source = Arc::new(fshell_core::span::SourceFile::eval("echo 'unterminated"));
+        let error = EngineError::Parse(fshell_core::ParseError::SyntaxError {
+            message: "expected a value".into(),
+            span: Span::new(Arc::clone(&source), SpanRange::new(6, 12)),
+        });
+        let diagnostic = error.diagnostic();
+        assert_eq!(diagnostic.code(), Code::SyntaxError);
+        assert_eq!(diagnostic.labels()[0].range, SpanRange::new(6, 12));
     }
 }

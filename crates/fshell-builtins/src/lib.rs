@@ -4,14 +4,14 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
 #[cfg(feature = "ai")]
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
+#[allow(unused_imports)]
+use fshell_core::span::Span;
 #[allow(unused_imports)]
 use fshell_core::{ResourceHandle, Val};
 use fshell_engine::Env;
 #[allow(unused_imports)]
 use fshell_engine::{PipeSender, PipeStream};
-#[allow(unused_imports)]
-use miette::SourceSpan;
 use std::sync::Arc;
 
 #[cfg(feature = "ai")]
@@ -23,7 +23,7 @@ pub mod complete;
 pub mod csv;
 pub mod dev_env;
 pub mod diff;
-pub mod error;
+mod error;
 pub mod external;
 pub mod ff;
 pub mod files;
@@ -131,8 +131,8 @@ pub fn init(env: &Env) {
             args: Vec<Val>,
             env: &Env,
             tx: PipeSender,
-            span: Option<SourceSpan>,
-        ) -> Result<(), ShellError> {
+            span: Option<Span>,
+        ) -> Result<(), Diagnostic> {
             crate::ai::ai_main(input, args, env, tx, span)
         }
         entries.push(("ai".to_string(), Arc::new(ai_builtin)));
@@ -153,6 +153,7 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::env::ENV, env_builtin);
     env.register_command(&cmd::misc::WHICH, which_builtin);
     env.register_command(&cmd::misc::SLEEP, sleep_builtin);
+    env.register_async_command(&cmd::misc::LINT, lint_builtin);
     env.register_command(&cmd::fs::CD, cd_builtin);
     env.register_command(&cmd::fs::PWD, pwd_builtin);
     env.register_command(&cmd::fs::PUSHD, pushd_builtin);
@@ -184,7 +185,7 @@ pub fn init(env: &Env) {
     env.register_command(&integrations::FZF_INIT, fzf_init_builtin);
     env.register_command(&dev_env::EVAL_DIRENV, dev_env::eval_direnv_builtin);
     env.register_command(&dev_env::LOAD_ENV_FILE, dev_env::load_env_file_builtin);
-    env.register_command(&cmd::explain::EXPLAIN, explain_builtin);
+    env.register_async_command(&cmd::explain::EXPLAIN, explain_builtin);
     env.register_command(&cmd::fs::TYPE, type_builtin);
     env.register_command(&cmd::config::FUNCED, funced_builtin);
     env.register_command(&cmd::config::FUNCSAVE, funcsave_builtin);
@@ -264,7 +265,7 @@ mod tests {
         name: &str,
         args: Vec<Val>,
         tx: fshell_engine::PipeSender,
-    ) -> Result<(), fshell_core::ShellError> {
+    ) -> Result<(), fshell_core::Diagnostic> {
         let handler = env.get_builtin(name).unwrap();
         handler(None, args, env, tx, None)
     }
@@ -384,7 +385,7 @@ mod tests {
             tx,
         )
         .unwrap_err();
-        assert!(err.message.contains("No such file"), "got: {err}");
+        assert!(err.message().contains("No such file"), "got: {err}");
     }
 
     #[tokio::test]
@@ -394,7 +395,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(100);
 
         let err = call(&env, "ls", vec![Val::List(vec![])], tx).unwrap_err();
-        assert!(err.message.contains("for DIRECTORY"), "got: {err}");
+        assert!(err.message().contains("for DIRECTORY"), "got: {err}");
     }
 
     #[tokio::test]
@@ -416,7 +417,8 @@ mod tests {
         let (tx, _rx) = mpsc::channel(100);
         let err = call(&env, "ls", vec![Val::String(".".into())], tx).unwrap_err();
         assert!(
-            err.message.contains("Permission denied") || err.message.contains("Capability denied"),
+            err.message().contains("Permission denied")
+                || err.message().contains("Capability denied"),
             "got: {err}"
         );
     }
@@ -708,8 +710,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            err.message.contains("No such file or directory")
-                || err.message.contains("Failed to change directory"),
+            err.message().contains("No such file or directory")
+                || err.message().contains("Failed to change directory"),
             "got: {err}"
         );
     }
@@ -721,10 +723,10 @@ mod tests {
 
         let err = call(&env, "cd", vec![Val::List(vec![])], tx).unwrap_err();
         assert_eq!(
-            err.code,
+            err.code(),
             fshell_core::diagnostic::ErrorCode::InvalidArgument
         );
-        assert!(err.message.contains("for DIRECTORY"), "got: {err}");
+        assert!(err.message().contains("for DIRECTORY"), "got: {err}");
     }
 
     #[tokio::test]
@@ -767,7 +769,8 @@ mod tests {
 
         let err = call(&env, "cd", vec![Val::String(".".into())], tx).unwrap_err();
         assert!(
-            err.message.contains("Permission denied") || err.message.contains("Capability denied"),
+            err.message().contains("Permission denied")
+                || err.message().contains("Capability denied"),
             "got: {err}"
         );
     }
@@ -1440,7 +1443,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(100);
         let result = call(&env, "type", vec![], tx);
         assert!(result.is_err());
-        assert!(result.unwrap_err().message.contains("missing operand"));
+        assert!(result.unwrap_err().message().contains("missing operand"));
     }
 
     #[tokio::test]

@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::ai_provider::*;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
+use fshell_core::span::Span;
 use fshell_core::{Expr, Parser, PipelineStage, Stmt, Val};
 use fshell_engine::{ChatConfig, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,8 +42,8 @@ pub fn ai_main(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let raw: Vec<String> = args
         .iter()
         .filter_map(|v| match v {
@@ -219,7 +219,9 @@ pub fn extract_fsh_command(response: &str) -> String {
 }
 
 pub fn safety_check(command: &str) -> SafetyVerdict {
-    let mut parser = Parser::new(command);
+    let mut parser = Parser::new(command).with_source(std::sync::Arc::new(
+        fshell_core::span::SourceFile::eval(command),
+    ));
     let stmts = match parser.parse_statements() {
         Ok(s) => s,
         Err(_) => return SafetyVerdict::Blocked("Could not parse the generated command".into()),
@@ -274,8 +276,11 @@ pub fn collect_context(env: &Env) -> String {
     ctx
 }
 
-fn execute_generated(command: &str, env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn execute_generated(command: &str, env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     let stmts = Parser::new(command)
+        .with_source(std::sync::Arc::new(fshell_core::span::SourceFile::eval(
+            command,
+        )))
         .parse_statements()
         .map_err(|e| format!("Parse error in generated command: {e}"))?;
 
@@ -287,8 +292,7 @@ fn execute_generated(command: &str, env: &Env, tx: PipeSender) -> Result<(), She
             _ => {
                 tokio::task::block_in_place(|| {
                     handle.block_on(fshell_engine::eval_stmt(stmt, env, false))
-                })
-                .map_err(ShellError::from)?;
+                })?;
                 continue;
             }
         };
@@ -304,14 +308,12 @@ fn execute_generated(command: &str, env: &Env, tx: PipeSender) -> Result<(), She
                         &env_clone,
                         tx_clone,
                     ))
-                })
-                .map_err(ShellError::from)?;
+                })?;
             }
             _ => {
                 tokio::task::block_in_place(|| {
                     handle.block_on(fshell_engine::eval_stmt(stmt, env, false))
-                })
-                .map_err(ShellError::from)?;
+                })?;
             }
         }
     }
@@ -372,7 +374,7 @@ fn run_explain(
     model_override: Option<String>,
     command: &str,
     tx: PipeSender,
-) -> Result<(), ShellError> {
+) -> Result<(), Diagnostic> {
     if command.is_empty() {
         let msg = "Usage: ai --explain \"<fsh command>\"".to_string();
         send_string(tx, msg);

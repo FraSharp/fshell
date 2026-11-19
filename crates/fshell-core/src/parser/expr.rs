@@ -48,7 +48,7 @@ impl Parser {
                         return Err(ParseError::SyntaxError {
                             message: "String interpolation is not supported in match patterns"
                                 .to_string(),
-                            span: self.current_span(),
+                            span: self.error_span(),
                         });
                     }
                     let s = parts
@@ -63,7 +63,7 @@ impl Parser {
                 } else {
                     Err(ParseError::SyntaxError {
                         message: "Expected string literal pattern".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })
                 }
             }
@@ -75,7 +75,7 @@ impl Parser {
                     Expr::Float(f) => Ok(MatchPattern::Literal(LiteralPattern::Float(f))),
                     _ => Err(ParseError::SyntaxError {
                         message: "Expected numeric literal pattern".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     }),
                 }
             }
@@ -145,12 +145,12 @@ impl Parser {
 
     /// Parses a single expression.
     pub fn parse_expr(&mut self) -> Result<Expr, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
             let start = self.pos;
             let expr = self.parse_expr_with_pipeline(true)?;
-            let span = self.span_from(start);
+            let span = self.ast_span_from(start);
             Ok(Expr::Spanned {
                 expr: Box::new(expr),
                 span,
@@ -376,7 +376,7 @@ impl Parser {
         &mut self,
         allow_pipeline: bool,
     ) -> Result<Expr, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
             self.parse_expr_with_pipeline_inner(allow_pipeline)
@@ -652,7 +652,7 @@ impl Parser {
 
     /// Pratt parser entry for binary expressions with precedence.
     pub(crate) fn parse_expr_with_precedence(&mut self, min_prec: u8) -> Result<Expr, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
             self.parse_expr_with_precedence_inner(min_prec)
@@ -742,7 +742,7 @@ impl Parser {
                     }
                     None => {
                         return Err(ParseError::UnexpectedEof {
-                            span: self.current_span(),
+                            span: self.error_span(),
                         });
                     }
                 }
@@ -767,7 +767,7 @@ impl Parser {
                 || c == '@'
             {
                 path.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                    span: self.current_span(),
+                    span: self.error_span(),
                 })?);
             } else {
                 break;
@@ -776,7 +776,7 @@ impl Parser {
         if path.is_empty() {
             return Err(ParseError::SyntaxError {
                 message: "Expected path or bare string".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         Ok(Expr::String(vec![StringPart::unquoted(path)]))
@@ -810,7 +810,7 @@ impl Parser {
         Ok(if self.record_context {
             Expr::Spanned {
                 expr: Box::new(name),
-                span: self.span_from(start),
+                span: self.ast_span_from(start),
             }
         } else {
             name
@@ -969,7 +969,7 @@ impl Parser {
                         }
                         None => {
                             return Err(ParseError::UnexpectedEof {
-                                span: self.current_span(),
+                                span: self.error_span(),
                             });
                         }
                     }
@@ -1039,7 +1039,7 @@ impl Parser {
                                     construct: "squote",
                                     message: "Unterminated single-quoted string literal"
                                         .to_string(),
-                                    span: self.current_span(),
+                                    span: self.error_span(),
                                 });
                             }
                         }
@@ -1159,7 +1159,7 @@ impl Parser {
                 }
                 _ => {
                     let ch = self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?;
                     push_text(
                         &mut parts,
@@ -1184,7 +1184,7 @@ impl Parser {
             }
             return Err(ParseError::SyntaxError {
                 message: "Expected command argument".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         if !had_quoted_segment && parts.len() == 1 {
@@ -1226,7 +1226,7 @@ impl Parser {
     }
 
     pub(crate) fn parse_primary_expr(&mut self) -> Result<Expr, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_primary_expr_inner())
     }
@@ -1251,7 +1251,7 @@ impl Parser {
     }
 
     pub(crate) fn parse_atom(&mut self) -> Result<Expr, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_atom_inner())
     }
@@ -1390,7 +1390,7 @@ impl Parser {
                             .peek()
                             .map(|c| format!("'{c}'"))
                             .unwrap_or_else(|| "end of input".to_string()),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 };
                 // If $VAR is immediately followed by `/`, combine both into an
@@ -1454,14 +1454,14 @@ impl Parser {
                         break;
                     }
                     s.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?);
                 }
                 if !closed {
                     return Err(ParseError::Incomplete {
                         construct: "squote",
                         message: "Unterminated single-quoted string literal".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 Ok(Expr::String(vec![StringPart::Lit {
@@ -1563,7 +1563,7 @@ impl Parser {
                                 } else {
                                     s_val.push(self.next_char().ok_or_else(|| {
                                         ParseError::UnexpectedEof {
-                                            span: self.current_span(),
+                                            span: self.error_span(),
                                         }
                                     })?);
                                 }
@@ -1669,14 +1669,14 @@ impl Parser {
                     self.parse_bare_name()
                 } else if self.is_eof() {
                     Err(ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })
                 } else {
                     let c = self.peek().unwrap_or('\0');
                     Err(ParseError::ExpectedToken {
                         expected: "expression".to_string(),
                         found: format!("'{c}'"),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })
                 }
             }
@@ -1722,7 +1722,7 @@ impl Parser {
             if self.is_eof() || self.peek() == Some('|') {
                 return Err(ParseError::SyntaxError {
                     message: "empty pipeline in inline capture".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
             stages.push(self.parse_next_stage(stages.is_empty())?);
@@ -1732,7 +1732,7 @@ impl Parser {
             if self.peek() != Some('|') {
                 return Err(ParseError::SyntaxError {
                     message: "expected | to close inline pipeline".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
 
@@ -1797,7 +1797,7 @@ impl Parser {
         let parts =
             super::parse_string_parts_inner(&body).map_err(|e| ParseError::SyntaxError {
                 message: format!("invalid arithmetic expansion: {e}"),
-                span: self.span_from(start),
+                span: self.error_span_from(start),
             })?;
         self.pos = body_end + 2;
         Ok(Some(Expr::ArithmeticExpansion(Box::new(Expr::String(
@@ -1831,7 +1831,7 @@ impl Parser {
                     return Err(ParseError::Incomplete {
                         construct: "quoted string",
                         message: "Unterminated backquote substitution".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 Some('`') => break,
@@ -1845,7 +1845,7 @@ impl Parser {
                         return Err(ParseError::Incomplete {
                             construct: "quoted string",
                             message: "Unterminated backquote substitution".to_string(),
-                            span: self.current_span(),
+                            span: self.error_span(),
                         });
                     }
                 },
@@ -1856,7 +1856,7 @@ impl Parser {
             .parse_statements()
             .map_err(|e| ParseError::SyntaxError {
                 message: format!("invalid command in backquote substitution: {e}"),
-                span: self.span_from(start),
+                span: self.error_span_from(start),
             })?;
         Ok(Expr::Substitution(stmts))
     }
@@ -1904,7 +1904,7 @@ impl Parser {
             }
             return Err(ParseError::SyntaxError {
                 message: "expected ) to close process substitution".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
 
@@ -2013,12 +2013,12 @@ impl Parser {
                             "unknown parameter expansion modifier ':{}' (expected u, l, t, h, r, e, digits, -, =, ?, or +)",
                             c
                         ),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 None => {
                     return Err(ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
             }
@@ -2095,12 +2095,12 @@ impl Parser {
         if num_str.is_empty() {
             return Err(ParseError::SyntaxError {
                 message: "expected digits after '-'".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         let val: i64 = num_str.parse().map_err(|_| ParseError::SyntaxError {
             message: format!("number too large: {}", num_str),
-            span: self.current_span(),
+            span: self.error_span(),
         })?;
         Ok(if negative { -val } else { val })
     }
@@ -2119,12 +2119,12 @@ impl Parser {
         if num_str.is_empty() {
             return Err(ParseError::SyntaxError {
                 message: "expected digits".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         num_str.parse().map_err(|_| ParseError::SyntaxError {
             message: format!("number too large: {}", num_str),
-            span: self.current_span(),
+            span: self.error_span(),
         })
     }
 
@@ -2150,14 +2150,14 @@ impl Parser {
             match self.peek() {
                 None => {
                     return Err(ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 Some(c) if ends.contains(&c) => break,
                 Some('\\') => {
                     self.next_char();
                     let escaped = self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?;
                     flush(&mut parts, &mut current_lit);
                     parts.push(StringPart::Lit {
@@ -2175,7 +2175,7 @@ impl Parser {
                             Some(c) => text.push(c),
                             None => {
                                 return Err(ParseError::UnexpectedEof {
-                                    span: self.current_span(),
+                                    span: self.error_span(),
                                 });
                             }
                         }
@@ -2231,13 +2231,13 @@ impl Parser {
             name: "echo".to_string(),
             args: vec![value],
             env: Vec::new(),
-            span: miette::SourceSpan::new(0.into(), 0),
+            span: crate::span::Span::detached(),
         };
         Ok(Expr::Pipeline(Pipeline::new(vec![echo_stage])))
     }
 
     pub(crate) fn parse_if_expr(&mut self) -> Result<Expr, ParseError> {
-        let span = self.current_span();
+        let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
         stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_if_expr_inner())
     }
@@ -2256,7 +2256,7 @@ impl Parser {
         if self.at_posix_continuation("then") {
             return Err(ParseError::SyntaxError {
                 message: "POSIX `if ...; then` is not native syntax; use `if cond { ... }` or wrap the shell block in `sh { ... }`".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         // Parse then body (required block)
@@ -2277,7 +2277,7 @@ impl Parser {
             } else {
                 return Err(ParseError::SyntaxError {
                     message: "expected block or if after else".to_string(),
-                    span: self.current_span(),
+                    span: self.error_span(),
                 });
             }
         } else {
@@ -2301,7 +2301,7 @@ impl Parser {
                     return Err(ParseError::Incomplete {
                         construct: "dquote",
                         message: "Unterminated string literal".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 Some('"') => {
@@ -2399,7 +2399,7 @@ impl Parser {
                 Some(_) => {
                     current_lit.push(self.next_char().ok_or_else(|| {
                         ParseError::UnexpectedEof {
-                            span: self.current_span(),
+                            span: self.error_span(),
                         }
                     })?);
                 }
@@ -2434,7 +2434,7 @@ impl Parser {
                     return Err(ParseError::Incomplete {
                         construct: "triple_dquote",
                         message: "Unterminated triple-quoted string".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 Some('"')
@@ -2456,7 +2456,7 @@ impl Parser {
         }
 
         let dedented = dedent(&content);
-        let parts = parse_string_parts(&dedented, self.current_span())?;
+        let parts = parse_string_parts(&dedented, self.error_span())?;
         Ok(Expr::MultiLineString { parts })
     }
 
@@ -2468,7 +2468,7 @@ impl Parser {
             return Err(ParseError::ExpectedChar {
                 expected: '"',
                 found: self.peek().unwrap_or('\0'),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         self.next_char(); // opening "
@@ -2479,7 +2479,7 @@ impl Parser {
                     return Err(ParseError::Incomplete {
                         construct: "quoted string",
                         message: "Unterminated raw string literal".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 Some('"') => {
@@ -2512,7 +2512,7 @@ impl Parser {
                     return Err(ParseError::Incomplete {
                         construct: "triple_squote",
                         message: "Unterminated triple-single-quoted string".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
                 Some('\'')
@@ -2569,12 +2569,12 @@ impl Parser {
                     return Err(ParseError::Incomplete {
                         construct: "quoted string",
                         message: "Unterminated ANSI-C quoted string".to_string(),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     });
                 }
             }
         }
-        let interpreted = parse_ansi_escapes(&raw, self.current_span())?;
+        let interpreted = parse_ansi_escapes(&raw, self.error_span())?;
         Ok(Expr::AnsiCQuote(interpreted))
     }
 
@@ -2606,7 +2606,7 @@ impl Parser {
                                 return Err(ParseError::Incomplete {
                                     construct: "heredoc",
                                     message: "Unterminated here-document delimiter".to_string(),
-                                    span: self.current_span(),
+                                    span: self.error_span(),
                                 });
                             }
                         }
@@ -2626,7 +2626,7 @@ impl Parser {
                                 return Err(ParseError::Incomplete {
                                     construct: "heredoc",
                                     message: "Unterminated here-document delimiter".to_string(),
-                                    span: self.current_span(),
+                                    span: self.error_span(),
                                 });
                             }
                         }
@@ -2641,7 +2641,7 @@ impl Parser {
                             return Err(ParseError::Incomplete {
                                 construct: "heredoc",
                                 message: "Unterminated here-document delimiter".to_string(),
-                                span: self.current_span(),
+                                span: self.error_span(),
                             });
                         }
                     }
@@ -2659,7 +2659,7 @@ impl Parser {
         if delimiter.is_empty() && !quoted {
             return Err(ParseError::SyntaxError {
                 message: "here-document delimiter is missing".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         // Skip only horizontal whitespace after delimiter; the outer `parse_pipeline` will handle following `> file` redirects before body.
@@ -2736,7 +2736,7 @@ impl Parser {
             return Err(ParseError::Incomplete {
                 construct: "heredoc",
                 message: "Unterminated here-document".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         Ok(content)
@@ -2762,7 +2762,7 @@ impl Parser {
         if quoted {
             Ok(Expr::RawMultiLineString(body))
         } else {
-            let parts = parse_string_parts(&body, self.current_span())?;
+            let parts = parse_string_parts(&body, self.error_span())?;
             Ok(Expr::MultiLineString { parts })
         }
     }
@@ -2786,7 +2786,7 @@ impl Parser {
         if !matches!(self.peek(), None | Some('\n') | Some('\r')) {
             return Err(ParseError::SyntaxError {
                 message: "a here-document header must end its line".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
         self.consume_line_ending();
@@ -2823,7 +2823,7 @@ impl Parser {
         let mut val_str = String::new();
         if self.peek() == Some('-') {
             val_str.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                span: self.current_span(),
+                span: self.error_span(),
             })?);
         }
 
@@ -2835,7 +2835,7 @@ impl Parser {
             if c.is_ascii_digit() {
                 last_was_underscore = false;
                 val_str.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                    span: self.current_span(),
+                    span: self.error_span(),
                 })?);
             } else if c == '_' {
                 self.next_char(); // skip underscores
@@ -2843,18 +2843,18 @@ impl Parser {
             } else if c == '.' && !has_dot && !has_exp {
                 has_dot = true;
                 val_str.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                    span: self.current_span(),
+                    span: self.error_span(),
                 })?);
             } else if (c == 'e' || c == 'E') && !has_exp {
                 has_exp = true;
                 val_str.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                    span: self.current_span(),
+                    span: self.error_span(),
                 })?);
                 if let Some(next_c) = self.peek()
                     && (next_c == '+' || next_c == '-')
                 {
                     val_str.push(self.next_char().ok_or_else(|| ParseError::UnexpectedEof {
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?);
                 }
             } else {
@@ -2865,7 +2865,7 @@ impl Parser {
         if last_was_underscore {
             return Err(ParseError::SyntaxError {
                 message: "Trailing underscore in number literal".to_string(),
-                span: self.current_span(),
+                span: self.error_span(),
             });
         }
 
@@ -2899,7 +2899,7 @@ impl Parser {
                     .parse::<f64>()
                     .map_err(|e| ParseError::SyntaxError {
                         message: format!("Invalid float: {}", e),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?;
                 return Ok(Expr::Float(f));
             } else {
@@ -2907,7 +2907,7 @@ impl Parser {
                     .parse::<i64>()
                     .map_err(|e| ParseError::SyntaxError {
                         message: format!("Invalid integer: {}", e),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?;
                 return Ok(Expr::Int(i));
             }
@@ -2956,7 +2956,7 @@ impl Parser {
                     .parse::<f64>()
                     .map_err(|e| ParseError::SyntaxError {
                         message: format!("Invalid float: {}", e),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?;
                 let scaled = f * factor as f64;
                 if scaled.is_infinite() || scaled.is_nan() {
@@ -2966,7 +2966,7 @@ impl Parser {
                             val_str,
                             &raw_suffix[..consumed]
                         ),
-                        span: self.span_from(start),
+                        span: self.error_span_from(start),
                     });
                 }
                 // If scaled value is integral and fits in i64, return Int for type stability.
@@ -2979,7 +2979,7 @@ impl Parser {
                     .parse::<i64>()
                     .map_err(|e| ParseError::SyntaxError {
                         message: format!("Invalid integer: {}", e),
-                        span: self.current_span(),
+                        span: self.error_span(),
                     })?;
                 let scaled = i
                     .checked_mul(factor)
@@ -2991,7 +2991,7 @@ impl Parser {
                             i,
                             factor
                         ),
-                        span: self.span_from(start),
+                        span: self.error_span_from(start),
                     })?;
                 return Ok(Expr::Int(scaled));
             }
@@ -3006,7 +3006,7 @@ impl Parser {
                 "Unknown size suffix '{}' after number. Valid units: B, KB (1000), MB, GB, TB, PB, EB and KiB (1024), MiB, GiB, TiB, PiB, EiB, or shorthand K/M/G/T/P/E (1024-based). Use no space, e.g., 100KB or 1.5MiB, or plain bytes like 1_000_000",
                 raw_suffix
             ),
-            span: self.span_from(start),
+            span: self.error_span_from(start),
         })
     }
 }

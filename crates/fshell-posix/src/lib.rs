@@ -45,8 +45,11 @@ pub type ExitCode = i32;
 /// both do).
 pub fn install_engine_hooks() {
     fshell_engine::register_posix_handler(
-        |content: String, args: Vec<String>, env: fshell_engine::Env, capture: bool| async move {
-            let parsed = parse_posix_script(&content)?;
+        |source: std::sync::Arc<fshell_core::span::SourceFile>,
+         args: Vec<String>,
+         env: fshell_engine::Env,
+         capture: bool| async move {
+            let parsed = parser::parse_posix_source(source)?;
             let cfg = EvalConfig {
                 positional: args,
                 ..Default::default()

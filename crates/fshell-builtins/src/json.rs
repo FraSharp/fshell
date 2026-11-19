@@ -9,15 +9,15 @@
 //! `.items[]`. A path that does not exist selects `null` rather than failing,
 //! so probing optional fields is safe.
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
 };
 use fshell_engine::json::{StreamDecoder, send_value};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 
 /// Stands in for a path that does not exist.
 const NULL: serde_json::Value = serde_json::Value::Null;
@@ -148,12 +148,12 @@ pub fn json_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let query = match args.operand("QUERY").map(Val::to_text) {
         Some(text) => Some(
             Query::parse(&text)
-                .map_err(|message| ShellError::new(ErrorCode::InvalidArgument, message))?,
+                .map_err(|message| Diagnostic::for_code(ErrorCode::InvalidArgument, message))?,
         ),
         None => None,
     };
@@ -209,8 +209,8 @@ pub fn json_builtin(
                         .await;
                     }
                 },
-                PipelinePayload::Structured(document) => {
-                    let _ = tx.send(PipelinePayload::Structured(document)).await;
+                PipelinePayload::Control(document) => {
+                    let _ = tx.send(PipelinePayload::Control(document)).await;
                 }
             }
         }
@@ -269,8 +269,12 @@ async fn select_into_pipeline(
 
 /// Report a stage failure the way the engine's boundary operators do.
 async fn report(env: &Env, tx: &PipeSender, message: String) {
-    env.report_stage_error();
-    let _ = tx.send(PipelinePayload::Structured(message.into())).await;
+    let diag = fshell_core::diagnostic::Diagnostic::engine(
+        fshell_core::diagnostic::ErrorCode::PipelineError,
+        message,
+    );
+    env.record_stage_failure(diag.clone());
+    let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
 }
 
 #[cfg(test)]

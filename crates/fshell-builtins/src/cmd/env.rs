@@ -2,21 +2,21 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::error::BuiltinError;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, OptionSyntax, Positional, Shadowing,
     Signature, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 /// Render one exported variable. The `env` map's key set is the export
 /// attribute; a key's current value is the shell variable's when it has one,
 /// and the map's own value otherwise. `Val::Null` marks a name exported while
 /// it has no value, so it is absent from the environment a child would see.
-fn show_env_vars(env: &Env, tx: PipeSender) -> Result<(), ShellError> {
+fn show_env_vars(env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     env.enforce_capability("env", CapAction::ReadEnv("*".to_string()))?;
     env.ensure_env_populated();
     let entries: Vec<(String, String)> = {
@@ -104,8 +104,8 @@ pub fn export_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let universal = args.flag("universal");
     let words = args.rest();
     if words.is_empty() {
@@ -123,6 +123,11 @@ pub fn export_builtin(
             }
             .into());
         };
+        if let Some(error) =
+            fshell_engine::reserved_variable(word.split('=').next().unwrap_or(word))
+        {
+            return Err(error);
+        }
         if let Some((key, text)) = word.split_once('=') {
             // `NAME=` with a following word is the spaced form `NAME= value`;
             // otherwise an empty value is the literal `NAME=`.
@@ -171,7 +176,7 @@ pub fn export_builtin(
     Ok(())
 }
 
-fn set_exported(env: &Env, key: &str, value: Val, universal: bool) -> Result<(), ShellError> {
+fn set_exported(env: &Env, key: &str, value: Val, universal: bool) -> Result<(), Diagnostic> {
     if key.is_empty() {
         return Err(BuiltinError::InvalidArgument {
             cmd: "export".to_string(),
@@ -213,8 +218,8 @@ pub fn env_builtin(
     _args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     show_env_vars(env, tx)
 }
 
@@ -223,8 +228,8 @@ pub fn set_universal_builtin(
     args: Vec<Val>,
     env: &Env,
     _tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.is_empty() {
         return Err(BuiltinError::MissingArgument {
             cmd: "set-universal".into(),
@@ -249,8 +254,8 @@ pub fn unset_universal_builtin(
     args: Vec<Val>,
     env: &Env,
     _tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     if args.is_empty() {
         return Err(BuiltinError::MissingArgument {
             cmd: "unset-universal".into(),

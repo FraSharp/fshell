@@ -99,6 +99,77 @@ fn external_pipeline_preserves_bytes_across_stages_without_loss() -> io::Result<
 }
 
 #[test]
+fn a_lone_string_value_reaches_an_external_command_as_one_line() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            r#"let s = "abc"; $s | /usr/bin/wc -c | /usr/bin/tr -d ' '"#,
+        ])
+        .run()
+        .expect("string value through an external command");
+    assert_output(&output, 0, b"4\n", b"");
+    fixture.close()
+}
+
+#[test]
+fn an_empty_string_value_reaches_an_external_command_as_a_blank_line() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            r#"let s = ""; $s | /usr/bin/wc -c | /usr/bin/tr -d ' '"#,
+        ])
+        .run()
+        .expect("empty string value through an external command");
+    assert_output(&output, 0, b"1\n", b"");
+    fixture.close()
+}
+
+#[test]
+fn binary_records_cross_an_external_boundary_unchanged() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let bytes = [0x00, 0x01, 0xff, b'A', b'\n', b'B'];
+    fixture.create_file("binary.dat", &bytes)?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "cat binary.dat | /bin/sh -c '/bin/cat > copied.dat'",
+        ])
+        .run()
+        .expect("binary value through an external command");
+    assert_output(&output, 0, b"", b"");
+    assert_eq!(fixture.read_file("copied.dat")?, bytes);
+    fixture.close()
+}
+
+#[test]
+fn every_failing_stage_reports_its_own_diagnostic() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args([
+            "--native",
+            "-c",
+            "setopt pipefail; first_missing | second_missing | count",
+        ])
+        .run()
+        .expect("two failing stages");
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    // Stages run concurrently, so only per-stream FIFO is guaranteed; the
+    // order between the two stages' diagnostics is not.
+    let stderr = String::from_utf8_lossy(&output.capture.stderr);
+    assert!(stderr.contains("first_missing"), "missing first: {stderr}");
+    assert!(
+        stderr.contains("second_missing"),
+        "missing second: {stderr}"
+    );
+    fixture.close()
+}
+
+#[test]
 fn external_process_inherits_fixture_working_directory_and_environment() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?

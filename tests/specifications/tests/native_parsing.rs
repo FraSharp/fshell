@@ -6,6 +6,12 @@ use fshell_core::{
 };
 use std::ops::Range;
 
+fn parser(source: &str) -> Parser {
+    Parser::new(source).with_source(std::sync::Arc::new(fshell_core::span::SourceFile::eval(
+        source,
+    )))
+}
+
 fn expression(expr: Expr, bytes: Range<usize>) -> Expr {
     Expr::Spanned {
         expr: Box::new(expr),
@@ -49,7 +55,7 @@ fn command(name: &str, args: Vec<Expr>, bytes: Range<usize>) -> PipelineStage {
 }
 
 fn pipeline(source: &str) -> Pipeline {
-    let mut parser = Parser::new(source);
+    let mut parser = parser(source);
     let result = parser.parse_pipeline().expect("complete valid pipeline");
     assert!(
         parser
@@ -65,7 +71,7 @@ fn pipeline(source: &str) -> Pipeline {
 fn arithmetic_precedence_and_left_associativity_have_distinct_complete_trees() {
     let source = "2 + 3 * 4";
     assert_eq!(
-        Parser::new(source).parse_statements().expect("precedence"),
+        parser(source).parse_statements().expect("precedence"),
         [expression_statement(
             binary(
                 BinOp::Add,
@@ -77,9 +83,7 @@ fn arithmetic_precedence_and_left_associativity_have_distinct_complete_trees() {
     );
     let source = "9 - 3 - 1";
     assert_eq!(
-        Parser::new(source)
-            .parse_statements()
-            .expect("associativity"),
+        parser(source).parse_statements().expect("associativity"),
         [expression_statement(
             binary(
                 BinOp::Sub,
@@ -95,7 +99,7 @@ fn arithmetic_precedence_and_left_associativity_have_distinct_complete_trees() {
 fn parentheses_change_grouping_and_retain_the_inner_source_span() {
     let source = "(2 + 3) * 4";
     assert_eq!(
-        Parser::new(source)
+        parser(source)
             .parse_statements()
             .expect("grouped expression"),
         [expression_statement(
@@ -113,7 +117,7 @@ fn parentheses_change_grouping_and_retain_the_inner_source_span() {
 fn boolean_operators_in_a_declaration_are_value_operators_not_status_chains() {
     let source = "let accept=true && false || true";
     assert_eq!(
-        Parser::new(source)
+        parser(source)
             .parse_statements()
             .expect("boolean declaration"),
         [statement(
@@ -147,9 +151,7 @@ fn statement_level_and_or_chain_command_statuses_in_source_order() {
         )
     };
     assert_eq!(
-        Parser::new(source)
-            .parse_statements()
-            .expect("status chain"),
+        parser(source).parse_statements().expect("status chain"),
         [Stmt::Or(
             Box::new(Stmt::And(
                 Box::new(cmd("left", 0..4)),
@@ -164,9 +166,7 @@ fn statement_level_and_or_chain_command_statuses_in_source_order() {
 fn keyword_prefixes_remain_assignment_names() {
     let source = "letter=1;letdown=2";
     assert_eq!(
-        Parser::new(source)
-            .parse_statements()
-            .expect("assignment names"),
+        parser(source).parse_statements().expect("assignment names"),
         [
             statement(
                 Stmt::Assign {
@@ -203,9 +203,7 @@ fn structured_map_and_list_preserve_order_types_and_nested_spans() {
         ("b".into(), expression(Expr::Bool(true), 15..19)),
     ]);
     assert_eq!(
-        Parser::new(source)
-            .parse_statements()
-            .expect("structured value"),
+        parser(source).parse_statements().expect("structured value"),
         [expression_statement(map, 0..20)]
     );
 }
@@ -215,9 +213,7 @@ fn unicode_source_spans_count_bytes_instead_of_characters() {
     let source = "['α🙂',9]";
     assert_eq!(source.len(), 12);
     assert_eq!(
-        Parser::new(source)
-            .parse_statements()
-            .expect("Unicode list"),
+        parser(source).parse_statements().expect("Unicode list"),
         [expression_statement(
             Expr::List(vec![
                 expression(literal("α🙂", QuoteKind::Single), 1..9),
@@ -427,7 +423,7 @@ fn native_redirection_identifiers_are_values_and_quoted_targets_are_literals() {
 fn malformed_delimiters_keep_error_identity_and_unicode_byte_locations() {
     let source = "let value='é';let bad=(1]";
     assert_eq!(
-        Parser::new(source)
+        parser(source)
             .parse_statements()
             .expect_err("mismatched parenthesis"),
         ParseError::ExpectedChar {
@@ -438,7 +434,7 @@ fn malformed_delimiters_keep_error_identity_and_unicode_byte_locations() {
     );
     let source = "{\"a\"Ω1}";
     assert_eq!(
-        Parser::new(source)
+        parser(source)
             .parse_statements()
             .expect_err("missing map colon"),
         ParseError::ExpectedChar {
@@ -453,11 +449,11 @@ fn malformed_delimiters_keep_error_identity_and_unicode_byte_locations() {
 fn missing_declaration_value_is_an_eof_error_at_the_input_boundary() {
     let source = "let bad=";
     assert_eq!(
-        Parser::new(source)
+        parser(source)
             .parse_statements()
             .expect_err("incomplete declaration"),
         ParseError::UnexpectedEof {
-            span: (source.len(), 1).into()
+            span: (source.len(), 0).into()
         }
     );
 }
@@ -465,7 +461,7 @@ fn missing_declaration_value_is_an_eof_error_at_the_input_boundary() {
 #[test]
 fn a_lone_slash_after_a_command_word_is_a_path_argument_not_division() {
     let source = "ls / | count";
-    let Stmt::Expr(expr) = Parser::new(source).parse_statements().expect("pipeline")[0]
+    let Stmt::Expr(expr) = parser(source).parse_statements().expect("pipeline")[0]
         .unpack()
         .clone()
     else {
@@ -484,7 +480,7 @@ fn a_lone_slash_after_a_command_word_is_a_path_argument_not_division() {
 
     let source = "total / 2";
     assert_eq!(
-        Parser::new(source).parse_statements().expect("division"),
+        parser(source).parse_statements().expect("division"),
         [expression_statement(
             binary(BinOp::Div, Expr::Ident("total".into()), Expr::Int(2)),
             0..source.len()
@@ -497,7 +493,7 @@ fn statements_on_one_line_need_a_separator_unless_a_block_closes_the_first() {
     for source in ["let a = 1 2", "b = 1 2", "let m = {a: 1} echo b"] {
         assert!(
             matches!(
-                Parser::new(source).parse_statements(),
+                parser(source).parse_statements(),
                 Err(ParseError::SyntaxError { .. })
             ),
             "{source:?} must not split into two statements"
@@ -513,7 +509,7 @@ fn statements_on_one_line_need_a_separator_unless_a_block_closes_the_first() {
         "while false { } echo done",
     ] {
         assert!(
-            Parser::new(source).parse_statements().is_ok(),
+            parser(source).parse_statements().is_ok(),
             "{source:?} is separated"
         );
     }
@@ -521,7 +517,7 @@ fn statements_on_one_line_need_a_separator_unless_a_block_closes_the_first() {
 
 #[test]
 fn spaced_assignment_takes_the_declaration_value_grammar() {
-    let value = |source: &str| match Parser::new(source).parse_statements().expect("binding")[..] {
+    let value = |source: &str| match parser(source).parse_statements().expect("binding")[..] {
         [ref stmt] => match stmt.unpack() {
             Stmt::Let { expr, .. } | Stmt::Assign { expr, .. } => {
                 serde_json::to_value(expr).expect("serializable expression")
@@ -547,7 +543,7 @@ fn spaced_assignment_takes_the_declaration_value_grammar() {
 
 #[test]
 fn angle_brackets_compare_in_value_contexts_and_redirect_in_commands() {
-    let value = |source: &str| match Parser::new(source).parse_statements().expect("binding")[..] {
+    let value = |source: &str| match parser(source).parse_statements().expect("binding")[..] {
         [ref stmt] => match stmt.unpack() {
             Stmt::Let { expr, .. } => serde_json::to_value(expr.unpack()).expect("serializable"),
             other => unreachable!("not a binding: {other:?}"),
@@ -568,9 +564,7 @@ fn angle_brackets_compare_in_value_contexts_and_redirect_in_commands() {
         value("let c = count >= 3"),
         comparison(BinOp::Gte, Expr::Ident("count".into()), Expr::Int(3))
     );
-    let Stmt::Expr(expr) = Parser::new("echo hi > out")
-        .parse_statements()
-        .expect("command")[0]
+    let Stmt::Expr(expr) = parser("echo hi > out").parse_statements().expect("command")[0]
         .unpack()
         .clone()
     else {
@@ -585,7 +579,7 @@ fn angle_brackets_compare_in_value_contexts_and_redirect_in_commands() {
 
 #[test]
 fn a_line_that_starts_with_a_path_is_a_new_statement() {
-    let statements = Parser::new("let x = 1\n/bin/echo hi\nlet y = 2\n+ 3")
+    let statements = parser("let x = 1\n/bin/echo hi\nlet y = 2\n+ 3")
         .parse_statements()
         .expect("statements");
     assert_eq!(statements.len(), 3, "{statements:#?}");
@@ -599,7 +593,7 @@ fn a_line_that_starts_with_a_path_is_a_new_statement() {
 fn an_operator_without_a_right_operand_is_an_expected_expression_error() {
     let source = "1++";
     assert_eq!(
-        Parser::new(source)
+        parser(source)
             .parse_statements()
             .expect_err("dangling operator"),
         ParseError::ExpectedToken {
@@ -620,7 +614,7 @@ fn a_source_operand_is_a_command_word_so_a_dotted_name_is_a_path() {
         ("source lib.fsh", literal("lib.fsh", QuoteKind::Unquoted)),
         ("source \"lib.fsh\"", literal("lib.fsh", QuoteKind::Double)),
     ] {
-        let statements = Parser::new(source).parse_statements().expect("source");
+        let statements = parser(source).parse_statements().expect("source");
         let [Stmt::Source { path: parsed, bash }] =
             statements.iter().map(Stmt::unpack).collect::<Vec<_>>()[..]
         else {

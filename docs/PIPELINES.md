@@ -90,16 +90,26 @@ each pipeline stage runs in its own spawned `tokio` task connected by bounded `t
 channels pass `PipelinePayload` items (`crates/fshell-engine/src/pipeline.rs`):
 
 ```rust
+pub enum ControlPayload {
+    Stderr(StderrPayload),
+    Diagnostic(Diagnostic),
+}
+
+pub enum StderrPayload {
+    Text(String),
+    Bytes(bytes::Bytes),
+}
+
 pub enum PipelinePayload {
     Data(Arc<Val>),
-    Bytes(Vec<u8>),
-    Structured(FshDiag),
+    Bytes(bytes::Bytes),
+    Control(ControlPayload),
 }
 ```
 
 - **`Data(Arc<Val>)`**: structured values wrapped in `Arc` for $O(1)$ zero-copy forwarding between stages.
 - **`Bytes(Vec<u8>)`**: raw binary chunks from external subprocess stdout pipes. when fed into structured transformers (`filter`, `map`), bytes are line-buffered into `Val::String` instances automatically.
-- **`Structured(FshDiag)`**: structured diagnostics and runtime errors propagated in-band through the stream.
+- **`Control(ControlPayload)`**: stderr text or bytes and diagnostics. control payloads bypass data-consuming stages on one ordered stream per pipeline, so a redirection decides where they go (`2>&1` renders a diagnostic as compact data) without deciding whether the stage failed.
 
 ### pipeline lifecycles
 
@@ -469,6 +479,8 @@ ps | map command cpu | sort cpu desc | limit 5 | @bar
 every pipeline execution updates the shell status register (`$?`):
 - if all stages succeed, exit status is `0`.
 - if a stage fails, its exit status or error code is recorded.
+
+a stage's diagnostic is classified once, from its effective class: an engine failure aborts the statement, a command failure leaves its status (127 when the command was not found, 126 when it could not be executed, 1 for a redirection or a builtin's failure), and an advisory leaves the status alone. `errexit`, `pipefail`, `try --status`, `$?` and `$last_error` all read that one classification, and a configured `error_policy` may deny an advisory into a command failure or allow it into silence before classification sees it.
 
 ### `pipefail` option
 

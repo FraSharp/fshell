@@ -8,10 +8,10 @@
 //! command that addresses it.
 
 use fshell_core::Val;
-use fshell_core::{FxIndexMap, ShellError};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, FxIndexMap};
 use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Flag, Signature};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -223,7 +223,13 @@ fn config() -> Finding {
             );
         }
     };
-    if let Err(error) = fshell_core::Parser::new(&text).parse_statements() {
+    if let Err(error) = fshell_core::Parser::new(&text)
+        .with_source(std::sync::Arc::new(fshell_core::span::SourceFile::new(
+            init.display().to_string(),
+            text.as_str(),
+        )))
+        .parse_statements()
+    {
         return Finding::fail(
             "config",
             format!("{} does not parse: {error}", init.display()),
@@ -571,8 +577,8 @@ pub async fn doctor_builtin(
     args: Arguments,
     env: Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let quiet = args.flag("quiet");
 
     let findings = diagnose(&env);
@@ -599,7 +605,7 @@ pub async fn doctor_builtin(
         .iter()
         .any(|finding| finding.status == Status::Fail);
     if failed {
-        return Err(ShellError::condition_false());
+        return Err(Diagnostic::condition_false());
     }
     Ok(())
 }

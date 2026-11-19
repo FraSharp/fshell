@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
@@ -548,9 +548,12 @@ pub fn help_builtin(
     args: Vec<Val>,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
-    let color = env.options.read().error_color;
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    let color = fshell_render::color_enabled(
+        env.options.read().error_color,
+        std::io::IsTerminal::is_terminal(&std::io::stdout()),
+    );
 
     // Parse flags from the argument list
     let str_args: Vec<String> = args

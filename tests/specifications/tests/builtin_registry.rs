@@ -32,10 +32,6 @@ fn grep_requests_bytes_and_is_a_query_while_record_queries_retain_records() {
 #[test]
 fn handler_replacement_does_not_inherit_the_previous_input_contract() {
     let env = registered_environment();
-    #[expect(
-        clippy::result_large_err,
-        reason = "BuiltinHandler fixes the production ShellError return type"
-    )]
     let replacement: BuiltinHandler = Arc::new(|_, _, _, _, _| Ok(()));
     env.register_builtin("grep", replacement);
     assert_eq!(env.builtin_contract("grep").input, InputPreference::Records);
@@ -63,10 +59,6 @@ fn alias_function_and_disabled_builtin_each_shadow_query_metadata() {
 #[test]
 fn explicit_contract_registration_restores_only_the_requested_metadata() {
     let env = Env::for_command();
-    #[expect(
-        clippy::result_large_err,
-        reason = "BuiltinHandler fixes the production ShellError return type"
-    )]
     let handler: BuiltinHandler = Arc::new(|_, _, _, _, _| Ok(()));
     env.register_builtin_with_contract(
         "probe-query",

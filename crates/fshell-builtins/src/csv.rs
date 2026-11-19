@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::span::Span;
 use fshell_engine::command::{Arguments, CommandSpec, Contract, Example, Signature};
 use fshell_engine::csv::Decoder;
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::sync::Arc;
 
 pub static CSV: CommandSpec = CommandSpec {
@@ -29,8 +29,8 @@ pub fn csv_builtin(
     _args: Arguments,
     _env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let Some(mut rx) = in_rx else {
         return Ok(());
     };
@@ -40,7 +40,7 @@ pub fn csv_builtin(
             let records = match payload {
                 PipelinePayload::Data(value) => decoder.line(&value.to_text()),
                 PipelinePayload::Bytes(bytes) => decoder.bytes(&bytes),
-                PipelinePayload::Structured(_) => Vec::new(),
+                PipelinePayload::Control(_) => Vec::new(),
             };
             if !send(&tx, records).await {
                 return;

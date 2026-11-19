@@ -3,15 +3,15 @@
 
 use crate::error::BuiltinError;
 use crate::utils::resolve_user_path;
-use fshell_core::ShellError;
+use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::lock::Mutex;
+use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, OptionSyntax, Positional, Signature, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -113,7 +113,7 @@ pub fn get_frecency_db_path() -> Option<PathBuf> {
     fshell_engine::config_dir().map(|d| d.join("frecency.db"))
 }
 
-pub fn log_frecency_visit(path: &std::path::Path) -> Result<(), ShellError> {
+pub fn log_frecency_visit(path: &std::path::Path) -> Result<(), Diagnostic> {
     let path_str = path.to_string_lossy().to_string();
     let db_path = match get_frecency_db_path() {
         Some(p) => p,
@@ -317,8 +317,8 @@ pub fn z_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    _span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    _span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let words = args.rest();
     if words.is_empty() {
         let db_path = match get_frecency_db_path() {
@@ -437,8 +437,8 @@ pub fn zi_builtin(
     args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let (fragments, subdirectory_only) = match_terms(&args);
 
     let db_path = match get_frecency_db_path() {
@@ -527,7 +527,7 @@ pub fn zi_builtin(
                     if output.status.success() {
                         let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
                         if selected.is_empty() {
-                            return Err(ShellError::new(
+                            return Err(Diagnostic::for_code(
                                 ErrorCode::Cancelled,
                                 "Interactive selection cancelled",
                             )
@@ -535,7 +535,7 @@ pub fn zi_builtin(
                         }
                         selected
                     } else {
-                        return Err(ShellError::new(
+                        return Err(Diagnostic::for_code(
                             ErrorCode::Cancelled,
                             "Interactive selection cancelled",
                         )
@@ -578,23 +578,25 @@ pub fn zi_builtin(
 
         if read_res.is_err() {
             return Err(
-                ShellError::new(ErrorCode::IoError, "Failed to read input").maybe_with_span(span)
+                Diagnostic::for_code(ErrorCode::IoError, "Failed to read input")
+                    .maybe_with_span(span),
             );
         }
 
         let input_trimmed = input.trim();
         if input_trimmed.eq_ignore_ascii_case("q") {
-            return Err(
-                ShellError::new(ErrorCode::Cancelled, "Interactive selection cancelled")
-                    .maybe_with_span(span),
-            );
+            return Err(Diagnostic::for_code(
+                ErrorCode::Cancelled,
+                "Interactive selection cancelled",
+            )
+            .maybe_with_span(span));
         }
 
         match input_trimmed.parse::<usize>() {
             Ok(idx) if idx > 0 && idx <= displayed_count => candidates[idx - 1].clone(),
             _ => {
                 return Err(
-                    ShellError::new(ErrorCode::InvalidArgument, "Invalid selection")
+                    Diagnostic::for_code(ErrorCode::InvalidArgument, "Invalid selection")
                         .maybe_with_span(span),
                 );
             }

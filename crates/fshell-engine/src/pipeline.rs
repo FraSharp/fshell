@@ -6,15 +6,17 @@ use crate::eval::{
     decode_yaml_documents, json_value_to_val, run_document_boundary, stmt_label, val_to_json_value,
 };
 use crate::{
-    CapAction, EngineError, Env, ExprOutcome, LocalScope, PendingSuggestion, PipeSender,
-    PipeStream, PipelinePayload, SuggestionMode, cmp_vals, eval_expr, eval_expr_flow, eval_stmt,
-    expand_alias_with_args, get_suggested_command, is_external_command_at, pipeline_channel_size,
-    render_bar_chart, render_table, run_boundary_operator,
+    CapAction, ControlPayload, EngineError, Env, ExprOutcome, LocalScope, PendingSuggestion,
+    PipeSender, PipeStream, PipelinePayload, StderrPayload, SuggestionMode, cmp_vals, eval_expr,
+    eval_expr_flow, eval_stmt, expand_alias_with_args, get_suggested_command,
+    is_external_command_at, pipeline_channel_size, render_bar_chart, render_table,
+    run_boundary_operator,
 };
+use fshell_core::diagnostic::Diagnostic;
 use fshell_core::lock::{Mutex, RwLock};
 use fshell_core::{
-    Expr, FshDiag, Parser, Pipeline, PipelineStage, SerializationFormat, Stmt, StringPart,
-    TypeConstraint, Val,
+    Expr, Parser, Pipeline, PipelineStage, SerializationFormat, Stmt, StringPart, TypeConstraint,
+    Val,
 };
 use fshell_hash::FxHashSet;
 use std::future::Future;
@@ -27,7 +29,7 @@ use ustr::ustr;
 
 /// Expand a command's argument words into its argument values: each word is
 /// evaluated, then globs and brace expansions apply where its quoting allows.
-pub(crate) async fn expand_command_args(args: &[Expr], env: &Env) -> Result<Vec<Val>, EngineError> {
+pub(crate) async fn expand_command_args(args: &[Expr], env: &Env) -> Result<Vec<Val>, Diagnostic> {
     let mut evaluated_args = Vec::with_capacity(args.len());
     // Source quoting per argument, kept beside the values rather than inside
     // them: quoting describes the word, not the value, so it has no place on
@@ -56,11 +58,14 @@ pub(crate) async fn expand_command_args(args: &[Expr], env: &Env) -> Result<Vec<
             crate::glob::expand_args_with_words(evaluated_args, &word_origins, &env)
         })
         .await
-        .map_err(|e| format!("Glob expansion task failed: {}", e))?
-        .map_err(EngineError::from)
+        .map_err(|e| EngineError::PipelineError {
+            message: format!("Glob expansion task failed: {e}"),
+            span: None,
+        })?
+        .map_err(|e| EngineError::from(e).diagnostic())
     } else {
         crate::glob::expand_args_with_words(evaluated_args, &word_origins, env)
-            .map_err(EngineError::from)
+            .map_err(|e| EngineError::from(e).diagnostic())
     }
 }
 
@@ -169,7 +174,7 @@ enum CapturedOutput {
 async fn capture_pipeline_output(
     pipeline: &Pipeline,
     env: &Env,
-) -> Result<Vec<CapturedOutput>, EngineError> {
+) -> Result<Vec<CapturedOutput>, Diagnostic> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
     let mut env_clone = env.clone();
     env_clone.is_captured = true;
@@ -187,7 +192,7 @@ async fn capture_pipeline_output(
     let tx_err = tx.clone();
     tokio::spawn(async move {
         if let Err(e) = execute_pipeline(&pipeline_clone, &env_clone, tx).await {
-            let _ = tx_err.send(PipelinePayload::Structured(e.into())).await;
+            let _ = tx_err.send(PipelinePayload::diagnostic(e)).await;
         }
     });
     let mut results = Vec::new();
@@ -198,28 +203,18 @@ async fn capture_pipeline_output(
         match payload {
             PipelinePayload::Data(v) => results.push(CapturedOutput::Value((*v).clone())),
             PipelinePayload::Bytes(b) => results.push(CapturedOutput::Bytes(b)),
-            PipelinePayload::Structured(d) => {
-                // Command stderr stream content is output, not failure: pass
-                // it to the shell's stderr and keep collecting.
-                if let Some(bytes) = d.stderr_bytes() {
-                    crate::write_stderr_bytes(bytes);
-                    continue;
-                }
-                if let Some(text) = d.stderr_text() {
-                    crate::write_stderr_stream(&text);
-                    continue;
-                }
-                crate::render_stage_diag(env, &d);
+            PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Bytes(bytes))) => {
+                crate::write_stderr_bytes(&bytes);
+            }
+            PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Text(text))) => {
+                crate::write_stderr_stream(&text);
+            }
+            PipelinePayload::Control(ControlPayload::Diagnostic(diag)) => {
+                crate::render_stage_diag(env, &diag);
                 // An engine-level error still unwinds the expansion, so a failure
                 // inside a substitution is not quietly swallowed.
-                if let crate::PipelineFailure::Hard(diag) = crate::classify_diag(d) {
-                    return Err(match diag {
-                        Some(diag) => crate::engine_error_from_diag(&diag),
-                        None => EngineError::PipelineError {
-                            message: "a pipeline stage failed".to_string(),
-                            span: None,
-                        },
-                    });
+                if let Some(crate::PipelineFailure::Hard(diag)) = crate::classify_diag(&diag, env) {
+                    return Err(diag);
                 }
             }
         }
@@ -234,7 +229,7 @@ async fn capture_pipeline_output(
     Ok(results)
 }
 
-pub async fn collect_pipeline(pipeline: &Pipeline, env: &Env) -> Result<Vec<Val>, EngineError> {
+pub async fn collect_pipeline(pipeline: &Pipeline, env: &Env) -> Result<Vec<Val>, Diagnostic> {
     Ok(capture_pipeline_output(pipeline, env)
         .await?
         .into_iter()
@@ -250,10 +245,7 @@ pub async fn collect_pipeline(pipeline: &Pipeline, env: &Env) -> Result<Vec<Val>
 /// The pipeline's output exactly as it would leave the shell: an external
 /// stage's bytes untouched, a value rendered as stdout renders it. A process
 /// substitution writes this to the path it hands its command.
-pub async fn collect_pipeline_bytes(
-    pipeline: &Pipeline,
-    env: &Env,
-) -> Result<Vec<u8>, EngineError> {
+pub async fn collect_pipeline_bytes(pipeline: &Pipeline, env: &Env) -> Result<Vec<u8>, Diagnostic> {
     let mut bytes = Vec::new();
     for output in capture_pipeline_output(pipeline, env).await? {
         match output {
@@ -272,7 +264,7 @@ pub fn spawn_pipeline_stream(pipeline: &Pipeline, env: &Env) -> PipeStream {
     let tx_err = tx.clone();
     tokio::spawn(async move {
         if let Err(e) = execute_pipeline(&pipeline_clone, &env_clone, tx).await {
-            let _ = tx_err.send(PipelinePayload::Structured(e.into())).await;
+            let _ = tx_err.send(PipelinePayload::diagnostic(e)).await;
         }
     });
     rx
@@ -283,11 +275,13 @@ pub fn spawn_pipeline_stream(pipeline: &Pipeline, env: &Env) -> PipeStream {
 pub(crate) fn check_type_constraint(
     val: &Val,
     constraint: &TypeConstraint,
-) -> Result<(), EngineError> {
+) -> Result<(), Diagnostic> {
     use ustr::ustr;
-    let mismatch = |message: String| EngineError::TypeConstraint {
-        message,
-        span: None,
+    let mismatch = |message: String| {
+        Diagnostic::from(EngineError::TypeConstraint {
+            message,
+            span: None,
+        })
     };
     match (val, constraint) {
         (_, TypeConstraint::Any) => Ok(()),
@@ -481,7 +475,7 @@ pub fn execute_pipeline_owned(
     pipeline: Pipeline,
     env: Env,
     tx: PipeSender,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Diagnostic>> + Send>> {
     execute_pipeline_owned_with_input(pipeline, env, tx, None)
 }
 
@@ -490,7 +484,7 @@ fn execute_pipeline_owned_with_input(
     env: Env,
     tx: PipeSender,
     input: Option<PipeStream>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Diagnostic>> + Send>> {
     Box::pin(async move { execute_pipeline_with_input(&pipeline, &env, tx, input).await })
 }
 
@@ -501,7 +495,7 @@ fn execute_pipeline_owned_with_input_and_cancellation(
     input: Option<PipeStream>,
     cancel_tx: tokio::sync::watch::Sender<bool>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Diagnostic>> + Send>> {
     Box::pin(async move {
         execute_pipeline_with_input_and_cancellation(
             &pipeline,
@@ -536,6 +530,10 @@ enum PlannedStage {
         /// command reaches the external fallback. `None` leaves routing to the
         /// output-route stage.
         stdio: Option<crate::stdio::StdioPlan>,
+        /// An input redirection feeding the command that follows it. It records
+        /// into that command's slot: a redirection that cannot be performed
+        /// fails the command, so the command's status is the failure's.
+        is_input: bool,
     },
     OutputRoute {
         routes: OutputRoutes,
@@ -590,7 +588,7 @@ fn stdio_plan(routes: &OutputRoutes) -> crate::stdio::StdioPlan {
 /// engine-level error, which aborts the statement.
 enum PlanError {
     Redirection(String),
-    Engine(String),
+    Engine(EngineError),
 }
 
 fn undo_write(append: bool) -> crate::undo::Write {
@@ -620,7 +618,8 @@ async fn open_output_redirect(
         }
         Err(e) => {
             return Err(PlanError::Redirection(format!(
-                "redirect path evaluation error: {e}"
+                "redirect path evaluation error: {}",
+                e.message()
             )));
         }
     };
@@ -628,7 +627,7 @@ async fn open_output_redirect(
     // A denied capability is not a redirection that failed: it is the shell
     // refusing to perform the operation, and it must abort.
     env.enforce_capability("write_redirect", CapAction::WriteFile(path_buf.clone()))
-        .map_err(|e| PlanError::Engine(e.to_string()))?;
+        .map_err(PlanError::Engine)?;
 
     let noclobber = env.options.read().noclobber;
     let is_dev_null = path_val == "/dev/null"
@@ -657,15 +656,20 @@ async fn open_output_redirect(
     Ok(Arc::new(tokio::sync::Mutex::new(file)))
 }
 
-async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<PlannedStage>, String> {
+async fn build_pipeline_plan(
+    pipeline: &Pipeline,
+    env: &Env,
+) -> Result<Vec<PlannedStage>, Diagnostic> {
     // The router sends this form to the POSIX engine, so reaching it here means
     // native was chosen explicitly. Native cannot persist a redirection on the
     // shell, and silently doing nothing to the shell is worse than saying so.
     if crate::compat::exec_shell_redirection(pipeline) {
-        return Err(
-            "`exec` with redirections changes the shell itself, which is POSIX semantics"
+        return Err(EngineError::PipelinePlan {
+            message: "`exec` with redirections changes the shell itself, which is POSIX semantics"
                 .to_string(),
-        );
+            span: None,
+        }
+        .into());
     }
     let mut boundaries = pipeline.boundaries.clone();
     if boundaries.is_empty() && pipeline.stages.len() > 1 {
@@ -696,7 +700,11 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
         .any(|&boundary| boundary > pipeline.stages.len())
         || boundaries.windows(2).any(|window| window[0] >= window[1])
     {
-        return Err("invalid pipeline boundary metadata".to_string());
+        return Err(EngineError::Generic {
+            message: "invalid pipeline boundary metadata".to_string(),
+            span: None,
+        }
+        .into());
     }
 
     let mut ranges = Vec::with_capacity(boundaries.len() + 1);
@@ -736,10 +744,18 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
             if inputs.is_empty() && outputs.is_empty() {
                 continue;
             }
-            return Err("pipeline redirection has no command stage".to_string());
+            return Err(EngineError::PipelinePlan {
+                message: "pipeline redirection has no command stage".to_string(),
+                span: None,
+            }
+            .into());
         }
         if operations.len() != 1 {
-            return Err("pipeline segment contains more than one command stage".to_string());
+            return Err(EngineError::Generic {
+                message: "pipeline segment contains more than one command stage".to_string(),
+                span: None,
+            }
+            .into());
         }
 
         let is_last_segment = segment_index + 1 == ranges.len();
@@ -748,6 +764,7 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
                 stage: input,
                 is_last: false,
                 stdio: None,
+                is_input: true,
             });
         }
 
@@ -782,7 +799,7 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
                     Err(PlanError::Redirection(message)) => redirection_failure = Some(message),
                     // A denied capability is the shell refusing the operation,
                     // not a redirection that failed: it aborts.
-                    Err(PlanError::Engine(message)) => return Err(message),
+                    Err(PlanError::Engine(error)) => return Err(error.into()),
                 },
                 PipelineStage::FdRedirect { src_fd, dst_fd } => {
                     if dst_fd == -1 {
@@ -815,6 +832,7 @@ async fn build_pipeline_plan(pipeline: &Pipeline, env: &Env) -> Result<Vec<Plann
                 stage: operations.into_iter().next().expect("checked above"),
                 is_last,
                 stdio: has_output_route.then(|| stdio_plan(&routes)),
+                is_input: false,
             }),
         }
         if has_output_route {
@@ -842,46 +860,149 @@ fn may_launch_processes(stages: &[PlannedStage], env: &Env) -> bool {
         })
 }
 
+/// The text a redirect or the data path writes for a stage diagnostic.
+///
+/// `Auto` is compact here: the destination is not a terminal. An explicit
+/// format is honoured, and a file or buffer never carries colour.
+fn sink_text(
+    diag: &Diagnostic,
+    settings: fshell_render::RenderSettings,
+    destination: fshell_render::Destination,
+    policy: &dyn fshell_core::diagnostic::PolicyLookup,
+) -> String {
+    let settings = fshell_render::RenderSettings {
+        // A file or the data path carries no escapes.
+        color: fshell_render::ColorChoice::Never,
+        ..settings
+    };
+    fshell_render::Sink::new(destination, settings)
+        .render(diag, policy)
+        .unwrap_or_default()
+}
+
+fn redirect_error(error: Diagnostic) -> Diagnostic {
+    Diagnostic::engine(
+        fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+        error.message(),
+    )
+}
+
+async fn write_control(
+    file: &mut tokio::fs::File,
+    control: &ControlPayload,
+    settings: fshell_render::RenderSettings,
+    policy: &dyn fshell_core::diagnostic::PolicyLookup,
+) -> std::io::Result<()> {
+    if control_suppressed(control, policy) {
+        return Ok(());
+    }
+    match control {
+        ControlPayload::Stderr(StderrPayload::Text(text)) => {
+            file.write_all(text.as_bytes()).await?;
+            if !text.ends_with('\n') {
+                file.write_all(b"\n").await?;
+            }
+        }
+        ControlPayload::Stderr(StderrPayload::Bytes(bytes)) => file.write_all(bytes).await?,
+        ControlPayload::Diagnostic(diag) => {
+            file.write_all(
+                sink_text(diag, settings, fshell_render::Destination::File, policy).as_bytes(),
+            )
+            .await?;
+            file.write_all(b"\n").await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether policy allows this control payload: an allowed diagnostic is
+/// written nowhere, whatever destination the statement selected.
+/// Where data-bound diagnostics land: the shell's stdout unless a capture owns
+/// it.
+fn data_destination(env: &Env) -> fshell_render::Destination {
+    if env.is_captured || env.output.is_some() {
+        fshell_render::Destination::Buffer
+    } else {
+        fshell_render::Destination::Stdout
+    }
+}
+
+fn control_suppressed(
+    control: &ControlPayload,
+    policy: &dyn fshell_core::diagnostic::PolicyLookup,
+) -> bool {
+    match control {
+        // A silence the shell chose itself: a false condition has no report,
+        // and policy may silence a diagnostic of its own.
+        ControlPayload::Diagnostic(diag) => {
+            diag.is_condition_false() || diag.classify(policy).suppressed
+        }
+        ControlPayload::Stderr(_) => false,
+    }
+}
+
+/// A control payload on a destination that carries data: `2>&1`, `1>&2` and
+/// a pipeline that reads its predecessor's merged output.
+fn control_as_data(
+    control: ControlPayload,
+    settings: fshell_render::RenderSettings,
+    destination: fshell_render::Destination,
+    policy: &dyn fshell_core::diagnostic::PolicyLookup,
+) -> PipelinePayload {
+    match control {
+        ControlPayload::Stderr(StderrPayload::Text(text)) => {
+            PipelinePayload::Data(Arc::new(Val::String(text)))
+        }
+        ControlPayload::Stderr(StderrPayload::Bytes(bytes)) => PipelinePayload::Bytes(bytes),
+        ControlPayload::Diagnostic(diag) => PipelinePayload::Data(Arc::new(Val::String(
+            sink_text(&diag, settings, destination, policy),
+        ))),
+    }
+}
+
 async fn write_redirect_file(
     file: &Arc<tokio::sync::Mutex<tokio::fs::File>>,
     payload: &PipelinePayload,
-) -> Result<(), String> {
+    settings: fshell_render::RenderSettings,
+    policy: &dyn fshell_core::diagnostic::PolicyLookup,
+) -> Result<(), Diagnostic> {
     let mut file = file.lock().await;
+    let write_error = |error: std::io::Error| {
+        Diagnostic::from(EngineError::IoError {
+            message: format!("redirect write error: {error}"),
+            span: None,
+        })
+    };
     match payload {
         PipelinePayload::Data(value) => {
             if let Val::Blob(bytes) = &**value {
-                file.write_all(bytes)
-                    .await
-                    .map_err(|e| format!("redirect write error: {e}"))?;
+                file.write_all(bytes).await.map_err(write_error)?;
                 return Ok(());
             }
             let text = crate::eval::external_text(value);
-            file.write_all(text.as_bytes())
-                .await
-                .map_err(|e| format!("redirect write error: {e}"))?;
+            file.write_all(text.as_bytes()).await.map_err(write_error)?;
             if !text.ends_with('\n') {
-                file.write_all(b"\n")
-                    .await
-                    .map_err(|e| format!("redirect write error: {e}"))?;
+                file.write_all(b"\n").await.map_err(write_error)?;
             }
         }
-        PipelinePayload::Bytes(bytes) => file
-            .write_all(bytes)
-            .await
-            .map_err(|e| format!("redirect write error: {e}"))?,
-        PipelinePayload::Structured(diagnostic) => {
-            if let Some(bytes) = diagnostic.stderr_bytes() {
-                file.write_all(bytes)
-                    .await
-                    .map_err(|e| format!("redirect write error: {e}"))?;
-            } else {
-                file.write_all(diagnostic.to_string().as_bytes())
-                    .await
-                    .map_err(|e| format!("redirect write error: {e}"))?;
-                file.write_all(b"\n")
-                    .await
-                    .map_err(|e| format!("redirect write error: {e}"))?;
+        PipelinePayload::Bytes(bytes) => {
+            file.write_all(bytes).await.map_err(write_error)?;
+        }
+        PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Bytes(bytes))) => {
+            file.write_all(bytes).await.map_err(write_error)?;
+        }
+        PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Text(text))) => {
+            file.write_all(text.as_bytes()).await.map_err(write_error)?;
+            if !text.ends_with('\n') {
+                file.write_all(b"\n").await.map_err(write_error)?;
             }
+        }
+        PipelinePayload::Control(ControlPayload::Diagnostic(diag)) => {
+            let rendered = sink_text(diag, settings, fshell_render::Destination::File, policy);
+            file.write_all(rendered.as_bytes())
+                .await
+                .map_err(write_error)?;
+            file.write_all(b"\n").await.map_err(write_error)?;
         }
     }
     Ok(())
@@ -891,45 +1012,49 @@ async fn route_payload(
     payload: PipelinePayload,
     route: &OutputRoute,
     out_tx: &PipeSender,
-) -> Result<(), String> {
+    env: &Env,
+) -> Result<(), Diagnostic> {
+    if let PipelinePayload::Control(control) = &payload
+        && control_suppressed(control, env)
+    {
+        return Ok(());
+    }
+    let settings = env.render_settings();
     match route {
         OutputRoute::Data => {
             let payload = match payload {
-                PipelinePayload::Structured(diagnostic) => match diagnostic.stderr_bytes() {
-                    Some(bytes) => PipelinePayload::Bytes(bytes::Bytes::copy_from_slice(bytes)),
-                    None => PipelinePayload::Data(Arc::new(Val::String(diagnostic.to_string()))),
-                },
+                PipelinePayload::Control(control) => {
+                    control_as_data(control, settings, data_destination(env), env)
+                }
                 other => other,
             };
             out_tx
                 .send(payload)
                 .await
-                .map_err(|_| "pipeline output channel closed".to_string())?;
+                .map_err(|_| EngineError::PipelineError {
+                    message: "pipeline output channel closed".to_string(),
+                    span: None,
+                })?;
         }
         OutputRoute::Diagnostic => {
             // Payloads routed to fd 2 are stream content, never diagnostics:
             // tag them so the statement boundary routes the bytes without
             // recording a failure.
             let payload = match payload {
-                PipelinePayload::Data(value) => {
-                    PipelinePayload::Structured(fshell_core::diagnostic::FshDiag::new(
-                        fshell_core::diagnostic::StderrStream(value.to_text()),
-                    ))
-                }
+                PipelinePayload::Data(value) => PipelinePayload::stderr_text(value.to_text()),
                 // Raw bytes stay raw: a record would gain a newline.
-                PipelinePayload::Bytes(bytes) => {
-                    PipelinePayload::Structured(fshell_core::diagnostic::FshDiag::new(
-                        fshell_core::diagnostic::StderrBytes(bytes.to_vec()),
-                    ))
-                }
+                PipelinePayload::Bytes(bytes) => PipelinePayload::stderr_bytes(bytes),
                 other => other,
             };
             out_tx
                 .send(payload)
                 .await
-                .map_err(|_| "pipeline output channel closed".to_string())?;
+                .map_err(|_| EngineError::PipelineError {
+                    message: "pipeline output channel closed".to_string(),
+                    span: None,
+                })?;
         }
-        OutputRoute::File(file) => write_redirect_file(file, &payload).await?,
+        OutputRoute::File(file) => write_redirect_file(file, &payload, settings, env).await?,
         OutputRoute::Closed => {}
     }
     Ok(())
@@ -940,20 +1065,20 @@ async fn route_payload(
 enum RouteInput {
     Payload(PipelinePayload),
     DataClosed,
-    DiagnosticsClosed,
+    ControlClosed,
 }
 
-/// Take the next payload from whichever of the route's streams has one.
+/// Take the next payload from whichever destination's stream has one.
 ///
-/// `data` is the last stage's output and `diagnostics` is everything earlier
-/// stages forked off before a downstream stage could swallow it. Their relative
-/// order is not meaningful — they are different destinations' worth of output —
-/// so this is a plain select, and `Receiver::recv` is cancellation-safe.
+/// `data` is the last stage's output and `controls` is every stderr payload and
+/// diagnostic earlier stages emitted. They are different destinations' worth of
+/// output, so their relative order is not meaningful; within `controls` the
+/// order is the order they were emitted. `Receiver::recv` is cancellation-safe.
 async fn next_route_input(
     data: Option<&mut PipeStream>,
-    diagnostics: Option<&mut PipeStream>,
+    controls: Option<&mut PipeStream>,
 ) -> Option<RouteInput> {
-    match (data, diagnostics) {
+    match (data, controls) {
         (None, None) => None,
         (Some(rx), None) => Some(match rx.recv().await {
             Some(payload) => RouteInput::Payload(payload),
@@ -961,16 +1086,16 @@ async fn next_route_input(
         }),
         (None, Some(rx)) => Some(match rx.recv().await {
             Some(payload) => RouteInput::Payload(payload),
-            None => RouteInput::DiagnosticsClosed,
+            None => RouteInput::ControlClosed,
         }),
-        (Some(data_rx), Some(diagnostics_rx)) => Some(tokio::select! {
+        (Some(data_rx), Some(controls_rx)) => Some(tokio::select! {
             payload = data_rx.recv() => match payload {
                 Some(payload) => RouteInput::Payload(payload),
                 None => RouteInput::DataClosed,
             },
-            payload = diagnostics_rx.recv() => match payload {
+            payload = controls_rx.recv() => match payload {
                 Some(payload) => RouteInput::Payload(payload),
-                None => RouteInput::DiagnosticsClosed,
+                None => RouteInput::ControlClosed,
             },
         }),
     }
@@ -979,64 +1104,61 @@ async fn next_route_input(
 async fn execute_output_route(
     routes: OutputRoutes,
     mut data: Option<PipeStream>,
-    mut diagnostics: Option<PipeStream>,
+    mut controls: Option<PipeStream>,
     out_tx: PipeSender,
     env: Env,
 ) {
     // Two streams meet at the boundary: the last stage's data, routed by payload
-    // kind, and the pipeline's diagnostics. Routing both here is what makes a
-    // redirect move text without erasing the failure it reports.
+    // kind, and the control stream every earlier stage contributed to. Routing
+    // both here is what makes a redirect move text without erasing the failure
+    // it reports.
     loop {
-        let Some(next) = next_route_input(data.as_mut(), diagnostics.as_mut()).await else {
+        let Some(next) = next_route_input(data.as_mut(), controls.as_mut()).await else {
             break;
         };
         let payload = match next {
             RouteInput::Payload(payload) => payload,
             RouteInput::DataClosed => {
                 // Everything upstream has finished: its fork tasks dropped
-                // their diagnostic senders before closing the data stream.
-                // Drain what they queued and stop. Waiting for the shared
-                // channel to close would deadlock against every downstream
-                // non-last stage, whose fork holds another sender while it
-                // waits for this route's output.
-                if let Some(diagnostics_rx) = diagnostics.as_mut() {
-                    while let Ok(payload) = diagnostics_rx.try_recv() {
-                        if let Err(error) = route_payload(payload, &routes.stderr, &out_tx).await {
-                            let diag = FshDiag::from(fshell_core::ShellError::new(
-                                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                                error,
-                            ));
+                // their control senders before closing the data stream. Drain
+                // what they queued and stop. Waiting for the shared channel to
+                // close would deadlock against every downstream non-last stage,
+                // whose fork holds another sender while it waits for this
+                // route's output.
+                if let Some(controls_rx) = controls.as_mut() {
+                    while let Ok(payload) = controls_rx.try_recv() {
+                        if let Err(error) =
+                            route_payload(payload, &routes.stderr, &out_tx, &env).await
+                        {
+                            let diag = redirect_error(error);
                             env.record_stage_failure(diag.clone());
-                            let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+                            let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                             break;
                         }
                     }
                 }
                 break;
             }
-            RouteInput::DiagnosticsClosed => {
-                diagnostics = None;
+            RouteInput::ControlClosed => {
+                controls = None;
                 continue;
             }
         };
         // Cancellation discards stale data, but a diagnostic must still reach
         // its redirected destination after the failure stops the data workers.
-        if !matches!(&payload, PipelinePayload::Structured(_)) && env.pipeline_cancelled() {
+        if !matches!(&payload, PipelinePayload::Control(_)) && env.pipeline_cancelled() {
             continue;
         }
         let route = match &payload {
-            PipelinePayload::Structured(_) => &routes.stderr,
+            PipelinePayload::Control(_) => &routes.stderr,
             _ => &routes.stdout,
         };
-        if let Err(error) = route_payload(payload, route, &out_tx).await {
+        if let Err(error) = route_payload(payload, route, &out_tx, &env).await {
             // A destination that cannot be written is a command-level failure:
             // the pipeline reports it and carries on with status 1.
-            let diag = FshDiag::from(fshell_core::ShellError::new(
-                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                error,
-            ));
+            let diag = redirect_error(error);
             env.record_stage_failure(diag.clone());
-            let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+            let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
             break;
         }
     }
@@ -1048,10 +1170,12 @@ async fn execute_output_route(
     }
 }
 
-async fn join_stage_tasks(stage_tasks: Vec<tokio::task::JoinHandle<()>>) -> Result<(), String> {
+async fn join_stage_tasks(stage_tasks: Vec<tokio::task::JoinHandle<()>>) -> Result<(), Diagnostic> {
     for task in stage_tasks {
-        task.await
-            .map_err(|error| format!("pipeline stage task failed: {error}"))?;
+        task.await.map_err(|error| EngineError::PipelineError {
+            message: format!("pipeline stage task failed: {error}"),
+            span: None,
+        })?;
     }
     Ok(())
 }
@@ -1060,7 +1184,7 @@ async fn join_pipeline_stages(
     stage_tasks: Vec<tokio::task::JoinHandle<()>>,
     env: &Env,
     pipeline_job: Option<&Arc<crate::job_control::PipelineJobContext>>,
-) -> Result<(), String> {
+) -> Result<(), Diagnostic> {
     let result = join_stage_tasks(stage_tasks).await;
     if let Some(job) = pipeline_job {
         job.finish(env);
@@ -1073,7 +1197,7 @@ pub async fn execute_pipeline(
     pipeline: &Pipeline,
     env: &Env,
     tx: PipeSender,
-) -> Result<(), String> {
+) -> Result<(), Diagnostic> {
     execute_pipeline_with_input(pipeline, env, tx, None).await
 }
 
@@ -1082,7 +1206,7 @@ async fn execute_pipeline_with_input(
     env: &Env,
     tx: PipeSender,
     initial_input: Option<PipeStream>,
-) -> Result<(), String> {
+) -> Result<(), Diagnostic> {
     execute_pipeline_with_input_and_cancellation(pipeline, env, tx, initial_input, None).await
 }
 
@@ -1095,7 +1219,7 @@ async fn execute_pipeline_with_input_and_cancellation(
         tokio::sync::watch::Sender<bool>,
         tokio::sync::watch::Receiver<bool>,
     )>,
-) -> Result<(), String> {
+) -> Result<(), Diagnostic> {
     let pipeline_id = env.trace.next_pipeline_id();
     let mut attrs = serde_json::Map::new();
     attrs.insert(
@@ -1157,7 +1281,7 @@ async fn execute_pipeline_inner(
         tokio::sync::watch::Receiver<bool>,
     )>,
     pipeline_id: Option<crate::trace::PipelineId>,
-) -> Result<(), String> {
+) -> Result<(), Diagnostic> {
     if pipeline.stages.is_empty() {
         return Ok(());
     }
@@ -1166,7 +1290,7 @@ async fn execute_pipeline_inner(
     if initial_input.is_none()
         && let Err(error) = crate::shape::check(pipeline, env)
     {
-        let _ = tx.send(PipelinePayload::Structured(error.into())).await;
+        let _ = tx.send(PipelinePayload::diagnostic(error)).await;
         return Ok(());
     }
     let stages = build_pipeline_plan(pipeline, env).await?;
@@ -1233,7 +1357,10 @@ async fn execute_pipeline_inner(
             .filter(|planned| {
                 matches!(
                     planned,
-                    PlannedStage::Ast { .. } | PlannedStage::Failure { .. }
+                    PlannedStage::Ast {
+                        is_input: false,
+                        ..
+                    } | PlannedStage::Failure { .. }
                 )
             })
             .count(),
@@ -1244,8 +1371,8 @@ async fn execute_pipeline_inner(
     // later stage never reads its input. Every hop forks one off below; the
     // output-route stage (or the caller's stream, when no route is planned) is
     // where they come back together.
-    let (diag_tx, diag_rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
-    let mut diag_rx = Some(diag_rx);
+    let (control_tx, control_rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
+    let mut control_rx = Some(control_rx);
 
     let input_preferences: Vec<_> = stages
         .iter()
@@ -1293,6 +1420,10 @@ async fn execute_pipeline_inner(
         // to the command it follows; only the route after the last command is
         // the pipeline's own output boundary.
         let stage_slot = match &planned_stage {
+            // An input redirection records into the command it feeds.
+            PlannedStage::Ast { is_input: true, .. } => {
+                crate::execution::Slot::Stage(commands_seen)
+            }
             PlannedStage::Ast { .. } | PlannedStage::Failure { .. } => {
                 commands_seen += 1;
                 crate::execution::Slot::Stage(commands_seen - 1)
@@ -1319,6 +1450,7 @@ async fn execute_pipeline_inner(
                 stage,
                 is_last,
                 stdio,
+                is_input: _,
             } => {
                 env_clone.stdio_plan = stdio;
                 (Some(stage), is_last)
@@ -1327,14 +1459,14 @@ async fn execute_pipeline_inner(
                 // The command never starts. Its diagnostic still travels through
                 // the following route stage, so redirection decides where it is
                 // shown without deciding whether the command failed.
-                let diag = FshDiag::from(fshell_core::ShellError::new(
+                let diag = fshell_core::Diagnostic::for_code(
                     fshell_core::diagnostic::ErrorCode::RedirectionFailed,
                     message,
-                ));
+                );
                 let env_for_failure = env_clone.clone();
                 spawn_stage!(async move {
                     env_for_failure.record_stage_failure(diag.clone());
-                    let _ = stage_tx.send(PipelinePayload::Structured(diag)).await;
+                    let _ = stage_tx.send(PipelinePayload::diagnostic(diag)).await;
                 });
                 current_rx = Some(stage_rx);
                 continue;
@@ -1342,13 +1474,13 @@ async fn execute_pipeline_inner(
             PlannedStage::OutputRoute { routes, is_last } => {
                 let out_tx = if is_last { tx.clone() } else { stage_tx };
                 let current_rx_for_route = current_rx.take();
-                let diagnostics_for_route = diag_rx.take();
+                let controls_for_route = control_rx.take();
                 let env_for_route = env_clone.clone();
                 spawn_stage!(async move {
                     execute_output_route(
                         routes,
                         current_rx_for_route,
-                        diagnostics_for_route,
+                        controls_for_route,
                         out_tx,
                         env_for_route,
                     )
@@ -1445,7 +1577,9 @@ async fn execute_pipeline_inner(
                                 found = Some(Val::List((**rx.borrow()).clone()));
                             }
                         }
-                        found.ok_or_else(|| format!("Undefined variable: {}", var_name))?
+                        found.ok_or_else(|| {
+                            EngineError::from(format!("Undefined variable: {var_name}"))
+                        })?
                     };
                     spawn_stage!(async move {
                         match val {
@@ -1502,15 +1636,20 @@ async fn execute_pipeline_inner(
                             // the receiver; later statements in a multi-
                             // statement alias have no implicit stdin.
                             let mut alias_input = in_rx_alias;
-                            let mut parser = fshell_core::Parser::new(&full_src);
+                            let mut parser = fshell_core::Parser::new(&full_src).with_source(
+                                std::sync::Arc::new(fshell_core::span::SourceFile::alias(
+                                    &name,
+                                    full_src.as_str(),
+                                )),
+                            );
                             let stmts = match parser.parse_statements() {
                                 Ok(s) => s,
                                 Err(e) => {
                                     let _ = out_tx_alias
-                                        .send(PipelinePayload::Structured(
-                                            format!("alias '{}' expansion error: {}", name, e)
-                                                .into(),
-                                        ))
+                                        .send(PipelinePayload::diagnostic(Diagnostic::engine(
+                                            fshell_core::diagnostic::ErrorCode::PipelineError,
+                                            format!("alias '{name}' expansion error: {e}"),
+                                        )))
                                         .await;
                                     return;
                                 }
@@ -1537,24 +1676,19 @@ async fn execute_pipeline_inner(
                                                 Ok(Ok(())) => {}
                                                 Ok(Err(error)) => {
                                                     let _ = out_tx_alias
-                                                        .send(PipelinePayload::Structured(
-                                                            format!(
-                                                                "alias '{}' pipeline task failed: {}",
-                                                                name, error
-                                                            )
-                                                            .into(),
-                                                        ))
+                                                        .send(PipelinePayload::diagnostic(error))
                                                         .await;
                                                     return;
                                                 }
                                                 Err(join_error) => {
                                                     let _ = out_tx_alias
-                                                        .send(PipelinePayload::Structured(
-                                                            format!(
-                                                                "alias '{}' pipeline task failed: {}",
-                                                                name, join_error
-                                                            )
-                                                            .into(),
+                                                        .send(PipelinePayload::diagnostic(
+                                                            Diagnostic::engine(
+                                                                fshell_core::diagnostic::ErrorCode::PipelineError,
+                                                                format!(
+                                                                    "alias '{name}' pipeline task failed: {join_error}"
+                                                                ),
+                                                            ),
                                                         ))
                                                         .await;
                                                     return;
@@ -1580,9 +1714,7 @@ async fn execute_pipeline_inner(
                                             }
                                             Err(e) => {
                                                 let _ = out_tx_alias
-                                                    .send(PipelinePayload::Structured(
-                                                        e.to_string().into(),
-                                                    ))
+                                                    .send(PipelinePayload::diagnostic(e))
                                                     .await;
                                                 return;
                                             }
@@ -1591,9 +1723,8 @@ async fn execute_pipeline_inner(
                                     }
                                 } else {
                                     if let Err(e) = eval_stmt(&stmt, &env_for_alias, false).await {
-                                        let _ = out_tx_alias
-                                            .send(PipelinePayload::Structured(e.to_string().into()))
-                                            .await;
+                                        let _ =
+                                            out_tx_alias.send(PipelinePayload::diagnostic(e)).await;
                                         return;
                                     }
                                 }
@@ -1612,13 +1743,12 @@ async fn execute_pipeline_inner(
                                 || function_exists(&env_clone, &name))
                         {
                             let _ = out_tx
-                                .send(PipelinePayload::Structured(
+                                .send(PipelinePayload::diagnostic(Diagnostic::warning(
+                                    fshell_core::diagnostic::ErrorCode::PipelineError,
                                     format!(
-                                        "warning: alias '{}' shadows builtin/function — expansion skipped (setopt quiet_aliases to silence)",
-                                        name
-                                    )
-                                    .into(),
-                                ))
+                                        "alias '{name}' shadows a builtin or function: expansion skipped (setopt quiet_aliases to silence)"
+                                    ),
+                                )))
                                 .await;
                         }
                         // Evaluate and apply inline env vars BEFORE evaluating args
@@ -1892,7 +2022,7 @@ async fn execute_pipeline_inner(
                                     .collect();
                                 let cmd_script = format!("{} \"$@\"", name);
                                 match handler(
-                                    cmd_script,
+                                    Arc::new(fshell_core::span::SourceFile::internal(cmd_script)),
                                     evaluated_arg_strs,
                                     env_clone.clone(),
                                     true,
@@ -1905,10 +2035,10 @@ async fn execute_pipeline_inner(
                                     }
                                     Ok((_code, None)) => {}
                                     Err(e) => {
-                                        env_clone.report_stage_error();
-                                        let _ = out_tx
-                                            .send(PipelinePayload::Structured(e.to_string().into()))
-                                            .await;
+                                        let diag = e.diagnostic();
+                                        env_clone.record_stage_failure(diag.clone());
+                                        let _ =
+                                            out_tx.send(PipelinePayload::diagnostic(diag)).await;
                                     }
                                 }
                             });
@@ -1955,6 +2085,12 @@ async fn execute_pipeline_inner(
                                             Some(crate::job_control::ExitRequest::Code(code));
                                     }
                                     Ok(crate::function::Call {
+                                        end: crate::function::CallEnd::Interrupted,
+                                        ..
+                                    }) => {
+                                        return;
+                                    }
+                                    Ok(crate::function::Call {
                                         end: crate::function::CallEnd::Value(value),
                                         status,
                                     }) => {
@@ -1975,9 +2111,9 @@ async fn execute_pipeline_inner(
                                         env_clone.record_stage_status(status);
                                     }
                                     Err(diag) => {
-                                        env_clone.report_stage_error();
+                                        env_clone.record_stage_failure(diag.clone());
                                         let _ =
-                                            out_tx.send(PipelinePayload::Structured(diag)).await;
+                                            out_tx.send(PipelinePayload::diagnostic(diag)).await;
                                     }
                                 }
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
@@ -1985,7 +2121,11 @@ async fn execute_pipeline_inner(
                         } else if !builtin_declines
                             && let Some(handler) = env_clone.get_async_builtin(&name)
                         {
-                            let handler_span = if span.is_empty() { None } else { Some(span) };
+                            let handler_span = if span.is_empty() {
+                                None
+                            } else {
+                                Some(span.clone())
+                            };
                             let stage_cancel = cancel_rx.clone();
                             let cancel = cancel_tx.clone();
                             spawn_stage!(async move {
@@ -2003,15 +2143,19 @@ async fn execute_pipeline_inner(
                                 {
                                     Ok(()) => env_clone.complete_stage_success(),
                                     Err(e) => {
-                                        let e = crate::builtin_failure(e);
-                                        if !e.is_condition_false() && e.reported_status().is_none()
-                                        {
+                                        let diag = e;
+                                        if matches!(
+                                            diag.class(),
+                                            fshell_core::diagnostic::FailureClass::Engine
+                                        ) {
                                             let _ = cancel.send(true);
                                         }
-                                        let diag = FshDiag::new(e);
                                         env_clone.record_stage_failure(diag.clone());
-                                        let _ =
-                                            out_tx.send(PipelinePayload::Structured(diag)).await;
+                                        if !crate::is_condition_false_diag(&diag) {
+                                            let _ = out_tx
+                                                .send(PipelinePayload::diagnostic(diag))
+                                                .await;
+                                        }
                                     }
                                 }
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
@@ -2019,7 +2163,11 @@ async fn execute_pipeline_inner(
                         } else if !builtin_declines
                             && let Some(handler) = env_clone.get_builtin(&name)
                         {
-                            let handler_span = if span.is_empty() { None } else { Some(span) };
+                            let handler_span = if span.is_empty() {
+                                None
+                            } else {
+                                Some(span.clone())
+                            };
                             let stage_cancel = cancel_rx.clone();
                             let cancel = cancel_tx.clone();
                             spawn_blocking_stage!(move || {
@@ -2035,22 +2183,29 @@ async fn execute_pipeline_inner(
                                 ) {
                                     Ok(()) => env_clone.complete_stage_success(),
                                     Err(e) => {
-                                        let e = crate::builtin_failure(e);
-                                        if !e.is_condition_false() && e.reported_status().is_none()
-                                        {
+                                        let diag = e;
+                                        if matches!(
+                                            diag.class(),
+                                            fshell_core::diagnostic::FailureClass::Engine
+                                        ) {
                                             let _ = cancel.send(true);
                                         }
-                                        let diag = FshDiag::new(e);
                                         env_clone.record_stage_failure(diag.clone());
-                                        let _ =
-                                            out_tx.blocking_send(PipelinePayload::Structured(diag));
+                                        if !crate::is_condition_false_diag(&diag) {
+                                            let _ = out_tx
+                                                .blocking_send(PipelinePayload::diagnostic(diag));
+                                        }
                                     }
                                 }
                                 // Restore inline env vars
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
                             });
                         } else if let Some(fallback) = env_clone.get_async_fallback_handler() {
-                            let handler_span = if span.is_empty() { None } else { Some(span) };
+                            let handler_span = if span.is_empty() {
+                                None
+                            } else {
+                                Some(span.clone())
+                            };
                             let stage_cancel = cancel_rx.clone();
                             let cancel = cancel_tx.clone();
                             spawn_stage!(async move {
@@ -2069,19 +2224,22 @@ async fn execute_pipeline_inner(
                                 )
                                 .await
                                 {
-                                    let diag = fshell_core::diagnostic::FshDiag::from(e);
+                                    let diag = e;
                                     // A command that could not be found is a *reported*
                                     // failure: POSIX keeps running the rest of the
                                     // pipeline and lets its last stage decide the
                                     // status, so only an engine-level failure stops it.
-                                    if diag.reported_status().is_none() {
+                                    if matches!(
+                                        diag.class(),
+                                        fshell_core::diagnostic::FailureClass::Engine
+                                    ) {
                                         let _ = cancel.send(true);
                                     }
                                     env_clone.report_stage_error_code(
-                                        diag.reported_status().unwrap_or(1),
+                                        diag.class().status().map_or(1, i64::from),
                                     );
                                     env_clone.record_stage_failure(diag.clone());
-                                    let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+                                    let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                                 }
                                 // Async fallbacks own stage completion, including
                                 // process I/O draining. Restore inline variables
@@ -2089,7 +2247,11 @@ async fn execute_pipeline_inner(
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
                             });
                         } else if let Some(fallback) = env_clone.get_fallback_handler() {
-                            let handler_span = if span.is_empty() { None } else { Some(span) };
+                            let handler_span = if span.is_empty() {
+                                None
+                            } else {
+                                Some(span.clone())
+                            };
                             let stage_cancel = cancel_rx.clone();
                             spawn_blocking_stage!(move || {
                                 if *stage_cancel.borrow() {
@@ -2105,18 +2267,22 @@ async fn execute_pipeline_inner(
                                     has_next,
                                     handler_span,
                                 ) {
-                                    let diag = fshell_core::diagnostic::FshDiag::from(e);
+                                    let diag = e;
                                     env_clone.report_stage_error_code(
-                                        diag.reported_status().unwrap_or(1),
+                                        diag.class().status().map_or(1, i64::from),
                                     );
                                     env_clone.record_stage_failure(diag.clone());
-                                    let _ = out_tx.blocking_send(PipelinePayload::Structured(diag));
+                                    let _ = out_tx.blocking_send(PipelinePayload::diagnostic(diag));
                                 }
                                 // Restore inline env vars
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
                             });
                         } else {
-                            return Err(format!("Command not found: {}", name));
+                            return Err(EngineError::PipelineError {
+                                message: format!("Command not found: {name}"),
+                                span: None,
+                            }
+                            .into());
                         }
                     }
                 }
@@ -2175,13 +2341,11 @@ async fn execute_pipeline_inner(
                                             // A predicate must be Bool. Silently
                                             // dropping the item (as before) hid
                                             // genuine mistakes; `if` already errors.
-                                            let diag = fshell_core::diagnostic::FshDiag::from(
-                                                fshell_core::ShellError::new(
-                                                    fshell_core::diagnostic::ErrorCode::TypeError,
-                                                    format!(
-                                                        "filter predicate must evaluate to Bool, got {}",
-                                                        other.type_name()
-                                                    ),
+                                            let diag = fshell_core::Diagnostic::for_code(
+                                                fshell_core::diagnostic::ErrorCode::TypeError,
+                                                format!(
+                                                    "filter predicate must evaluate to Bool, got {}",
+                                                    other.type_name()
                                                 ),
                                             );
                                             report_stage_diagnostic(&env_clone, &out_tx, diag)
@@ -2189,8 +2353,7 @@ async fn execute_pipeline_inner(
                                             break;
                                         }
                                         Err(e) => {
-                                            report_stage_diagnostic(&env_clone, &out_tx, e.into())
-                                                .await;
+                                            report_stage_diagnostic(&env_clone, &out_tx, e).await;
                                             break;
                                         }
                                     }
@@ -2212,13 +2375,11 @@ async fn execute_pipeline_inner(
                                             }
                                             Ok(Val::Bool(false)) => {}
                                             Ok(other) => {
-                                                let diag = fshell_core::diagnostic::FshDiag::from(
-                                                    fshell_core::ShellError::new(
-                                                        fshell_core::diagnostic::ErrorCode::TypeError,
-                                                        format!(
-                                                            "filter predicate must evaluate to Bool, got {}",
-                                                            other.type_name()
-                                                        ),
+                                                let diag = fshell_core::Diagnostic::for_code(
+                                                    fshell_core::diagnostic::ErrorCode::TypeError,
+                                                    format!(
+                                                        "filter predicate must evaluate to Bool, got {}",
+                                                        other.type_name()
                                                     ),
                                                 );
                                                 report_stage_diagnostic(&env_clone, &out_tx, diag)
@@ -2226,19 +2387,15 @@ async fn execute_pipeline_inner(
                                                 break;
                                             }
                                             Err(e) => {
-                                                report_stage_diagnostic(
-                                                    &env_clone,
-                                                    &out_tx,
-                                                    e.into(),
-                                                )
-                                                .await;
+                                                report_stage_diagnostic(&env_clone, &out_tx, e)
+                                                    .await;
                                                 break;
                                             }
                                         }
                                     }
                                 }
-                                PipelinePayload::Structured(d) => {
-                                    let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                PipelinePayload::Control(d) => {
+                                    let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                 }
                             }
                         }
@@ -2322,8 +2479,7 @@ async fn execute_pipeline_inner(
                                         }
                                     }
                                     if let Some(e) = err {
-                                        report_stage_diagnostic(&env_clone, &out_tx, e.into())
-                                            .await;
+                                        report_stage_diagnostic(&env_clone, &out_tx, e).await;
                                         break;
                                     } else {
                                         let _ = out_tx
@@ -2335,8 +2491,8 @@ async fn execute_pipeline_inner(
                                     // Boundary conversion: raw bytes -> line-split string Vals.
                                     forward_bytes_as_lines(&out_tx, &b).await;
                                 }
-                                PipelinePayload::Structured(d) => {
-                                    let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                PipelinePayload::Control(d) => {
+                                    let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                 }
                             }
                         }
@@ -2366,8 +2522,8 @@ async fn execute_pipeline_inner(
                                         .map(|line| Arc::new(Val::String(line.to_string()))),
                                 );
                             }
-                            PipelinePayload::Structured(d) => {
-                                let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                            PipelinePayload::Control(d) => {
+                                let _ = out_tx.send(PipelinePayload::Control(d)).await;
                             }
                         }
                         // A sort emits nothing until it has seen every item, so
@@ -2375,13 +2531,13 @@ async fn execute_pipeline_inner(
                         // rather than pass off a sorted prefix as the result.
                         if items.len() > sort_max_items {
                             let diag = env_clone.record_command_failure(
-                                fshell_core::ShellError::new(
+                                fshell_core::Diagnostic::for_code(
                                     fshell_core::diagnostic::ErrorCode::SortTooManyItems,
                                     format!("sort: too many items (limit {sort_max_items})"),
                                 )
                                 .with_help("Raise the limit with `config set sort_max_items <n>`"),
                             );
-                            let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+                            let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                             // Drain the input so upstream stages are not blocked.
                             while rx.recv().await.is_some() {}
                             return;
@@ -2406,18 +2562,17 @@ async fn execute_pipeline_inner(
                 });
             }
             PipelineStage::Mark { pattern } => {
-                let no_color = !env_clone.options.read().error_color;
-                let is_tty = crate::is_stdout_a_tty();
-                let use_color = is_tty && !no_color;
+                let use_color = fshell_render::color_enabled(
+                    env_clone.options.read().error_color,
+                    crate::is_stdout_a_tty(),
+                );
                 spawn_stage!(async move {
                     let pat_val = match eval_expr(&pattern, &env_clone).await {
                         Ok(Val::String(s)) => s,
                         Ok(other) => other.to_text(),
                         Err(e) => {
-                            env_clone.report_stage_error();
-                            let _ = out_tx
-                                .send(PipelinePayload::Structured(e.to_string().into()))
-                                .await;
+                            env_clone.record_stage_failure(e.clone());
+                            let _ = out_tx.send(PipelinePayload::diagnostic(e)).await;
                             return;
                         }
                     };
@@ -2458,8 +2613,8 @@ async fn execute_pipeline_inner(
                                     // Boundary conversion: raw bytes -> line-split string Vals.
                                     forward_bytes_as_lines(&out_tx, &b).await;
                                 }
-                                PipelinePayload::Structured(d) => {
-                                    let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                PipelinePayload::Control(d) => {
+                                    let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                 }
                             }
                         }
@@ -2491,8 +2646,8 @@ async fn execute_pipeline_inner(
                                         bytes_end_in_newline = last == b'\n';
                                     }
                                 }
-                                PipelinePayload::Structured(d) => {
-                                    let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                PipelinePayload::Control(d) => {
+                                    let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                 }
                             }
                         }
@@ -2510,10 +2665,14 @@ async fn execute_pipeline_inner(
                 if let fshell_core::HashMode::Xof(len) = mode
                     && len > fshell_core::MAX_HASH_XOF_OUTPUT_BYTES
                 {
-                    return Err(format!(
-                        "XOF output length exceeds the {} byte shell limit",
-                        fshell_core::MAX_HASH_XOF_OUTPUT_BYTES
-                    ));
+                    return Err(EngineError::PipelineError {
+                        message: format!(
+                            "XOF output length exceeds the {} byte shell limit",
+                            fshell_core::MAX_HASH_XOF_OUTPUT_BYTES
+                        ),
+                        span: None,
+                    }
+                    .into());
                 }
                 spawn_stage!(async move {
                     if let Some(mut rx) = current_rx {
@@ -2583,8 +2742,8 @@ async fn execute_pipeline_inner(
                                             .send(PipelinePayload::Data(Arc::new(Val::Map(m))))
                                             .await;
                                     }
-                                    PipelinePayload::Structured(d) => {
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                    PipelinePayload::Control(d) => {
+                                        let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                     }
                                 }
                             }
@@ -2613,8 +2772,8 @@ async fn execute_pipeline_inner(
                                         // must not forward them unhashed.
                                         hasher.update(&b);
                                     }
-                                    PipelinePayload::Structured(d) => {
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                    PipelinePayload::Control(d) => {
+                                        let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                     }
                                 }
                             }
@@ -2640,10 +2799,14 @@ async fn execute_pipeline_inner(
                 let limit_count = match limit_val {
                     Val::Int(i) if i >= 0 => i as usize,
                     other => {
-                        return Err(format!(
-                            "limit amount must be a positive integer, got {:?}",
-                            other
-                        ));
+                        return Err(EngineError::PipelineError {
+                            message: format!(
+                                "limit amount must be a positive integer, got {:?}",
+                                other
+                            ),
+                            span: None,
+                        }
+                        .into());
                     }
                 };
 
@@ -2686,12 +2849,8 @@ async fn execute_pipeline_inner(
                                             }
                                         }
                                     }
-                                    PipelinePayload::Structured(d) => {
-                                        if out_tx
-                                            .send(PipelinePayload::Structured(d))
-                                            .await
-                                            .is_err()
-                                        {
+                                    PipelinePayload::Control(d) => {
+                                        if out_tx.send(PipelinePayload::Control(d)).await.is_err() {
                                             break;
                                         }
                                     }
@@ -2727,18 +2886,23 @@ async fn execute_pipeline_inner(
                                         {
                                             Ok(Val::String(s)) => s,
                                             Ok(other) => {
-                                                env_clone.report_stage_error();
-                                                let _ = out_tx.send(PipelinePayload::Structured(
-                                                        format!("traverse edge label must evaluate to a string, got {:?}", other).into()
-                                                    )).await;
+                                                let diag = Diagnostic::engine(
+                                                    fshell_core::diagnostic::ErrorCode::PipelineError,
+                                                    format!(
+                                                        "traverse edge label must evaluate to a string, got {:?}",
+                                                        other
+                                                    ),
+                                                );
+                                                env_clone.record_stage_failure(diag.clone());
+                                                let _ = out_tx
+                                                    .send(PipelinePayload::diagnostic(diag))
+                                                    .await;
                                                 break;
                                             }
                                             Err(e) => {
-                                                env_clone.report_stage_error();
+                                                env_clone.record_stage_failure(e.clone());
                                                 let _ = out_tx
-                                                    .send(PipelinePayload::Structured(
-                                                        e.to_string().into(),
-                                                    ))
+                                                    .send(PipelinePayload::diagnostic(e))
                                                     .await;
                                                 break;
                                             }
@@ -2761,14 +2925,13 @@ async fn execute_pipeline_inner(
                                         }
                                     }
                                     _ => {
-                                        env_clone.report_stage_error();
-                                        let _ = out_tx
-                                            .send(PipelinePayload::Structured(
-                                                "traverse operator requires ObjectGraph inputs"
-                                                    .to_string()
-                                                    .into(),
-                                            ))
-                                            .await;
+                                        let diag = Diagnostic::engine(
+                                            fshell_core::diagnostic::ErrorCode::PipelineError,
+                                            "traverse operator requires ObjectGraph inputs",
+                                        );
+                                        env_clone.record_stage_failure(diag.clone());
+                                        let _ =
+                                            out_tx.send(PipelinePayload::diagnostic(diag)).await;
                                         break;
                                     }
                                 },
@@ -2777,8 +2940,8 @@ async fn execute_pipeline_inner(
                                     // Boundary conversion: raw bytes -> line-split string Vals.
                                     forward_bytes_as_lines(&out_tx, &b).await;
                                 }
-                                PipelinePayload::Structured(d) => {
-                                    let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                PipelinePayload::Control(d) => {
+                                    let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                 }
                             }
                         }
@@ -2884,8 +3047,8 @@ async fn execute_pipeline_inner(
                                         // Boundary conversion: raw bytes -> line-split string Vals.
                                         forward_bytes_as_lines(&out_tx, &b).await;
                                     }
-                                    PipelinePayload::Structured(d) => {
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                    PipelinePayload::Control(d) => {
+                                        let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                     }
                                 }
                             }
@@ -2922,8 +3085,8 @@ async fn execute_pipeline_inner(
                                         // Boundary conversion: raw bytes -> line-split string Vals.
                                         forward_bytes_as_lines(&out_tx, &b).await;
                                     }
-                                    PipelinePayload::Structured(d) => {
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                    PipelinePayload::Control(d) => {
+                                        let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                     }
                                 }
                             }
@@ -2963,8 +3126,8 @@ async fn execute_pipeline_inner(
                                     PipelinePayload::Bytes(b) => {
                                         forward_bytes_as_lines(&out_tx, &b).await;
                                     }
-                                    PipelinePayload::Structured(d) => {
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                    PipelinePayload::Control(d) => {
+                                        let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                     }
                                 }
                             }
@@ -2982,19 +3145,23 @@ async fn execute_pipeline_inner(
                             )
                             .await
                             {
-                                eprintln!("inspect error: {e}");
+                                crate::render_stage_diag(&env_for_inspect, &e);
+                                env_for_inspect.record_stage_failure(e);
                             }
                         } else if let Some(handler) = env_for_inspect
                             .get_builtin("inspect")
                             .or_else(|| env_for_inspect.get_builtin("explore"))
                         {
-                            let _ = (handler)(
+                            if let Err(e) = (handler)(
                                 None,
                                 vec![Val::List(items)],
                                 &env_for_inspect,
                                 out_tx,
                                 None,
-                            );
+                            ) {
+                                crate::render_stage_diag(&env_for_inspect, &e);
+                                env_for_inspect.record_stage_failure(e);
+                            }
                         } else {
                             let rendered = render_table(&items);
                             let _ = out_tx
@@ -3022,13 +3189,7 @@ async fn execute_pipeline_inner(
                                         // 1>&2: stdout goes to stderr -> rerouted bytes
                                         // are stream content, not a diagnostic.
                                         let _ = out_tx
-                                            .send(PipelinePayload::Structured(
-                                                fshell_core::diagnostic::FshDiag::new(
-                                                    fshell_core::diagnostic::StderrStream(
-                                                        val_arc.to_text(),
-                                                    ),
-                                                ),
-                                            ))
+                                            .send(PipelinePayload::stderr_text(val_arc.to_text()))
                                             .await;
                                     } else if dst_fd == -1 {
                                         // N>&-: close fd N -> drop the payload silently
@@ -3041,23 +3202,34 @@ async fn execute_pipeline_inner(
                                     // Boundary conversion: raw bytes -> line-split string Vals.
                                     forward_bytes_as_lines(&out_tx, &b).await;
                                 }
-                                PipelinePayload::Structured(d) => {
+                                PipelinePayload::Control(control) => {
                                     if src_fd == 2 && dst_fd == 1 {
-                                        // `2>&1`: merge stderr into stdout as data so
-                                        // downstream stages actually see it. (Leaving
-                                        // it Structured made this a no-op.)
-                                        let _ = out_tx
-                                            .send(PipelinePayload::Data(Arc::new(Val::String(
-                                                d.to_string(),
-                                            ))))
-                                            .await;
-                                    } else if src_fd == 1 && dst_fd == 2 {
-                                        // 1>&2: stdout to stderr -> forward as Structured
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                        // `2>&1`: stderr joins stdout as data, so
+                                        // downstream stages actually see it.
+                                        if !control_suppressed(&control, &env_clone) {
+                                            let settings = env_clone.render_settings();
+                                            let destination = if env_clone.is_last_stage
+                                                && !env_clone.is_captured
+                                                && env_clone.output.is_none()
+                                            {
+                                                fshell_render::Destination::Stdout
+                                            } else {
+                                                fshell_render::Destination::Buffer
+                                            };
+                                            let _ = out_tx
+                                                .send(control_as_data(
+                                                    control,
+                                                    settings,
+                                                    destination,
+                                                    &env_clone,
+                                                ))
+                                                .await;
+                                        }
                                     } else if dst_fd == -1 {
                                         // N>&-: close fd N -> drop
                                     } else {
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                        let _ =
+                                            out_tx.send(PipelinePayload::Control(control)).await;
                                     }
                                 }
                             }
@@ -3075,22 +3247,21 @@ async fn execute_pipeline_inner(
                 let path_val = match eval_expr(&path, &env_clone).await {
                     Ok(Val::String(s)) => s,
                     Ok(other) => {
-                        env_clone.report_stage_error();
-                        let _ = out_tx
-                            .send(PipelinePayload::Structured(
-                                format!("redirect target must be a string path, got {:?}", other)
-                                    .into(),
-                            ))
-                            .await;
+                        let diag = Diagnostic::engine(
+                            fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                            format!("redirect target must be a string path, got {other:?}"),
+                        );
+                        env_clone.record_stage_failure(diag.clone());
+                        let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                         continue;
                     }
                     Err(e) => {
-                        env_clone.report_stage_error();
-                        let _ = out_tx
-                            .send(PipelinePayload::Structured(
-                                format!("redirect path evaluation error: {}", e).into(),
-                            ))
-                            .await;
+                        let diag = Diagnostic::engine(
+                            fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                            format!("redirect path evaluation error: {}", e.message()),
+                        );
+                        env_clone.record_stage_failure(diag.clone());
+                        let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                         continue;
                     }
                 };
@@ -3098,29 +3269,30 @@ async fn execute_pipeline_inner(
                 if let Err(e) = env_clone
                     .enforce_capability("write_redirect", CapAction::WriteFile(path_buf.clone()))
                 {
-                    env_clone.report_stage_error();
-                    let _ = out_tx.send(PipelinePayload::Structured(e.into())).await;
+                    let diag = e.diagnostic();
+                    env_clone.record_stage_failure(diag.clone());
+                    let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                     continue;
                 }
                 let noclobber = env_clone.options.read().noclobber;
                 let is_dev_null = path_val == "/dev/null"
                     || path_val.ends_with('/') && path_val.trim_end_matches('/') == "/dev/null";
                 if noclobber && !append && !is_dev_null && path_buf.exists() {
-                    env_clone.report_stage_error();
-                    let _ = out_tx
-                        .send(PipelinePayload::Structured(
-                            format!("noclobber: file '{}' already exists", path_val).into(),
-                        ))
-                        .await;
+                    let diag = Diagnostic::engine(
+                        fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                        format!("noclobber: file '{path_val}' already exists"),
+                    );
+                    env_clone.record_stage_failure(diag.clone());
+                    let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                     continue;
                 }
                 if let Err(e) = crate::undo::preserve(&path_buf, undo_write(append)) {
-                    env_clone.report_stage_error();
-                    let _ = out_tx
-                        .send(PipelinePayload::Structured(
-                            undo_failure(&path_val, &e).into(),
-                        ))
-                        .await;
+                    let diag = Diagnostic::engine(
+                        fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                        undo_failure(&path_val, &e),
+                    );
+                    env_clone.record_stage_failure(diag.clone());
+                    let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                     continue;
                 }
                 spawn_stage!(async move {
@@ -3137,12 +3309,12 @@ async fn execute_pipeline_inner(
                             // A destination that cannot be written is a
                             // command-level failure, so the statement continues with
                             // status 1 rather than unwinding.
-                            let diag = FshDiag::from(fshell_core::ShellError::new(
+                            let diag = Diagnostic::for_code(
                                 fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                                format!("failed to open redirect target '{}': {}", path_val, e),
-                            ));
+                                format!("failed to open redirect target '{path_val}': {e}"),
+                            );
                             env_clone.record_stage_failure(diag.clone());
-                            let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+                            let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                             return;
                         }
                     };
@@ -3156,12 +3328,13 @@ async fn execute_pipeline_inner(
                                     if redirect_stdout {
                                         if let Val::Blob(b) = &*val {
                                             if let Err(e) = file.write_all(b).await {
-                                                env_clone.report_stage_error();
+                                                let diag = Diagnostic::for_code(
+                                                    fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                                                    format!("redirect write error: {e}"),
+                                                );
+                                                env_clone.record_stage_failure(diag.clone());
                                                 let _ = out_tx
-                                                    .send(PipelinePayload::Structured(
-                                                        format!("redirect write error: {}", e)
-                                                            .into(),
-                                                    ))
+                                                    .send(PipelinePayload::diagnostic(diag))
                                                     .await;
                                                 return;
                                             }
@@ -3169,22 +3342,26 @@ async fn execute_pipeline_inner(
                                         }
                                         let text = val.to_text();
                                         if let Err(e) = file.write_all(text.as_bytes()).await {
-                                            env_clone.report_stage_error();
+                                            let diag = Diagnostic::for_code(
+                                                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                                                format!("redirect write error: {e}"),
+                                            );
+                                            env_clone.record_stage_failure(diag.clone());
                                             let _ = out_tx
-                                                .send(PipelinePayload::Structured(
-                                                    format!("redirect write error: {}", e).into(),
-                                                ))
+                                                .send(PipelinePayload::diagnostic(diag))
                                                 .await;
                                             return;
                                         }
                                         if !text.ends_with('\n')
                                             && let Err(e) = file.write_all(b"\n").await
                                         {
-                                            env_clone.report_stage_error();
+                                            let diag = Diagnostic::for_code(
+                                                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                                                format!("redirect write error: {e}"),
+                                            );
+                                            env_clone.record_stage_failure(diag.clone());
                                             let _ = out_tx
-                                                .send(PipelinePayload::Structured(
-                                                    format!("redirect write error: {}", e).into(),
-                                                ))
+                                                .send(PipelinePayload::diagnostic(diag))
                                                 .await;
                                             return;
                                         }
@@ -3195,11 +3372,13 @@ async fn execute_pipeline_inner(
                                 PipelinePayload::Bytes(b) => {
                                     if redirect_stdout {
                                         if let Err(e) = file.write_all(&b).await {
-                                            env_clone.report_stage_error();
+                                            let diag = Diagnostic::for_code(
+                                                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                                                format!("redirect write error: {e}"),
+                                            );
+                                            env_clone.record_stage_failure(diag.clone());
                                             let _ = out_tx
-                                                .send(PipelinePayload::Structured(
-                                                    format!("redirect write error: {}", e).into(),
-                                                ))
+                                                .send(PipelinePayload::diagnostic(diag))
                                                 .await;
                                             return;
                                         }
@@ -3207,28 +3386,26 @@ async fn execute_pipeline_inner(
                                         let _ = out_tx.send(PipelinePayload::Bytes(b)).await;
                                     }
                                 }
-                                PipelinePayload::Structured(d) => {
+                                PipelinePayload::Control(control) => {
                                     if redirect_stderr {
-                                        let err_str = d.to_string();
-                                        if let Err(e) = file.write_all(err_str.as_bytes()).await {
-                                            env_clone.report_stage_error();
+                                        let settings = env_clone.render_settings();
+                                        if let Err(e) =
+                                            write_control(&mut file, &control, settings, &env_clone)
+                                                .await
+                                        {
+                                            let diag = Diagnostic::for_code(
+                                                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                                                format!("redirect write error: {e}"),
+                                            );
+                                            env_clone.record_stage_failure(diag.clone());
                                             let _ = out_tx
-                                                .send(PipelinePayload::Structured(
-                                                    format!("redirect write error: {}", e).into(),
-                                                ))
-                                                .await;
-                                            return;
-                                        }
-                                        if let Err(e) = file.write_all(b"\n").await {
-                                            let _ = out_tx
-                                                .send(PipelinePayload::Structured(
-                                                    format!("redirect write error: {}", e).into(),
-                                                ))
+                                                .send(PipelinePayload::diagnostic(diag))
                                                 .await;
                                             return;
                                         }
                                     } else {
-                                        let _ = out_tx.send(PipelinePayload::Structured(d)).await;
+                                        let _ =
+                                            out_tx.send(PipelinePayload::Control(control)).await;
                                     }
                                 }
                             }
@@ -3241,25 +3418,21 @@ async fn execute_pipeline_inner(
                 let path_val = match eval_expr(&path, &env_clone).await {
                     Ok(Val::String(s)) => s,
                     Ok(other) => {
-                        env_clone.report_stage_error();
-                        let _ = out_tx
-                            .send(PipelinePayload::Structured(
-                                format!(
-                                    "input redirect target must be a string path, got {:?}",
-                                    other
-                                )
-                                .into(),
-                            ))
-                            .await;
+                        let diag = Diagnostic::for_code(
+                            fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                            format!("input redirect target must be a string path, got {other:?}"),
+                        );
+                        env_clone.record_stage_failure(diag.clone());
+                        let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                         continue;
                     }
                     Err(e) => {
-                        env_clone.report_stage_error();
-                        let _ = out_tx
-                            .send(PipelinePayload::Structured(
-                                format!("input redirect path evaluation error: {}", e).into(),
-                            ))
-                            .await;
+                        let diag = Diagnostic::for_code(
+                            fshell_core::diagnostic::ErrorCode::RedirectionFailed,
+                            format!("input redirect path evaluation error: {}", e.message()),
+                        );
+                        env_clone.record_stage_failure(diag.clone());
+                        let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                         continue;
                     }
                 };
@@ -3279,8 +3452,9 @@ async fn execute_pipeline_inner(
                 if let Err(e) = env_clone
                     .enforce_capability("read_redirect", CapAction::ReadFile(path_buf.clone()))
                 {
-                    env_clone.report_stage_error();
-                    let _ = out_tx.send(PipelinePayload::Structured(e.into())).await;
+                    let diag = e.diagnostic();
+                    env_clone.record_stage_failure(diag.clone());
+                    let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                     continue;
                 }
 
@@ -3352,12 +3526,12 @@ async fn execute_pipeline_inner(
                             // A redirection that cannot be performed is a
                             // command-level failure (POSIX status 1), not an engine
                             // error: the statement carries on with that status.
-                            let diag = FshDiag::from(fshell_core::ShellError::new(
+                            let diag = Diagnostic::for_code(
                                 fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                                format!("< {}: {}", path_str, e),
-                            ));
+                                format!("< {path_str}: {e}"),
+                            );
                             env_clone.record_stage_failure(diag.clone());
-                            let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+                            let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                         }
                     }
                 });
@@ -3366,12 +3540,10 @@ async fn execute_pipeline_inner(
                 let heredoc_val = match eval_expr(&content, &env_clone).await {
                     Ok(v) => v,
                     Err(e) => {
-                        env_clone.report_stage_error();
-                        let _ = out_tx
-                            .send(PipelinePayload::Structured(
-                                format!("heredoc evaluation error: {}", e).into(),
-                            ))
-                            .await;
+                        let message = e.message().to_string();
+                        let diag = e.with_message(format!("heredoc evaluation error: {message}"));
+                        env_clone.record_stage_failure(diag.clone());
+                        let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                         current_rx = Some(stage_rx);
                         continue;
                     }
@@ -3403,12 +3575,11 @@ async fn execute_pipeline_inner(
                 let hs_val = match eval_expr(&content, &env_clone).await {
                     Ok(v) => v,
                     Err(e) => {
-                        env_clone.report_stage_error();
-                        let _ = out_tx
-                            .send(PipelinePayload::Structured(
-                                format!("here-string evaluation error: {}", e).into(),
-                            ))
-                            .await;
+                        let message = e.message().to_string();
+                        let diag =
+                            e.with_message(format!("here-string evaluation error: {message}"));
+                        env_clone.record_stage_failure(diag.clone());
+                        let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
                         current_rx = Some(stage_rx);
                         continue;
                     }
@@ -3433,23 +3604,24 @@ async fn execute_pipeline_inner(
                 });
             }
         }
-        // This stage's output reaches the next consumer as data only: diagnostics
-        // are forked onto the diagnostic channel here, before anything downstream
-        // can consume or drop them. Redirection still decides where that text
-        // goes — at the route stage — but never whether the failure happened.
+        // This stage's output reaches the next consumer as data only: control
+        // payloads are forked onto the control channel here, before anything
+        // downstream can consume or drop them. Redirection still decides where
+        // that text goes, at the route stage, but never whether the failure
+        // happened.
         if !is_last {
             let (data_tx, data_rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
             if stage_is_output_route {
                 // The route already consumed everything upstream could report.
                 // Its own diagnostics go to the statement boundary; cloning the
-                // diagnostics channel here would make the route wait for a
-                // sender it is itself keeping alive.
+                // control channel here would make the route wait for a sender it
+                // is itself keeping alive.
                 let boundary_tx = tx.clone();
                 spawn_stage!(async move {
                     while let Some(payload) = stage_rx.recv().await {
                         let sent = match payload {
-                            PipelinePayload::Structured(diag) => {
-                                boundary_tx.send(PipelinePayload::Structured(diag)).await
+                            PipelinePayload::Control(diag) => {
+                                boundary_tx.send(PipelinePayload::Control(diag)).await
                             }
                             data => data_tx.send(data).await,
                         };
@@ -3459,12 +3631,12 @@ async fn execute_pipeline_inner(
                     }
                 });
             } else {
-                let fork_diag_tx = diag_tx.clone();
+                let fork_control_tx = control_tx.clone();
                 spawn_stage!(async move {
                     while let Some(payload) = stage_rx.recv().await {
                         let sent = match payload {
-                            PipelinePayload::Structured(diag) => {
-                                fork_diag_tx.send(PipelinePayload::Structured(diag)).await
+                            PipelinePayload::Control(diag) => {
+                                fork_control_tx.send(PipelinePayload::Control(diag)).await
                             }
                             data => data_tx.send(data).await,
                         };
@@ -3483,15 +3655,15 @@ async fn execute_pipeline_inner(
     // The drivers below are the only senders once the loop is done; holding this
     // handle open would keep the diagnostic stream from ever closing, and every
     // consumer of it would wait forever.
-    drop(diag_tx);
+    drop(control_tx);
 
-    // No output boundary was planned, so the diagnostics go to the default
-    // destination — the stream the caller drains, which is where a route stage
+    // No output boundary was planned, so control payloads go to the default
+    // destination, the stream the caller drains, which is where a route stage
     // would have sent them anyway.
-    if let Some(mut diagnostics) = diag_rx {
+    if let Some(mut controls) = control_rx {
         let default_tx = tx.clone();
         spawn_stage!(async move {
-            while let Some(payload) = diagnostics.recv().await {
+            while let Some(payload) = controls.recv().await {
                 if default_tx.send(payload).await.is_err() {
                     break;
                 }
@@ -3607,21 +3779,43 @@ pub fn populate_env_from_host(env: &Env) {
 
 /// Parse and evaluate fshell source text (a script or inline command).
 /// Prints results for expression statements in plain text.
-pub async fn run_script(input: &str, env: &Env) -> Result<Flow, EngineError> {
+pub async fn run_script(input: &str, env: &Env) -> Result<Flow, Diagnostic> {
+    run_source(
+        input,
+        fshell_core::span::SourceFile::command_line(input),
+        env,
+    )
+    .await
+}
+
+/// Run source text that came from a file, so diagnostics point into it.
+pub async fn run_script_named(input: &str, name: &str, env: &Env) -> Result<Flow, Diagnostic> {
+    run_source(input, fshell_core::span::SourceFile::new(name, input), env).await
+}
+
+async fn run_source(
+    input: &str,
+    source: fshell_core::span::SourceFile,
+    env: &Env,
+) -> Result<Flow, Diagnostic> {
     let invocation = env.begin_invocation();
-    let result = run_script_inner(input, &invocation).await;
+    let result = run_script_inner(input, std::sync::Arc::new(source), &invocation).await;
     env.finish_invocation(&invocation);
     result
 }
 
-async fn run_script_inner(input: &str, env: &Env) -> Result<Flow, EngineError> {
+async fn run_script_inner(
+    input: &str,
+    source: std::sync::Arc<fshell_core::span::SourceFile>,
+    env: &Env,
+) -> Result<Flow, Diagnostic> {
     let mode = env.options.read().interp_mode;
     if mode == crate::frontend::InterpMode::Posix {
         crate::frontend::trace_engine("posix", crate::frontend::reason::EXPLICIT_POSIX);
-        return crate::frontend::run_posix(input, env).await;
+        return crate::frontend::run_posix(source, env).await;
     }
 
-    let mut parser = Parser::new(input);
+    let mut parser = Parser::new(input).with_source(std::sync::Arc::clone(&source));
     let parsed = parser.parse_statements();
     let native_intent = parser.saw_native_construct();
 
@@ -3651,7 +3845,7 @@ async fn run_script_inner(input: &str, env: &Env) -> Result<Flow, EngineError> {
         )
     {
         crate::frontend::trace_engine("posix", crate::frontend::reason::SHELL_SYNTAX);
-        return crate::frontend::run_posix(input, env).await;
+        return crate::frontend::run_posix(source, env).await;
     }
 
     // Not valid shell and no native marker: the native grammar owns constructs
@@ -3661,11 +3855,7 @@ async fn run_script_inner(input: &str, env: &Env) -> Result<Flow, EngineError> {
     run_native_statements(&stmts, input, env).await
 }
 
-async fn run_native_statements(
-    stmts: &[Stmt],
-    input: &str,
-    env: &Env,
-) -> Result<Flow, EngineError> {
+async fn run_native_statements(stmts: &[Stmt], input: &str, env: &Env) -> Result<Flow, Diagnostic> {
     let (noexec, verbose) = {
         let opts = env.options.read();
         (opts.noexec, opts.verbose)
@@ -3687,7 +3877,7 @@ pub async fn run_statements(
     stmts: &[Stmt],
     env: &Env,
     source: Option<&str>,
-) -> Result<Flow, EngineError> {
+) -> Result<Flow, Diagnostic> {
     let input = source.unwrap_or_default();
     for stmt in stmts {
         let xtrace = env.options.read().xtrace;
@@ -3695,7 +3885,7 @@ pub async fn run_statements(
             let mut current = stmt;
             let mut span_opt = None;
             while let Stmt::Spanned { stmt: inner, span } = current {
-                span_opt = Some(*span);
+                span_opt = Some(span.clone());
                 current = inner;
             }
             if let Some(span) = span_opt {
@@ -3717,22 +3907,20 @@ pub async fn run_statements(
         );
         match run_script_stmt(stmt, env).await {
             Err(e) => {
-                env.set_last_error_with_source(
-                    FshDiag::new(e.clone()),
-                    input.to_string(),
-                    "script".to_string(),
-                );
+                env.record_diagnostic(&e);
                 return Err(e);
             }
             Ok(Flow::Normal) | Ok(Flow::ConditionFalse) => {}
-            Ok(flow @ Flow::Break) | Ok(flow @ Flow::Continue) | Ok(flow @ Flow::Return(_)) => {
-                let msg = flow
-                    .stray_message()
-                    .unwrap_or_else(|| "control flow".to_string());
-                return Err(EngineError::Generic {
-                    message: format!("stray `{msg}` at top level"),
-                    span: None,
-                });
+            Ok(Flow::Interrupted) => {
+                env.set_exit_code(130);
+                return Ok(Flow::Interrupted);
+            }
+            Ok(flow @ (Flow::Break(_) | Flow::Continue(_) | Flow::Return(..))) => {
+                let error = flow
+                    .stray_diagnostic("at top level")
+                    .expect("break, continue and return are stray at the top level");
+                env.record_diagnostic(&error);
+                return Err(error);
             }
             Ok(Flow::Exit(code)) => return Ok(Flow::Exit(code)),
         }
@@ -3742,9 +3930,9 @@ pub async fn run_statements(
 
 /// Record the same typed diagnostic that the stage sends. The statement's
 /// finalizer must retain it even when a capture or redirect owns the output.
-async fn report_stage_diagnostic(env: &Env, out_tx: &PipeSender, diag: FshDiag) {
+async fn report_stage_diagnostic(env: &Env, out_tx: &PipeSender, diag: Diagnostic) {
     env.record_stage_failure(diag.clone());
-    let _ = out_tx.send(PipelinePayload::Structured(diag)).await;
+    let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
 }
 
 /// Run a pipeline in statement position: stream its output to stdout, honour a
@@ -3756,7 +3944,7 @@ async fn report_stage_diagnostic(env: &Env, out_tx: &PipeSender, diag: FshDiag) 
 pub(crate) async fn run_pipeline_statement(
     pipeline: &Pipeline,
     env: &Env,
-) -> Result<Flow, EngineError> {
+) -> Result<Flow, Diagnostic> {
     // The pipeline's stages record into this ledger, on a clone so a pipeline
     // nested inside it cannot displace their slots. It is scratch, not `$?`: the
     // committed status survives until the finalizer replaces it, so expansion
@@ -3785,15 +3973,17 @@ pub(crate) async fn run_pipeline_statement(
                 fshell_tty::mark_cursor_state_unknown_for_stdout_output(&b);
                 let _ = std::io::stdout().write_all(&b);
             }
-            PipelinePayload::Structured(d) => {
+            PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Bytes(bytes))) => {
                 // Command stderr stream content is output, not failure.
-                if let Some(bytes) = d.stderr_bytes() {
-                    crate::write_stderr_bytes(bytes);
-                } else if let Some(text) = d.stderr_text() {
-                    crate::write_stderr_stream(&text);
-                } else {
-                    crate::render_stage_diag(env, &d);
-                    failures.push(crate::classify_diag(d));
+                crate::write_stderr_bytes(&bytes);
+            }
+            PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Text(text))) => {
+                crate::write_stderr_stream(&text);
+            }
+            PipelinePayload::Control(ControlPayload::Diagnostic(diag)) => {
+                crate::render_stage_diag(env, &diag);
+                if let Some(failure) = crate::classify_diag(&diag, env) {
+                    failures.push(failure);
                 }
             }
         }
@@ -3807,7 +3997,7 @@ fn finish_pipeline_statement(
     env: &Env,
     outcomes: &crate::execution::PipelineOutcomes,
     failures: Vec<crate::PipelineFailure>,
-) -> Result<Flow, EngineError> {
+) -> Result<Flow, Diagnostic> {
     let pipefail = env.options.read().pipefail;
     let outcome = crate::pipeline_finalize(outcomes, failures, pipefail);
     let flow = crate::apply_pipeline_outcome(env, outcome);
@@ -3844,7 +4034,7 @@ async fn call_function_statement(
     stage_env.attach_stage(outcomes.clone(), crate::execution::Slot::Stage(0));
     let call = match expand_command_args(args, &stage_env).await {
         Ok(args) => crate::function::call(name, def, args, &stage_env).await,
-        Err(error) => Err(FshDiag::from(error)),
+        Err(error) => Err(error),
     };
     match call {
         Ok(crate::function::Call {
@@ -3854,17 +4044,25 @@ async fn call_function_statement(
             *env.job_control.exit_request.lock() =
                 Some(crate::job_control::ExitRequest::Code(code));
         }
+        Ok(crate::function::Call {
+            end: crate::function::CallEnd::Interrupted,
+            ..
+        }) => {
+            *env.job_control.exit_request.lock() = Some(crate::job_control::ExitRequest::Code(130));
+        }
         // A bare call's value is not output.
         Ok(crate::function::Call { status, .. }) => stage_env.record_stage_status(status),
         Err(diag) => {
-            stage_env.report_stage_error();
+            stage_env.record_stage_failure(diag.clone());
             match &env.output {
                 Some(sink) => {
-                    let _ = sink.send(PipelinePayload::Structured(diag));
+                    let _ = sink.send(PipelinePayload::diagnostic(diag));
                 }
                 None => {
                     crate::render_stage_diag(env, &diag);
-                    failures.push(crate::classify_diag(diag));
+                    if let Some(failure) = crate::classify_diag(&diag, env) {
+                        failures.push(failure);
+                    }
                 }
             }
         }
@@ -3874,7 +4072,7 @@ async fn call_function_statement(
 pub(crate) fn run_script_stmt<'a>(
     stmt: &'a Stmt,
     env: &'a Env,
-) -> Pin<Box<dyn Future<Output = Result<Flow, EngineError>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<Flow, Diagnostic>> + Send + 'a>> {
     Box::pin(async move {
         match stmt.unpack() {
             Stmt::And(a, b) => {
@@ -4018,17 +4216,27 @@ mod expression_diagnostics {
     }
 
     fn error() -> EngineError {
+        let source = std::sync::Arc::new(fshell_core::span::SourceFile::eval("missing_field"));
         EngineError::VariableNotFound {
             name: "missing_field".into(),
-            span: Some((7, 13).into()),
+            span: Some(fshell_core::span::Span::new(
+                source,
+                fshell_core::span::SpanRange::new(0, 13),
+            )),
         }
     }
 
-    fn assert_error(error: &EngineError) {
-        assert!(
-            matches!(error, EngineError::VariableNotFound { name, span: Some(span) } if name == "missing_field" && *span == (7, 13).into()),
+    fn assert_error(error: &fshell_core::diagnostic::Diagnostic) {
+        assert_eq!(
+            error.code(),
+            fshell_core::diagnostic::ErrorCode::VariableNotFound,
             "{error:?}"
         );
+        assert_eq!(
+            error.labels().first().map(|label| label.range),
+            Some(fshell_core::span::SpanRange::new(0, 13))
+        );
+        assert!(error.message().contains("missing_field"), "{error:?}");
     }
 
     #[tokio::test]
@@ -4037,18 +4245,16 @@ mod expression_diagnostics {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            report_stage_diagnostic(&env, &tx, error().into()),
+            report_stage_diagnostic(&env, &tx, error().diagnostic()),
         )
         .await
         .expect("diagnostic send deadline");
-        let PipelinePayload::Structured(diag) = rx.recv().await.expect("diagnostic") else {
+        let PipelinePayload::Control(ControlPayload::Diagnostic(diag)) =
+            rx.recv().await.expect("diagnostic")
+        else {
             unreachable!("expected diagnostic")
         };
-        assert_error(
-            diag.report
-                .downcast_ref::<EngineError>()
-                .expect("typed error"),
-        );
+        assert_error(&diag);
         drop(tx);
         assert!(rx.recv().await.is_none());
         let result = crate::apply_pipeline_outcome(
@@ -4066,7 +4272,7 @@ mod expression_diagnostics {
         drop(rx);
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            report_stage_diagnostic(&env, &tx, error().into()),
+            report_stage_diagnostic(&env, &tx, error().diagnostic()),
         )
         .await
         .expect("closed send deadline");

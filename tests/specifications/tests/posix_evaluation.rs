@@ -349,10 +349,6 @@ async fn cancellation_of_a_running_loop_stops_its_tail_and_next_iteration() {
     // POSIX dispatches jobs through the production builtin registry. This
     // instrumented handler injects a real cancellation only after iteration 2
     // reaches that dispatch point; it does not implement the loop's stopping.
-    #[expect(
-        clippy::result_large_err,
-        reason = "BuiltinHandler fixes the production ShellError return type"
-    )]
     let handler: fshell_engine::BuiltinHandler = Arc::new(move |_, _, env, _, _| {
         if observed.fetch_add(1, Ordering::SeqCst) == 1 {
             env.request_shell_cancellation();

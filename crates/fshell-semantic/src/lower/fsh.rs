@@ -10,7 +10,6 @@
 //! capability and safety checks in force.
 
 use fshell_core::{BinOp, Expr, Pipeline, PipelineStage, QuoteKind, StringPart};
-use miette::SourceSpan;
 
 use crate::action::{
     Action, DirSortBy, DiskMode, FileType, ListProcesses, ServiceAction, Signal, Transport,
@@ -18,8 +17,8 @@ use crate::action::{
 use crate::lower::{LowerError, path_operand, required_str};
 use crate::platform::{Os, Platform};
 
-fn span() -> SourceSpan {
-    SourceSpan::new(0.into(), 0)
+fn span() -> fshell_core::span::Span {
+    fshell_core::span::Span::detached()
 }
 
 /// A regex matching `text` itself, for the `~` operator.

@@ -8,7 +8,8 @@
 
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
-use fshell_core::{FxIndexMap, ShellError};
+use fshell_core::span::Span;
+use fshell_core::{Diagnostic, FxIndexMap};
 use fshell_disk::human::human_size;
 use fshell_disk::usage::{Node, NodeKind, Options, Usage, Walker};
 use fshell_engine::command::{
@@ -16,7 +17,6 @@ use fshell_engine::command::{
     Value, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use miette::SourceSpan;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,7 +43,7 @@ pub struct DuArgs {
 }
 
 impl DuArgs {
-    fn from_arguments(args: &Arguments, span: Option<SourceSpan>) -> Result<Self, ShellError> {
+    fn from_arguments(args: &Arguments, span: Option<Span>) -> Result<Self, Diagnostic> {
         let units = match args.text("units") {
             Some("bytes") => Units::Bytes,
             Some("human") => Units::Human,
@@ -67,7 +67,7 @@ impl DuArgs {
         if !excludes.is_empty() {
             options = options.exclude(&excludes).map_err(|error| {
                 at(
-                    ShellError::new(ErrorCode::InvalidArgument, format!("du: {error}")),
+                    Diagnostic::for_code(ErrorCode::InvalidArgument, format!("du: {error}")),
                     span,
                 )
             })?;
@@ -209,11 +209,8 @@ pub static DU: CommandSpec = CommandSpec {
 };
 
 /// Attach the source span when the call site has one.
-fn at(error: ShellError, span: Option<SourceSpan>) -> ShellError {
-    match span {
-        Some(span) => error.with_span(span),
-        None => error,
-    }
+fn at(error: Diagnostic, span: Option<Span>) -> Diagnostic {
+    error.maybe_with_span(span)
 }
 
 /// One root as the user spelled it, alongside the path the walker reads.
@@ -310,8 +307,8 @@ pub async fn du_builtin(
     args: Arguments,
     env: Env,
     tx: PipeSender,
-    span: Option<SourceSpan>,
-) -> Result<(), ShellError> {
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
     let parsed = DuArgs::from_arguments(&args, span)?;
     let roots = roots(&parsed.paths, &env);
     for root in &roots {
@@ -335,7 +332,7 @@ pub async fn du_builtin(
     })
     .await
     .map_err(|error| {
-        ShellError::new(
+        Diagnostic::for_code(
             ErrorCode::General,
             format!("du: the measurement task stopped: {error}"),
         )
@@ -388,11 +385,11 @@ pub async fn du_builtin(
     if failures.is_empty() {
         return Ok(());
     }
-    Err(ShellError::new(
+    Err(Diagnostic::command(
         ErrorCode::CommandFailed,
         format!("du: {}\n{}", failures.join("\n"), summary(&failures)),
     )
-    .with_exit_status(1))
+    .with_status(fshell_core::diagnostic::ExitStatus::new(1)))
 }
 
 fn summary(failures: &[String]) -> String {
@@ -408,7 +405,7 @@ mod tests {
     }
 
     /// `args` as the registered `du` receives them, or why they are not.
-    fn parse_du_args(args: &[Val], span: Option<SourceSpan>) -> Result<DuArgs, ShellError> {
+    fn parse_du_args(args: &[Val], span: Option<Span>) -> Result<DuArgs, Diagnostic> {
         match DU.parse(args)? {
             fshell_engine::command::Invocation::Run(arguments) => {
                 DuArgs::from_arguments(&arguments, span)
