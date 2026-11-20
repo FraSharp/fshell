@@ -3350,14 +3350,16 @@ async fn eval_stmt_inner(stmt: &Stmt, env: &Env, unsafe_context: bool) -> Result
 
 pub(crate) fn is_query_stage(
     stage: &PipelineStage,
-    contracts: &FxHashMap<String, crate::BuiltinContract>,
+    contracts: &FxHashMap<String, Option<&'static crate::command::Contract>>,
 ) -> bool {
     match stage {
         PipelineStage::CommandCall { name, .. } => {
             if name.starts_with('$') {
                 return true;
             }
-            contracts.get(name).is_some_and(|contract| contract.query)
+            contracts
+                .get(name)
+                .is_some_and(|contract| contract.is_some_and(|contract| contract.query))
         }
         PipelineStage::Filter { .. }
         | PipelineStage::Map { .. }

@@ -2,7 +2,7 @@
 
 use fshell_builtins::help::HelpCategory;
 use fshell_core::ast::{Expr, PipelineStage, Stmt};
-use fshell_engine::{BuiltinContract, BuiltinHandler, Env, InputPreference};
+use fshell_engine::{BuiltinHandler, Env, InputPreference};
 use std::sync::Arc;
 
 fn registered_environment() -> Env {
@@ -15,7 +15,9 @@ fn registered_environment() -> Env {
 fn grep_requests_bytes_and_is_a_query_while_record_queries_retain_records() {
     let env = registered_environment();
     assert!(env.get_builtin("grep").is_some());
-    let grep = env.builtin_contract("grep");
+    let grep = env
+        .builtin_contract("grep")
+        .expect("grep has a specification");
     assert_eq!(grep.input, InputPreference::Bytes);
     assert!(grep.query);
     for name in ["ff", "ls", "pwd", "echo"] {
@@ -23,55 +25,44 @@ fn grep_requests_bytes_and_is_a_query_while_record_queries_retain_records() {
             env.get_builtin(name).is_some(),
             "missing registered query {name}"
         );
-        let contract = env.builtin_contract(name);
+        let contract = env.builtin_contract(name).expect("a specified query");
         assert_eq!(contract.input, InputPreference::Records, "{name}");
         assert!(contract.query, "{name}");
     }
 }
 
+/// A command's contract is its specification's: a handler registered
+/// without one under the same name has none, and reads records.
 #[test]
-fn handler_replacement_does_not_inherit_the_previous_input_contract() {
+fn handler_replacement_does_not_inherit_the_previous_contract() {
     let env = registered_environment();
     let replacement: BuiltinHandler = Arc::new(|_, _, _, _, _| Ok(()));
     env.register_builtin("grep", replacement);
-    assert_eq!(env.builtin_contract("grep").input, InputPreference::Records);
-    assert!(!env.builtin_contract("grep").query);
-}
-
-#[test]
-fn alias_function_and_disabled_builtin_each_shadow_query_metadata() {
-    let env = registered_environment();
-    env.register_alias("grep", "echo alias");
-    assert_eq!(env.builtin_contract("grep").input, InputPreference::Records);
-    assert!(!env.builtin_contract("grep").query);
-    env.remove_alias("grep");
-    assert!(env.builtin_contract("grep").query);
-    env.fns.write().insert("grep".into(), Default::default());
-    assert_eq!(env.builtin_contract("grep").input, InputPreference::Records);
-    assert!(!env.builtin_contract("grep").query);
-    env.fns.write().remove("grep");
-    assert!(env.builtin_contract("grep").query);
-    env.options.write().disabled_builtins.push("grep".into());
-    assert_eq!(env.builtin_contract("grep").input, InputPreference::Records);
-    assert!(!env.builtin_contract("grep").query);
-}
-
-#[test]
-fn explicit_contract_registration_restores_only_the_requested_metadata() {
-    let env = Env::for_command();
-    let handler: BuiltinHandler = Arc::new(|_, _, _, _, _| Ok(()));
-    env.register_builtin_with_contract(
-        "probe-query",
-        handler,
-        BuiltinContract {
-            input: InputPreference::Bytes,
-            query: false,
-            ..Default::default()
-        },
+    assert!(env.builtin_contract("grep").is_none());
+    assert_eq!(
+        env.command_input_preference("grep"),
+        InputPreference::Records
     );
-    let contract = env.builtin_contract("probe-query");
-    assert_eq!(contract.input, InputPreference::Bytes);
-    assert!(!contract.query);
+}
+
+#[test]
+fn alias_function_and_disabled_builtin_each_shadow_the_contract() {
+    let env = registered_environment();
+    let is_query = |env: &Env| env.builtin_contract("grep").is_some_and(|c| c.query);
+    env.register_alias("grep", "echo alias");
+    assert!(!is_query(&env));
+    assert_eq!(
+        env.command_input_preference("grep"),
+        InputPreference::Records
+    );
+    env.remove_alias("grep");
+    assert!(is_query(&env));
+    env.fns.write().insert("grep".into(), Default::default());
+    assert!(!is_query(&env));
+    env.fns.write().remove("grep");
+    assert!(is_query(&env));
+    env.options.write().disabled_builtins.push("grep".into());
+    assert!(!is_query(&env));
 }
 
 #[test]
@@ -87,7 +78,7 @@ fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
         ("files", vec![], "path"),
         ("git", vec![word("status")], "path"),
     ] {
-        let contract = env.builtin_contract(name);
+        let contract = env.builtin_contract(name).expect("a specified producer");
         assert!(contract.query, "{name} answers with records");
         let schema = contract.schema.expect("the builtin declares its fields");
         let fields = schema(&words).expect("the words fix the fields");
@@ -101,7 +92,7 @@ fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
     // and leaves a subcommand it does not answer to the utility.
     let git = env
         .builtin_contract("git")
-        .schema
+        .and_then(|contract| contract.schema)
         .expect("git declares per-subcommand fields");
     let branch = git(&[word("branch")]).expect("git branch has fields");
     assert!(branch.contains(&"ahead"), "{branch:?}");
@@ -109,7 +100,11 @@ fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
     assert_eq!(git(&[word("commit")]), None);
 
     // A command whose output is not a fixed record set declares nothing.
-    assert!(env.builtin_contract("grep").schema.is_none());
+    assert!(
+        env.builtin_contract("grep")
+            .and_then(|contract| contract.schema)
+            .is_none()
+    );
 }
 
 #[test]

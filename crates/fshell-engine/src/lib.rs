@@ -1235,7 +1235,6 @@ pub struct Shared {
     pub keybindings: Arc<RwLock<keybindings::KeybindingRegistry>>,
     pub exe_path: Arc<PathBuf>,
     pub builtins: Arc<RwLock<FxHashMap<String, BuiltinHandler>>>,
-    pub command_contracts: Arc<RwLock<FxHashMap<String, crate::BuiltinContract>>>,
     /// The specification of each builtin registered with one.
     pub command_specs: Arc<RwLock<FxHashMap<String, &'static crate::command::CommandSpec>>>,
     pub async_builtins: Arc<RwLock<FxHashMap<String, AsyncBuiltinHandler>>>,
@@ -2287,7 +2286,6 @@ impl Env {
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
             results: Arc::new(Mutex::new(results::ResultLog::default())),
-            command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
             command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),
             fallback: Arc::new(RwLock::new(None)),
@@ -2439,7 +2437,6 @@ impl Env {
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
             results: Arc::new(Mutex::new(results::ResultLog::default())),
-            command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
             command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),
             fallback: Arc::new(RwLock::new(None)),
@@ -2645,7 +2642,6 @@ impl Env {
     pub fn register_builtin(&self, name: &str, handler: BuiltinHandler) {
         let mut reg = self.builtins.write();
         reg.insert(name.to_string(), handler);
-        self.command_contracts.write().remove(name);
         self.command_specs.write().remove(name);
         // Invalidate the builtins cache
         let mut cache = self.builtins_cache.lock();
@@ -2680,22 +2676,7 @@ impl Env {
         self.async_builtins
             .write()
             .insert(name.to_string(), handler);
-        self.command_contracts.write().remove(name);
         self.command_specs.write().remove(name);
-        let mut cache = self.builtins_cache.lock();
-        *cache = None;
-    }
-
-    /// Register many builtins in a single write-lock acquisition. Dramatically
-    /// faster than calling `register_builtin` 70+ times in a row.
-    pub fn register_builtins(&self, builtins: Vec<(String, BuiltinHandler)>) {
-        let mut reg = self.builtins.write();
-        for (name, handler) in builtins {
-            self.command_contracts.write().remove(&name);
-            self.command_specs.write().remove(&name);
-            reg.insert(name, handler);
-        }
-        // Invalidate the builtins cache
         let mut cache = self.builtins_cache.lock();
         *cache = None;
     }
@@ -2771,19 +2752,10 @@ impl Env {
         self.record_spec(spec);
     }
 
-    /// Make `spec` the registered command's contract and specification.
+    /// Make `spec` the registered command's specification, and so its
+    /// contract.
     fn record_spec(&self, spec: &'static crate::command::CommandSpec) {
-        let contract = &spec.contract;
         for name in spec.names() {
-            self.set_builtin_contract(
-                name,
-                BuiltinContract {
-                    input: contract.input,
-                    query: contract.query,
-                    word_arguments: contract.word_arguments,
-                    schema: contract.schema,
-                },
-            );
             self.command_specs.write().insert(name.to_string(), spec);
         }
     }
@@ -2834,29 +2806,12 @@ impl Env {
         self.command_specs.read().values().copied().collect()
     }
 
-    pub fn register_builtin_with_contract(
-        &self,
-        name: &str,
-        handler: BuiltinHandler,
-        contract: BuiltinContract,
-    ) {
-        self.register_builtin(name, handler);
-        self.set_builtin_contract(name, contract);
-    }
-
-    /// Replace a registered builtin's contract without touching its handler.
-    ///
-    /// A contract describes an already-registered command — its input shape,
-    /// whether it queries, and which invocations it owns — so it is set
-    /// separately from registration for synchronous and asynchronous builtins
-    /// alike.
-    pub fn set_builtin_contract(&self, name: &str, contract: BuiltinContract) {
-        self.command_contracts.write().insert(name.into(), contract);
-    }
-
     /// `args` as the builtin `name` takes them: as text, when it takes words.
     pub fn builtin_arguments(&self, name: &str, args: Vec<Val>) -> Vec<Val> {
-        if !self.builtin_contract(name).word_arguments {
+        if !self
+            .builtin_contract(name)
+            .is_some_and(|contract| contract.word_arguments)
+        {
             return args;
         }
         args.into_iter()
@@ -2895,7 +2850,7 @@ impl Env {
     /// schema runs (an alias, a function or the shadowed utility takes the
     /// call) or its schema leaves the shape open.
     pub fn emitted_fields(&self, name: &str, args: &[Val]) -> Option<&'static [&'static str]> {
-        let schema = self.builtin_contract(name).schema?;
+        let schema = self.builtin_contract(name)?.schema?;
         let args = self.builtin_arguments(name, args.to_vec());
         if let Some(spec) = self.command_spec(name)
             && self.spec_declines(spec, &args, false, false)
@@ -2941,25 +2896,18 @@ impl Env {
             || self.get_builtin(name).is_some()
             || self.get_async_builtin(name).is_some();
         if native {
-            self.builtin_contract(name).input
+            self.builtin_contract(name)
+                .map_or(InputPreference::Records, |contract| contract.input)
         } else {
             InputPreference::Bytes
         }
     }
 
-    pub fn builtin_contract(&self, name: &str) -> BuiltinContract {
-        if self.fns.read().contains_key(name)
-            || self.posix_fns.read().contains_key(name)
-            || self.get_alias(name).is_some()
-            || (self.get_builtin(name).is_none() && self.get_async_builtin(name).is_none())
-        {
-            return BuiltinContract::default();
-        }
-        self.command_contracts
-            .read()
-            .get(name)
-            .copied()
-            .unwrap_or_default()
+    /// The contract of the builtin `name` would run: its specification's.
+    /// A command registered without one, and an alias, a function or a
+    /// disabled builtin shadowing it, has none.
+    pub fn builtin_contract(&self, name: &str) -> Option<&'static crate::command::Contract> {
+        self.command_spec(name).map(|spec| &spec.contract)
     }
 
     pub fn invalidate_builtins_cache(&self) {
@@ -4042,7 +3990,7 @@ pub mod command;
 pub mod compat;
 pub mod contracts;
 pub mod csv;
-pub use contracts::{BuiltinContract, InputPreference};
+pub use contracts::InputPreference;
 pub mod eval;
 pub mod glob;
 pub mod handoff;

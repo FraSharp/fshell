@@ -658,7 +658,10 @@ fn registration_parses_before_the_handler_and_owns_the_contract() -> Result<(), 
         Ok(())
     });
     assert!(env.command_spec("head").is_some());
-    assert!(!env.builtin_contract("head").word_arguments);
+    assert!(
+        env.builtin_contract("head")
+            .is_some_and(|contract| !contract.word_arguments)
+    );
     let handler = env.get_builtin("head").ok_or("head is not registered")?;
     let (output, _input) = tokio::sync::mpsc::channel(1);
     assert!(handler(None, words(&["-3"]), &env, output.clone().into(), None).is_ok());

@@ -951,13 +951,11 @@ mod tests {
             env: vec![],
             span: fshell_core::span::Span::detached(),
         };
-        let contracts = FxHashMap::from_iter([(
-            "ls".into(),
-            crate::BuiltinContract {
-                query: true,
-                ..Default::default()
-            },
-        )]);
+        static QUERY: crate::command::Contract = crate::command::Contract {
+            query: true,
+            ..crate::command::Contract::NONE
+        };
+        let contracts = FxHashMap::from_iter([("ls".into(), Some(&QUERY))]);
         assert!(is_query_stage(&stage, &contracts));
     }
 
@@ -970,7 +968,7 @@ mod tests {
             span: fshell_core::span::Span::detached(),
         };
         let mut registry = FxHashMap::default();
-        registry.insert("some_builtin".into(), crate::BuiltinContract::default());
+        registry.insert("some_builtin".into(), Some(&crate::command::Contract::NONE));
         assert!(!is_query_stage(&stage, &registry));
     }
 

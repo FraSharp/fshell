@@ -217,73 +217,55 @@ async fn history_async_builtin(
     Ok(())
 }
 
-pub fn explore_builtin(
-    _in_rx: Option<fshell_engine::PipeStream>,
-    args: Vec<Val>,
-    env: &Env,
-    tx: fshell_engine::PipeSender,
-    _span: Option<fshell_core::span::Span>,
-) -> Result<(), fshell_core::Diagnostic> {
-    let mut items = Vec::new();
-    let mut title = "Pipeline".to_string();
+pub static EXPLORE: fshell_engine::command::CommandSpec = fshell_engine::command::CommandSpec {
+    name: "explore",
+    aliases: &["inspect"],
+    summary: "Browse records in the table inspector",
+    description: "Opens the records it receives, from the input or as list operands, in the \
+        interactive table inspector at a terminal, and prints them compactly anywhere else. \
+        Sorting, filtering and hiding columns there builds a pipeline, and `p` puts the \
+        command line that runs it on the next prompt in place of `explore`.",
+    signature: fshell_engine::command::Signature {
+        flags: &[fshell_engine::command::Flag {
+            id: "title",
+            short: Some('t'),
+            long: Some("title"),
+            aliases: &[],
+            value: fshell_engine::command::FlagValue::Required(fshell_engine::command::Value {
+                name: "TITLE",
+                kind: fshell_engine::command::ValueKind::Text,
+            }),
+            description: "The inspector's title; Pipeline unless given",
+        }],
+        rest: Some(fshell_engine::command::Positional {
+            name: "RECORDS",
+            kind: fshell_engine::command::ValueKind::Any,
+            description: "Records to browse, as well as the input's",
+            required: false,
+        }),
+        ..fshell_engine::command::Signature::NONE
+    },
+    examples: &[fshell_engine::command::Example {
+        input: "ls | explore",
+        explanation: "Browse the listing; `p` on leaving writes the pipeline it built.",
+    }],
+    related: &["out", "chart"],
+    contract: fshell_engine::command::Contract::NONE,
+};
 
-    for arg in &args {
-        match arg {
-            Val::List(l) => {
-                items.extend(l.clone());
-            }
-            Val::String(s) => {
-                title = s.clone();
-            }
-            other => {
-                items.push(other.clone());
-            }
-        }
-    }
-
-    if items.is_empty() {
-        let _ = tx.blocking_send(fshell_engine::PipelinePayload::Data(std::sync::Arc::new(
-            Val::String("(no items to explore)\n".to_string()),
-        )));
-        return Ok(());
-    }
-
-    let is_terminal = !fshell_engine::is_test_mode() && is_stdout_a_tty();
-
-    if is_terminal {
-        inspect_items(items, &title, env, _span.as_ref());
-    } else {
-        let theme = env.active_theme();
-        let formatted = crate::format::format_val_compact(&Val::List(items), &theme);
-        let _ = tx.blocking_send(fshell_engine::PipelinePayload::Data(std::sync::Arc::new(
-            Val::String(format!("{formatted}\n")),
-        )));
-    }
-
-    Ok(())
-}
-
-async fn explore_async_builtin(
+async fn explore_builtin(
     mut in_rx: Option<fshell_engine::PipeStream>,
-    args: Vec<Val>,
+    args: fshell_engine::command::Arguments,
     env: Env,
     tx: fshell_engine::PipeSender,
-    _span: Option<fshell_core::span::Span>,
+    span: Option<fshell_core::span::Span>,
 ) -> Result<(), fshell_core::Diagnostic> {
+    let title = args.text("title").unwrap_or("Pipeline").to_string();
     let mut items = Vec::new();
-    let mut title = "Pipeline".to_string();
-
-    for arg in &args {
+    for arg in args.rest() {
         match arg {
-            Val::List(l) => {
-                items.extend(l.clone());
-            }
-            Val::String(s) => {
-                title = s.clone();
-            }
-            other => {
-                items.push(other.clone());
-            }
+            Val::List(list) => items.extend(list.iter().cloned()),
+            other => items.push(other.clone()),
         }
     }
 
@@ -316,7 +298,7 @@ async fn explore_async_builtin(
     if is_terminal {
         let inspecting = env.clone();
         tokio::task::spawn_blocking(move || {
-            inspect_items(items, &title, &inspecting, _span.as_ref());
+            inspect_items(items, &title, &inspecting, span.as_ref());
         })
         .await
         .map_err(|e| format!("explore: inspector task failed: {e}"))?;
@@ -2168,10 +2150,7 @@ pub fn init(env: &Env) {
         eprintln!("warning: command history disabled: {error}");
     }
     env.register_async_command(&HISTORY, history_async_builtin);
-    env.register_builtin("explore", std::sync::Arc::new(explore_builtin));
-    env.register_async_builtin("explore", explore_async_builtin);
-    env.register_builtin("inspect", std::sync::Arc::new(explore_builtin));
-    env.register_async_builtin("inspect", explore_async_builtin);
+    env.register_async_command(&EXPLORE, explore_builtin);
     env.set_config_tui_handler(std::sync::Arc::new(|env| {
         crate::config_tui::run_config_tui(env)
     }));

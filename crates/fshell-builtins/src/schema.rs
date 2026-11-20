@@ -178,7 +178,7 @@ mod tests {
     fn every_query_builtin_declares_the_fields_it_emits() {
         let env = registered();
         for name in ["ls", "ps", "du", "df", "doctor", "files", "git"] {
-            let contract = env.builtin_contract(name);
+            let contract = env.builtin_contract(name).expect("a specified builtin");
             assert!(contract.query, "{name} is a query");
             assert!(contract.schema.is_some(), "{name} declares a schema");
         }
@@ -187,16 +187,25 @@ mod tests {
     #[test]
     fn a_producer_declares_the_fields_its_records_carry() {
         let env = registered();
-        let fields = (env.builtin_contract("du").schema.expect("du schema"))(&[]);
+        let fields = (env
+            .builtin_contract("du")
+            .and_then(|c| c.schema)
+            .expect("du schema"))(&[]);
         assert_eq!(fields, Some(DU));
-        let fields = (env.builtin_contract("ls").schema.expect("ls schema"))(&words(&["-a"]));
+        let fields = (env
+            .builtin_contract("ls")
+            .and_then(|c| c.schema)
+            .expect("ls schema"))(&words(&["-a"]));
         assert_eq!(fields, Some(LS));
     }
 
     #[test]
     fn git_resolves_its_fields_from_the_subcommand() {
         let env = registered();
-        let schema = env.builtin_contract("git").schema.expect("git schema");
+        let schema = env
+            .builtin_contract("git")
+            .and_then(|c| c.schema)
+            .expect("git schema");
         assert_eq!(schema(&words(&["status"])), Some(GIT_STATUS));
         assert_eq!(schema(&words(&["branch"])), Some(GIT_BRANCH));
         assert_eq!(schema(&words(&["head"])), Some(GIT_HEAD));
@@ -208,7 +217,15 @@ mod tests {
     #[test]
     fn a_contract_without_a_schema_offers_nothing() {
         let env = registered();
-        assert!(env.builtin_contract("grep").schema.is_none());
-        assert!(env.builtin_contract("echo").schema.is_none());
+        assert!(
+            env.builtin_contract("grep")
+                .and_then(|c| c.schema)
+                .is_none()
+        );
+        assert!(
+            env.builtin_contract("echo")
+                .and_then(|c| c.schema)
+                .is_none()
+        );
     }
 }
