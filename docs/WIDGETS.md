@@ -184,7 +184,7 @@ while you type, the line is parsed by the engine that would run it, so what the 
 
 - **words are coloured by their role in the parse**: a reserved word, a native record stage (`filter`, `map`, `sort size`), or a command. `sort size` is a stage and `sort -n` a command; `if` is a keyword at the start of a command and a plain word as an argument. a command name is coloured by what it resolves to: a function, an alias or builtin, an executable, or nothing (`unknown_command`).
 - **problems are underlined before the line runs**: a syntax error, or a pipeline naming a field none of its records carry (`ls | sort nmae`). the row under the input says what is wrong and, when the shell knows one, the fix (`did you mean `name`?`).
-- **a problem about the word being typed waits**: while the cursor is at the end of the line and the mark reaches it, the problem is not shown, so `sort nam` on the way to `sort name` stays quiet until the word is left.
+- **a problem about the word being typed waits**: while the cursor is at the end of the line, a problem whose mark reaches it is not shown, so `sort nam` on the way to `sort name` stays quiet until the word is left; a syntax error waits the same way wherever it points, as `for i in 1 2; d` is on its way to `do`.
 
 a POSIX line (`for i in 1 2; do echo $i; done`) is read by the POSIX parser, so it is not reported as a native syntax error.
 

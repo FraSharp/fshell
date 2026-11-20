@@ -205,15 +205,21 @@ pub(crate) fn problem_ranges(problem: &Diagnostic) -> Vec<fshell_core::span::Spa
 
 /// The problems worth showing while the cursor is at `cursor` in `text`.
 ///
-/// A problem whose mark runs up to the cursor at the end of the line is
-/// about the word still being typed: `sort nam` on the way to `sort name`.
-/// It is shown once the word is left.
+/// Typing at the end of the line, the word being typed is unfinished. A
+/// problem whose mark runs up to it is about that word: `sort nam` on the way
+/// to `sort name`. A syntax error may be too, wherever it points: `for i in
+/// 1 2; d` is on its way to `do`. Both are shown once the word is left.
 pub(crate) fn shown_problems<'a>(
     problems: &'a [Diagnostic],
     text: &str,
     cursor: usize,
+    syntax_error: bool,
 ) -> Vec<&'a Diagnostic> {
     let typing_at_end = cursor >= text.len();
+    let in_a_word = typing_at_end && text.ends_with(|c: char| !c.is_whitespace());
+    if syntax_error && in_a_word {
+        return Vec::new();
+    }
     problems
         .iter()
         .filter(|problem| {
@@ -565,18 +571,32 @@ mod tests {
     fn a_problem_about_the_word_being_typed_waits_until_it_is_left() {
         let text = "ls | sort nam";
         let problems = [problem_at(text, 10, 3)];
-        assert!(shown_problems(&problems, text, text.len()).is_empty());
-        assert_eq!(shown_problems(&problems, text, 3).len(), 1);
+        assert!(shown_problems(&problems, text, text.len(), false).is_empty());
+        assert_eq!(shown_problems(&problems, text, 3, false).len(), 1);
         let left = "ls | sort nam ";
         let problems = [problem_at(left, 10, 3)];
-        assert_eq!(shown_problems(&problems, left, left.len()).len(), 1);
+        assert_eq!(shown_problems(&problems, left, left.len(), false).len(), 1);
     }
 
     #[test]
     fn a_problem_before_the_cursor_is_shown_at_once() {
         let text = "ls | sort nam | count";
         let problems = [problem_at(text, 10, 3)];
-        assert_eq!(shown_problems(&problems, text, text.len()).len(), 1);
+        assert_eq!(shown_problems(&problems, text, text.len(), false).len(), 1);
+    }
+
+    #[test]
+    fn a_syntax_error_waits_while_a_word_is_typed_at_the_end() {
+        let text = "for i in 1 2; d";
+        let problems = [problem_at(text, 11, 1)];
+        assert!(shown_problems(&problems, text, text.len(), true).is_empty());
+        assert_eq!(shown_problems(&problems, text, 3, true).len(), 1);
+        let spaced = "for i in 1 2; d ";
+        let problems = [problem_at(spaced, 11, 1)];
+        assert_eq!(
+            shown_problems(&problems, spaced, spaced.len(), true).len(),
+            1
+        );
     }
 
     #[test]

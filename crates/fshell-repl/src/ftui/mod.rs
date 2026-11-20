@@ -476,8 +476,12 @@ pub async fn run_ftui_repl(
                     .char_indices()
                     .nth(text_buf.cursor())
                     .map_or(display_text.len(), |(offset, _)| offset);
-                let shown_problems =
-                    render::shown_problems(&analysis.problems, &display_text, cursor_byte_offset);
+                let shown_problems = render::shown_problems(
+                    &analysis.problems,
+                    &display_text,
+                    cursor_byte_offset,
+                    matches!(analysis.class, InputClass::Invalid { .. }),
+                );
                 let problem_line = shown_problems
                     .first()
                     .map(|problem| render::problem_line(problem, &theme));
