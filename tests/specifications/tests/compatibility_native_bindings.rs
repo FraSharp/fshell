@@ -11,6 +11,27 @@ use fshell_specifications::compatibility::{Case, Engine};
 use fshell_specifications::compatibility_cases;
 
 compatibility_cases! {
+    // `read` takes its line from the pipeline feeding it and splits it at
+    // `$IFS`, the last name keeping the rest; it outputs nothing.
+    read_assigns_fields_from_the_pipeline: Case::native(
+        "echo 'a b c' | read x rest; echo \"$x|$rest\"",
+        "a|b c\n",
+        0,
+    );
+    read_raw_keeps_backslashes: Case::native(
+        "echo 'a\\ b' | read -r v; echo $v",
+        "a\\ b\n",
+        0,
+    );
+    // A fractional timeout that passes with no line is a false status, and
+    // the names are still assigned, empty.
+    read_times_out_with_a_false_status: Case::native(
+        "sleep 1 | read -t 0.2 v; echo \"status $? [$v]\"",
+        "status 1 []\n",
+        0,
+    );
+    read_rejects_a_negative_timeout: Case::native("echo x | read -t -1 v", "", 2)
+        .expect_diagnostic();
     // Every compound operator updates the binding in place, and a later
     // expression statement prints the value it computes.
     compound_assignments_update_the_binding: Case::native(

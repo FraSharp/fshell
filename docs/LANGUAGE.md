@@ -951,9 +951,9 @@ service_graph | traverse "depends_on"
 
 #### `hash`
 computes fhash digests using the custom `fshell-hash` sponge family. Byte
-payloads are hashed as-is; structured values use JSON serialization. Pass a
-file path to the `hash` builtin to hash exact file bytes. Shell XOF output is
-limited to 1 MiB:
+payloads are hashed as-is; structured values use JSON serialization. At the
+head of a pipeline, `hash FILE...` is the builtin that digests each file's
+exact bytes into a `path`/`_hash` record. Shell XOF output is limited to 1 MiB:
 ```fsh
 hash archive.tar
 $records | hash --per-record -a 512

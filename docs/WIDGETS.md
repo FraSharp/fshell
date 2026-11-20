@@ -255,9 +255,10 @@ configure keybindings in `~/.config/fsh/init.fsh`:
 bind "ctrl-x" "history-explorer"
 bind "alt-e" "edit-command-line"
 
-# bind key to text macro
-bind "ctrl-g" "git status\n"
+# bind key to text typed as if by hand
+bind --macro "ctrl-g" "git status\n"
 
-# list all active keybindings
-bind --list
+# list the active keymap's bindings, and every widget with its chords
+bind
+bind --widgets
 ```

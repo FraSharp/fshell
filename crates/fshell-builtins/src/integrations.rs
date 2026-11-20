@@ -3,13 +3,10 @@
 
 #![allow(clippy::result_large_err)]
 
-//! Native integrations for modern CLI ecosystem tools (Starship, Direnv, Zoxide, FZF).
-//!
-//! Replaces fragile shell eval string scripts (`eval "$(starship init bash)"`) with
-//! native, typed in-process engine hooks and fast execution pipelines.
+//! Integrations with direnv and fzf: wired into the shell's own hooks and key
+//! bindings instead of evaluating the scripts those tools print.
 
 use fshell_core::Diagnostic;
-use fshell_core::Val;
 use fshell_core::span::Span;
 use fshell_engine::command::{Arguments, CommandSpec, Contract, Signature};
 use fshell_engine::{Env, PipeSender, PipeStream, register_hook};
@@ -35,31 +32,6 @@ pub fn direnv_init_builtin(
 ) -> Result<(), Diagnostic> {
     register_hook("chpwd", "eval_direnv", env).map_err(Diagnostic::from)?;
     register_hook("precmd", "eval_direnv", env).map_err(Diagnostic::from)?;
-    Ok(())
-}
-
-/// `zoxide_init` builtin: registers native chpwd hook to track directories with zoxide.
-pub fn zoxide_init_builtin(
-    _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
-    env: &Env,
-    _out: PipeSender,
-    _span: Option<Span>,
-) -> Result<(), Diagnostic> {
-    register_hook("chpwd", "zoxide_hook", env).map_err(Diagnostic::from)?;
-    Ok(())
-}
-
-/// `starship_init` builtin: configures native prompt integration with Starship.
-pub fn starship_init_builtin(
-    _in_rx: Option<PipeStream>,
-    _args: Vec<Val>,
-    env: &Env,
-    _out: PipeSender,
-    _span: Option<Span>,
-) -> Result<(), Diagnostic> {
-    register_hook("precmd", "starship_precmd", env).map_err(Diagnostic::from)?;
-    register_hook("preexec", "starship_preexec", env).map_err(Diagnostic::from)?;
     Ok(())
 }
 

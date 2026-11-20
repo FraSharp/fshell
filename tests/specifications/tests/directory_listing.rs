@@ -3,8 +3,7 @@
 
 //! Directory listing builtins as pipeline sources: `ls --tree` renders one
 //! line per entry, `ls -R --ignore` prunes a whole subtree from its records,
-//! `files` and `ff` walk a tree, and `watch` lists a directory once as
-//! records when run on its own.
+//! and `files` and `ff` walk a tree.
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;
@@ -52,29 +51,6 @@ fn recursive_listing_prunes_an_ignored_directory_and_everything_under_it() -> io
     assert_stdout(
         &run(&fixture, "ls -R --ignore=.git repo | map name | @json")?,
         "{\"name\":\"README.md\"}\n{\"name\":\"src\"}\n{\"name\":\"src/main.rs\"}\n",
-    );
-    fixture.close()
-}
-
-#[test]
-fn watch_alone_lists_visible_entries_once_as_typed_records() -> io::Result<()> {
-    let fixture = ShellFixture::new()?;
-    fixture.create_file("watched/root.txt", b"root")?;
-    fixture.create_file("watched/.hidden", b"hidden")?;
-    fixture.create_file("watched/sub/nested.txt", b"nested")?;
-    assert_stdout(
-        &run(
-            &fixture,
-            "watch watched | sort name | map name type | @json",
-        )?,
-        "{\"name\":\"root.txt\",\"type\":\"file\"}\n{\"name\":\"sub\",\"type\":\"dir\"}\n",
-    );
-    assert_stdout(
-        &run(
-            &fixture,
-            "watch watched | filter name == \"root.txt\" | map size | @json",
-        )?,
-        "{\"size\":4}\n",
     );
     fixture.close()
 }

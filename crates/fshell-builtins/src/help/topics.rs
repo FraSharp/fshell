@@ -1922,25 +1922,6 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         related: &["head", "tail", "sort"],
     },
     HelpTopic {
-        name: "watch",
-        category: HelpCategory::Builtin,
-        summary: "List directory contents as structured records",
-        description: "List a directory or file as structured records (name, type, size, last_modified). Single-shot when run standalone. When used inside a reactive cell ($= live = watch \".\"), the cell tracks the path via fshell's DAG scheduler and re-evaluates automatically on filesystem changes (notify debounced, 16ms). Uses capability-checked read and integrates with tracked_reads.",
-        syntax: "watch <path>",
-        examples: &[
-            HelpExample {
-                input: "watch \".\"",
-                explanation: "List current directory once as structured records.",
-            },
-            HelpExample {
-                input: "$= live = watch src",
-                explanation: "Reactive cell that re-lists src automatically on filesystem changes.",
-            },
-        ],
-        flags: &[],
-        related: &["ls", "reactive-cells"],
-    },
-    HelpTopic {
         name: "wrap",
         category: HelpCategory::Builtin,
         summary: "Clear the visible terminal screen, preserving scrollback",
@@ -2278,10 +2259,6 @@ When piped, the text argument is replaced by each line from stdin. The delimiter
                 input: "let i = 0; while i < 5 { echo \"{i}\"; i = i + 1 }",
                 explanation: "Count from 0 to 4.",
             },
-            HelpExample {
-                input: "while true { watch \".\" | limit 1 }",
-                explanation: "Poll a directory continuously.",
-            },
         ],
         flags: &[],
         related: &["expressions", "if"],
@@ -2388,21 +2365,17 @@ When piped, the text argument is replaced by each line from stdin. The delimiter
     HelpTopic {
         name: "every",
         category: HelpCategory::Language,
-        summary: "Execute a block on a timer or file change",
-        description: "Run a block of code repeatedly on a schedule or in response to filesystem changes. The every statement is fshell's reactive execution primitive — ideal for watchdogs, auto-refresh, and live monitoring.\n\nSupports duration-based intervals (every 5s) and filesystem watch patterns (every 1s watch glob).",
-        syntax: "every <duration> { <body> } | every <duration> <watch_path> { <body> }",
+        summary: "Execute a block on a timer",
+        description: "Run a block of code repeatedly at a fixed interval (`s`, `m` or `h`). The block is a loop body: `continue` waits for the next tick and `break` ends the loop; Ctrl+C cancels it. To recompute a value whenever the files it reads change, declare a reactive cell instead (`$= live = ls src`).",
+        syntax: "every <duration> { <body> }",
         examples: &[
             HelpExample {
                 input: "every 5s { help }",
                 explanation: "Rerun the block every 5 seconds.",
             },
-            HelpExample {
-                input: "every 1s watch *.rs { echo 'file changed' }",
-                explanation: "Watch for file changes and react.",
-            },
         ],
         flags: &[],
-        related: &["watch", "reactive-cells", "reactive-cell-every"],
+        related: &["reactive-cells", "reactive-cell-every"],
     },
     HelpTopic {
         name: "reactive-cell-every",

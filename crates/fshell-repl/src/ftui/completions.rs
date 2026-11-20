@@ -2024,7 +2024,7 @@ mod tests {
             .dynamic_providers
             .push(fshell_core::DynamicProvider {
                 parent_subcmds: Vec::new(),
-                command: "($choices)".to_string(),
+                choices: fshell_core::Choices::Words("($choices)".to_string()),
                 cache_ms: None,
             });
         env.completions

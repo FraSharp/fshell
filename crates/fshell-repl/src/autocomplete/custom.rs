@@ -199,6 +199,43 @@ pub fn git_branch_context(words: &[&str]) -> bool {
     )
 }
 
+/// The candidates `choices` offers for `last_word`; words are described as
+/// `command`'s when one is given.
+fn choice_candidates(
+    choices: &fshell_core::Choices,
+    last_word: &str,
+    filter: &str,
+    pos: usize,
+    env: &fshell_engine::Env,
+    cancel: Option<&CompletionCancel>,
+    command: Option<&str>,
+) -> Vec<CompletionCandidate> {
+    match choices {
+        fshell_core::Choices::Words(words) => resolve_choices(words, env, cancel)
+            .into_iter()
+            .filter(|word| word.to_lowercase().starts_with(filter))
+            .map(|word| {
+                let candidate = CompletionCandidate::new(
+                    word,
+                    CompletionKind::ExternalCommand,
+                    TextSpan::new(pos.saturating_sub(last_word.len()), pos),
+                );
+                match command {
+                    Some(command) => candidate.with_description(format!("[{command}] dynamic")),
+                    None => candidate,
+                }
+            })
+            .collect(),
+        fshell_core::Choices::Paths { paths } => {
+            let mut found = super::files::complete_files_at(last_word, pos, &env.cwd(), cancel);
+            if *paths == fshell_core::PathKind::Directories {
+                found.retain(|candidate| candidate.kind == CompletionKind::Directory);
+            }
+            found
+        }
+    }
+}
+
 fn resolve_choices(
     choices_str: &str,
     env: &fshell_engine::Env,
@@ -287,19 +324,11 @@ fn get_registry_completions_cancellable(
             if flag.parent_subcmds == typed_subcmds
                 && (flag.short.as_deref() == Some(flag_name)
                     || flag.long.as_deref() == Some(flag_name))
-                && let Some(ref choices_str) = flag.choices
+                && let Some(ref choices) = flag.choices
             {
-                let choices = resolve_choices(choices_str, env, cancel);
-                for val in choices {
-                    if val.to_lowercase().starts_with(&filter) {
-                        suggestions.push(CompletionCandidate::new(
-                            val,
-                            CompletionKind::ExternalCommand,
-                            TextSpan::new(pos.saturating_sub(last_word.len()), pos),
-                        ));
-                    }
-                }
-                return Some(suggestions);
+                return Some(choice_candidates(
+                    choices, last_word, &filter, pos, env, cancel, None,
+                ));
             }
         }
     }
@@ -353,19 +382,15 @@ fn get_registry_completions_cancellable(
 
     for prov in &comp.dynamic_providers {
         if prov.parent_subcmds == typed_subcmds {
-            let choices = resolve_choices(&prov.command, env, cancel);
-            for val in choices {
-                if val.to_lowercase().starts_with(&filter) {
-                    suggestions.push(
-                        CompletionCandidate::new(
-                            val,
-                            CompletionKind::ExternalCommand,
-                            TextSpan::new(pos.saturating_sub(last_word.len()), pos),
-                        )
-                        .with_description(format!("[{}] dynamic", cmd)),
-                    );
-                }
-            }
+            suggestions.extend(choice_candidates(
+                &prov.choices,
+                last_word,
+                &filter,
+                pos,
+                env,
+                cancel,
+                Some(cmd),
+            ));
         }
     }
 
@@ -1007,6 +1032,52 @@ mod tests {
     fn test_git_branches() {
         let branches = git_branches_for_path(std::path::Path::new("."));
         let _ = branches;
+    }
+
+    /// A declared rule offers its words, or the paths of the kind it names.
+    #[test]
+    fn declared_rules_offer_words_files_or_directories() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("envs")).unwrap();
+        std::fs::write(root.path().join("env.toml"), "").unwrap();
+        let env = fshell_engine::Env::new();
+        env.set_cwd(root.path().to_path_buf());
+        let mut deploy = fshell_core::CommandCompletion::default();
+        deploy.flags.push(fshell_core::FlagCompletion {
+            parent_subcmds: Vec::new(),
+            short: Some("c".to_string()),
+            long: None,
+            desc: None,
+            choices: Some(fshell_core::Choices::Paths {
+                paths: fshell_core::PathKind::Files,
+            }),
+        });
+        deploy.dynamic_providers.push(fshell_core::DynamicProvider {
+            parent_subcmds: Vec::new(),
+            choices: fshell_core::Choices::Words("staging,production".to_string()),
+            cache_ms: None,
+        });
+        deploy.dynamic_providers.push(fshell_core::DynamicProvider {
+            parent_subcmds: vec!["into".to_string()],
+            choices: fshell_core::Choices::Paths {
+                paths: fshell_core::PathKind::Directories,
+            },
+            cache_ms: None,
+        });
+        env.completions.write().insert("deploy".to_string(), deploy);
+
+        let values = |line: &str| -> Vec<String> {
+            let mut values: Vec<String> = get_registry_completions(line, line.len(), &env)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|candidate| candidate.value)
+                .collect();
+            values.sort();
+            values
+        };
+        assert_eq!(values("deploy st"), vec!["staging"]);
+        assert_eq!(values("deploy -c "), vec!["env.toml", "envs/"]);
+        assert_eq!(values("deploy into "), vec!["envs/"]);
     }
 
     #[tokio::test]

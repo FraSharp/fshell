@@ -1,5 +1,6 @@
 //! `extract` publishes only what stays inside the destination: a symbolic
-//! link must resolve within the archive's own tree.
+//! link must resolve within the archive's own tree. In strict mode it needs
+//! to read the archive and write the destination, and nothing more.
 #![cfg(feature = "extract")]
 
 use fshell_specifications::shell_executable;
@@ -101,6 +102,61 @@ fn a_link_to_a_file_in_the_archive_is_published() -> io::Result<()> {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         std::fs::read(fixture.workspace().join("out/p/q/link"))?,
+        b"inside\n"
+    );
+    fixture.close()
+}
+
+#[test]
+fn strict_mode_needs_the_archive_read_and_the_destination_written() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_directory("out")?;
+    fixture.create_directory("other")?;
+    fixture.create_file("good.tar", &tar(&[Entry::File("data")]))?;
+    let extract = |program: &str| {
+        fixture
+            .command(shell_executable()?)
+            .args(["--no-color", "-s", "--native", "-c", program])
+            .run()
+            .map_err(io::Error::other)
+    };
+    for (program, denied) in [
+        ("extract -C out good.tar", "may not read"),
+        (
+            "with caps(\"fs.read:good.tar\") { extract -C out good.tar }",
+            "may not write to",
+        ),
+        (
+            "with caps(\"fs.read:good.tar\", \"fs.write:out\") { extract -C other good.tar }",
+            "may not write to",
+        ),
+    ] {
+        let output = extract(program)?;
+        assert_eq!(output.status.code(), Some(1), "{program}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.capture.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "error[FSH-EXEC-003]: capability denied: extract {denied}"
+            )),
+            "{program}: {stderr}"
+        );
+    }
+    assert!(
+        std::fs::read_dir(fixture.workspace().join("out"))?
+            .next()
+            .is_none()
+    );
+    assert!(
+        std::fs::read_dir(fixture.workspace().join("other"))?
+            .next()
+            .is_none()
+    );
+
+    let output =
+        extract("with caps(\"fs.read:good.tar\", \"fs.write:out\") { extract -C out good.tar }")?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        std::fs::read(fixture.workspace().join("out/data"))?,
         b"inside\n"
     );
     fixture.close()

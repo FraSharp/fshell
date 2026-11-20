@@ -221,6 +221,26 @@ pub enum KeyAction {
     Function(String),
 }
 
+impl KeyAction {
+    /// What kind of action it is: `widget`, `macro` or `function`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            KeyAction::Widget(_) => "widget",
+            KeyAction::Macro(_) => "macro",
+            KeyAction::Function(_) => "function",
+        }
+    }
+
+    /// The widget's name, the macro's text or the function's name.
+    pub fn target(&self) -> &str {
+        match self {
+            KeyAction::Widget(target) | KeyAction::Macro(target) | KeyAction::Function(target) => {
+                target
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for KeyAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -668,16 +688,17 @@ impl KeybindingRegistry {
         map.get(chord)
     }
 
-    pub fn list_bindings(&self, mode: KeyMapMode) -> Vec<(String, String)> {
+    /// The chords bound in `mode` and what each runs, sorted by chord.
+    pub fn list_bindings(&self, mode: KeyMapMode) -> Vec<(String, KeyAction)> {
         let map = match mode {
             KeyMapMode::Emacs => &self.emacs_bindings,
             KeyMapMode::ViInsert => &self.vi_insert_bindings,
             KeyMapMode::ViNormal => &self.vi_normal_bindings,
             KeyMapMode::ViVisual => &self.vi_visual_bindings,
         };
-        let mut list: Vec<(String, String)> = map
+        let mut list: Vec<(String, KeyAction)> = map
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| (k.to_string(), v.clone()))
             .collect();
         list.sort_by(|a, b| a.0.cmp(&b.0));
         list

@@ -1100,18 +1100,3 @@ async fn test_process_substitution_input_and_output() {
     let res_out = fshell_engine::run_script(code_out, &env).await;
     assert!(res_out.is_ok());
 }
-
-#[tokio::test]
-async fn test_native_cli_integrations() {
-    let env = setup_test_env();
-    let (tx, _rx) = tokio::sync::mpsc::channel(100);
-
-    // Zoxide init
-    fshell_builtins::zoxide_init_builtin(None, vec![], &env, tx.clone().into(), None).unwrap();
-    assert!(fshell_engine::get_hooks("chpwd", &env).contains(&"zoxide_hook".to_string()));
-
-    // Starship init
-    fshell_builtins::starship_init_builtin(None, vec![], &env, tx.clone().into(), None).unwrap();
-    assert!(fshell_engine::get_hooks("precmd", &env).contains(&"starship_precmd".to_string()));
-    assert!(fshell_engine::get_hooks("preexec", &env).contains(&"starship_preexec".to_string()));
-}

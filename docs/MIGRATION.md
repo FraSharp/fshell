@@ -390,15 +390,11 @@ the updated `$PATH`, `$VIRTUAL_ENV`, and prompt indicators apply directly to you
 initialize standard developer tools using built-in helpers in `~/.config/fsh/init.fsh`:
 
 ```fsh
-# starship prompt
-starship_init
-
-# zoxide directory jumper
-zoxide_init
-
 # direnv environment switcher
 direnv_init
 
 # fzf fuzzy finder
 fzf_init
 ```
+
+zoxide needs no setup: `z` and `zi` are built in and keep their own frecency database. the prompt is fsh's own (`prompt`, `config`), so a starship configuration does not carry over.

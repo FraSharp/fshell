@@ -130,7 +130,6 @@ pub fn command_description(cmd: &str) -> Option<&'static str> {
         "graph" => Some("Render a capability graph"),
         "caps-profile" => Some("Show capability profile for current session"),
         "ls" => Some("List directories and files under active capabilities"),
-        "watch" => Some("Watch a file or directory for changes"),
         "cd" => Some("Change current working directory and update PWD grants"),
         "z" => Some("Jump to a directory using frecency"),
         "zi" => Some("Interactive frecency directory picker"),

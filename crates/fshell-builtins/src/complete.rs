@@ -1,475 +1,509 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::error::BuiltinError;
-use fshell_core::Diagnostic;
-use fshell_core::Val;
+//! `complete` declares what a command's arguments complete to; `compgen`
+//! generates candidates the way bash's does.
+
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
+use fshell_core::{
+    Choices, CommandCompletion, Diagnostic, DynamicProvider, FlagCompletion, FxIndexMap, PathKind,
+    SubcmdCompletion, Val,
+};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
+    ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use std::sync::Arc;
+use ustr::ustr;
+
+const fn text_flag(
+    id: &'static str,
+    short: Option<char>,
+    long: Option<&'static str>,
+    name: &'static str,
+    description: &'static str,
+) -> Flag {
+    Flag {
+        id,
+        short,
+        long,
+        aliases: &[],
+        value: FlagValue::Required(Value {
+            name,
+            kind: ValueKind::Text,
+        }),
+        description,
+    }
+}
+
+pub static COMPLETE: CommandSpec = CommandSpec {
+    name: "complete",
+    aliases: &[],
+    summary: "Declare what a command's arguments complete to",
+    description: "Adds a rule for COMMAND and saves it for later shells. With `--short` or \
+        `--long` the rule declares a flag, whose value completes to the choices given; with \
+        only `--context`, its last word is a subcommand offered after the words before it; \
+        otherwise the choices are offered for COMMAND's operands. Choices are words \
+        separated by commas or spaces (`--arguments`), the values of an expression \
+        (`--function`, `--command`, or `--arguments '(EXPR)'`), files (`--files`) or \
+        directories (`--dirs`). `--erase` removes COMMAND's rules; `--list`, or no \
+        arguments, emits one record per rule.",
+    signature: Signature {
+        flags: &[
+            text_flag(
+                "context",
+                Some('c'),
+                Some("context"),
+                "WORDS",
+                "The subcommands, space-separated, after which the rule applies",
+            ),
+            text_flag(
+                "short",
+                Some('s'),
+                Some("short"),
+                "LETTER",
+                "A flag's short spelling, without the dash",
+            ),
+            text_flag(
+                "long",
+                None,
+                Some("long"),
+                "NAME",
+                "A flag's long spelling, without the dashes",
+            ),
+            Flag {
+                id: "description",
+                short: Some('d'),
+                long: Some("description"),
+                aliases: &["desc"],
+                value: FlagValue::Required(Value {
+                    name: "TEXT",
+                    kind: ValueKind::Text,
+                }),
+                description: "Shown next to the flag or subcommand",
+            },
+            text_flag(
+                "arguments",
+                Some('a'),
+                Some("arguments"),
+                "WORDS",
+                "The choices: words, or `(EXPR)` for an expression's values",
+            ),
+            text_flag(
+                "arguments",
+                Some('W'),
+                None,
+                "WORDS",
+                "The same, as bash spells it",
+            ),
+            text_flag(
+                "function",
+                Some('F'),
+                Some("function"),
+                "NAME",
+                "The choices are the values the function NAME returns",
+            ),
+            text_flag(
+                "function",
+                Some('C'),
+                Some("command"),
+                "COMMAND",
+                "The choices are the values COMMAND emits",
+            ),
+            Flag {
+                id: "paths",
+                short: Some('f'),
+                long: Some("files"),
+                aliases: &[],
+                value: FlagValue::Set("files"),
+                description: "The choices are files",
+            },
+            Flag {
+                id: "paths",
+                short: None,
+                long: Some("dirs"),
+                aliases: &[],
+                value: FlagValue::Set("directories"),
+                description: "The choices are directories",
+            },
+            Flag::switch(
+                "erase",
+                Some('e'),
+                Some("erase"),
+                "Remove every rule for COMMAND",
+            ),
+            Flag::switch("list", Some('l'), Some("list"), "One record per rule"),
+        ],
+        positionals: &[Positional {
+            name: "COMMAND",
+            kind: ValueKind::Text,
+            description: "The command the rule is for",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "complete deploy -a 'staging,production'",
+            explanation: "`deploy <TAB>` offers the two environments.",
+        },
+        Example {
+            input: "complete deploy -s c --long config --files",
+            explanation: "`deploy --config <TAB>` completes a file.",
+        },
+        Example {
+            input: "complete git -c 'stash pop' -d 'Apply the last stash'",
+            explanation: "`git stash <TAB>` offers `pop`.",
+        },
+        Example {
+            input: "complete deploy -C 'ls envs | map name'",
+            explanation: "The choices are the names in `envs`, read when completing.",
+        },
+    ],
+    related: &["compgen", "bind"],
+    contract: Contract {
+        query: true,
+        word_arguments: true,
+        schema: Some(crate::schema::complete_schema),
+        ..Contract::NONE
+    },
+};
 
 pub fn complete_builtin(
-    _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    _input: Option<PipeStream>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut command_name = None;
-    let mut list_all = false;
-    let mut erase = false;
-    let mut context_subcmds = Vec::new();
-    let mut short_flag = None;
-    let mut long_flag = None;
-    let mut desc = None;
-    let mut arguments = None;
-    let mut _wrap_mode = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        let arg_str = match &args[i] {
-            Val::String(s) => s.as_str(),
-            _ => {
-                return Err(BuiltinError::InvalidArgument {
-                    cmd: "complete".into(),
-                    arg: "arguments must be strings".into(),
-                    span,
-                }
-                .into());
-            }
+    let fail = |code, message: &str| {
+        Err(Diagnostic::for_code(code, format!("complete: {message}"))
+            .maybe_with_span(span.clone()))
+    };
+    let command = args.operand("COMMAND").map(Val::to_text);
+    if args.flag("list") || args.is_empty() {
+        let rows = {
+            let registry = env.completions.read();
+            let mut commands: Vec<&String> = registry.keys().collect();
+            commands.sort();
+            commands
+                .into_iter()
+                .filter(|name| command.as_ref().is_none_or(|wanted| wanted == *name))
+                .flat_map(|name| rules(name, &registry[name]))
+                .collect::<Vec<Val>>()
         };
-        match arg_str {
-            "-l" | "--list" => {
-                list_all = true;
-                i += 1;
-            }
-            "-e" | "--erase" => {
-                erase = true;
-                i += 1;
-            }
-            "-w" | "--wordlist" => {
-                _wrap_mode = true;
-                i += 1;
-            }
-            "-c" | "--context" => {
-                if i + 1 >= args.len() {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::MissingArgument,
-                        "Missing value for context option",
-                    )
-                    .maybe_with_span(span));
-                }
-                let ctx_val = match &args[i + 1] {
-                    Val::String(s) => s,
-                    _ => {
-                        return Err(Diagnostic::for_code(
-                            ErrorCode::InvalidArgument,
-                            "Context must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                context_subcmds = ctx_val.split_whitespace().map(|s| s.to_string()).collect();
-                i += 2;
-            }
-            "-s" | "--short" => {
-                if i + 1 >= args.len() {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::MissingArgument,
-                        "Missing value for short option",
-                    )
-                    .maybe_with_span(span));
-                }
-                let s_val = match &args[i + 1] {
-                    Val::String(s) => s,
-                    _ => {
-                        return Err(Diagnostic::for_code(
-                            ErrorCode::InvalidArgument,
-                            "Short option must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                short_flag = Some(s_val.clone());
-                i += 2;
-            }
-            "--long" => {
-                if i + 1 >= args.len() {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::MissingArgument,
-                        "Missing value for --long option",
-                    )
-                    .maybe_with_span(span));
-                }
-                let l_val = match &args[i + 1] {
-                    Val::String(s) => s,
-                    _ => {
-                        return Err(Diagnostic::for_code(
-                            ErrorCode::InvalidArgument,
-                            "Long option must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                long_flag = Some(l_val.clone());
-                i += 2;
-            }
-            "-d" | "--desc" | "--description" => {
-                if i + 1 >= args.len() {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::MissingArgument,
-                        "Missing value for description option",
-                    )
-                    .maybe_with_span(span));
-                }
-                let d_val = match &args[i + 1] {
-                    Val::String(s) => s,
-                    _ => {
-                        return Err(Diagnostic::for_code(
-                            ErrorCode::InvalidArgument,
-                            "Description must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                desc = Some(d_val.clone());
-                i += 2;
-            }
-            "-a" | "--arguments" | "-W" => {
-                if i + 1 >= args.len() {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::MissingArgument,
-                        "Missing value for arguments option",
-                    )
-                    .maybe_with_span(span));
-                }
-                let a_val = match &args[i + 1] {
-                    Val::String(s) => s,
-                    _ => {
-                        return Err(Diagnostic::for_code(
-                            ErrorCode::InvalidArgument,
-                            "Arguments must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                arguments = Some(a_val.clone());
-                i += 2;
-            }
-            "-F" => {
-                if i + 1 >= args.len() {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::MissingArgument,
-                        "Missing value for -F option",
-                    )
-                    .maybe_with_span(span));
-                }
-                let f_val = match &args[i + 1] {
-                    Val::String(s) => s,
-                    _ => {
-                        return Err(Diagnostic::for_code(
-                            ErrorCode::InvalidArgument,
-                            "-F argument must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                arguments = Some(format!("fn:{}", f_val));
-                i += 2;
-            }
-            "-C" => {
-                if i + 1 >= args.len() {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::MissingArgument,
-                        "Missing value for -C option",
-                    )
-                    .maybe_with_span(span));
-                }
-                let c_val = match &args[i + 1] {
-                    Val::String(s) => s,
-                    _ => {
-                        return Err(Diagnostic::for_code(
-                            ErrorCode::InvalidArgument,
-                            "-C argument must be a string",
-                        )
-                        .maybe_with_span(span));
-                    }
-                };
-                arguments = Some(c_val.clone());
-                i += 2;
-            }
-            "-f" => {
-                arguments = Some("files".to_string());
-                i += 1;
-            }
-            "--dirs" => {
-                arguments = Some("dirs".to_string());
-                i += 1;
-            }
-            other => {
-                if other.starts_with('-') {
-                    // Note: `-l` cannot be used here to declare a long option to
-                    // complete — it is consumed above as `--list`. Long-option
-                    // completion specs are therefore not expressible yet.
-                    return Err(BuiltinError::InvalidArgument {
-                        cmd: "complete".into(),
-                        arg: format!("unknown option: {other}"),
-                        span,
-                    }
-                    .into());
-                } else {
-                    if command_name.is_none() {
-                        command_name = Some(other.to_string());
-                    } else {
-                        return Err(BuiltinError::UnexpectedArgument {
-                            cmd: "complete".into(),
-                            arg: other.to_string(),
-                            span,
-                        }
-                        .into());
-                    }
-                    i += 1;
-                }
+        for row in rows {
+            if tx
+                .blocking_send(PipelinePayload::Data(Arc::new(row)))
+                .is_err()
+            {
+                break;
             }
         }
-    }
-
-    if list_all || args.is_empty() {
-        let reg = env.completions.read();
-        let mut out = String::new();
-        for (cmd, comp) in reg.iter() {
-            out.push_str(&format!("completions for {}:\n", cmd));
-            for sub in &comp.subcommands {
-                out.push_str(&format!(
-                    "  subcommand: {} (context: {:?}) - {:?}\n",
-                    sub.name, sub.parent_subcmds, sub.desc
-                ));
-            }
-            for flag in &comp.flags {
-                out.push_str(&format!(
-                    "  flag: {:?}/{:?} (context: {:?}) - {:?} (choices: {:?})\n",
-                    flag.short, flag.long, flag.parent_subcmds, flag.desc, flag.choices
-                ));
-            }
-            for prov in &comp.dynamic_providers {
-                out.push_str(&format!(
-                    "  dynamic provider: {} (context: {:?})\n",
-                    prov.command, prov.parent_subcmds
-                ));
-            }
-        }
-        let tx_clone = tx.clone();
-        tokio::spawn(async move {
-            let _ = tx_clone
-                .send(PipelinePayload::Data(Arc::new(Val::String(out))))
-                .await;
-        });
         return Ok(());
     }
-
-    if erase {
-        if let Some(cmd) = command_name {
-            {
-                let mut reg = env.completions.write();
-                reg.remove(&cmd);
-            }
-            fshell_engine::save_completions(env).map_err(Diagnostic::from)?;
-            return Ok(());
-        } else {
-            return Err(Diagnostic::for_code(
-                ErrorCode::MissingArgument,
-                "Missing command name to erase",
-            )
-            .maybe_with_span(span));
+    let Some(command) = command else {
+        return fail(
+            ErrorCode::MissingArgument,
+            "the COMMAND a rule is for is missing",
+        );
+    };
+    if args.flag("erase") {
+        if env.completions.write().remove(&command).is_none() {
+            return fail(ErrorCode::NotFound, &format!("{command} has no rules"));
         }
+        return fshell_engine::save_completions(env).map_err(Diagnostic::from);
     }
 
-    let cmd = command_name.ok_or_else(|| "Missing command name".to_string())?;
-    let mut reg = env.completions.write();
-    let comp = reg.entry(cmd.clone()).or_default();
+    let given = [
+        args.values("arguments").len(),
+        args.values("function").len(),
+        args.values("paths").len(),
+    ];
+    if given.iter().sum::<usize>() > 1 {
+        return fail(
+            ErrorCode::InvalidArgument,
+            "`--arguments`, `--function`, `--command`, `--files` and `--dirs` each give the choices; give one",
+        );
+    }
+    let choices = if let Some(words) = args.text("arguments") {
+        Some(Choices::Words(words.to_string()))
+    } else if let Some(expression) = args.text("function") {
+        Some(Choices::Words(format!("({expression})")))
+    } else {
+        args.text("paths").map(|kind| Choices::Paths {
+            paths: if kind == "directories" {
+                PathKind::Directories
+            } else {
+                PathKind::Files
+            },
+        })
+    };
+    let context: Vec<String> = args
+        .text("context")
+        .map(|words| words.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default();
+    let short = args.text("short").map(str::to_string);
+    let long = args.text("long").map(str::to_string);
+    let description = args.text("description").map(str::to_string);
 
-    if let Some(args_val) = arguments {
-        if short_flag.is_none() && long_flag.is_none() {
-            comp.dynamic_providers.push(fshell_core::DynamicProvider {
-                parent_subcmds: context_subcmds,
-                command: args_val,
-                cache_ms: None,
-            });
-        } else {
-            comp.flags.push(fshell_core::FlagCompletion {
-                parent_subcmds: context_subcmds,
-                short: short_flag,
-                long: long_flag,
-                desc,
-                choices: Some(args_val),
-            });
-        }
-    } else if short_flag.is_some() || long_flag.is_some() {
-        comp.flags.push(fshell_core::FlagCompletion {
-            parent_subcmds: context_subcmds,
-            short: short_flag,
-            long: long_flag,
-            desc,
-            choices: None,
-        });
-    } else if !context_subcmds.is_empty() {
-        let mut parents = context_subcmds;
-        if let Some(sub_name) = parents.pop() {
-            comp.subcommands.push(fshell_core::SubcmdCompletion {
-                parent_subcmds: parents,
-                name: sub_name,
-                desc,
-            });
+    let rule = if short.is_some() || long.is_some() {
+        Rule::Flag(FlagCompletion {
+            parent_subcmds: context,
+            short,
+            long,
+            desc: description,
+            choices,
+        })
+    } else if let Some(choices) = choices {
+        Rule::Provider(DynamicProvider {
+            parent_subcmds: context,
+            choices,
+            cache_ms: None,
+        })
+    } else if let Some((name, parents)) = context.split_last() {
+        Rule::Subcommand(SubcmdCompletion {
+            parent_subcmds: parents.to_vec(),
+            name: name.clone(),
+            desc: description,
+        })
+    } else {
+        return fail(
+            ErrorCode::MissingArgument,
+            "a rule declares a flag (`--short`, `--long`), a subcommand (`--context`) or the choices for operands",
+        );
+    };
+    {
+        let mut registry = env.completions.write();
+        let completion = registry.entry(command).or_default();
+        match rule {
+            Rule::Flag(flag) => completion.flags.push(flag),
+            Rule::Provider(provider) => completion.dynamic_providers.push(provider),
+            Rule::Subcommand(subcommand) => completion.subcommands.push(subcommand),
         }
     }
-
-    drop(reg);
-    fshell_engine::save_completions(env).map_err(Diagnostic::from)?;
-
-    Ok(())
+    fshell_engine::save_completions(env).map_err(Diagnostic::from)
 }
 
-/// `compgen` builtin: generate completion candidates based on options and prefix.
+enum Rule {
+    Flag(FlagCompletion),
+    Provider(DynamicProvider),
+    Subcommand(SubcmdCompletion),
+}
+
+/// One record per rule of `command`.
+fn rules(command: &str, completion: &CommandCompletion) -> Vec<Val> {
+    let row = |kind: &str,
+               context: &[String],
+               name: String,
+               description: &Option<String>,
+               choices: Option<&Choices>| {
+        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        map.insert(ustr("command"), Val::String(command.to_string()));
+        map.insert(ustr("kind"), Val::String(kind.to_string()));
+        map.insert(ustr("context"), Val::String(context.join(" ")));
+        map.insert(ustr("name"), Val::String(name));
+        map.insert(
+            ustr("description"),
+            description.clone().map_or(Val::Null, Val::String),
+        );
+        map.insert(
+            ustr("choices"),
+            choices.map_or(Val::Null, |choices| {
+                Val::String(match choices {
+                    Choices::Words(words) => words.clone(),
+                    Choices::Paths {
+                        paths: PathKind::Files,
+                    } => "files".to_string(),
+                    Choices::Paths {
+                        paths: PathKind::Directories,
+                    } => "directories".to_string(),
+                })
+            }),
+        );
+        Val::Map(map)
+    };
+    let subcommands = completion.subcommands.iter().map(|sub| {
+        row(
+            "subcommand",
+            &sub.parent_subcmds,
+            sub.name.clone(),
+            &sub.desc,
+            None,
+        )
+    });
+    let flags = completion.flags.iter().map(|flag| {
+        let spellings: Vec<String> = flag
+            .short
+            .iter()
+            .map(|short| format!("-{short}"))
+            .chain(flag.long.iter().map(|long| format!("--{long}")))
+            .collect();
+        row(
+            "flag",
+            &flag.parent_subcmds,
+            spellings.join(" "),
+            &flag.desc,
+            flag.choices.as_ref(),
+        )
+    });
+    let providers = completion.dynamic_providers.iter().map(|provider| {
+        row(
+            "operand",
+            &provider.parent_subcmds,
+            String::new(),
+            &None,
+            Some(&provider.choices),
+        )
+    });
+    subcommands.chain(flags).chain(providers).collect()
+}
+
+pub static COMPGEN: CommandSpec = CommandSpec {
+    name: "compgen",
+    aliases: &[],
+    summary: "Generate completion candidates",
+    description: "Emits, sorted and without repeats, the candidates of each kind asked for \
+        that start with PREFIX: the words of `-W`, variable names, aliases, builtins, files \
+        or directories (a directory ends in `/`).",
+    signature: Signature {
+        flags: &[
+            Flag::switch("files", Some('f'), None, "Files and directories"),
+            Flag::switch("dirs", Some('d'), None, "Directories"),
+            Flag::switch("commands", Some('c'), None, "Builtins"),
+            Flag::switch("builtins", Some('b'), None, "Builtins"),
+            Flag::switch("variables", Some('v'), None, "Variable names"),
+            Flag::switch("aliases", Some('a'), None, "Aliases"),
+            Flag {
+                id: "words",
+                short: Some('W'),
+                long: None,
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "WORDS",
+                    kind: ValueKind::Text,
+                }),
+                description: "The space-separated words",
+            },
+        ],
+        positionals: &[Positional {
+            name: "PREFIX",
+            kind: ValueKind::Text,
+            description: "What every candidate starts with",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "compgen -W 'start stop status' st",
+            explanation: "`start`, `status` and `stop`.",
+        },
+        Example {
+            input: "compgen -d src/",
+            explanation: "The directories in `src`.",
+        },
+    ],
+    related: &["complete"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn compgen_builtin(
-    _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    _input: Option<PipeStream>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let arg_strs: Vec<String> = args
-        .iter()
-        .map(|v| match v {
-            Val::String(s) => s.clone(),
-            other => other.to_text(),
-        })
-        .collect();
+    let prefix = args.operand("PREFIX").map(Val::to_text).unwrap_or_default();
+    let prefix = prefix.as_str();
+    let mut candidates: Vec<String> = Vec::new();
+    let mut matching = |names: &mut dyn Iterator<Item = String>| {
+        candidates.extend(names.filter(|name| name.starts_with(prefix)));
+    };
 
-    let mut actions = Vec::new();
-    let mut wordlist = None;
-    let mut prefix = "";
-
-    let mut i = 0;
-    while i < arg_strs.len() {
-        let arg = &arg_strs[i];
-        match arg.as_str() {
-            "-f" => actions.push("file"),
-            "-d" => actions.push("dir"),
-            "-c" => actions.push("command"),
-            "-v" => actions.push("variable"),
-            "-a" => actions.push("alias"),
-            "-b" => actions.push("builtin"),
-            "-k" => actions.push("keyword"),
-            "-W" => {
-                i += 1;
-                if i < arg_strs.len() {
-                    wordlist = Some(&arg_strs[i]);
-                }
-            }
-            other if !other.starts_with('-') => {
-                prefix = other;
-            }
-            _ => {}
-        }
-        i += 1;
+    if let Some(words) = args.text("words") {
+        matching(&mut words.split_whitespace().map(str::to_string));
     }
-
-    let mut candidates = Vec::new();
-
-    // 1. Wordlist candidates
-    if let Some(wl) = wordlist {
-        for word in wl.split_whitespace() {
-            if word.starts_with(prefix) {
-                candidates.push(word.to_string());
-            }
-        }
+    if args.flag("variables") {
+        matching(
+            &mut env
+                .vars
+                .read()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter(),
+        );
     }
-
-    // 2. Variables
-    if actions.contains(&"variable") {
-        for k in env.vars.read().keys() {
-            if k.starts_with(prefix) {
-                candidates.push(k.clone());
-            }
-        }
+    if args.flag("aliases") {
+        matching(
+            &mut env
+                .aliases
+                .read()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter(),
+        );
     }
-
-    // 3. Aliases
-    if actions.contains(&"alias") {
-        for k in env.aliases.read().keys() {
-            if k.starts_with(prefix) {
-                candidates.push(k.clone());
-            }
-        }
+    if args.flag("builtins") || args.flag("commands") {
+        matching(
+            &mut env
+                .builtins
+                .read()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter(),
+        );
     }
-
-    // 4. Builtins & Commands
-    if actions.contains(&"builtin") || actions.contains(&"command") {
-        for k in env.builtins.read().keys() {
-            if k.starts_with(prefix) {
-                candidates.push(k.clone());
-            }
-        }
-    }
-
-    // 5. Files / Dirs
-    if actions.contains(&"file") || actions.contains(&"dir") {
-        let only_dirs = actions.contains(&"dir") && !actions.contains(&"file");
-        let search_dir = if prefix.contains('/') {
-            let path = std::path::Path::new(prefix);
-            if let Some(parent) = path.parent() {
-                if parent.as_os_str().is_empty() {
-                    env.cwd()
-                } else if parent.is_absolute() {
-                    parent.to_path_buf()
-                } else {
-                    env.cwd().join(parent)
-                }
-            } else {
-                env.cwd()
-            }
+    if args.flag("files") || args.flag("dirs") {
+        let only_dirs = !args.flag("files");
+        let (written, _) = prefix.rsplit_once('/').unwrap_or(("", prefix));
+        let written = if prefix.contains('/') {
+            format!("{written}/")
         } else {
-            env.cwd()
+            String::new()
         };
-
-        if let Ok(entries) = std::fs::read_dir(&search_dir) {
+        let directory = if written.is_empty() {
+            env.cwd()
+        } else {
+            env.resolve_path(&written)
+        };
+        if let Ok(entries) = std::fs::read_dir(directory) {
             for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let full_str = if prefix.contains('/') {
-                    let parent_str = prefix
-                        .rsplit_once('/')
-                        .map(|(p, _)| format!("{}/", p))
-                        .unwrap_or_default();
-                    format!("{}{}", parent_str, name)
-                } else {
-                    name
-                };
-                if full_str.starts_with(prefix) {
-                    if only_dirs {
-                        if entry.path().is_dir() {
-                            candidates.push(format!("{}/", full_str));
-                        }
-                    } else {
-                        candidates.push(full_str);
-                    }
+                let candidate = format!("{written}{}", entry.file_name().to_string_lossy());
+                if !candidate.starts_with(prefix) {
+                    continue;
                 }
+                let is_dir = entry.path().is_dir();
+                if only_dirs && !is_dir {
+                    continue;
+                }
+                candidates.push(if only_dirs {
+                    format!("{candidate}/")
+                } else {
+                    candidate
+                });
             }
         }
     }
 
-    // 6. Output candidates
     candidates.sort();
     candidates.dedup();
-
-    let tx_clone = tx.clone();
-    tokio::spawn(async move {
-        for c in candidates {
-            let _ = tx_clone
-                .send(PipelinePayload::Data(Arc::new(Val::String(c))))
-                .await;
+    for candidate in candidates {
+        if tx
+            .blocking_send(PipelinePayload::Data(Arc::new(Val::String(candidate))))
+            .is_err()
+        {
+            break;
         }
-    });
-
+    }
     Ok(())
 }

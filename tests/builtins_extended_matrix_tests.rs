@@ -4,49 +4,6 @@ use fshell_core::Val;
 use fshell_engine::run_script;
 
 // ---------------------------------------------------------------------------
-// 1. Hash Provider Builtin Verification
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_hash_builtin_sha256_and_sha512() {
-    let env = setup_test_env();
-    let temp_dir = tempfile::tempdir().unwrap();
-    let file_path = temp_dir.path().join("input.txt");
-    std::fs::write(&file_path, "hello world\n").unwrap();
-    let file_str = file_path.to_string_lossy();
-
-    // Default 256
-    let script = format!("let h256 = (hash \"{file_str}\")");
-    run_script(&script, &env).await.unwrap();
-
-    {
-        let vars = env.vars.read();
-        if let Some(Val::List(items)) = vars.get("h256") {
-            let line = items[0].to_text();
-            let hash_hex = line.split_whitespace().next().unwrap();
-            assert_eq!(hash_hex.len(), 64); // 256 bits = 64 hex characters
-        } else {
-            panic!("Expected List of hash items");
-        }
-    }
-
-    // 512
-    let script512 = format!("let h512 = (hash -a 512 \"{file_str}\")");
-    run_script(&script512, &env).await.unwrap();
-
-    {
-        let vars = env.vars.read();
-        if let Some(Val::List(items)) = vars.get("h512") {
-            let line = items[0].to_text();
-            let hash_hex = line.split_whitespace().next().unwrap();
-            assert_eq!(hash_hex.len(), 128); // 512 bits = 128 hex characters
-        } else {
-            panic!("Expected List of hash items");
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // 2. Type & Which Introspection Matrix
 // ---------------------------------------------------------------------------
 

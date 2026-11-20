@@ -373,9 +373,6 @@ string contains "hello world" "world" # true
 echo "a,b" | string split ","         # text from the input: the operand is the delimiter
 ```
 
-### `watch`
-periodically executes a command and displays updated output in the terminal.
-
 ---
 
 ## shell introspection & assistance
@@ -578,12 +575,11 @@ command that produced it.
 
 ## integrations
 
-### `direnv_init` / `zoxide_init` / `starship_init` / `fzf_init`
+### `direnv_init` / `fzf_init`
 wire third-party tools into the shell's own hooks and key bindings instead of evaluating the scripts those tools print:
 
 - `direnv_init` hooks `eval_direnv` to `chpwd` and `precmd`, applying the environment direnv allows (or a plain `.env`) whenever the directory changes;
-- `fzf_init` binds Ctrl-T (pick a file), Alt-C (pick a directory) and Ctrl-R (history search) in the emacs keymap;
-- `starship_init` hooks `starship_precmd`/`starship_preexec` and `zoxide_init` hooks `zoxide_hook`, functions the shell does not define, so until you define them each hook reports that its function is missing.
+- `fzf_init` binds Ctrl-T (pick a file), Alt-C (pick a directory) and Ctrl-R (history search) in the emacs keymap.
 
 ---
 
@@ -600,15 +596,22 @@ ls | sort size desc
 a leading flag (`sort -n`) makes the stage an external command instead (see
 `PIPELINES.md`). the standalone `sort` builtin sorts its arguments.
 
-### `hash` / `cksum`
+### `hash`
 
-computes fhash digests over files or stream records (`-a 256|512|xof`,
-`-o <len>`, `--per-record`); `cksum` is an alias. File arguments are read as
-raw bytes. XOF output is limited to 1 MiB by shell commands.
+`hash FILE...` emits one record per file, its `path` and the fhash digest of
+its bytes as `_hash` (`-a 256|512|xof`, `-o <len>` for xof, at most 1 MiB). a
+file that cannot be read is reported and the rest are still digested. after a
+pipe, `hash` is the stage that digests the stream, or each record with
+`--per-record` (see `LANGUAGE.md`).
 
-### `read [<variable>]`
+### `read [-r] [-s] [-p PROMPT] [-t SECONDS] [NAME...]`
 
-reads a line from stdin into a variable (defaults to `$REPLY`).
+reads one logical line from the pipeline feeding it, or else from standard input,
+and splits it at `$IFS` into the NAMEs (the last keeps the rest of the line), or
+assigns the whole line to `$REPLY`. `-r` keeps backslashes, `-s` does not echo
+what is typed, `-p` prompts on stderr at a terminal, and `-t` gives up after
+SECONDS, which may be fractional. it outputs nothing; its status is 1 at the end
+of input or on a timeout.
 
 ### `clear` / `wrap`
 
@@ -622,9 +625,9 @@ the path of the running `fsh` binary (`self [--exe|--pid|--version|--info]`,
 
 ### completion & keybindings
 
-- `complete`: declares completion rules.
-- `compgen`: generates completions.
-- `bind` / `bindkey`: inspect or set key bindings.
+- `complete COMMAND`: declares what COMMAND's arguments complete to, saved for later interactive shells: a flag (`-s`/`--long`, with `-d` for its description), a subcommand (`-c 'parent name'`), or the choices for operands or a flag's value: words (`-a 'a,b'`), an expression's values (`-a '(EXPR)'`, `-F FUNCTION`, `-C COMMAND`), files (`-f`) or directories (`--dirs`). `complete --erase COMMAND` removes its rules; `complete` alone, or `--list`, emits one record per rule (`command`, `kind`, `context`, `name`, `description`, `choices`).
+- `compgen [-f] [-d] [-b] [-c] [-v] [-a] [-W WORDS] [PREFIX]`: emits the sorted candidates starting with PREFIX: files, directories, builtins, variable names, aliases, or the given words.
+- `bind` / `bindkey`: show the key bindings as records (`chord`, `kind`, `action`, `mode`), bind a chord to a widget, to text (`--macro`) or to a function (`--function`), remove one (`--remove`), switch keymap (`--emacs`, `--vi`), or list every widget with its chords (`--widgets`).
 
 ### `intent`
 

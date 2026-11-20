@@ -7,6 +7,10 @@ use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
+    ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use std::sync::Arc;
 
@@ -14,86 +18,99 @@ fn invalid(message: impl Into<String>, span: Option<Span>) -> Diagnostic {
     Diagnostic::for_code(ErrorCode::InvalidArgument, message.into()).maybe_with_span(span)
 }
 
+pub static EXTRACT: CommandSpec = CommandSpec {
+    name: "extract",
+    aliases: &[],
+    summary: "Unpack an archive",
+    description: "Extracts ARCHIVE (tar, optionally compressed, zip and the other formats \
+        libarchive reads) into the current directory, or into the existing DIR `-C` names. \
+        Nothing is written when an entry would land outside the destination, collide with \
+        an existing path, or exceed the limits on total bytes and entry count.",
+    signature: Signature {
+        flags: &[
+            Flag {
+                id: "directory",
+                short: Some('C'),
+                long: Some("directory"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "DIR",
+                    kind: ValueKind::Path,
+                }),
+                description: "Extract into DIR, which must exist",
+            },
+            Flag {
+                id: "max-bytes",
+                short: None,
+                long: Some("max-bytes"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "N",
+                    kind: ValueKind::Count,
+                }),
+                description: "Refuse an archive that unpacks to more than N bytes",
+            },
+            Flag {
+                id: "max-entries",
+                short: None,
+                long: Some("max-entries"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "N",
+                    kind: ValueKind::Count,
+                }),
+                description: "Refuse an archive with more than N entries",
+            },
+        ],
+        positionals: &[Positional {
+            name: "ARCHIVE",
+            kind: ValueKind::Path,
+            description: "The archive to unpack",
+            required: true,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "extract release.tar.gz",
+            explanation: "Unpack into the current directory.",
+        },
+        Example {
+            input: "extract -C vendor --max-bytes 100000000 deps.zip",
+            explanation: "Unpack into `vendor`, refusing more than 100 MB.",
+        },
+    ],
+    related: &["hash"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 /// Extract one archive into the current directory or an existing destination.
 /// The entire operation runs on the engine's blocking pool, so a failing decode
 /// returns Err to the pipeline instead of reporting success from a detached task.
 pub fn extract_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut archive = None;
-    let mut destination = None;
-    let mut limits = Limits::default();
-    let mut options = true;
-    let mut args = args.iter();
-    while let Some(value) = args.next() {
-        let Val::String(arg) = value else {
-            return Err(invalid("extract: arguments must be strings", span.clone()));
-        };
-        if options && arg == "--" {
-            options = false;
-            continue;
-        }
-        if options
-            && matches!(
-                arg.as_str(),
-                "-C" | "--directory" | "--max-bytes" | "--max-entries"
-            )
-        {
-            let next = args
-                .next()
-                .ok_or_else(|| invalid(format!("extract: {arg} needs a value"), span.clone()))?;
-            let value = match next {
-                Val::String(s) => s.clone(),
-                Val::Int(n) => n.to_string(),
-                _ => {
-                    return Err(invalid(
-                        format!("extract: invalid value for {arg}"),
-                        span.clone(),
-                    ));
-                }
-            };
-            match arg.as_str() {
-                "-C" | "--directory" if destination.is_none() => destination = Some(value),
-                "--max-bytes" => {
-                    limits.max_bytes = value.parse::<u64>().map_err(|_| {
-                        invalid(
-                            "extract: --max-bytes must be a nonnegative integer",
-                            span.clone(),
-                        )
-                    })?;
-                }
-                "--max-entries" => {
-                    limits.max_entries = value.parse::<usize>().map_err(|_| {
-                        invalid(
-                            "extract: --max-entries must be a nonnegative integer",
-                            span.clone(),
-                        )
-                    })?;
-                }
-                _ => return Err(invalid(format!("extract: repeated {arg}"), span.clone())),
-            }
-        } else if options && arg.starts_with('-') {
-            return Err(invalid(
-                format!("extract: unknown option {arg} (use -- before a path starting with -)"),
-                span.clone(),
-            ));
-        } else if archive.replace(arg.clone()).is_some() {
-            return Err(invalid(
-                "extract: exactly one archive is required",
-                span.clone(),
-            ));
-        }
-    }
-    let archive = archive.ok_or_else(|| {
-        invalid(
-            "usage: extract [-C DIR] [--max-bytes N] [--max-entries N] <archive>",
-            span.clone(),
-        )
-    })?;
+    let defaults = Limits::default();
+    let limits = Limits {
+        max_bytes: args
+            .int("max-bytes")
+            .map_or(defaults.max_bytes, |n| u64::try_from(n).unwrap_or(u64::MAX)),
+        max_entries: args.int("max-entries").map_or(defaults.max_entries, |n| {
+            usize::try_from(n).unwrap_or(usize::MAX)
+        }),
+    };
+    let archive = args
+        .operand("ARCHIVE")
+        .map(Val::to_text)
+        .unwrap_or_default();
+    let destination = args.text("directory").map(str::to_string);
     let raw_path = resolve_user_path(&archive, env);
     let archive_path = std::fs::canonicalize(&raw_path).map_err(|e| {
         Diagnostic::for_code(

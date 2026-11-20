@@ -180,6 +180,7 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
 /// points at, and how terminal output is highlighted, styled and captured as
 /// text.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
+    "autocomplete::custom::tests::",
     "fixes::",
     "format::tests::",
     "ftui::ansi::tests::",

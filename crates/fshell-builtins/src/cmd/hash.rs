@@ -1,314 +1,195 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::error::BuiltinError;
-use fshell_core::Diagnostic;
-use fshell_core::Val;
+//! `hash FILE...`: the fhash digest of each file's bytes. A stream is the
+//! `hash` pipeline stage's.
+
+use crate::utils::{check_read_file, resolve_user_path};
+use fshell_core::diagnostic::{ErrorCode, FailureClass, os_message};
 use fshell_core::span::Span;
-use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use std::io::Read;
+use fshell_core::{Diagnostic, FxIndexMap, MAX_HASH_XOF_OUTPUT_BYTES, Val};
+use fshell_engine::command::{
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature,
+    Value, ValueKind,
+};
+use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
+use fshell_hash::{Hasher, Mode};
 use std::sync::Arc;
+use tokio::io::AsyncReadExt;
+use ustr::ustr;
+
+const CMD: &str = "hash";
+const DEFAULT_XOF_BYTES: usize = 32;
+
+const ALGORITHMS: &[Choice] = &[
+    Choice {
+        value: "256",
+        aliases: &[],
+        description: "fhash-256, 32 bytes",
+    },
+    Choice {
+        value: "512",
+        aliases: &[],
+        description: "fhash-512, 64 bytes",
+    },
+    Choice {
+        value: "xof",
+        aliases: &[],
+        description: "fhash's extendable output, as many bytes as `--length` asks",
+    },
+];
+
+pub static HASH: CommandSpec = CommandSpec {
+    name: CMD,
+    aliases: &[],
+    summary: "Compute the fhash digest of files",
+    description: "Emits one record per FILE: its `path` and, in lowercase hexadecimal, the \
+        digest of its bytes as `_hash`, the field the `hash` pipeline stage gives a stream's \
+        digest. A file that cannot be read is reported and the rest are still digested. To \
+        digest a stream, or each record of one, pipe it into the `hash` stage.",
+    signature: Signature {
+        flags: &[
+            Flag {
+                id: "algorithm",
+                short: Some('a'),
+                long: Some("algorithm"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "ALGORITHM",
+                    kind: ValueKind::Choice(ALGORITHMS),
+                }),
+                description: "The digest to compute; 256 unless given",
+            },
+            Flag {
+                id: "length",
+                short: Some('o'),
+                long: Some("length"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "BYTES",
+                    kind: ValueKind::Count,
+                }),
+                description: "With `-a xof`, the output length in bytes; 32 unless given",
+            },
+        ],
+        rest: Some(Positional {
+            name: "FILE",
+            kind: ValueKind::Path,
+            description: "A file to digest",
+            required: true,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "hash Cargo.lock",
+            explanation: "The fhash-256 digest of the file, as a `path`/`_hash` record.",
+        },
+        Example {
+            input: "hash -a xof -o 64 key.bin",
+            explanation: "64 bytes of extendable output over the file's bytes.",
+        },
+        Example {
+            input: "cat archive.tar | hash",
+            explanation: "The stage: one digest of the whole stream.",
+        },
+    ],
+    related: &["cat", "files"],
+    contract: Contract {
+        query: true,
+        word_arguments: true,
+        schema: Some(crate::schema::hash_schema),
+        ..Contract::NONE
+    },
+};
 
 pub fn hash_builtin(
-    in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    _input: Option<PipeStream>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut algo = "256".to_string();
-    let mut xof_len = 32;
-    let mut files = Vec::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        match &args[i] {
-            Val::String(s) => {
-                if s == "-h" || s == "--help" {
-                    return Err("Usage: hash [-a 256|512|xof] [-o N] [FILE...]\nOptions:\n  -a <algo>  Algorithm: 256, 512, xof (default: 256)\n  -o <len>   XOF output bytes (default: 32)\n  -h, --help Show help".to_string().into());
-                } else if s == "-a" {
-                    if i + 1 < args.len() {
-                        match &args[i + 1] {
-                            Val::String(a) => {
-                                algo = a.clone();
-                                i += 2;
-                            }
-                            Val::Int(n) => {
-                                algo = n.to_string();
-                                i += 2;
-                            }
-                            _ => {
-                                return Err(
-                                    "hash: -a option requires algorithm (256, 512, xof)".into()
-                                );
-                            }
-                        }
-                    } else {
-                        return Err("hash: -a option requires an argument".into());
-                    }
-                } else if s == "-o" {
-                    if i + 1 < args.len() {
-                        match &args[i + 1] {
-                            Val::Int(n) => {
-                                let Ok(parsed_len) = usize::try_from(*n) else {
-                                    return Err(BuiltinError::InvalidArgument {
-                                        cmd: "hash".into(),
-                                        arg: format!("invalid -o value: {}", n),
-                                        span: span.clone(),
-                                    }
-                                    .into());
-                                };
-                                xof_len = validate_xof_len(parsed_len, span.clone())?;
-                                i += 2;
-                            }
-                            Val::String(n_str) => {
-                                if let Ok(n) = n_str.parse::<usize>() {
-                                    xof_len = validate_xof_len(n, span.clone())?;
-                                    i += 2;
-                                } else {
-                                    return Err(BuiltinError::InvalidArgument {
-                                        cmd: "hash".into(),
-                                        arg: format!("invalid -o value: {}", n_str),
-                                        span: span.clone(),
-                                    }
-                                    .into());
-                                }
-                            }
-                            other => {
-                                return Err(BuiltinError::InvalidArgument {
-                                    cmd: "hash".into(),
-                                    arg: format!("invalid -o value: {:?}", other),
-                                    span: span.clone(),
-                                }
-                                .into());
-                            }
-                        }
-                    } else {
-                        return Err("hash: -o option requires an argument".into());
-                    }
-                } else if s.starts_with('-') && s != "-" {
-                    return Err(BuiltinError::InvalidArgument {
-                        cmd: "hash".into(),
-                        arg: format!("unknown option '{}'", s),
-                        span: span.clone(),
-                    }
-                    .into());
-                } else {
-                    files.push(s.clone());
-                    i += 1;
-                }
+    let invalid = |message: String| {
+        Diagnostic::for_code(ErrorCode::InvalidArgument, format!("{CMD}: {message}"))
+            .maybe_with_span(span.clone())
+    };
+    let length = args
+        .int("length")
+        .map(|length| usize::try_from(length).unwrap_or(usize::MAX));
+    let mode = match (args.text("algorithm").unwrap_or("256"), length) {
+        ("xof", length) => {
+            let length = length.unwrap_or(DEFAULT_XOF_BYTES);
+            if length > MAX_HASH_XOF_OUTPUT_BYTES {
+                return Err(invalid(format!(
+                    "the output length is at most {MAX_HASH_XOF_OUTPUT_BYTES} bytes"
+                )));
             }
-            other => {
-                let file_str = match other {
-                    Val::String(s) => s.clone(),
-                    Val::Int(i) => i.to_string(),
-                    Val::Float(f) => f.to_string(),
-                    other_val => format!("{:?}", other_val),
-                };
-                files.push(file_str);
-                i += 1;
-            }
+            Mode::Xof(length)
         }
-    }
-
-    if algo != "256" && algo != "512" && algo != "xof" {
-        return Err(BuiltinError::InvalidArgument {
-            cmd: "hash".into(),
-            arg: format!("unknown algorithm '{}'", algo),
-            span,
+        (_, Some(_)) => {
+            return Err(invalid(
+                "`--length` sets the output of `-a xof` only".to_string(),
+            ));
         }
-        .into());
-    }
-
-    let env_clone = env.clone();
-    tokio::spawn(async move {
-        if files.is_empty() {
-            if let Some(mut rx) = in_rx {
-                let mut hasher = match make_hasher(&algo, xof_len) {
-                    Ok(res) => res,
-                    Err(e) => {
-                        let _ = tx
-                            .send(PipelinePayload::diagnostic(Diagnostic::from(e)))
-                            .await;
-                        return;
-                    }
-                };
-                while let Some(payload) = rx.recv().await {
-                    match payload {
-                        PipelinePayload::Data(val_arc) => match val_arc.as_ref() {
-                            Val::Blob(bytes) => {
-                                hasher.update(bytes);
-                            }
-                            other => {
-                                if let Ok(bytes) = serde_json::to_vec(other) {
-                                    hasher.update(&bytes);
-                                }
-                            }
-                        },
-                        PipelinePayload::Bytes(bytes) => {
-                            hasher.update(&bytes);
-                        }
-                        PipelinePayload::Control(_) => {}
-                    }
-                }
-                let digest = hasher.finalize();
-                let hash_hex = fshell_hash::hex::encode(&digest);
-                let _ = tx
-                    .send(PipelinePayload::Data(Arc::new(Val::String(hash_hex))))
-                    .await;
-            }
-        } else {
-            for file in files {
-                let path = env_clone.resolve_path(&file);
-                if env_clone
-                    .enforce_capability("hash", CapAction::ReadFile(path.clone()))
-                    .is_err()
-                {
-                    let _ = tx
-                        .send(PipelinePayload::Data(Arc::new(Val::String(format!(
-                            "{}: permission denied",
-                            file
-                        )))))
-                        .await;
-                    continue;
-                }
-                match std::fs::File::open(&path) {
-                    Ok(mut f) => {
-                        let mut hasher = match make_hasher(&algo, xof_len) {
-                            Ok(res) => res,
-                            Err(e) => {
-                                let _ = tx
-                                    .send(PipelinePayload::diagnostic(Diagnostic::from(e)))
-                                    .await;
-                                return;
-                            }
-                        };
-                        let mut buf = [0u8; 4096];
-                        let mut read_err = false;
-                        loop {
-                            match f.read(&mut buf) {
-                                Ok(0) => break,
-                                Ok(n) => hasher.update(&buf[..n]),
-                                Err(e) => {
-                                    let _ = tx
-                                        .send(PipelinePayload::Data(Arc::new(Val::String(
-                                            format!("{}: read error: {}", file, e),
-                                        ))))
-                                        .await;
-                                    read_err = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if !read_err {
-                            let digest = hasher.finalize();
-                            let hash_hex = fshell_hash::hex::encode(&digest);
-                            let out_line = format!("{}  {}", hash_hex, file);
-                            if tx
-                                .send(PipelinePayload::Data(Arc::new(Val::String(out_line))))
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx
-                            .send(PipelinePayload::Data(Arc::new(Val::String(format!(
-                                "{}: failed to open: {}",
-                                file, e
-                            )))))
-                            .await;
-                    }
-                }
-            }
-        }
-    });
-
+        ("512", None) => Mode::Fhash512,
+        _ => Mode::Fhash256,
+    };
+    let files: Vec<String> = args.rest().iter().map(Val::to_text).collect();
+    let env = env.clone();
+    tokio::spawn(async move { digest_files(&files, mode, &env, &tx).await });
     Ok(())
 }
 
-fn make_hasher(algo: &str, xof_len: usize) -> Result<fshell_hash::Hasher, BuiltinError> {
-    let mode = match algo {
-        "256" => fshell_hash::Mode::Fhash256,
-        "512" => fshell_hash::Mode::Fhash512,
-        "xof" => fshell_hash::Mode::Xof(validate_xof_len(xof_len, None)?),
-        _ => {
-            return Err(BuiltinError::InvalidArgument {
-                cmd: "hash".into(),
-                arg: format!("unknown algorithm '{}'", algo),
-                span: None,
-            });
-        }
-    };
-    Ok(fshell_hash::Hasher::new(mode))
-}
-
-fn validate_xof_len(len: usize, span: Option<Span>) -> Result<usize, BuiltinError> {
-    if len > fshell_core::MAX_HASH_XOF_OUTPUT_BYTES {
-        return Err(BuiltinError::InvalidArgument {
-            cmd: "hash".into(),
-            arg: format!(
-                "XOF output length exceeds the {} byte shell limit",
-                fshell_core::MAX_HASH_XOF_OUTPUT_BYTES
-            ),
-            span: span.clone(),
-        });
-    }
-    Ok(len)
-}
-
-#[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "Test fixture preconditions and failure assertions intentionally panic"
-)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn stream_hash_includes_all_raw_byte_payloads() {
-        let env = Env::new();
-        let (input_tx, input_rx) = tokio::sync::mpsc::channel(2);
-        let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(2);
-
-        hash_builtin(Some(input_rx), Vec::new(), &env, output_tx.into(), None).unwrap();
-        input_tx
-            .send(PipelinePayload::Bytes(b"raw".to_vec().into()))
-            .await
-            .unwrap();
-        input_tx
-            .send(PipelinePayload::Bytes(b"\0bytes".to_vec().into()))
-            .await
-            .unwrap();
-        drop(input_tx);
-
-        let expected = fshell_hash::hex::encode(&fshell_hash::fhash256(b"raw\0bytes"));
-        match output_rx.recv().await.unwrap() {
-            PipelinePayload::Data(value) => {
-                assert_eq!(value.as_ref(), &Val::String(expected));
+async fn digest_files(files: &[String], mode: Mode, env: &Env, tx: &PipeSender) {
+    for file in files {
+        let path = resolve_user_path(file, env);
+        if let Err(denied) = check_read_file(env, CMD, path.clone()) {
+            let abort = matches!(env.classify(&denied).class, FailureClass::Engine);
+            let _ = tx.send(PipelinePayload::diagnostic(denied)).await;
+            if abort {
+                return;
             }
-            other => panic!("expected hash output, got {other:?}"),
+            continue;
+        }
+        match digest_file(&path, mode).await {
+            Ok(hex) => {
+                let mut record = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                record.insert(ustr("path"), Val::String(file.clone()));
+                record.insert(ustr("_hash"), Val::String(hex));
+                if tx
+                    .send(PipelinePayload::Data(Arc::new(Val::Map(record))))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(error) => {
+                let code = if error.kind() == std::io::ErrorKind::IsADirectory {
+                    ErrorCode::IsDirectory
+                } else {
+                    ErrorCode::FileNotFound
+                };
+                let failure = env.record_command_failure(Diagnostic::for_code(
+                    code,
+                    format!("{CMD}: {file}: {}", os_message(&error)),
+                ));
+                let _ = tx.send(PipelinePayload::diagnostic(failure)).await;
+            }
         }
     }
+}
 
-    #[test]
-    fn xof_shell_output_limit_is_enforced() {
-        assert!(make_hasher("xof", fshell_core::MAX_HASH_XOF_OUTPUT_BYTES + 1).is_err());
-    }
-
-    #[test]
-    fn hash_command_rejects_negative_xof_output() {
-        let env = Env::new();
-        let (output_tx, _output_rx) = tokio::sync::mpsc::channel(1);
-        let args = vec![
-            Val::String("-a".into()),
-            Val::String("xof".into()),
-            Val::String("-o".into()),
-            Val::Int(-1),
-        ];
-        assert!(hash_builtin(None, args, &env, output_tx.into(), None).is_err());
+async fn digest_file(path: &std::path::Path, mode: Mode) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Hasher::new(mode);
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(fshell_hash::hex::encode(&hasher.finalize()));
+        }
+        hasher.update(&buffer[..read]);
     }
 }

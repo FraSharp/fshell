@@ -16,13 +16,32 @@ pub struct FlagCompletion {
     pub short: Option<String>,
     pub long: Option<String>,
     pub desc: Option<String>,
-    pub choices: Option<String>,
+    pub choices: Option<Choices>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+/// What an operand, or a flag's value, completes to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Choices {
+    /// Words separated by commas or else spaces, or `(EXPR)`, an expression
+    /// whose values are the words.
+    Words(String),
+    /// Paths on disk, of this kind.
+    Paths { paths: PathKind },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PathKind {
+    Files,
+    Directories,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DynamicProvider {
     pub parent_subcmds: Vec<String>,
-    pub command: String,
+    #[serde(alias = "command")]
+    pub choices: Choices,
     pub cache_ms: Option<u64>,
 }
 

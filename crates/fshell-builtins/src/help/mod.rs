@@ -4,6 +4,10 @@
 use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::span::Span;
+use fshell_engine::command::{
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use std::collections::HashMap;
 use std::io::Write;
@@ -465,61 +469,133 @@ struct HelpFlags {
     topic: Option<String>,
 }
 
-fn parse_help_flags(str_args: &[String]) -> HelpFlags {
-    let mut flags = HelpFlags {
-        all: false,
-        quick: false,
-        topics: false,
-        verbose: false,
-        examples: false,
-        tui: false,
-        search: None,
-        structured: false,
-        category: None,
-        topic: None,
-    };
+const CATEGORIES: &[Choice] = &[
+    Choice {
+        value: "builtins",
+        aliases: &["builtin"],
+        description: "Commands built into the shell",
+    },
+    Choice {
+        value: "pipeline",
+        aliases: &["pipelines"],
+        description: "Pipeline stages",
+    },
+    Choice {
+        value: "language",
+        aliases: &["language-constructs"],
+        description: "The language's constructs",
+    },
+    Choice {
+        value: "security",
+        aliases: &[],
+        description: "Capabilities and sandboxing",
+    },
+    Choice {
+        value: "concepts",
+        aliases: &["shell-concepts"],
+        description: "How the shell works",
+    },
+];
 
-    let mut i = 0;
-    while i < str_args.len() {
-        let a = &str_args[i];
-        match a.as_str() {
-            "--all" | "-a" => flags.all = true,
-            "--quick" | "-q" => flags.quick = true,
-            "--topics" | "-t" => flags.topics = true,
-            "--verbose" | "-v" => flags.verbose = true,
-            "--examples" | "-e" => flags.examples = true,
-            "--tui" | "-i" => flags.tui = true,
-            "--structured" | "--json" => flags.structured = true,
-            "--search" | "-s" => {
-                if let Some(val) = str_args.get(i + 1)
-                    && !val.starts_with('-')
-                {
-                    flags.search = Some(val.clone());
-                    i += 1;
-                }
-            }
-            "--category" | "-c" => {
-                if let Some(val) = str_args.get(i + 1)
-                    && !val.starts_with('-')
-                {
-                    flags.category = category_from_str(val);
-                    i += 1;
-                }
-            }
-            _ => {
-                if let Some(val) = a.strip_prefix("--search=") {
-                    flags.search = Some(val.to_string());
-                } else if let Some(val) = a.strip_prefix("--category=") {
-                    flags.category = category_from_str(val);
-                } else if !a.starts_with('-') && flags.topic.is_none() {
-                    flags.topic = Some(a.clone());
-                }
-            }
-        }
-        i += 1;
+pub static HELP: CommandSpec = CommandSpec {
+    name: "help",
+    aliases: &[],
+    summary: "Read the documentation",
+    description: "Shows TOPIC: a command, a pipeline stage, a language construct or a \
+        concept, or the topics of a category. A name that is not a topic is searched for. \
+        Without arguments at a terminal it opens the help browser; otherwise it lists the \
+        categories. Piped or captured, it emits the topics as records.",
+    signature: Signature {
+        flags: &[
+            Flag::switch("all", Some('a'), Some("all"), "Every topic in full"),
+            Flag::switch(
+                "quick",
+                Some('q'),
+                Some("quick"),
+                "Each topic's name and summary",
+            ),
+            Flag::switch("topics", Some('t'), Some("topics"), "Only the topic names"),
+            Flag::switch("verbose", Some('v'), Some("verbose"), "TOPIC in full"),
+            Flag::switch(
+                "examples",
+                Some('e'),
+                Some("examples"),
+                "Only TOPIC's examples",
+            ),
+            Flag::switch("tui", Some('i'), Some("tui"), "Open the help browser"),
+            Flag {
+                id: "structured",
+                short: None,
+                long: Some("structured"),
+                aliases: &["json"],
+                value: FlagValue::Switch,
+                description: "Emit the topics as records even at a terminal",
+            },
+            Flag {
+                id: "search",
+                short: Some('s'),
+                long: Some("search"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "TEXT",
+                    kind: ValueKind::Text,
+                }),
+                description: "The topics whose name, summary or description contains TEXT",
+            },
+            Flag {
+                id: "category",
+                short: Some('c'),
+                long: Some("category"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "CATEGORY",
+                    kind: ValueKind::Choice(CATEGORIES),
+                }),
+                description: "Only the topics of CATEGORY",
+            },
+        ],
+        positionals: &[Positional {
+            name: "TOPIC",
+            kind: ValueKind::Text,
+            description: "A command, stage, construct or category",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "help filter",
+            explanation: "The `filter` stage.",
+        },
+        Example {
+            input: "help -c security -q",
+            explanation: "The security topics, one line each.",
+        },
+        Example {
+            input: "help --search glob",
+            explanation: "Every topic that mentions globs.",
+        },
+    ],
+    related: &["explain", "type"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
+fn help_flags(args: &Arguments) -> HelpFlags {
+    HelpFlags {
+        all: args.flag("all"),
+        quick: args.flag("quick"),
+        topics: args.flag("topics"),
+        verbose: args.flag("verbose"),
+        examples: args.flag("examples"),
+        tui: args.flag("tui"),
+        search: args.text("search").map(str::to_string),
+        structured: args.flag("structured"),
+        category: args.text("category").and_then(category_from_str),
+        topic: args.operand("TOPIC").map(Val::to_text),
     }
-
-    flags
 }
 
 /// Return a filtered list of topics matching a category or search.
@@ -545,7 +621,7 @@ fn filter_topics_by(
 
 pub fn help_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<Span>,
@@ -555,16 +631,7 @@ pub fn help_builtin(
         std::io::IsTerminal::is_terminal(&std::io::stdout()),
     );
 
-    // Parse flags from the argument list
-    let str_args: Vec<String> = args
-        .iter()
-        .filter_map(|v| match v {
-            Val::String(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
-
-    let flags = parse_help_flags(&str_args);
+    let flags = help_flags(&args);
 
     let is_structured = flags.structured || env.is_captured || !env.is_last_stage;
 
@@ -592,7 +659,9 @@ pub fn help_builtin(
                 .collect();
             Val::List(list)
         } else if let Some(ref name) = flags.topic {
-            if let Some(topic) = find_topic(name) {
+            if let Some(spec) = env.command_spec(name) {
+                spec_val(spec)
+            } else if let Some(topic) = find_topic(name) {
                 topic.to_val()
             } else if let Some(category) = category_from_str(name) {
                 let list: Vec<Val> = help_topics()
@@ -673,10 +742,12 @@ pub fn help_builtin(
                 ),
             }
         } else {
-            // Try topic first, then category, then search fallback
-            match find_topic(name) {
-                Some(topic) => render_compact(topic, color),
-                None => match category_from_str(name) {
+            // A command's specification, then a topic, then a category,
+            // then a search.
+            match (env.command_spec(name), find_topic(name)) {
+                (Some(spec), _) => spec.help_text(),
+                (None, Some(topic)) => render_compact(topic, color),
+                (None, None) => match category_from_str(name) {
                     Some(category) => render_category_topics(category, color),
                     None => {
                         // Fallback: search and suggest
@@ -705,7 +776,11 @@ pub fn help_builtin(
         pipe_to_pager(&help_text);
         drop(tx);
     } else {
-        let text = help_text;
+        // The text is one value; whoever prints it ends it with a newline.
+        let text = help_text
+            .strip_suffix('\n')
+            .map(str::to_string)
+            .unwrap_or(help_text);
         tokio::spawn(async move {
             let _ = tx
                 .send(PipelinePayload::Data(Arc::new(Val::String(text))))
@@ -714,6 +789,65 @@ pub fn help_builtin(
     }
 
     Ok(())
+}
+
+/// A command's specification as a topic record.
+fn spec_val(spec: &CommandSpec) -> Val {
+    let mut map = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    for (key, value) in [
+        ("name", spec.name.to_string()),
+        ("category", "builtin".to_string()),
+        ("category_label", HelpCategory::Builtin.label().to_string()),
+        ("summary", spec.summary.to_string()),
+        ("description", spec.description.to_string()),
+        ("syntax", spec.synopsis()),
+    ] {
+        map.insert(ustr::ustr(key), Val::String(value));
+    }
+    let flags = spec.signature.flags.iter().map(|flag| {
+        let spellings: Vec<String> = flag
+            .short
+            .map(|short| format!("-{short}"))
+            .into_iter()
+            .chain(flag.long.map(|long| format!("--{long}")))
+            .collect();
+        let mut entry = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        entry.insert(ustr::ustr("flag"), Val::String(spellings.join(", ")));
+        entry.insert(
+            ustr::ustr("desc"),
+            Val::String(flag.description.to_string()),
+        );
+        Val::Map(entry)
+    });
+    map.insert(
+        ustr::ustr("examples"),
+        Val::List(
+            spec.examples
+                .iter()
+                .map(|example| {
+                    let mut entry =
+                        fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                    entry.insert(ustr::ustr("input"), Val::String(example.input.to_string()));
+                    entry.insert(
+                        ustr::ustr("explanation"),
+                        Val::String(example.explanation.to_string()),
+                    );
+                    Val::Map(entry)
+                })
+                .collect(),
+        ),
+    );
+    map.insert(ustr::ustr("flags"), Val::List(flags.collect()));
+    map.insert(
+        ustr::ustr("related"),
+        Val::List(
+            spec.related
+                .iter()
+                .map(|name| Val::String(name.to_string()))
+                .collect(),
+        ),
+    );
+    Val::Map(map)
 }
 
 #[cfg(test)]
@@ -743,57 +877,6 @@ mod tests {
         assert!(names.contains(&"head"), "Should contain 'head'");
         assert!(names.contains(&"tail"), "Should contain 'tail'");
         assert_eq!(names[0], "filter");
-    }
-
-    #[test]
-    fn test_parse_help_flags_all() {
-        let args = vec!["--all".to_string()];
-        let flags = parse_help_flags(&args);
-        assert!(flags.all);
-        assert!(!flags.quick);
-    }
-
-    #[test]
-    fn test_parse_help_flags_short() {
-        let args = vec!["-q".to_string()];
-        let flags = parse_help_flags(&args);
-        assert!(!flags.all);
-        assert!(flags.quick);
-    }
-
-    #[test]
-    fn test_parse_help_flags_topics_with_t() {
-        let args = vec!["-t".to_string()];
-        let flags = parse_help_flags(&args);
-        assert!(flags.topics);
-    }
-
-    #[test]
-    fn test_parse_help_flags_category() {
-        let args = vec!["--category".to_string(), "builtin".to_string()];
-        let flags = parse_help_flags(&args);
-        assert_eq!(flags.category, Some(HelpCategory::Builtin));
-    }
-
-    #[test]
-    fn test_parse_help_flags_category_eq() {
-        let args = vec!["--category=pipeline".to_string()];
-        let flags = parse_help_flags(&args);
-        assert_eq!(flags.category, Some(HelpCategory::Pipeline));
-    }
-
-    #[test]
-    fn test_parse_help_flags_tui_with_i() {
-        let args = vec!["-i".to_string()];
-        let flags = parse_help_flags(&args);
-        assert!(flags.tui);
-    }
-
-    #[test]
-    fn test_parse_help_flags_search() {
-        let args = vec!["-s".to_string(), "filter".to_string()];
-        let flags = parse_help_flags(&args);
-        assert_eq!(flags.search, Some("filter".to_string()));
     }
 
     #[test]

@@ -46,9 +46,7 @@ pub mod serve;
 pub mod string_ops;
 pub mod trap;
 pub mod utils;
-mod word_arguments;
 
-pub use cmd::bind::*;
 pub use cmd::config::*;
 pub use cmd::env::*;
 pub use cmd::explain::*;
@@ -67,30 +65,17 @@ pub use utils::*;
 pub fn init(env: &Env) {
     #[allow(unused_mut)]
     let mut entries: Vec<(String, fshell_engine::BuiltinHandler)> = vec![
-        ("zoxide_init".to_string(), Arc::new(zoxide_init_builtin)),
-        ("starship_init".to_string(), Arc::new(starship_init_builtin)),
-        ("bind".to_string(), Arc::new(builtin_bind)),
-        ("bindkey".to_string(), Arc::new(builtin_bind)),
-        ("watch".to_string(), Arc::new(watch_builtin)),
         ("kill".to_string(), Arc::new(kill_builtin)),
-        ("help".to_string(), Arc::new(help::help_builtin)),
-        ("read".to_string(), Arc::new(read::read_builtin)),
         ("echo".to_string(), Arc::new(echo_builtin)),
         ("set".to_string(), Arc::new(set_builtin)),
         ("test".to_string(), Arc::new(test_builtin)),
         ("[".to_string(), Arc::new(bracket_builtin)),
         ("printf".to_string(), Arc::new(printf_builtin)),
-        ("complete".to_string(), Arc::new(complete::complete_builtin)),
-        ("compgen".to_string(), Arc::new(complete::compgen_builtin)),
-        ("hash".to_string(), Arc::new(cmd::hash::hash_builtin)),
         ("trap".to_string(), Arc::new(trap::trap_builtin)),
         ("self".to_string(), Arc::new(cmd::self_cmd::self_builtin)),
         ("intent".to_string(), Arc::new(intent::intent_builtin)),
         ("chart".to_string(), Arc::new(cmd::chart::chart_builtin)),
     ];
-
-    #[cfg(feature = "extract")]
-    entries.push(("extract".to_string(), Arc::new(extract_builtin)));
 
     #[cfg(feature = "sandbox")]
     {
@@ -142,6 +127,14 @@ pub fn init(env: &Env) {
     entries.push(("vault".to_string(), Arc::new(cmd::vault::vault_builtin)));
 
     env.register_builtins(entries);
+    env.register_command(&cmd::bind::BIND, cmd::bind::bind_builtin);
+    env.register_command(&read::READ, read::read_builtin);
+    env.register_command(&cmd::hash::HASH, cmd::hash::hash_builtin);
+    env.register_command(&help::HELP, help::help_builtin);
+    env.register_command(&complete::COMPLETE, complete::complete_builtin);
+    env.register_command(&complete::COMPGEN, complete::compgen_builtin);
+    #[cfg(feature = "extract")]
+    env.register_command(&cmd::extract::EXTRACT, cmd::extract::extract_builtin);
     env.register_command(&cmd::fs::HEAD, head_builtin);
     env.register_command(&cmd::fs::TAIL, tail_builtin);
     env.register_command(&cmd::fs::UNIQ, uniq_builtin);
@@ -227,10 +220,6 @@ pub fn init(env: &Env) {
     env.register_async_builtin("string", string_ops::string_builtin);
     #[cfg(feature = "replace")]
     env.register_async_command(&replace::REPLACE, replace::replace_builtin);
-    env.register_alias("cksum", "hash");
-    // Every handler exists by now, so this pass over the registry sees both
-    // the synchronous and the asynchronous ones.
-    word_arguments::register(env);
 }
 
 #[cfg(test)]
@@ -1111,6 +1100,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dummy_home);
     }
 
+    fn run_help(env: &Env, args: Vec<Val>, tx: PipeSender) -> Result<(), fshell_core::Diagnostic> {
+        match help::HELP.parse(&args) {
+            Ok(fshell_engine::command::Invocation::Run(arguments)) => {
+                help::help_builtin(None, arguments, env, tx, None)
+            }
+            other => panic!("help parses its arguments: {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn test_help_builtin_registration() {
         let env = init_test_env();
@@ -1122,7 +1120,7 @@ mod tests {
         let mut env = Env::new();
         env.is_last_stage = true;
         let (tx, mut rx) = mpsc::channel(100);
-        let res = help::help_builtin(None, vec![], &env, tx.clone().into(), None);
+        let res = run_help(&env, vec![], tx.clone().into());
         assert!(res.is_ok());
         if let Some(PipelinePayload::Data(val_arc)) = rx.recv().await {
             match val_arc.as_ref() {
@@ -1137,13 +1135,7 @@ mod tests {
         let mut env = Env::new();
         env.is_last_stage = true;
         let (tx, mut rx) = mpsc::channel(100);
-        let res = help::help_builtin(
-            None,
-            vec![Val::String("ls".to_string())],
-            &env,
-            tx.clone().into(),
-            None,
-        );
+        let res = run_help(&env, vec![Val::String("ls".to_string())], tx.clone().into());
         assert!(res.is_ok());
         if let Some(PipelinePayload::Data(val_arc)) = rx.recv().await {
             match val_arc.as_ref() {
@@ -1161,7 +1153,7 @@ mod tests {
         // 1. Pipe help without args -> auto structured list
         {
             let (tx, mut rx) = mpsc::channel(100);
-            let res = help::help_builtin(None, vec![], &env, tx.clone().into(), None);
+            let res = run_help(&env, vec![], tx.clone().into());
             assert!(res.is_ok());
             let payload = rx.recv().await.expect("Should receive payload");
             match payload {
@@ -1183,13 +1175,7 @@ mod tests {
         // 2. Pipe help ls -> auto structured map
         {
             let (tx, mut rx) = mpsc::channel(100);
-            let res = help::help_builtin(
-                None,
-                vec![Val::String("ls".to_string())],
-                &env,
-                tx.clone().into(),
-                None,
-            );
+            let res = run_help(&env, vec![Val::String("ls".to_string())], tx.clone().into());
             assert!(res.is_ok());
             let payload = rx.recv().await.expect("Should receive payload");
             match payload {
@@ -1214,12 +1200,10 @@ mod tests {
         // 1. All topics structured (using --structured)
         {
             let (tx, mut rx) = mpsc::channel(100);
-            let res = help::help_builtin(
-                None,
-                vec![Val::String("--structured".to_string())],
+            let res = run_help(
                 &env,
+                vec![Val::String("--structured".to_string())],
                 tx.clone().into(),
-                None,
             );
             assert!(res.is_ok());
 
@@ -1253,15 +1237,13 @@ mod tests {
         // 2. Specific topic structured (using --json)
         {
             let (tx, mut rx) = mpsc::channel(100);
-            let res = help::help_builtin(
-                None,
+            let res = run_help(
+                &env,
                 vec![
                     Val::String("ls".to_string()),
                     Val::String("--json".to_string()),
                 ],
-                &env,
                 tx.clone().into(),
-                None,
             );
             assert!(res.is_ok());
 
@@ -1288,15 +1270,13 @@ mod tests {
         // 3. Category structured
         {
             let (tx, mut rx) = mpsc::channel(100);
-            let res = help::help_builtin(
-                None,
+            let res = run_help(
+                &env,
                 vec![
                     Val::String("security".to_string()),
                     Val::String("--structured".to_string()),
                 ],
-                &env,
                 tx.clone().into(),
-                None,
             );
             assert!(res.is_ok());
 
@@ -1326,16 +1306,14 @@ mod tests {
         // 4. Search structured
         {
             let (tx, mut rx) = mpsc::channel(100);
-            let res = help::help_builtin(
-                None,
+            let res = run_help(
+                &env,
                 vec![
                     Val::String("--search".to_string()),
                     Val::String("chart".to_string()),
                     Val::String("--structured".to_string()),
                 ],
-                &env,
                 tx.clone().into(),
-                None,
             );
             assert!(res.is_ok());
 

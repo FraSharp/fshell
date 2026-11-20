@@ -5,6 +5,10 @@ use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Signature, Value, ValueKind,
+};
 use fshell_engine::descriptors::Descriptor;
 use fshell_engine::read_input::{
     DescriptorLines, LineSource, LogicalLine, assign_read_line, read_logical_line,
@@ -12,53 +16,107 @@ use fshell_engine::read_input::{
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_terminal::input::{InputEvent, InputPoll, Key, UnixEventSource};
 use std::time::Duration;
-use tokio::time::timeout;
 
-/// `read [-r] [-s] [-p prompt] [-t seconds] [name ...]`: read one logical line
-/// and assign it like the POSIX utility (`$IFS` fields, `REPLY` by default).
-/// It outputs nothing; its answer is its status, 1 at end of input or on a
-/// timeout.
+pub static READ: CommandSpec = CommandSpec {
+    name: "read",
+    aliases: &[],
+    summary: "Read a line into variables",
+    description: "Reads one logical line from the pipeline feeding it, or else from standard \
+        input, and assigns it as the POSIX utility does: split into fields at `$IFS`, one \
+        per NAME with the rest of the line in the last, or the whole line in `REPLY` when \
+        no NAME is given. A backslash joins the next line and escapes the character after \
+        it unless `-r` is given. It outputs nothing; its status is 1 at the end of input or \
+        when the timeout passes.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "raw",
+                Some('r'),
+                None,
+                "A backslash is an ordinary character",
+            ),
+            Flag::switch(
+                "silent",
+                Some('s'),
+                None,
+                "Do not echo what is typed at a terminal",
+            ),
+            Flag {
+                id: "prompt",
+                short: Some('p'),
+                long: None,
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "PROMPT",
+                    kind: ValueKind::Text,
+                }),
+                description: "Show PROMPT on standard error first, when reading a terminal",
+            },
+            Flag {
+                id: "timeout",
+                short: Some('t'),
+                long: None,
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "SECONDS",
+                    kind: ValueKind::Custom {
+                        expected: "a non-negative number of seconds",
+                        convert: seconds,
+                    },
+                }),
+                description: "Give up after SECONDS, which may be fractional",
+            },
+        ],
+        rest: Some(Positional {
+            name: "NAME",
+            kind: ValueKind::Text,
+            description: "A variable to assign a field to",
+            required: false,
+        }),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "read -r name rest < notes.txt",
+            explanation: "The first word of the first line in `name`, the rest in `rest`.",
+        },
+        Example {
+            input: "read -s -p 'token: ' token",
+            explanation: "Ask for a value without echoing it.",
+        },
+    ],
+    related: &["printf"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
+fn seconds(value: &Val) -> Option<Val> {
+    let seconds = match value {
+        Val::Int(n) => *n as f64,
+        Val::Float(f) => *f,
+        other => other.to_text().parse::<f64>().ok()?,
+    };
+    (seconds.is_finite() && seconds >= 0.0).then_some(Val::Float(seconds))
+}
+
 pub fn read_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<Span>,
+    _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut prompt = None;
-    let mut timeout_secs = None;
-    let mut silent = false;
-    let mut raw = false;
-    let mut names = Vec::new();
-
-    let usage = |message: &str| {
-        Diagnostic::for_code(ErrorCode::InvalidArgument, format!("read: {message}"))
-            .maybe_with_span(span.clone())
+    let raw = args.flag("raw");
+    let silent = args.flag("silent");
+    let prompt = args.text("prompt").map(str::to_string);
+    let timeout = match args.value("timeout") {
+        Some(Val::Float(seconds)) => Some(Duration::from_secs_f64(*seconds)),
+        _ => None,
     };
-    let mut words = args.iter().map(Val::to_text);
-    while let Some(word) = words.next() {
-        match word.as_str() {
-            "-r" => raw = true,
-            "-s" => silent = true,
-            "-p" => prompt = Some(words.next().ok_or_else(|| usage("-p needs a prompt"))?),
-            "-t" => {
-                let value = words.next().ok_or_else(|| usage("-t needs a timeout"))?;
-                timeout_secs = Some(
-                    value
-                        .parse::<u64>()
-                        .map_err(|_| usage("invalid timeout value"))?,
-                );
-            }
-            "--" => {
-                names.extend(words.by_ref());
-                break;
-            }
-            option if option.starts_with('-') && option.len() > 1 => {
-                return Err(usage(&format!("{option}: invalid option")));
-            }
-            name => names.push(name.to_string()),
-        }
-    }
+    let names: Vec<String> = args.rest().iter().map(Val::to_text).collect();
 
     let env = env.clone();
     tokio::spawn(async move {
@@ -69,8 +127,7 @@ pub fn read_builtin(
             match in_rx {
                 Some(rx) => read_logical_line(&mut ChannelLines::new(rx), raw).await,
                 None if silent && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 => {
-                    let deadline = timeout_secs
-                        .map(|secs| std::time::Instant::now() + Duration::from_secs(secs));
+                    let deadline = timeout.map(|limit| std::time::Instant::now() + limit);
                     tokio::task::spawn_blocking(move || read_line_silent(deadline))
                         .await
                         .map_err(std::io::Error::other)?
@@ -92,8 +149,8 @@ pub fn read_builtin(
                 }
             }
         };
-        let line = match timeout_secs {
-            Some(secs) => match timeout(Duration::from_secs(secs), reading).await {
+        let line = match timeout {
+            Some(limit) => match tokio::time::timeout(limit, reading).await {
                 Ok(line) => line,
                 Err(_) => Ok(LogicalLine {
                     text: String::new(),
