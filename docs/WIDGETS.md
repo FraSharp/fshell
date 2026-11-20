@@ -18,6 +18,7 @@ this document specifies fshell's interactive line editor widgets, terminal user 
 - [interactive ftui components](#interactive-ftui-components)
   - [sqlite history explorer (`Alt+H`)](#sqlite-history-explorer-alth)
   - [live line analysis](#live-line-analysis)
+  - [table inspector (`explore`, `@inspect`)](#table-inspector-explore-inspect)
   - [fuzzy search & picker (`Ctrl+R`)](#fuzzy-search--picker-ctrlr)
   - [inline status panel](#inline-status-panel)
   - [interactive config tui (`config tui`)](#interactive-config-tui-config-tui)
@@ -188,6 +189,25 @@ while you type, the line is parsed by the engine that would run it, so what the 
 - **a problem about the word being typed waits**: while the cursor is at the end of the line, a problem whose mark reaches it is not shown, so `sort nam` on the way to `sort name` stays quiet until the word is left; a syntax error waits the same way wherever it points, as `for i in 1 2; d` is on its way to `do`.
 
 a POSIX line (`for i in 1 2; do echo $i; done`) is read by the POSIX parser, so it is not reported as a native syntax error.
+
+### table inspector (`explore`, `@inspect`)
+
+`ls | explore` (or `inspect`, or `… | @inspect`) opens the records in a full-screen table. narrowing and ordering it builds the pipeline that would show the same table, written under the table as you go:
+
+| key | does | adds |
+|---|---|---|
+| <kbd>h</kbd>/<kbd>l</kbd>, <kbd>j</kbd>/<kbd>k</kbd> | move between columns and rows | |
+| <kbd>s</kbd> | sort by the column; again to reverse | `sort size`, `sort size desc` |
+| <kbd>/</kbd> | keep the rows whose column contains the text typed, ignoring case | `filter name ~ "(?i)text"` |
+| <kbd>=</kbd> | keep the rows whose column equals the selected cell | `filter type == "dir"` |
+| <kbd>x</kbd> | leave the column out | `map name size` |
+| <kbd>u</kbd> | take back the last step | |
+| <kbd>p</kbd> | leave, and open the next prompt with the command line that runs the pipeline | |
+| <kbd>Enter</kbd> | show the selected record | |
+| <kbd>e</kbd> | write the rows shown to a new JSON file in the temporary directory | |
+| <kbd>q</kbd> / <kbd>Esc</kbd> | leave | |
+
+the table applies each step with the same comparison and matching the pipeline uses, so `p` turns `ls | explore` into, say, `ls | filter type == "dir" | sort size desc`, which prints the rows the table showed. filters come first in the order taken, then the last sort, then the kept columns. a step whose text would not read back as the same stage (a column whose name is not a bare word, a value with no literal such as a date) is refused with a note in the footer. `@inspect` does not know which command line it is in, so it offers no <kbd>p</kbd>.
 
 ### fuzzy search & picker (`Ctrl+R`)
 

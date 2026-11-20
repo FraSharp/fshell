@@ -1812,7 +1812,9 @@ pub(crate) fn matches_pattern(val: &Val, pattern: &fshell_core::MatchPattern) ->
 /// `1 <= 1.0` (the ordering operators already promote across the two). Every
 /// other pair falls back to structural equality. `NaN == NaN` is true, matching
 /// `Val`'s `PartialEq`.
-fn values_equal(l: &Val, r: &Val) -> bool {
+/// `l == r` as expressions and `filter` evaluate it: numbers compare by
+/// value across integers and floats, everything else structurally.
+pub fn values_equal(l: &Val, r: &Val) -> bool {
     fn as_float(v: &Val) -> Option<f64> {
         match v {
             Val::Float(f) => Some(*f),
@@ -1954,6 +1956,13 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, Diagnostic> {
 /// `subject ~ pattern`: whether the pattern matches the subject's text.
 pub(crate) fn regex_matches(subject: &Val, pattern: &regex::Regex) -> Val {
     Val::Bool(pattern.is_match(&subject.to_text()))
+}
+
+/// `subject ~ pattern` as expressions and `filter` evaluate it, or `None`
+/// when `pattern` is not a regular expression.
+pub fn pattern_matches(subject: &Val, pattern: &str) -> Option<bool> {
+    let pattern = crate::patterns::regex(pattern).ok()?;
+    Some(pattern.is_match(&subject.to_text()))
 }
 
 pub(crate) fn invalid_regex(error: regex::Error) -> EngineError {

@@ -251,10 +251,7 @@ pub fn explore_builtin(
     let is_terminal = !fshell_engine::is_test_mode() && is_stdout_a_tty();
 
     if is_terminal {
-        let theme = env.active_theme();
-        if let Err(e) = crate::tui::inspector::run_table_inspector(items, &title, &theme) {
-            eprintln!("explore error: {e}");
-        }
+        inspect_items(items, &title, env, _span.as_ref());
     } else {
         let theme = env.active_theme();
         let formatted = crate::format::format_val_compact(&Val::List(items), &theme);
@@ -317,18 +314,12 @@ async fn explore_async_builtin(
     let is_terminal = !fshell_engine::is_test_mode() && is_stdout_a_tty();
 
     if is_terminal {
-        let theme = env.active_theme();
-        let items_clone = items.clone();
-        let title_clone = title.clone();
-        let inspector_res = tokio::task::spawn_blocking(move || {
-            crate::tui::inspector::run_table_inspector(items_clone, &title_clone, &theme)
+        let inspecting = env.clone();
+        tokio::task::spawn_blocking(move || {
+            inspect_items(items, &title, &inspecting, _span.as_ref());
         })
         .await
         .map_err(|e| format!("explore: inspector task failed: {e}"))?;
-
-        if let Err(e) = inspector_res {
-            eprintln!("explore error: {e}");
-        }
     } else {
         let theme = env.active_theme();
         let formatted = crate::format::format_val_compact(&Val::List(items), &theme);
@@ -340,6 +331,25 @@ async fn explore_async_builtin(
     }
 
     Ok(())
+}
+
+/// Open the table inspector over `items`. When the stage that opened it is
+/// known and the inspector is left with its pipeline, the next prompt opens
+/// with the command line that runs that pipeline in the stage's place.
+fn inspect_items(items: Vec<Val>, title: &str, env: &Env, stage: Option<&fshell_core::span::Span>) {
+    let theme = env.active_theme();
+    let offer = stage.and_then(|stage| stage.source()).is_some();
+    match crate::tui::inspector::run_table_inspector(items, title, &theme, offer) {
+        Ok(Some(pipeline)) => {
+            if let Some(line) =
+                stage.and_then(|stage| crate::tui::lens::in_place_of(stage, &pipeline))
+            {
+                *env.prompt.edit_suggestion.write() = Some(line);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("explore: {error}"),
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

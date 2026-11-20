@@ -1588,6 +1588,7 @@ dependencies = [
  "nu-ansi-term",
  "nucleo-matcher",
  "ratatui",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

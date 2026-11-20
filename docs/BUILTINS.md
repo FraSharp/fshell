@@ -534,6 +534,18 @@ history --global | filter invocation == "command" | sort duration_ms desc | limi
 history --global --exit 1 | sort timestamp desc | map command | limit 20
 ```
 
+### `explore` / `inspect`
+opens the records it receives in the interactive table inspector at a terminal,
+and prints them compactly anywhere else. sorting, filtering and hiding columns in
+the inspector builds a pipeline, and <kbd>p</kbd> puts the command line that runs
+it on the next prompt in place of `explore`: see the table inspector in
+`docs/WIDGETS.md`.
+
+```fsh
+ls | explore            # then `=` on a `dir` cell, `s` twice on size, `p`
+                        # next prompt: ls | filter type == "dir" | sort size desc
+```
+
 ### `out`
 emits a result the interactive session showed earlier, without running its
 command again. the shell keeps each result it shows (a pipeline's records, an

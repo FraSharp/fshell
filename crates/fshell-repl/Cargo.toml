@@ -35,6 +35,8 @@ libc = { workspace = true }
 toml_edit = { workspace = true }
 fshell-ls = { workspace = true }
 notify = { workspace = true }
+regex = { workspace = true }
+tempfile = { workspace = true }
 
 # macOS reaches the pasteboard through pbcopy/pbpaste: linking AppKit would
 # load it into every fsh process, `-c` runs included.
@@ -46,7 +48,6 @@ workspace = true
 
 [dev-dependencies]
 fshell-bridge = { workspace = true }
-tempfile = { workspace = true }
 criterion = { workspace = true }
 
 [[bench]]

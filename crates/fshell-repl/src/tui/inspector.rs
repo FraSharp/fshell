@@ -7,6 +7,7 @@ use crate::terminal_mode::FullscreenTerminalGuard;
 use crate::tui::components::data_grid::{DataGrid, DataGridState};
 use crate::tui::components::modal_dialog;
 use crate::tui::components::search_bar::SearchBarState;
+use crate::tui::lens::{Lens, Refusal, Step};
 use crate::tui::theme;
 use fshell_core::Val;
 use fshell_core::theme::Theme;
@@ -19,17 +20,26 @@ use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
-/// Run the interactive table inspector for a slice of values.
-pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Result<(), String> {
-    if items.is_empty() {
-        return Ok(());
-    }
+/// What a step being typed applies to.
+enum Typing {
+    /// The text a `Contains` step on this column looks for.
+    Contains(String),
+}
 
-    if fshell_engine::is_test_mode()
-        || !std::io::stdout().is_terminal()
-        || !std::io::stdin().is_terminal()
-    {
-        return Ok(());
+/// Run the interactive table inspector over `items`.
+///
+/// Narrowing and ordering the table builds a pipeline (see [`Lens`]). When
+/// `offer` is set, leaving with `p` answers with that pipeline's text, for
+/// the caller to put in place of the stage that opened the inspector; any
+/// other way out answers `None`.
+pub fn run_table_inspector(
+    items: Vec<Val>,
+    title: &str,
+    theme: &Theme,
+    offer: bool,
+) -> Result<Option<String>, String> {
+    if items.is_empty() || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+        return Ok(None);
     }
 
     let _guard = FullscreenTerminalGuard::enter(false)
@@ -43,43 +53,56 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
     let mut input = UnixEventSource::new();
     let mut state = DataGridState::new();
     let mut search_bar = SearchBarState::new();
-    let mut is_searching = false;
+    let mut typing: Option<Typing> = None;
     let mut is_viewing_detail = false;
     let mut detail_scroll: usize = 0;
-    let mut toast_message: Option<(String, Instant)> = None;
+    let mut toast_message: Option<(String, bool, Instant)> = None;
+    let mut lens = Lens::default();
+    let mut chosen: Option<String> = None;
 
-    let columns = DataGrid::extract_columns(&items);
+    let all_columns = DataGrid::extract_columns(&items);
 
     loop {
-        // Expire toast message after 3 seconds
-        if let Some((_, created)) = &toast_message
+        if let Some((_, _, created)) = &toast_message
             && created.elapsed() > Duration::from_secs(3)
         {
             toast_message = None;
         }
 
-        // Prepare row indices according to current search/sort
-        let filtered_indices = state.ensure_indices(&items).to_vec();
-        let total_rows = filtered_indices.len();
+        // While a filter is typed, the table shows it as if it were taken.
+        let shown = match &typing {
+            Some(Typing::Contains(column)) if !search_bar.query.is_empty() => {
+                let mut preview = lens.clone();
+                let step = Step::Contains {
+                    column: column.clone(),
+                    text: search_bar.query.clone(),
+                };
+                if preview.push(step, &all_columns).is_ok() {
+                    preview
+                } else {
+                    lens.clone()
+                }
+            }
+            _ => lens.clone(),
+        };
+        let columns = shown.columns(&all_columns);
+        let rows = shown.rows(&items);
+        let total_rows = rows.len();
+        state.clamp(total_rows, columns.len());
+        let active_column = columns.get(state.active_column_idx).cloned();
+        let pipeline_text = shown.text(&all_columns);
 
         let draw_res = terminal.draw(|f| {
             let size = f.area();
-            if size.width < 20 || size.height < 6 {
+            if size.width < 20 || size.height < 7 {
                 let msg = Paragraph::new("Terminal too small for inspector")
                     .style(theme::error_style(theme));
                 f.render_widget(msg, size);
                 return;
             }
 
-            // Outer container
-            let sort_info = match &state.sort_column {
-                Some((col, dir)) => format!(" (sorted: {col} {})", dir.symbol()),
-                None => String::new(),
-            };
-
             let title_text = format!(" Table Inspector [{title}] ");
-            let count_info = format!(" {} items{} ", total_rows, sort_info);
-
+            let count_info = format!(" {total_rows} of {} items ", items.len());
             let outer_block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
@@ -88,7 +111,6 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
                 .title(
                     Line::from(Span::styled(count_info, theme::muted_style(theme))).right_aligned(),
                 );
-
             f.render_widget(outer_block, size);
 
             let inner = Rect::new(
@@ -97,94 +119,110 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
                 size.width.saturating_sub(2),
                 size.height.saturating_sub(2),
             );
-
-            // Split into table, record preview line, and status/search footer
+            // The table, the selected record, the pipeline, and the keys.
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
                     Constraint::Min(3),
                     Constraint::Length(1),
                     Constraint::Length(1),
+                    Constraint::Length(1),
                 ])
                 .split(inner);
+            let (table_area, preview_area, pipeline_area, footer_area) =
+                (chunks[0], chunks[1], chunks[2], chunks[3]);
 
-            let table_area = chunks[0];
-            let preview_area = chunks[1];
-            let footer_area = chunks[2];
-
-            // Render table grid
-            let grid = DataGrid::new(&items, theme, &mut state);
+            let grid = DataGrid {
+                items: &items,
+                rows: &rows,
+                columns: &columns,
+                sort: shown.sort(),
+                theme,
+                state: &mut state,
+            };
             grid.render(table_area, f.buffer_mut());
 
-            // Render preview line for selected record
             let sel_idx = state.selected();
-            let preview_text = if sel_idx < total_rows {
-                let sel_val = &items[filtered_indices[sel_idx]];
-                let compact_repr = format_val_compact_preview(sel_val, preview_area.width as usize);
-                format!("Record {} of {}: {}", sel_idx + 1, total_rows, compact_repr)
-            } else {
-                format!("Record 0 of {total_rows}")
+            let preview_text = match rows.get(sel_idx) {
+                Some(&index) => format!(
+                    "Record {} of {total_rows}: {}",
+                    sel_idx + 1,
+                    format_val_compact_preview(&items[index], preview_area.width as usize)
+                ),
+                None => format!("Record 0 of {total_rows}"),
             };
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("─ ", theme::muted_style(theme)),
+                    Span::styled(preview_text, theme::foreground_style(theme)),
+                ])),
+                preview_area,
+            );
 
-            let preview_widget = Paragraph::new(Line::from(vec![
-                Span::styled("─ ", theme::muted_style(theme)),
-                Span::styled(preview_text, theme::foreground_style(theme)),
-            ]));
-            f.render_widget(preview_widget, preview_area);
+            let pipeline_line = match &pipeline_text {
+                Some(text) => Line::from(vec![
+                    Span::styled("| ", theme::keyword_style(theme)),
+                    Span::styled(text.clone(), theme::foreground_style(theme)),
+                ]),
+                None => Line::from(Span::styled(
+                    "the pipeline you build appears here",
+                    theme::muted_style(theme),
+                )),
+            };
+            f.render_widget(Paragraph::new(pipeline_line), pipeline_area);
 
-            // Render footer
-            if is_searching {
-                let prompt = Span::styled("/ ", theme::keyword_style(theme));
-                let search_content = search_bar.query.clone();
+            if let Some(Typing::Contains(column)) = &typing {
+                let prompt = format!("{column} contains: ");
+                let prompt_width = prompt.width() as u16;
                 let line = Line::from(vec![
-                    prompt,
-                    Span::styled(search_content, theme::foreground_style(theme)),
+                    Span::styled(prompt, theme::keyword_style(theme)),
+                    Span::styled(search_bar.query.clone(), theme::foreground_style(theme)),
                 ]);
                 f.render_widget(Paragraph::new(line), footer_area);
-                // Set cursor position
                 f.set_cursor_position((
-                    (footer_area.x + 2 + search_bar.cursor as u16)
+                    (footer_area.x + prompt_width + search_bar.cursor as u16)
                         .min(footer_area.right().saturating_sub(1)),
                     footer_area.y,
                 ));
-            } else if let Some((msg, _)) = &toast_message {
-                let toast_widget = Paragraph::new(Line::from(vec![
-                    Span::styled("✔ ", theme::ok_style(theme)),
-                    Span::styled(msg.as_str(), theme::title_style(theme)),
-                ]));
-                f.render_widget(toast_widget, footer_area);
-            } else {
-                let active_col_name = if !columns.is_empty() {
-                    let idx = state.active_column_idx.min(columns.len() - 1);
-                    &columns[idx]
+            } else if let Some((message, ok, _)) = &toast_message {
+                let (glyph, style) = if *ok {
+                    ("✔ ", theme::ok_style(theme))
                 } else {
-                    "—"
+                    ("✘ ", theme::error_style(theme))
                 };
-
-                let shortcuts = Line::from(vec![
-                    Span::styled("s", theme::keyword_style(theme)),
-                    Span::styled(
-                        format!(": Sort [{active_col_name}]   "),
+                f.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(glyph, style),
+                        Span::styled(message.as_str(), theme::title_style(theme)),
+                    ])),
+                    footer_area,
+                );
+            } else {
+                let mut spans = Vec::new();
+                for (key, action) in [
+                    ("s", "sort"),
+                    ("/", "contains"),
+                    ("=", "equals"),
+                    ("x", "hide"),
+                    ("u", "undo"),
+                    ("p", "to prompt"),
+                    ("Enter", "detail"),
+                    ("e", "export"),
+                    ("q", "quit"),
+                ]
+                .into_iter()
+                .filter(|(key, _)| offer || *key != "p")
+                {
+                    spans.push(Span::styled(key, theme::keyword_style(theme)));
+                    spans.push(Span::styled(
+                        format!(" {action}  "),
                         theme::muted_style(theme),
-                    ),
-                    Span::styled("h/l", theme::keyword_style(theme)),
-                    Span::styled(": Col   ", theme::muted_style(theme)),
-                    Span::styled("j/k", theme::keyword_style(theme)),
-                    Span::styled(": Row   ", theme::muted_style(theme)),
-                    Span::styled("/", theme::keyword_style(theme)),
-                    Span::styled(": Filter   ", theme::muted_style(theme)),
-                    Span::styled("Enter", theme::keyword_style(theme)),
-                    Span::styled(": Drill Down   ", theme::muted_style(theme)),
-                    Span::styled("e", theme::keyword_style(theme)),
-                    Span::styled(": Export   ", theme::muted_style(theme)),
-                    Span::styled("q", theme::keyword_style(theme)),
-                    Span::styled(": Exit", theme::muted_style(theme)),
-                ]);
-                f.render_widget(Paragraph::new(shortcuts), footer_area);
+                    ));
+                }
+                f.render_widget(Paragraph::new(Line::from(spans)), footer_area);
             }
 
-            // Render Detail Card modal if open
-            if is_viewing_detail && let Some(&row_idx) = filtered_indices.get(sel_idx) {
+            if is_viewing_detail && let Some(&row_idx) = rows.get(sel_idx) {
                 let sel_val = &items[row_idx];
                 let dialog_area = modal_dialog::centered_percent(75, 70, size);
                 let modal_area = modal_dialog::render_modal_frame(
@@ -197,23 +235,24 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
                         total_rows
                     ),
                 );
-
-                let detail_lines = format_record_detail(sel_val, theme);
-                let visible_lines: Vec<Line> = detail_lines
+                let visible_lines: Vec<Line> = format_record_detail(sel_val, theme)
                     .into_iter()
                     .skip(detail_scroll)
                     .take(modal_area.height as usize)
                     .collect();
-
                 f.render_widget(Paragraph::new(visible_lines), modal_area);
             }
         });
-
         if draw_res.is_err() {
             break;
         }
 
-        // Input event processing
+        let mut refuse = |result: Result<(), Refusal>| {
+            if let Err(refusal) = result {
+                toast_message = Some((refusal.to_string(), false, Instant::now()));
+            }
+        };
+
         match input.poll(Duration::from_millis(50)) {
             Ok(InputPoll::Event(InputEvent::Key(key_event))) => {
                 if is_viewing_detail {
@@ -222,18 +261,12 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
                             is_viewing_detail = false;
                             detail_scroll = 0;
                         }
-                        Key::Character('j') | Key::Down => {
-                            detail_scroll += 1;
-                        }
+                        Key::Character('j') | Key::Down => detail_scroll += 1,
                         Key::Character('k') | Key::Up => {
                             detail_scroll = detail_scroll.saturating_sub(1);
                         }
-                        Key::PageDown => {
-                            detail_scroll = detail_scroll.saturating_add(10);
-                        }
-                        Key::PageUp => {
-                            detail_scroll = detail_scroll.saturating_sub(10);
-                        }
+                        Key::PageDown => detail_scroll = detail_scroll.saturating_add(10),
+                        Key::PageUp => detail_scroll = detail_scroll.saturating_sub(10),
                         Key::Character('d') if key_event.modifiers.contains(Modifiers::CONTROL) => {
                             detail_scroll = detail_scroll.saturating_add(10);
                         }
@@ -245,70 +278,101 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
                     continue;
                 }
 
-                if is_searching {
+                if let Some(Typing::Contains(column)) = &typing {
                     match key_event.key {
                         Key::Escape => {
-                            is_searching = false;
+                            typing = None;
                             search_bar.clear();
-                            state.filter_query.clear();
                         }
                         Key::Enter => {
-                            is_searching = false;
+                            if !search_bar.query.is_empty() {
+                                let step = Step::Contains {
+                                    column: column.clone(),
+                                    text: search_bar.query.clone(),
+                                };
+                                refuse(lens.push(step, &all_columns));
+                            }
+                            typing = None;
+                            search_bar.clear();
                         }
                         _ => {
-                            if search_bar.handle_key(&key_event) {
-                                state.filter_query = search_bar.query.clone();
-                            }
+                            search_bar.handle_key(&key_event);
                         }
                     }
                     continue;
                 }
 
-                // Normal mode
                 match key_event.key {
-                    Key::Character('q') | Key::Escape => {
-                        break;
-                    }
+                    Key::Character('q') | Key::Escape => break,
                     Key::Character('c') if key_event.modifiers.contains(Modifiers::CONTROL) => {
                         break;
                     }
-                    Key::Character('j') | Key::Down => {
-                        state.select_next(total_rows);
+                    Key::Character('p') if offer => {
+                        chosen = lens.text(&all_columns);
+                        break;
                     }
-                    Key::Character('k') | Key::Up => {
-                        state.select_prev(total_rows);
-                    }
-                    Key::PageDown => {
-                        state.page_down(total_rows, 10);
-                    }
-                    Key::PageUp => {
-                        state.page_up(10);
-                    }
+                    Key::Character('j') | Key::Down => state.select_next(total_rows),
+                    Key::Character('k') | Key::Up => state.select_prev(total_rows),
+                    Key::PageDown => state.page_down(total_rows, 10),
+                    Key::PageUp => state.page_up(10),
                     Key::Character('d') if key_event.modifiers.contains(Modifiers::CONTROL) => {
                         state.page_down(total_rows, 10);
                     }
                     Key::Character('u') if key_event.modifiers.contains(Modifiers::CONTROL) => {
                         state.page_up(10);
                     }
-                    Key::Home | Key::Character('g') => {
-                        state.table_state.select(Some(0));
-                    }
+                    Key::Home | Key::Character('g') => state.table_state.select(Some(0)),
                     Key::End | Key::Character('G') => {
                         if total_rows > 0 {
                             state.table_state.select(Some(total_rows - 1));
                         }
                     }
-                    Key::Character('l') | Key::Right => {
-                        state.next_column(columns.len());
-                    }
-                    Key::Character('h') | Key::Left => {
-                        state.prev_column(columns.len());
-                    }
+                    Key::Character('l') | Key::Right => state.next_column(columns.len()),
+                    Key::Character('h') | Key::Left => state.prev_column(columns.len()),
                     Key::Character('s') => {
-                        state.toggle_active_sort(&columns);
+                        if let Some(column) = &active_column {
+                            refuse(lens.sort_by(column, &all_columns));
+                        }
                     }
                     Key::Character('/') => {
-                        is_searching = true;
+                        if let Some(column) = &active_column {
+                            typing = Some(Typing::Contains(column.clone()));
+                        }
+                    }
+                    Key::Character('=') => {
+                        if let (Some(column), Some(&index)) =
+                            (&active_column, rows.get(state.selected()))
+                        {
+                            let value = match &items[index] {
+                                Val::Map(map) => {
+                                    map.get(&ustr::ustr(column)).cloned().unwrap_or(Val::Null)
+                                }
+                                other => other.clone(),
+                            };
+                            let step = Step::Equals {
+                                column: column.clone(),
+                                value,
+                            };
+                            refuse(lens.push(step, &all_columns));
+                        }
+                    }
+                    Key::Character('x') => {
+                        if let Some(column) = &active_column {
+                            if columns.len() > 1 {
+                                let step = Step::Hide {
+                                    column: column.clone(),
+                                };
+                                refuse(lens.push(step, &all_columns));
+                            } else {
+                                toast_message =
+                                    Some(("the last column stays".into(), false, Instant::now()));
+                            }
+                        }
+                    }
+                    Key::Character('u') => {
+                        if !lens.undo() {
+                            toast_message = Some(("nothing to undo".into(), false, Instant::now()));
+                        }
                     }
                     Key::Enter => {
                         if total_rows > 0 {
@@ -317,34 +381,23 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
                         }
                     }
                     Key::Character('e') => {
-                        let timestamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        let export_path = format!("/tmp/fshell_export_{timestamp}.json");
-                        let export_items: Vec<&Val> =
-                            filtered_indices.iter().map(|&idx| &items[idx]).collect();
-                        match export_to_json(&export_items, &export_path) {
-                            Ok(count) => {
-                                toast_message = Some((
-                                    format!("Exported {count} records to {export_path}"),
-                                    Instant::now(),
-                                ));
-                            }
-                            Err(e) => {
-                                toast_message =
-                                    Some((format!("Export failed: {e}"), Instant::now()));
-                            }
-                        }
+                        let export_items: Vec<&Val> = rows.iter().map(|&idx| &items[idx]).collect();
+                        toast_message = Some(match export_to_json(&export_items) {
+                            Ok((count, path)) => (
+                                format!("Exported {count} records to {}", path.display()),
+                                true,
+                                Instant::now(),
+                            ),
+                            Err(e) => (format!("Export failed: {e}"), false, Instant::now()),
+                        });
                     }
                     _ => {}
                 }
             }
             Ok(InputPoll::Event(InputEvent::Paste(text))) => {
-                if is_searching {
+                if typing.is_some() {
                     search_bar.query.push_str(&text);
                     search_bar.cursor = search_bar.query.chars().count();
-                    state.filter_query = search_bar.query.clone();
                 }
             }
             Ok(InputPoll::Event(_)) | Ok(InputPoll::Timeout) => {}
@@ -353,7 +406,7 @@ pub fn run_table_inspector(items: Vec<Val>, title: &str, theme: &Theme) -> Resul
     }
 
     let _ = terminal.clear();
-    Ok(())
+    Ok(chosen)
 }
 
 fn format_val_compact_preview(val: &Val, max_width: usize) -> String {
@@ -454,24 +507,25 @@ fn format_record_detail<'a>(val: &'a Val, theme: &'a Theme) -> Vec<Line<'a>> {
     lines
 }
 
-fn export_to_json(items: &[&Val], path: &str) -> Result<usize, String> {
+/// Write the records as a JSON array to a new file in the temporary
+/// directory, created under a name no one else holds.
+fn export_to_json(items: &[&Val]) -> Result<(usize, std::path::PathBuf), String> {
     use std::io::Write;
-    let file = std::fs::File::create(path).map_err(|e| format!("failed to create file: {e}"))?;
-    let mut writer = std::io::BufWriter::new(file);
-
-    let mut json_items = Vec::new();
-    for item in items {
-        if let Ok(json_val) = serde_json::to_value(item) {
-            json_items.push(json_val);
-        }
-    }
-
+    let json_items: Vec<serde_json::Value> = items
+        .iter()
+        .filter_map(|item| serde_json::to_value(item).ok())
+        .collect();
     let json_text = serde_json::to_string_pretty(&json_items)
         .map_err(|e| format!("serialization error: {e}"))?;
-
-    writer
-        .write_all(json_text.as_bytes())
+    let mut file = tempfile::Builder::new()
+        .prefix("fshell-export-")
+        .suffix(".json")
+        .tempfile()
+        .map_err(|e| format!("failed to create file: {e}"))?;
+    file.write_all(json_text.as_bytes())
         .map_err(|e| format!("write error: {e}"))?;
-
-    Ok(json_items.len())
+    let (_, path) = file
+        .keep()
+        .map_err(|e| format!("failed to keep file: {e}"))?;
+    Ok((json_items.len(), path))
 }

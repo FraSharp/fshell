@@ -4070,8 +4070,8 @@ pub mod word;
 pub use eval::{
     ExprOutcome, eval_expr, eval_expr_flow, eval_stmt, get_path_executables,
     get_path_executables_at, invalidate_path_cache, is_external_command, is_external_command_at,
-    normalize_path_for_cwd, prefetch_path_cache, refresh_path_cache_blocking,
-    resolve_cached_command_path, resolve_cached_command_path_at, warmup_path_cache,
+    normalize_path_for_cwd, pattern_matches, prefetch_path_cache, refresh_path_cache_blocking,
+    resolve_cached_command_path, resolve_cached_command_path_at, values_equal, warmup_path_cache,
 };
 pub use ordering::cmp_vals;
 pub use pipeline::{

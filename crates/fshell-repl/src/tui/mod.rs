@@ -5,6 +5,7 @@
 
 pub mod components;
 pub mod inspector;
+pub mod lens;
 pub mod theme;
 
 pub use crate::terminal_mode::FullscreenTerminalGuard;

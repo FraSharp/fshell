@@ -9,7 +9,7 @@ pub mod scrollable_pane;
 pub mod search_bar;
 pub mod status_footer;
 
-pub use data_grid::{DataGrid, DataGridState, SortDirection};
+pub use data_grid::{DataGrid, DataGridState};
 pub use modal_dialog::{centered_fixed, centered_percent, render_modal_frame};
 pub use scrollable_pane::ScrollState;
 pub use search_bar::SearchBarState;

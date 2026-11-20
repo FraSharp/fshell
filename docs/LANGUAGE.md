@@ -1007,6 +1007,7 @@ supported formats:
 - `@csv`: comma-separated values
 - `@table`: terminal ascii/unicode table
 - `@bar`: terminal horizontal bar chart
+- `@inspect`: the interactive table inspector at a terminal (see `docs/WIDGETS.md`), a table elsewhere
 
 ---
 
