@@ -180,6 +180,7 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "ftui::ansi::tests::",
     "ftui::capture::tests::",
     "ftui::history_explorer::tests::",
+    "ftui::render::tests::",
     "tui::components::scrollable_pane::tests::",
 ];
 

@@ -28,7 +28,9 @@ pub(crate) fn normalize_prompt_boundary(
     // Keep the cursor hidden through normalization and the next repaint. Reset
     // style and scrolling margins, restore the saved cursor, and force autowrap
     // on so the inline renderer can rely on terminal-native soft wrapping.
-    out.write_all(b"\x1b[?25l\x1b[0m\x1b[s\x1b[r\x1b[u\x1b[?7h")?;
+    // Resetting the margins homes the cursor, so it is saved and restored with
+    // DECSC/DECRC: mosh ignores the SCO `CSI s`/`CSI u` pair.
+    out.write_all(b"\x1b[?25l\x1b[0m\x1b7\x1b[r\x1b8\x1b[?7h")?;
     if matches!(boundary, PromptBoundary::NextLine) {
         out.write_all(b"\r\n")?;
     }
@@ -473,6 +475,19 @@ pub(crate) fn split_spans_by_newline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_prompt_boundary_restores_the_cursor_the_margin_reset_homes() {
+        let mut out = Vec::new();
+        normalize_prompt_boundary(&mut out, PromptBoundary::PreserveCursor)
+            .expect("writing to a vector succeeds");
+        assert_eq!(out, b"\x1b[?25l\x1b[0m\x1b7\x1b[r\x1b8\x1b[?7h");
+
+        let mut out = Vec::new();
+        normalize_prompt_boundary(&mut out, PromptBoundary::NextLine)
+            .expect("writing to a vector succeeds");
+        assert_eq!(out, b"\x1b[?25l\x1b[0m\x1b7\x1b[r\x1b8\x1b[?7h\r\n");
+    }
 
     fn tab_with(line: &str, values: &[&str]) -> String {
         use crate::autocomplete::{CompletionCandidate, CompletionKind, TextSpan};
