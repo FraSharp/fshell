@@ -3,7 +3,7 @@
 
 //! Native bindings observed through the shell: declarations and updates,
 //! declared types, interpolation, member access, `unset`, `export`,
-//! `source`, the shell's own special variables and `trap` bookkeeping.
+//! `source`, the shell's own special variables and `trap`.
 //!
 //! No reference shell models these, so every expectation is literal.
 
@@ -134,6 +134,28 @@ compatibility_cases! {
         "Capability(NetworkAll) Capability(ProcessSpawn)\n",
         0,
     );
+    // Native traps run fsh code: once the statement a signal arrived during
+    // ends, and on `EXIT` when the shell leaves.
+    native_trap_runs_its_action_and_continues: Case::native(
+        "trap 'echo caught' USR1; kill -USR1 $$; echo after",
+        "caught\nafter\n",
+        0,
+    );
+    native_trap_runs_inside_a_loop: Case::native(
+        "trap 'echo caught' USR1; for i in [1, 2] { kill -USR1 $$; echo \"i{i}\" }",
+        "caught\ni1\ncaught\ni2\n",
+        0,
+    );
+    native_exit_trap_runs_when_the_shell_leaves: Case::native(
+        "trap 'echo bye' EXIT; echo hi; exit 4",
+        "hi\nbye\n",
+        4,
+    );
+    native_trap_that_exits_sets_the_status: Case::native(
+        "trap 'echo bye; exit 5' EXIT; echo hi",
+        "hi\nbye\n",
+        5,
+    );
     // `trap` with no operands lists the recorded actions; `-` removes one.
     trap_lists_and_removes_recorded_actions: Case::native(
         "trap \"echo hi\" INT; trap; trap - INT; trap; echo done",
@@ -143,12 +165,5 @@ compatibility_cases! {
     // An `EXIT` action runs when the shell leaves, in either engine.
     trap_exit_action_runs_when_the_script_ends:
         Case::posix("trap 'echo bye' EXIT; echo body")
-            .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
-    .known_failure(
-        "native-trap-actions-never-run",
-        "the native `trap` builtin stores actions in the POSIX signal table \
-         (EXIT keyed as a signal) that the native engine never consults, so \
-         the action is accepted and silently never runs",
-        &[Engine::Native],
-    );
+            .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
 }

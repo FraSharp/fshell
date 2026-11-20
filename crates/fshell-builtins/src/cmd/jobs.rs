@@ -273,52 +273,8 @@ pub fn bg_builtin(
 /// number such as `9`) to a signal number. Leading `SIG` is optional and the
 /// name is case-insensitive.
 fn parse_signal_spec(spec: &str) -> Option<libc::c_int> {
-    if let Ok(number) = spec.parse::<libc::c_int>() {
-        return Some(number.abs());
-    }
-    let upper = spec.to_ascii_uppercase();
-    let name = upper.strip_prefix("SIG").unwrap_or(&upper);
-    let signal = match name {
-        "HUP" => libc::SIGHUP,
-        "INT" => libc::SIGINT,
-        "QUIT" => libc::SIGQUIT,
-        "ILL" => libc::SIGILL,
-        "TRAP" => libc::SIGTRAP,
-        "ABRT" | "IOT" => libc::SIGABRT,
-        "BUS" => libc::SIGBUS,
-        "FPE" => libc::SIGFPE,
-        "KILL" => libc::SIGKILL,
-        "USR1" => libc::SIGUSR1,
-        "SEGV" => libc::SIGSEGV,
-        "USR2" => libc::SIGUSR2,
-        "PIPE" => libc::SIGPIPE,
-        "ALRM" => libc::SIGALRM,
-        "TERM" => libc::SIGTERM,
-        "CHLD" | "CLD" => libc::SIGCHLD,
-        "CONT" => libc::SIGCONT,
-        "STOP" => libc::SIGSTOP,
-        "TSTP" => libc::SIGTSTP,
-        "TTIN" => libc::SIGTTIN,
-        "TTOU" => libc::SIGTTOU,
-        "URG" => libc::SIGURG,
-        "XCPU" => libc::SIGXCPU,
-        "XFSZ" => libc::SIGXFSZ,
-        "VTALRM" => libc::SIGVTALRM,
-        "PROF" => libc::SIGPROF,
-        "WINCH" => libc::SIGWINCH,
-        "IO" | "POLL" => libc::SIGIO,
-        "SYS" => libc::SIGSYS,
-        _ => return None,
-    };
-    Some(signal)
+    fshell_engine::signals::number(spec)
 }
-
-/// Names printed by `kill -l`, in the conventional order.
-const SIGNAL_NAMES: &[&str] = &[
-    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
-    "PIPE", "ALRM", "TERM", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ",
-    "VTALRM", "PROF", "WINCH", "IO", "SYS",
-];
 
 fn invalid_signal(spec: &str, span: Option<Span>) -> Diagnostic {
     BuiltinError::InvalidArgument {
@@ -327,6 +283,16 @@ fn invalid_signal(spec: &str, span: Option<Span>) -> Diagnostic {
         span,
     }
     .into()
+}
+
+/// Signal `pid`; a signal for the shell itself goes through
+/// [`fshell_engine::signal_self`] first.
+fn signal_shell_or_process(env: &Env, pid: libc::pid_t, signal: libc::c_int) -> Result<(), String> {
+    // SAFETY: `getpid` cannot fail.
+    if pid == unsafe { libc::getpid() } && fshell_engine::signal_self(env, signal) {
+        return Ok(());
+    }
+    signal_process(pid, signal)
 }
 
 fn signal_process(pid: libc::pid_t, signal: libc::c_int) -> Result<(), String> {
@@ -462,16 +428,12 @@ pub fn kill_builtin(
                 .ok()
                 .map(|number| if number > 128 { number - 128 } else { number });
             let name = number
-                .and_then(|number| {
-                    SIGNAL_NAMES
-                        .iter()
-                        .find(|name| parse_signal_spec(name) == Some(number))
-                })
+                .and_then(fshell_engine::signals::name)
                 .ok_or_else(|| invalid_signal(&target.to_text(), span.clone()))?;
-            names.push(*name);
+            names.push(name);
         }
         let line = if names.is_empty() {
-            SIGNAL_NAMES.join(" ")
+            fshell_engine::signals::NAMES.join(" ")
         } else {
             names.join("\n")
         };
@@ -494,7 +456,7 @@ pub fn kill_builtin(
         let outcome = match target {
             // A bare (or negative, for a process group) number is a PID.
             Val::Int(pid) => match libc::pid_t::try_from(*pid) {
-                Ok(pid) => signal_process(pid, signal),
+                Ok(pid) => signal_shell_or_process(env, pid, signal),
                 Err(_) => Err(format!("{pid}: arguments must be process or job IDs")),
             },
             Val::String(s) => {
@@ -507,7 +469,7 @@ pub fn kill_builtin(
                         })?;
                     signal_job(env, job_id, signal)
                 } else if let Ok(pid) = s.parse::<libc::pid_t>() {
-                    signal_process(pid, signal)
+                    signal_shell_or_process(env, pid, signal)
                 } else {
                     return Err(BuiltinError::InvalidArgument {
                         cmd: "kill".into(),

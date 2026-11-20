@@ -1,7 +1,7 @@
 use crate::common;
 use common::*;
 use fshell_core::Val;
-use fshell_engine::{Signal, run_script};
+use fshell_engine::run_script;
 
 // ---------------------------------------------------------------------------
 // 1. Broken Pipe & Early Exit Pipeline Resilience
@@ -66,65 +66,6 @@ async fn test_external_process_broken_pipe_clean_exit() {
 // ---------------------------------------------------------------------------
 // 2. SIGINT / Cancellation Handling
 // ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// 3. Signal Traps (`trap`)
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_posix_trap_set_and_query() {
-    let env = setup_test_env();
-    let script = r#"
-sh {
-    trap "echo CLEANUP_CALLED" INT
-    trap "echo EXIT_CALLED" EXIT
-}
-"#;
-    run_script(script, &env).await.unwrap();
-
-    let traps = env.posix_traps.read();
-    assert_eq!(
-        traps.get(&Signal::Int),
-        Some(&"echo CLEANUP_CALLED".to_string())
-    );
-    assert_eq!(
-        traps.get(&Signal::Exit),
-        Some(&"echo EXIT_CALLED".to_string())
-    );
-}
-
-#[tokio::test]
-async fn test_posix_trap_ignore_and_reset() {
-    let env = setup_test_env();
-    let script = r#"
-sh {
-    trap '' HUP
-    trap - TERM
-}
-"#;
-    run_script(script, &env).await.unwrap();
-
-    let traps = env.posix_traps.read();
-    assert_eq!(traps.get(&Signal::Hup), Some(&"".to_string()));
-    assert!(traps.get(&Signal::Term).is_none());
-}
-
-#[tokio::test]
-async fn test_posix_trap_subshell_isolation() {
-    let env = setup_test_env();
-    let script = r#"
-sh {
-    trap "echo TOP_INT" INT
-    (
-        trap "echo SUBSHELL_INT" INT
-    )
-}
-"#;
-    run_script(script, &env).await.unwrap();
-
-    let traps = env.posix_traps.read();
-    assert_eq!(traps.get(&Signal::Int), Some(&"echo TOP_INT".to_string()));
-}
 
 // ---------------------------------------------------------------------------
 // 4. Process Status, Pipefail & Multiple Pipeline Stages

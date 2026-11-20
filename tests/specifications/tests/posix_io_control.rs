@@ -7,6 +7,7 @@ use fshell_test_support::fixture::ShellFixture;
 use std::{future::Future, io, time::Duration};
 
 fn environment() -> Env {
+    fshell_posix::install_engine_hooks();
     let env = Env::for_command();
     env.vars.write().remove("env");
     env.options.write().errexit = false;
@@ -130,10 +131,16 @@ async fn normal_exit_trap_observes_original_status_and_does_not_replace_it() -> 
     );
     assert_eq!(env.exit_code(), 0);
     assert_eq!(fixture.read_file("trace")?, b"0");
-    assert!(env.posix_exit_trap.read().is_none());
-    bounded(fshell_posix::eval::run_exit_trap(&env))
-        .await
-        .expect("already consumed trap");
+    assert!(
+        !env.traps
+            .read()
+            .contains_key(&fshell_engine::traps::Condition::EXIT)
+    );
+    assert_eq!(
+        bounded(fshell_engine::traps::run_exit(&env, 5)).await,
+        5,
+        "a consumed handler does not run again"
+    );
     assert_eq!(fixture.read_file("trace")?, b"0");
     fixture.close()
 }
@@ -171,7 +178,11 @@ async fn exit_inside_the_exit_handler_overrides_status_without_reentering_the_ha
     );
     assert_eq!(env.exit_code(), 17);
     assert_eq!(fixture.read_file("trace")?, b"hit");
-    assert!(env.posix_exit_trap.read().is_none());
+    assert!(
+        !env.traps
+            .read()
+            .contains_key(&fshell_engine::traps::Condition::EXIT)
+    );
     assert!(!env.vars.read().contains_key("wrong"));
     fixture.close()
 }
@@ -192,7 +203,11 @@ async fn hard_error_runs_the_exit_handler_once_with_failure_status_and_retains_i
     );
     assert_eq!(fixture.read_file("trace")?, b"1");
     assert_eq!(env.exit_code(), 1);
-    assert!(env.posix_exit_trap.read().is_none());
+    assert!(
+        !env.traps
+            .read()
+            .contains_key(&fshell_engine::traps::Condition::EXIT)
+    );
     assert!(!env.vars.read().contains_key("wrong"));
     fixture.close()
 }
@@ -211,15 +226,15 @@ async fn streamed_evaluation_does_not_claim_whole_script_exit_ownership() -> io:
         b"body",
     );
     assert_eq!(
-        env.posix_exit_trap.read().as_deref(),
-        Some("printf hit >> trace")
+        env.traps.read().get(&fshell_engine::traps::Condition::EXIT),
+        Some(&fshell_engine::traps::Action::Run {
+            source: "printf hit >> trace".to_string(),
+            posix: true,
+        })
     );
     assert!(!fixture.workspace().join("trace").exists());
-    bounded(fshell_posix::eval::run_exit_trap(&env))
-        .await
-        .expect("explicit exit ownership");
+    assert_eq!(bounded(fshell_engine::traps::run_exit(&env, 23)).await, 23);
     assert_eq!(fixture.read_file("trace")?, b"hit");
-    assert_eq!(env.exit_code(), 23);
     fixture.close()
 }
 

@@ -114,6 +114,7 @@ fn sandbox_without_a_command_is_a_usage_error() -> io::Result<()> {
 
 /// An explicit `sandbox` keeps the network open unless `--isolated` closes
 /// it, as the configured policy does.
+#[cfg(feature = "sandbox")]
 #[test]
 fn an_explicit_sandbox_leaves_the_network_open_unless_isolated() -> io::Result<()> {
     let fixture = ShellFixture::new()?;

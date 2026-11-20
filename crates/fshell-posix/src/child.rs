@@ -73,11 +73,11 @@ pub(crate) fn list_payload(
         aliases: env.get_all_aliases(),
         readonly: env.posix_readonly.read().iter().cloned().collect(),
         ignored_traps: env
-            .posix_traps
+            .traps
             .read()
             .iter()
-            .filter(|(_, action)| action.is_empty())
-            .map(|(signal, _)| signal.to_str().to_string())
+            .filter(|(_, action)| **action == fshell_engine::traps::Action::Ignore)
+            .map(|(condition, _)| condition.name().to_string())
             .collect(),
     };
     serde_json::to_string(&program)
@@ -123,13 +123,16 @@ pub async fn run_child_program(serialized: &str, env: &Env) -> Result<i32, Engin
         env.register_alias(&name, &expansion);
     }
     env.posix_readonly.write().extend(child.readonly);
-    env.posix_traps.write().extend(
-        child
-            .ignored_traps
-            .iter()
-            .filter_map(|name| fshell_engine::Signal::from_name(name))
-            .map(|signal| (signal, String::new())),
-    );
+    // A subshell keeps what its parent ignores, and nothing it traps.
+    let ignored: Vec<String> = std::iter::once(String::new())
+        .chain(child.ignored_traps.iter().cloned())
+        .collect();
+    if ignored.len() > 1 {
+        fshell_engine::traps::set(env, &ignored, true).map_err(|message| EngineError::Generic {
+            message,
+            span: None,
+        })?;
+    }
     {
         let mut vars = env.vars.write();
         vars.insert("0".to_string(), Val::String(child.arg0));

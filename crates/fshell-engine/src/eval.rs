@@ -2306,6 +2306,16 @@ pub fn eval_stmt<'a>(
     env: &'a Env,
     unsafe_context: bool,
 ) -> Pin<Box<dyn Future<Output = Result<Flow, Diagnostic>> + Send + 'a>> {
+    // A trapped signal's action runs between statements, never inside one.
+    if crate::traps::pending() {
+        return Box::pin(async move {
+            if let Some(code) = crate::traps::run_pending(env).await? {
+                env.set_exit_code(i64::from(code));
+                return Ok(Flow::Exit(code));
+            }
+            eval_stmt(stmt, env, unsafe_context).await
+        });
+    }
     if let Some(res) = try_eval_stmt_sync(stmt, env, unsafe_context) {
         return Box::pin(async move { res });
     }

@@ -335,13 +335,22 @@ sh {
 
 ### `trap`
 
-registers signal handling commands:
+runs an action when the shell receives a signal, or on `EXIT` when it leaves:
 
 ```bash
 sh {
     trap 'echo "cleaning up..."; rm -f /tmp/lock' EXIT INT TERM
 }
 ```
+
+the action runs once the command the signal arrived during has finished, keeps
+`$?` as it was, and leaves the shell when it runs `exit`. `trap '' SIG` ignores
+the signal, in the shell and the commands it starts; `trap - SIG` restores the
+default, so an untrapped `USR1` ends the shell as it would any process. both
+engines share one table: a native `trap` takes fsh code and a POSIX `trap`
+shell code, and `EXIT` runs once, when the shell process leaves, never after a
+single line at the prompt. a subshell keeps what its parent ignores and none of
+its other traps. `KILL` and `STOP` cannot be trapped.
 
 ### `.` / `source`
 
@@ -403,7 +412,7 @@ all standard POSIX control structures execute natively:
 | extended test `[[ ... ]]` | no | yes | not supported |
 | subshell scoping `( ... )` | yes | yes | transactional scope clone |
 | dynamic `eval` | yes | yes | full in-process |
-| signal traps (`trap`) | yes | yes | handled inside the POSIX engine |
+| signal traps (`trap`) | yes | yes | shared with the native engine; actions run between commands |
 | virtualenv activation (`source activate`) | n/a | yes | verified full compatibility |
 | process substitution `<(cmd)` | no | yes | not supported |
 | arrays (`arr=(a b c)`) | no | yes | not supported |
@@ -419,7 +428,8 @@ all standard POSIX control structures execute natively:
 these are explicit gaps, not silent fallbacks:
 
 - `select` is not accepted by the shell parser; use a `while read` loop.
-- `trap ERR` is not implemented. `trap ... EXIT` and signal traps are.
+- `trap ERR` is not implemented and is refused as an unknown condition. `trap ... EXIT` and signal traps are.
+- a trapped signal does not interrupt `wait`: its action runs once `wait` returns.
 - `shopt` implements `nullglob`, `nocaseglob` and `globstar`. `dotglob`, `extglob`, `failglob` and `lastpipe` are reported as unsupported rather than accepted as no-ops.
 - `kill -l` prints signal names; bash's numbered table format is not reproduced.
 - `$-` reports `hB` plus enabled flags but does not include bash's `c` command-string marker.

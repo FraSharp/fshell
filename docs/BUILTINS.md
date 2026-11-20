@@ -710,5 +710,5 @@ built-in commands for POSIX compatibility:
 - `printf <format> [args...]`: formatted output.
 - `echo [-n] [-e] [args...]`: standard string output.
 - `true` / `false`: exit with status 0 or 1.
-- `trap [handler] [signals...]`: signal trap management.
+- `trap ACTION CONDITION...`: runs ACTION when the shell receives one of the signals, or with `EXIT` when it leaves; `''` ignores them and `-` restores their default; `trap` alone prints the traps as commands. both engines share the traps (see `POSIX-COMPATIBILITY.md`).
 - `funced <name>`: edits a function in `$EDITOR`. `funcsave <name>` saves it to `functions/<name>.fsh` in the configuration directory, replacing an earlier one, for later interactive shells; `funcsave --delete <name>` removes the saved file.

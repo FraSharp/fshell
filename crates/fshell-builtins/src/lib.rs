@@ -3,14 +3,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
-#[allow(unused_imports)]
-use fshell_core::span::Span;
-#[allow(unused_imports)]
-use fshell_core::{ResourceHandle, Val};
 use fshell_engine::Env;
-#[allow(unused_imports)]
-use fshell_engine::{PipeSender, PipeStream};
-use std::sync::Arc;
 
 #[cfg(feature = "ai")]
 pub mod ai;
@@ -61,11 +54,6 @@ pub use integrations::*;
 pub use utils::*;
 
 pub fn init(env: &Env) {
-    #[allow(unused_mut)]
-    let mut entries: Vec<(String, fshell_engine::BuiltinHandler)> =
-        vec![("trap".to_string(), Arc::new(trap::trap_builtin))];
-
-    env.register_builtins(entries);
     env.register_command(&cmd::bind::BIND, cmd::bind::bind_builtin);
     env.register_command(&read::READ, read::read_builtin);
     env.register_command(&cmd::hash::HASH, cmd::hash::hash_builtin);
@@ -145,6 +133,7 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::misc::PRINTF, printf_builtin);
     env.register_command(&cmd::config::SET, set_builtin);
     env.register_command(&cmd::jobs::KILL, kill_builtin);
+    env.register_command(&trap::TRAP, trap::trap_builtin);
     env.register_async_command(&ps::PS, ps::ps_builtin);
     env.register_async_command(&cmd::du::DU, cmd::du::du_builtin);
     env.register_async_command(&cmd::df::DF, cmd::df::df_builtin);
@@ -156,6 +145,7 @@ pub fn init(env: &Env) {
     #[cfg(feature = "sandbox")]
     {
         use cmd::security::{self, path_capability, text_capability};
+        use fshell_core::ResourceHandle;
         env.register_command(&cmd::misc::CAPS_PROFILE, caps_profile_builtin);
         env.register_command(&security::FS_READ, path_capability(ResourceHandle::ReadDir));
         env.register_command(
@@ -201,9 +191,12 @@ mod tests {
     )]
     use super::*;
     use fshell_core::lock::Mutex;
+    use fshell_core::{ResourceHandle, Val};
     use fshell_core::{remove_var, set_var};
+    use fshell_engine::PipeSender;
     use fshell_engine::PipelinePayload;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use tokio::sync::mpsc;
 
     static CD_LOCK: Mutex<()> = Mutex::new(());

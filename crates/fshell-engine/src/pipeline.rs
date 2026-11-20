@@ -3910,6 +3910,10 @@ pub async fn run_statements(
 ) -> Result<Flow, Diagnostic> {
     let input = source.unwrap_or_default();
     for stmt in stmts {
+        if let Some(code) = crate::traps::run_pending(env).await? {
+            env.set_exit_code(i64::from(code));
+            return Ok(Flow::Exit(code));
+        }
         let xtrace = env.options.read().xtrace;
         if xtrace {
             let mut current = stmt;

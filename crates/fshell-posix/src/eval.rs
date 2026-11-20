@@ -8,7 +8,7 @@
 use brush_parser::ast::*;
 use fshell_core::Val;
 use fshell_engine::descriptors::{self, ChildDescriptors, Descriptor};
-use fshell_engine::{EngineError, Env, Signal};
+use fshell_engine::{EngineError, Env};
 use std::sync::Arc;
 
 use crate::expand::{
@@ -76,7 +76,7 @@ pub async fn eval_source(
             // A hard error still leaves the shell, so the EXIT handler still runs
             // and observes failure rather than the last successful command.
             env.set_exit_code(1);
-            run_exit_trap(env).await?;
+            fshell_engine::traps::run_exit(env, 1).await;
             return Err(e);
         }
         Err(PosixError::Break(_)) | Err(PosixError::Continue(_)) => env.set_exit_code(0),
@@ -90,8 +90,9 @@ pub async fn eval_source(
     // Evaluating a whole script is the point at which the shell it ran in is
     // leaving it, so this is where `trap … EXIT` fires — for every way out,
     // including `exit` and a hard error.
-    run_exit_trap(env).await?;
-    Ok(env.exit_code() as i32)
+    let code = fshell_engine::traps::run_exit(env, env.exit_code() as i32).await;
+    env.set_exit_code(i64::from(code));
+    Ok(code)
 }
 
 /// Evaluate a parsed POSIX script and optionally capture its stdout bytes.
@@ -191,60 +192,6 @@ pub async fn eval_source_capture(parsed: &ParsedScript, env: &Env) -> Result<Vec
     Ok(out.unwrap_or_default())
 }
 
-/// Run the `trap … EXIT` handler, if one is set.
-///
-/// POSIX runs it once, when the shell that set it leaves the script — including
-/// when the script leaves through `exit`. It is cleared before it runs, so a
-/// handler that itself exits cannot re-enter it.
-pub async fn run_exit_trap(env: &Env) -> Result<(), EngineError> {
-    let Some(handler) = env.posix_exit_trap.write().take() else {
-        return Ok(());
-    };
-    let mut status = ExitTrapStatus {
-        env,
-        code: env.exit_code(),
-    };
-    let parsed = crate::parser::parse_posix_script_named(&handler, "<eval>").inspect_err(|_| {
-        status.code = 1;
-    })?;
-    // Keep control transfers visible: a normally finishing handler preserves
-    // the incoming status, but exit (including errexit) chooses a new one.
-    match eval_program(&parsed.program, env, &EvalConfig::default()).await {
-        Ok(_)
-        | Err(PosixError::Return(_))
-        | Err(PosixError::Break(_))
-        | Err(PosixError::Continue(_)) => Ok(()),
-        Err(PosixError::Exit(code)) => {
-            status.code = code as i64;
-            Ok(())
-        }
-        Err(PosixError::Engine(error)) => {
-            status.code = 1;
-            Err(error)
-        }
-        Err(PosixError::Interrupted) => {
-            status.code = 130;
-            Err(EngineError::Interrupted { span: None })
-        }
-        Err(PosixError::Redirection(message)) => {
-            report(env, &message).await;
-            status.code = 1;
-            Ok(())
-        }
-    }
-}
-
-struct ExitTrapStatus<'a> {
-    env: &'a Env,
-    code: i64,
-}
-
-impl Drop for ExitTrapStatus<'_> {
-    fn drop(&mut self) {
-        self.env.set_exit_code(self.code);
-    }
-}
-
 #[derive(Debug)]
 pub(crate) enum PosixError {
     Engine(EngineError),
@@ -316,6 +263,7 @@ async fn eval_compound_list(
             break;
         }
         check_cancelled(env)?;
+        run_pending_traps(env).await?;
         // `cmd &` — run the and-or list in a child process and continue.
         if matches!(item.1, SeparatorOperator::Async) {
             let payload = crate::child::and_or_payload(&item.0, env, cfg)?;
@@ -396,6 +344,48 @@ async fn eval_and_or_list(
         }
     }
     Ok(code)
+}
+
+/// Run the actions of trapped signals received since the last command; one
+/// that runs `exit` leaves the shell.
+async fn run_pending_traps(env: &Env) -> Result<(), PosixError> {
+    if !fshell_engine::traps::pending() {
+        return Ok(());
+    }
+    match fshell_engine::traps::run_pending(env).await {
+        Ok(None) => Ok(()),
+        Ok(Some(code)) => {
+            env.set_exit_code(i64::from(code));
+            Err(PosixError::Exit(code))
+        }
+        Err(diagnostic) => Err(PosixError::Engine(EngineError::Generic {
+            message: diagnostic.message().to_string(),
+            span: None,
+        })),
+    }
+}
+
+/// Run a trap action written for this engine, reporting whether it ran
+/// `exit`.
+pub async fn run_trap_action(
+    source: String,
+    env: Env,
+) -> Result<fshell_engine::traps::Outcome, fshell_core::Diagnostic> {
+    use fshell_engine::traps::Outcome;
+    let parsed = crate::parser::parse_posix_script_named(&source, "<trap>")
+        .map_err(|error| error.diagnostic())?;
+    match eval_program(&parsed.program, &env, &EvalConfig::default()).await {
+        Ok(code) => Ok(Outcome::Finished(code)),
+        Err(PosixError::Exit(code)) => Ok(Outcome::Exit(code)),
+        Err(PosixError::Return(code)) => Ok(Outcome::Finished(code)),
+        Err(PosixError::Break(_) | PosixError::Continue(_)) => Ok(Outcome::Finished(0)),
+        Err(PosixError::Interrupted) => Ok(Outcome::Finished(130)),
+        Err(PosixError::Redirection(message)) => {
+            report(&env, &message).await;
+            Ok(Outcome::Finished(1))
+        }
+        Err(PosixError::Engine(error)) => Err(error.diagnostic()),
+    }
 }
 
 /// Write a diagnostic line to the environment's standard error, wherever it
@@ -3019,86 +3009,14 @@ fn parse_status_argument(value: Option<&String>, default: i64) -> Result<i32, St
 
 /// Render one trap the way `trap` and `trap -p` print it, so the output can be
 /// fed back to the shell.
-fn render_trap(name: &str, handler: &str) -> String {
-    if handler.is_empty() {
-        format!("trap -- '' {name}\n")
-    } else {
-        format!("trap -- '{}' {name}\n", handler.replace('\'', "'\\''"))
-    }
-}
-
+/// `trap`, through the table both engines share.
 fn handle_posix_trap(args: &[String], env: &Env) -> Result<String, PosixError> {
-    if args.is_empty() {
-        let traps = env.posix_traps.read();
-        let mut out = String::new();
-        for (sig, handler) in traps.iter() {
-            out.push_str(&render_trap(sig.to_str(), handler));
-        }
-        if let Some(handler) = env.posix_exit_trap.read().as_ref() {
-            out.push_str(&render_trap("EXIT", handler));
-        }
-        return Ok(out);
-    }
-    if args.len() == 1 && args[0] == "-p" {
-        let traps = env.posix_traps.read();
-        let mut out = String::new();
-        for (sig, handler) in traps.iter() {
-            out.push_str(&render_trap(sig.to_str(), handler));
-        }
-        if let Some(handler) = env.posix_exit_trap.read().as_ref() {
-            out.push_str(&render_trap("EXIT", handler));
-        }
-        return Ok(out);
-    }
-    // Handle `trap -- action sig...` form
-    let (action, sig_args) = if args[0] == "--" {
-        if args.len() < 2 {
-            return Err(PosixError::Engine(EngineError::Generic {
-                message: "trap: missing action after --".to_string(),
-                span: None,
-            }));
-        }
-        (&args[1], &args[2..])
-    } else {
-        (&args[0], &args[1..])
-    };
-    if sig_args.is_empty() {
-        return Err(PosixError::Engine(EngineError::Generic {
-            message: "trap: no signals specified".to_string(),
+    fshell_engine::traps::set(env, args, true).map_err(|message| {
+        PosixError::Engine(EngineError::Generic {
+            message,
             span: None,
-        }));
-    }
-    let signals: Vec<Signal> = sig_args
-        .iter()
-        .filter_map(|s| Signal::from_name(s))
-        .collect();
-    // `EXIT` is not a signal: it is the one handler that runs when the shell
-    // leaves the script, so it is stored on its own and may accompany or replace
-    // signal handlers.
-    let wants_exit = sig_args.iter().any(|s| s == "EXIT" || s == "0");
-    if wants_exit {
-        let mut exit_trap = env.posix_exit_trap.write();
-        *exit_trap = if action == "-" {
-            None
-        } else {
-            Some(action.to_string())
-        };
-    }
-    if signals.is_empty() && !wants_exit {
-        return Err(PosixError::Engine(EngineError::Generic {
-            message: "trap: no valid signals specified".to_string(),
-            span: None,
-        }));
-    }
-    let mut traps = env.posix_traps.write();
-    for sig in signals {
-        if action == "-" {
-            traps.remove(&sig);
-        } else {
-            traps.insert(sig, action.clone());
-        }
-    }
-    Ok(String::new())
+        })
+    })
 }
 
 /// POSIX `wait [pid|%job ...]`: with no operands wait for every background
@@ -3748,6 +3666,16 @@ mod tests {
 #[cfg(test)]
 mod exit_trap_status {
     use super::*;
+    use fshell_engine::traps::{Action, Condition};
+
+    fn shell() -> Env {
+        crate::install_engine_hooks();
+        Env::for_command()
+    }
+
+    fn exit_trap_set(env: &Env) -> bool {
+        env.traps.read().contains_key(&Condition::EXIT)
+    }
 
     async fn whole(source: &str, env: &Env) -> Result<i32, EngineError> {
         let parsed = crate::parse_posix_script(source).expect("script");
@@ -3761,7 +3689,7 @@ mod exit_trap_status {
 
     #[tokio::test]
     async fn normal_handler_preserves_the_exiting_status_and_is_consumed() {
-        let env = Env::for_command();
+        let env = shell();
         env.options.write().errexit = false;
         assert_eq!(
             whole("trap 'seen=$?; false' EXIT; exit 23", &env)
@@ -3771,12 +3699,12 @@ mod exit_trap_status {
         );
         assert_eq!(env.vars.read().get("seen"), Some(&Val::String("23".into())));
         assert_eq!(env.exit_code(), 23);
-        assert!(env.posix_exit_trap.read().is_none());
+        assert!(!exit_trap_set(&env));
     }
 
     #[tokio::test]
     async fn handler_exit_overrides_the_original_exit_without_reentry() {
-        let env = Env::for_command();
+        let env = shell();
         assert_eq!(
             whole("trap 'seen=$?; exit 17; wrong=yes' EXIT; exit 23", &env)
                 .await
@@ -3786,12 +3714,12 @@ mod exit_trap_status {
         assert_eq!(env.vars.read().get("seen"), Some(&Val::String("23".into())));
         assert_eq!(env.exit_code(), 17);
         assert!(!env.vars.read().contains_key("wrong"));
-        assert!(env.posix_exit_trap.read().is_none());
+        assert!(!exit_trap_set(&env));
     }
 
     #[tokio::test]
     async fn hard_error_handler_observes_failure_and_keeps_the_original_error() {
-        let env = Env::for_command();
+        let env = shell();
         env.vars.write().remove("env");
         let error = whole("trap 'seen=$?' EXIT; : \"${required:?supply value}\"", &env)
             .await
@@ -3801,12 +3729,12 @@ mod exit_trap_status {
         );
         assert_eq!(env.vars.read().get("seen"), Some(&Val::String("1".into())));
         assert_eq!(env.exit_code(), 1);
-        assert!(env.posix_exit_trap.read().is_none());
+        assert!(!exit_trap_set(&env));
     }
 
     #[tokio::test]
     async fn handler_uses_script_arguments_before_the_callers_bindings_are_restored() {
-        let env = Env::for_command();
+        let env = shell();
         crate::positional::replace(
             &mut env.vars.write(),
             vec![Val::Int(7), Val::String("parent".into())],
@@ -3840,10 +3768,16 @@ mod exit_trap_status {
     async fn dropped_awaiting_handler_restores_the_incoming_status() {
         use std::future::Future;
         use std::task::{Context, Waker};
-        let env = Env::for_command();
+        let env = shell();
         env.options.write().errexit = false;
         env.set_exit_code(23);
-        *env.posix_exit_trap.write() = Some("false; jobs".into());
+        env.traps.write().insert(
+            Condition::EXIT,
+            Action::Run {
+                source: "false; jobs".into(),
+                posix: true,
+            },
+        );
         let lease = std::sync::Arc::new(std::sync::Mutex::new(None));
         let handler_lease = lease.clone();
         let handler: fshell_engine::BuiltinHandler = std::sync::Arc::new(move |_, _, _, tx, _| {
@@ -3851,7 +3785,7 @@ mod exit_trap_status {
             Ok(())
         });
         env.register_builtin("jobs", handler);
-        let mut call = Box::pin(run_exit_trap(&env));
+        let mut call = Box::pin(fshell_engine::traps::run_exit(&env, 23));
         assert!(
             call.as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()))
@@ -3864,7 +3798,7 @@ mod exit_trap_status {
         assert_eq!(env.exit_code(), 1, "handler has changed the live status");
         drop(call);
         assert_eq!(env.exit_code(), 23);
-        assert!(env.posix_exit_trap.read().is_none());
+        assert!(!exit_trap_set(&env));
         let sender = lease.lock().expect("lease").take().expect("held sender");
         assert!(
             sender.is_closed(),

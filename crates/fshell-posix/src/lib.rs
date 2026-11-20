@@ -55,16 +55,12 @@ pub fn install_engine_hooks() {
                 positional: args,
                 ..Default::default()
             };
-            let result = eval_source_stream(&parsed, &env, &cfg, capture).await;
-            // Whatever way the script left — fell off the end, `exit`, or a hard
-            // error — the EXIT handler runs: that is what `trap … EXIT` means.
-            let trap = eval::run_exit_trap(&env).await;
-            match result {
-                Err(error) => Err(error),
-                Ok(value) => trap.map(|()| value),
-            }
+            // The shell is not leaving here: a line at the prompt or an
+            // `sh { }` block runs, and `trap … EXIT` waits for the shell's exit.
+            eval_source_stream(&parsed, &env, &cfg, capture).await
         },
     );
+    fshell_engine::traps::register_posix_runner(eval::run_trap_action);
     fshell_engine::register_posix_classifier(|input: &str| match classify_posix(input) {
         PosixSyntax::Complete => fshell_engine::PosixSyntax::Complete,
         PosixSyntax::Incomplete => fshell_engine::PosixSyntax::Incomplete,

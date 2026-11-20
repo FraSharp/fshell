@@ -28,17 +28,34 @@ compatibility_cases! {
     nounset_allows_the_empty_positional_list:
         Case::posix("set -u; for x in \"$@\"; do emit --stdout $x; done; emit --stdout done")
             .expect_engine(Engine::Posix);
-    // A recorded signal handler is never installed: the signal keeps its
-    // default action. Pinned until trap installs a real disposition.
+    // A trapped signal runs its action once the command it arrived during
+    // ends, and the shell carries on; `$?` is what it was before the action.
     signal_trap_runs_when_the_shell_is_signalled:
-        Case::posix_only("trap 'emit --stdout caught' USR1; kill -USR1 $$; emit --stdout after")
-            .known_failure(
-                "posix-signal-traps-not-installed",
-                "`trap` records the handler but installs no signal disposition, so a \
-             trapped signal keeps its default action and terminates the shell \
-             instead of running the action and continuing",
-                &[Engine::Posix],
-            );
+        Case::posix_only("trap 'emit --stdout caught' USR1; kill -USR1 $$; emit --stdout after");
+    signal_trap_runs_between_the_commands_of_a_loop: Case::posix_only(
+        "trap 'emit --stdout caught' USR1; for i in 1 2; do kill -USR1 $$; emit --stdout $i; done"
+    );
+    signal_trap_keeps_the_status_before_it: Case::posix_only(
+        "trap 'true' USR1; false; kill -USR1 $$ || emit --stdout kill-failed; emit --stdout \"rc=$?\""
+    );
+    signal_trap_that_exits_ends_the_shell: Case::posix_only(
+        "trap 'emit --stdout caught; exit 3' TERM; kill -TERM $$; emit --stdout after"
+    );
+    // `''` ignores a signal; `-` puts back its default, which ends the shell.
+    ignored_signal_is_survived: Case::posix_only("trap '' USR1; kill -USR1 $$; emit --stdout survived");
+    reset_trap_restores_the_default_action: Case::posix_only(
+        "trap 'emit --stdout caught' USR1; trap - USR1; kill -USR1 $$; emit --stdout after"
+    );
+    untrapped_user_signal_ends_the_shell:
+        Case::posix_only("kill -USR1 $$; emit --stdout after");
+    // A subshell's traps are its own.
+    subshell_traps_leave_the_parents_alone: Case::posix_only(
+        "trap 'emit --stdout top' INT; (trap 'emit --stdout sub' INT); trap"
+    );
+    // `trap` prints the traps as commands that set them again.
+    trap_lists_its_actions_as_commands: Case::posix_only(
+        "trap 'emit --stdout t' TERM; trap 'x' INT; trap '' HUP; trap"
+    );
     or_short_circuits: Case::posix_only("true || emit --stdout nope");
     or_runs_on_failure: Case::posix_only("false || emit --stdout yes");
     exit_status_propagates: Case::posix_only("emit --exit 7; emit --stdout \"rc=$?\"");

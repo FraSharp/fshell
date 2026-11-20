@@ -1,79 +1,69 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::Diagnostic;
-use fshell_core::Val;
+//! `trap`: what the shell does on a signal or when it leaves.
+
+use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
-use fshell_engine::{Env, PipeSender, PipeStream, Signal};
+use fshell_core::{Diagnostic, Val};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, OptionSyntax, Positional, Signature, ValueKind,
+};
+use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
+
+pub static TRAP: CommandSpec = CommandSpec {
+    name: "trap",
+    aliases: &[],
+    summary: "Run an action on a signal or when the shell leaves",
+    description: "`trap ACTION CONDITION...` runs ACTION, fsh code, when the shell receives \
+        one of the signals named (`INT`, `TERM`, `USR1`, with or without `SIG`, or by \
+        number), or with `EXIT` or `0` when the shell leaves. The action runs after the \
+        command that was running ends, keeps `$?` as it was, and leaves the shell when it \
+        runs `exit`. An ACTION of `''` ignores the signals, in this shell and the commands \
+        it starts; `-`, a lone CONDITION, or a leading number puts them back to their \
+        default. Without arguments, or with `-p`, it prints the traps as `trap` commands. \
+        Both engines share the traps.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "ARGUMENT",
+            kind: ValueKind::Any,
+            description: "The action, then the conditions",
+            required: false,
+        }),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "trap 'rm -f $tmp' EXIT",
+            explanation: "Remove a temporary file however the script ends.",
+        },
+        Example {
+            input: "trap 'echo reloading; source conf.fsh' HUP",
+            explanation: "Reload the configuration on SIGHUP.",
+        },
+        Example {
+            input: "trap '' INT",
+            explanation: "Ignore Ctrl-C.",
+        },
+    ],
+    related: &["kill", "on"],
+    contract: Contract::NONE,
+};
 
 pub fn trap_builtin(
-    _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    _input: Option<PipeStream>,
+    args: Arguments,
     env: &Env,
-    _tx: PipeSender,
-    _span: Option<Span>,
+    tx: PipeSender,
+    span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    // trap [options] [action] [signal...]
-    // trap -p           — list traps
-    // trap              — list traps (POSIX)
-    // trap "cmd" SIG    — set trap
-    // trap '' SIG       — ignore signal
-    // trap - SIG        — reset signal
-
-    match args.len() {
-        0 => {
-            // List traps
-            let traps = env.posix_traps.read();
-            for (signal, cmd) in traps.iter() {
-                if cmd.is_empty() {
-                    println!("trap -- '' {}", signal.to_str());
-                } else {
-                    println!("trap -- '{}' {}", cmd, signal.to_str());
-                }
-            }
-            Ok(())
-        }
-        1 => {
-            let arg = args[0].to_text();
-            if arg == "-p" {
-                // List traps
-                let traps = env.posix_traps.read();
-                for (signal, cmd) in traps.iter() {
-                    if cmd.is_empty() {
-                        println!("trap -- '' {}", signal.to_str());
-                    } else {
-                        println!("trap -- '{}' {}", cmd, signal.to_str());
-                    }
-                }
-                Ok(())
-            } else {
-                Err("trap: usage: trap [action] [signal...] or trap -p"
-                    .to_string()
-                    .into())
-            }
-        }
-        _ => {
-            // Parse action and signals
-            let action = args[0].to_text();
-
-            let signals: Vec<Signal> = args[1..]
-                .iter()
-                .filter_map(|v| Signal::from_name(&v.to_text()))
-                .collect();
-
-            if signals.is_empty() {
-                return Err("trap: no valid signals specified".to_string().into());
-            }
-
-            let mut traps = env.posix_traps.write();
-            for signal in signals {
-                if action == "-" {
-                    traps.remove(&signal);
-                } else {
-                    traps.insert(signal, action.clone());
-                }
-            }
-            Ok(())
-        }
+    let words: Vec<String> = args.rest().iter().map(Val::to_text).collect();
+    let listing = fshell_engine::traps::set(env, &words, false).map_err(|message| {
+        Diagnostic::for_code(ErrorCode::InvalidArgument, message).maybe_with_span(span)
+    })?;
+    if !listing.is_empty() {
+        let _ = tx.blocking_send(PipelinePayload::Bytes(listing.into_bytes().into()));
     }
+    Ok(())
 }

@@ -1369,7 +1369,16 @@ pub(crate) async fn handle_line_generic(
     let invocation = command_env.begin_invocation();
     fshell_engine::undo::begin_step(line);
     let repl_line = next_repl_line();
-    let result = handle_line_generic_inner(&invocation, line, pwd, session_id, repl_line).await;
+    let mut result = handle_line_generic_inner(&invocation, line, pwd, session_id, repl_line).await;
+    // A signal trapped while the line ran, or while the prompt waited, runs
+    // its action now, before the next prompt.
+    if result.is_ok() {
+        match fshell_engine::traps::run_pending(&invocation).await {
+            Ok(Some(code)) => result = leave(env, code).await,
+            Ok(None) => {}
+            Err(error) => env.render_diagnostic(&error),
+        }
+    }
     match fshell_engine::undo::finish_step() {
         Ok(Some(sealed)) => announce_overwrites(env, &sealed),
         Ok(None) => {}

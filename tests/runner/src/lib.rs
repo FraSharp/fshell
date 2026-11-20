@@ -176,6 +176,8 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "login::tests::",
     "settings::tests::",
     "startup::tests::",
+    // Signal names and numbers in every spelling `kill` and `trap` accept.
+    "signals::tests::",
 ];
 /// The line editor's own models: what a keystroke does to a list whose rows the
 /// widget windows, how a scroll offset is clamped, what a click on the prompt

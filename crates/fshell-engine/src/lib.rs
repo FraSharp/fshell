@@ -129,9 +129,11 @@ pub mod read_input;
 pub mod results;
 mod row;
 pub mod scope;
+pub mod signals;
 mod standard_input;
 pub mod stdio;
 pub mod trace;
+pub mod traps;
 
 pub use eval::external_text;
 pub use scope::{ConfigTuiHandler, FnDef, FnTable, Frame, LocalScope};
@@ -1156,50 +1158,6 @@ shell_count_options! {
 /// 6. `tracked_reads` / `tracked_cells`
 /// 7. `options` (ShellOptions — read-mostly, lowest priority)
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Signal {
-    Exit,
-    Int,
-    Term,
-    Hup,
-    Quit,
-    Usr1,
-    Usr2,
-    Chld,
-    Err,
-}
-
-impl Signal {
-    pub fn from_name(s: &str) -> Option<Self> {
-        match s.to_uppercase().as_str() {
-            "EXIT" => Some(Signal::Exit),
-            "INT" | "SIGINT" => Some(Signal::Int),
-            "TERM" | "SIGTERM" => Some(Signal::Term),
-            "HUP" | "SIGHUP" => Some(Signal::Hup),
-            "QUIT" | "SIGQUIT" => Some(Signal::Quit),
-            "USR1" | "SIGUSR1" => Some(Signal::Usr1),
-            "USR2" | "SIGUSR2" => Some(Signal::Usr2),
-            "CHLD" | "SIGCHLD" => Some(Signal::Chld),
-            "ERR" => Some(Signal::Err),
-            _ => None,
-        }
-    }
-
-    pub fn to_str(&self) -> &'static str {
-        match self {
-            Signal::Exit => "EXIT",
-            Signal::Int => "INT",
-            Signal::Term => "TERM",
-            Signal::Hup => "HUP",
-            Signal::Quit => "QUIT",
-            Signal::Usr1 => "USR1",
-            Signal::Usr2 => "USR2",
-            Signal::Chld => "CHLD",
-            Signal::Err => "ERR",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct ChatConfig {
     pub provider_override: Option<String>,
@@ -1261,11 +1219,6 @@ pub struct Shared {
     pub completions: Arc<RwLock<fshell_hash::FxHashMap<String, fshell_core::CommandCompletion>>>,
     pub ast_cache: Arc<RwLock<crate::ast_cache::AstCache>>,
     pub special_vars: Arc<special_vars::SpecialVars>,
-    /// The POSIX `trap … EXIT` handler, if one is set.
-    ///
-    /// `EXIT` is not a signal, so it cannot live in [`posix_traps`]: it fires once,
-    /// when the shell that set it leaves the script, rather than on a signal.
-    pub posix_exit_trap: Arc<RwLock<Option<String>>>,
     /// `set -u` as the POSIX engine tracks it.
     ///
     /// It is deliberately separate from [`ShellOptions::nounset`], whose
@@ -1353,7 +1306,8 @@ pub struct Env {
     /// `$(...)` statement list. Unbounded so a producer never blocks on a
     /// consumer that is not draining yet.
     pub output: Option<tokio::sync::mpsc::UnboundedSender<PipelinePayload>>,
-    pub posix_traps: Arc<RwLock<FxHashMap<Signal, String>>>,
+    /// The traps both engines' `trap` set. A subshell gets a copy.
+    pub traps: Arc<RwLock<traps::Table>>,
     pub posix_fns: Arc<RwLock<FxHashMap<String, Arc<dyn std::any::Any + Send + Sync>>>>,
     /// This shell execution environment's descriptor table. Clones of an `Env`
     /// share it; a subshell gets a copy (see [`Env::with_descriptors`]).
@@ -2315,7 +2269,6 @@ impl Env {
             is_loading_init_script: Arc::new(AtomicBool::new(false)),
             keybindings: Arc::new(RwLock::new(keybindings::KeybindingRegistry::new())),
             last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            posix_exit_trap: Arc::new(RwLock::new(None)),
             posix_nounset: Arc::new(AtomicBool::new(false)),
             posix_readonly: Arc::new(RwLock::new(Default::default())),
             preview_theme: Arc::new(RwLock::new(None)),
@@ -2386,7 +2339,7 @@ impl Env {
             posix_explicit: false,
             is_subshell: false,
             output: None,
-            posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
+            traps: Arc::new(RwLock::new(traps::Table::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
             theme: Arc::new(RwLock::new(Arc::new(
@@ -2470,7 +2423,6 @@ impl Env {
             is_loading_init_script: Arc::new(AtomicBool::new(false)),
             keybindings: Arc::new(RwLock::new(keybindings::KeybindingRegistry::new())),
             last_bg_pid: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            posix_exit_trap: Arc::new(RwLock::new(None)),
             posix_nounset: Arc::new(AtomicBool::new(false)),
             posix_readonly: Arc::new(RwLock::new(Default::default())),
             preview_theme: Arc::new(RwLock::new(None)),
@@ -2541,7 +2493,7 @@ impl Env {
             posix_explicit: false,
             is_subshell: false,
             output: None,
-            posix_traps: Arc::new(RwLock::new(FxHashMap::default())),
+            traps: Arc::new(RwLock::new(traps::Table::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
             theme: Arc::new(RwLock::new(Arc::new(
@@ -2642,7 +2594,7 @@ impl Env {
             posix_explicit: self.posix_explicit,
             is_subshell: self.is_subshell,
             output: self.output.clone(),
-            posix_traps: self.posix_traps.clone(),
+            traps: self.traps.clone(),
             posix_fns: self.posix_fns.clone(),
             descriptors: self.descriptors.clone(),
             theme: self.theme.clone(),
@@ -3220,72 +3172,57 @@ fn forward_signal(env: &Env, signal: libc::c_int) {
     }
 }
 
+/// Listen for the signals the shell handles itself. The streams exist before
+/// this returns, so a signal sent right after start-up, as `kill -USR1 $$` is,
+/// is never lost to its default action.
+///
+/// Each signal goes to its trap first: a trapped one waits for its action at
+/// the next command boundary, an ignored one does nothing, and only an
+/// untrapped one gets the shell's own handling.
 pub fn setup_signal_handlers(env: Env) {
+    use tokio::signal::unix::{Signal as Stream, SignalKind, signal};
+    let listen = |number: libc::c_int| -> Option<Stream> {
+        match signal(SignalKind::from_raw(number)) {
+            Ok(stream) => {
+                traps::note_listening(number);
+                Some(stream)
+            }
+            Err(error) => {
+                eprintln!(
+                    "fsh: cannot handle SIG{}: {error}",
+                    signals::name(number).unwrap_or("?")
+                );
+                None
+            }
+        }
+    };
+    let streams = (
+        listen(libc::SIGINT),
+        listen(libc::SIGTSTP),
+        listen(libc::SIGTERM),
+        listen(libc::SIGQUIT),
+        listen(libc::SIGHUP),
+        listen(libc::SIGCHLD),
+        listen(libc::SIGWINCH),
+        listen(libc::SIGUSR1),
+        listen(libc::SIGUSR2),
+    );
+    let (
+        Some(mut sigint),
+        Some(mut sigtstp),
+        Some(mut sigterm),
+        Some(mut sigquit),
+        Some(mut sighup),
+        Some(mut sigchld),
+        Some(mut sigwinch),
+        Some(mut sigusr1),
+        Some(mut sigusr2),
+    ) = streams
+    else {
+        return;
+    };
     tokio::spawn(async move {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigint = match signal(SignalKind::interrupt()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGINT handler: {}", e);
-                return;
-            }
-        };
-        let mut sigtstp = match signal(SignalKind::from_raw(libc::SIGTSTP)) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGTSTP handler: {}", e);
-                return;
-            }
-        };
-        let mut sigterm = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGTERM handler: {}", e);
-                return;
-            }
-        };
-        let mut sigquit = match signal(SignalKind::quit()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGQUIT handler: {}", e);
-                return;
-            }
-        };
-        let mut sighup = match signal(SignalKind::hangup()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGHUP handler: {}", e);
-                return;
-            }
-        };
-        let mut sigchld = match signal(SignalKind::child()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGCHLD handler: {}", e);
-                return;
-            }
-        };
-        let mut sigwinch = match signal(SignalKind::window_change()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGWINCH handler: {}", e);
-                return;
-            }
-        };
-        let mut sigusr1 = match signal(SignalKind::user_defined1()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGUSR1 handler: {}", e);
-                return;
-            }
-        };
-        let mut sigusr2 = match signal(SignalKind::user_defined2()) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to register SIGUSR2 handler: {}", e);
-                return;
-            }
-        };
+        let trapped = |number| traps::deliver(&env, number) != traps::Delivery::Default;
         'signal_loop: loop {
             if env.job_control.cancellation.load(Ordering::Acquire) {
                 break;
@@ -3295,6 +3232,10 @@ pub fn setup_signal_handlers(env: Env) {
             // over other signals like SIGTSTP or SIGTERM to ensure quick interactive responsiveness.
             tokio::select! {
                 _ = sigint.recv() => {
+                    spawn_signal_hooks("sigint", &env);
+                    if trapped(libc::SIGINT) {
+                        continue;
+                    }
                     let fg_job = { env.foreground_job() };
                     if fg_job.is_some() {
                         forward_signal(&env, libc::SIGINT);
@@ -3306,13 +3247,17 @@ pub fn setup_signal_handlers(env: Env) {
                     // (see `Env::pipeline_cancelled`), so a mixed pipeline such as
                     // `ls --tree | wc -l` stops instead of running to completion.
                     env.request_pipeline_interrupt();
-                    spawn_signal_hooks("sigint", &env);
                 }
                 _ = sigwinch.recv() => {
                     forward_signal(&env, libc::SIGWINCH);
                     spawn_signal_hooks("sigwinch", &env);
+                    traps::deliver(&env, libc::SIGWINCH);
                 }
                 _ = sigtstp.recv() => {
+                    spawn_signal_hooks("sigtstp", &env);
+                    if trapped(libc::SIGTSTP) {
+                        continue;
+                    }
                     let fg_job = { env.foreground_job() };
                     if fg_job.is_some() {
                         forward_signal(&env, libc::SIGTSTP);
@@ -3324,38 +3269,82 @@ pub fn setup_signal_handlers(env: Env) {
                         // Builtin running in-process: abort it (can't suspend+resume)
                         env.request_pipeline_interrupt();
                     }
-                    spawn_signal_hooks("sigtstp", &env);
                 }
                 _ = sigterm.recv() => {
-                    forward_signal(&env, libc::SIGTERM);
                     spawn_signal_hooks("sigterm", &env);
+                    if trapped(libc::SIGTERM) {
+                        continue;
+                    }
+                    forward_signal(&env, libc::SIGTERM);
                     env.request_shell_cancellation();
                     break 'signal_loop;
                 }
                 _ = sigquit.recv() => {
-                    forward_signal(&env, libc::SIGQUIT);
                     spawn_signal_hooks("sigquit", &env);
+                    if trapped(libc::SIGQUIT) {
+                        continue;
+                    }
+                    forward_signal(&env, libc::SIGQUIT);
                     env.request_shell_cancellation();
                     break 'signal_loop;
                 }
                 _ = sighup.recv() => {
-                    forward_signal(&env, libc::SIGHUP);
                     spawn_signal_hooks("sighup", &env);
+                    if trapped(libc::SIGHUP) {
+                        continue;
+                    }
+                    forward_signal(&env, libc::SIGHUP);
                     env.request_shell_cancellation();
                     break 'signal_loop;
                 }
                 _ = sigchld.recv() => {
                     spawn_signal_hooks("sigchld", &env);
+                    traps::deliver(&env, libc::SIGCHLD);
                 }
                 _ = sigusr1.recv() => {
-                    spawn_signal_hooks("sigusr1", &env);
+                    user_signal(&env, libc::SIGUSR1, "sigusr1");
                 }
                 _ = sigusr2.recv() => {
-                    spawn_signal_hooks("sigusr2", &env);
+                    user_signal(&env, libc::SIGUSR2, "sigusr2");
                 }
             }
         }
     });
+}
+
+/// The shell sends itself signal `number`, as `kill $$` does. A trapped or
+/// ignored signal is taken at once, so its action runs before the next command
+/// as surely as when it comes from outside, and a user signal with neither a
+/// trap nor a hook ends the shell before `kill` returns. Returns whether the
+/// signal was taken; otherwise it still has to be sent.
+pub fn signal_self(env: &Env, number: libc::c_int) -> bool {
+    if number == 0 {
+        return false;
+    }
+    if traps::deliver(env, number) != traps::Delivery::Default {
+        return true;
+    }
+    let event = match number {
+        libc::SIGUSR1 => "sigusr1",
+        libc::SIGUSR2 => "sigusr2",
+        _ => return false,
+    };
+    if get_hooks(event, env).is_empty() {
+        traps::die_by(number);
+    }
+    false
+}
+
+/// A user signal runs its `on` hooks or its trap; with neither it ends the
+/// shell, as it would any process.
+fn user_signal(env: &Env, number: libc::c_int, event: &'static str) {
+    let hooked = !get_hooks(event, env).is_empty();
+    if hooked {
+        spawn_signal_hooks(event, env);
+    }
+    if traps::deliver(env, number) == traps::Delivery::Default && !hooked {
+        traps::die_by(number);
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -3908,6 +3897,7 @@ pub async fn run_hooks(event: &str, env: &Env) -> Option<i32> {
 /// Run the `on exit` hooks as the shell leaves with `code`, and return the
 /// status it leaves with: an `exit` in a hook replaces it.
 pub async fn run_exit_hooks(env: &Env, code: i32) -> i32 {
+    let code = traps::run_exit(env, code).await;
     env.set_exit_code(code as i64);
     run_hooks("exit", env).await.unwrap_or(code)
 }
