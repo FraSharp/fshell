@@ -21,6 +21,8 @@ pub enum WidgetAction {
     Abort,
     Exit,
     EditInExternalEditor,
+    /// Leave the inline prompt for the full-screen history explorer.
+    OpenHistoryExplorer,
     InsertMacro(String),
 }
 
@@ -500,16 +502,7 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
             *ctx.modal = Some(super::modal::Modal::History);
             WidgetAction::Redraw
         }
-        "history-explorer" => {
-            ctx.history_mgr.open(
-                super::history::HistoryView::Explorer,
-                ctx.current_dir,
-                ctx.hostname,
-                ctx.session_id,
-            );
-            *ctx.modal = Some(super::modal::Modal::History);
-            WidgetAction::Redraw
-        }
+        "history-explorer" => WidgetAction::OpenHistoryExplorer,
         "aborted-history-search" => {
             ctx.history_mgr.open(
                 super::history::HistoryView::Aborted,

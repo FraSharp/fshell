@@ -179,8 +179,12 @@ async fn history_async_builtin(
         .await
         .map_err(|e| format!("history: TUI task failed: {e}"))??;
         let cmd = match history_result {
-            ftui::history_explorer::TuiResult::Execute(cmd)
-            | ftui::history_explorer::TuiResult::Edit(cmd) => cmd,
+            ftui::history_explorer::TuiResult::Execute(cmd) => cmd,
+            // The next prompt opens with it, for the user to change and run.
+            ftui::history_explorer::TuiResult::Edit(cmd) => {
+                *env.prompt.edit_suggestion.write() = Some(cmd);
+                return Ok(());
+            }
             ftui::history_explorer::TuiResult::Cancel => return Ok(()),
         };
         println!("Executing: {}", cmd);

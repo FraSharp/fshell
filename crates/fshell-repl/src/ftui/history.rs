@@ -38,8 +38,6 @@ pub enum HistoryView {
     /// Incremental search over the history database.
     #[default]
     Search,
-    /// The same search laid out as a table with its metadata.
-    Explorer,
     /// Commands aborted with Ctrl-C this session, newest first.
     Aborted,
 }
@@ -390,8 +388,8 @@ mod tests {
         mgr.scroll_offset = 2;
         assert_eq!(mgr.get_selected(), None);
 
-        mgr.open(HistoryView::Explorer, "/w", "h", "s");
-        assert_eq!(mgr.view(), HistoryView::Explorer);
+        mgr.open(HistoryView::Search, "/w", "h", "s");
+        assert_eq!(mgr.view(), HistoryView::Search);
         assert!(mgr.query.is_empty());
         assert_eq!((mgr.selected_idx, mgr.scroll_offset), (0, 0));
 

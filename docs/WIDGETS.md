@@ -157,7 +157,7 @@ config set --save keybinding vi  # and keep Vi for later shells
 
 ### sqlite history explorer (`Alt+H`)
 
-an interactive full-screen TUI for analyzing command history:
+an interactive full-screen TUI for analyzing command history, opened by <kbd>Alt+H</kbd> at the prompt or by `history` alone:
 
 ```
 ┌─ History Explorer ─────────────────────────────────────────────────────────────┐

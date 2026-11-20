@@ -793,7 +793,7 @@ pub fn all_widgets() -> &'static [WidgetInfo] {
         WidgetInfo {
             name: "history-explorer",
             category: "History Recall",
-            description: "Open full multi-column history database explorer",
+            description: "Open the full-screen history explorer",
             default_chord_emacs: Some("alt-h"),
             default_chord_vi: None,
         },

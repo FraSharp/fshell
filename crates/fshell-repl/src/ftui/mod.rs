@@ -25,7 +25,6 @@ pub mod widget_explorer;
 pub mod widgets;
 mod width;
 
-use chrono::TimeZone;
 use fshell_terminal::FshellBackend;
 use fshell_terminal::input::{
     EventSource, InputError, InputEvent, InputPoll, Key, KeyAction, Modifiers, UnixEventSource,
@@ -145,6 +144,35 @@ impl Drop for CaptureStateGuard<'_> {
 fn log_repl_exit(context: &str, error: &dyn std::fmt::Display) {
     cpu_dbg!("repl_loop exit: {context}: {error}");
     ftui_debug_log(format_args!("repl_loop exit: {context}: {error}"));
+}
+
+/// Leave the inline prompt for the full-screen history explorer and come back
+/// with what was chosen in it.
+///
+/// The prompt's surface is cleared first, so the explorer's alternate screen
+/// returns to an empty origin, and the caller draws the prompt afresh.
+fn open_history_explorer(
+    terminal: &mut Option<Terminal<FshellBackend<std::io::Stdout>>>,
+    env: &fshell_engine::Env,
+    current_dir: &str,
+    hostname: &str,
+    session_id: &str,
+) -> history_explorer::TuiResult {
+    if let Some(mut surface) = terminal.take() {
+        let _ = surface.backend_mut().clear_relative_surface();
+    }
+    let results = env.results.lock().newest_first();
+    history_explorer::run_history_tui_with_theme(
+        current_dir,
+        hostname,
+        session_id,
+        &env.active_theme(),
+        &results,
+    )
+    .unwrap_or_else(|error| {
+        log_repl_exit("history explorer", &error);
+        history_explorer::TuiResult::Cancel
+    })
 }
 
 /// Resizes closer together than this redraw once, at the end of the burst.
@@ -362,6 +390,9 @@ pub async fn run_ftui_repl(
 
         let mut redraw = true;
         let mut command_to_execute = None;
+        // A command chosen in the history explorer is accepted once the
+        // prompt showing it has been drawn: its transcript needs the surface.
+        let mut accept_after_redraw = false;
         let mut aborted_command = None;
         let mut input_iter: u64 = 0;
         // Render wakeup policy (poll deadlines, clock dirtiness) lives in the
@@ -1008,63 +1039,34 @@ pub async fn run_ftui_repl(
                             // Render overlays / popups above the prompt line
                             if modal == Some(Modal::History) {
                                 let hist_area = popup_area;
-                                if history_mgr.view() == HistoryView::Explorer {
-                                    let hist_block = Block::default()
-                                        .borders(Borders::ALL)
-                                        .border_type(BorderType::Rounded)
-                                        .title(Span::styled(
-                                            format!(
-                                                " Interactive History Explorer: {} ({}) ",
-                                                history_mgr.query,
-                                                history_mgr.filter_mode.name()
-                                            ),
-                                            theme.status.info.to_style_bold(),
-                                        ));
+                                let hist_block = Block::default()
+                                    .borders(Borders::ALL)
+                                    .border_type(BorderType::Rounded)
+                                    .title(Span::styled(
+                                        format!(
+                                            " Fuzzy History: {} ({}) ",
+                                            history_mgr.query,
+                                            history_mgr.filter_mode.name()
+                                        ),
+                                        theme.status.info.to_style_bold(),
+                                    ));
 
-                                    let hist_scroll_offset = history_mgr.scroll_offset;
-                                    let hist_selected_idx = history_mgr.selected_idx;
-                                    let max_h = hist_area.height.saturating_sub(3) as usize; // header is 1 line, borders 2
+                                let hist_scroll_offset = history_mgr.scroll_offset; // B8: pre-computed
+                                let hist_selected_idx = history_mgr.selected_idx;
+                                let max_h = hist_area.height.saturating_sub(2) as usize;
+                                let items: Vec<ListItem> = if history_mgr.view()
+                                    == HistoryView::Aborted
+                                {
+                                    let reversed_cmds: Vec<&String> =
+                                        history_mgr.aborted_commands.iter().rev().collect();
 
-                                    let header = Row::new(vec![
-                                        Cell::from("Command")
-                                            .style(theme.widgets.title.to_style_bold()),
-                                        Cell::from("Directory")
-                                            .style(theme.widgets.title.to_style_bold()),
-                                        Cell::from("Exit")
-                                            .style(theme.widgets.title.to_style_bold()),
-                                        Cell::from("Duration")
-                                            .style(theme.widgets.title.to_style_bold()),
-                                        Cell::from("Time")
-                                            .style(theme.widgets.title.to_style_bold()),
-                                        Cell::from("Result")
-                                            .style(theme.widgets.title.to_style_bold()),
-                                    ]);
-                                    // What `out` can reach for each entry this
-                                    // session showed a result for.
-                                    let kept = env.results.lock().newest_first();
-
-                                    let rows: Vec<Row> = history_mgr
-                                        .results
+                                    reversed_cmds
                                         .iter()
                                         .skip(hist_scroll_offset)
                                         .take(max_h)
                                         .enumerate()
-                                        .map(|(i, entry)| {
+                                        .map(|(i, &cmd)| {
                                             let idx = hist_scroll_offset + i;
-                                            let status_cell = match entry.exit_code {
-                                                Some(0) => Cell::from("[ok] 0")
-                                                    .style(theme.status.ok.to_style()),
-                                                Some(code) => Cell::from(format!("[!] {}", code))
-                                                    .style(theme.status.error.to_style()),
-                                                None => Cell::from("-"),
-                                            };
-                                            let local_time = chrono::Local
-                                                .timestamp_millis_opt(entry.timestamp_ms)
-                                                .single()
-                                                .unwrap_or_else(chrono::Local::now);
-                                            let time_str =
-                                                local_time.format("%Y-%m-%d %H:%M:%S").to_string();
-
                                             let style = if idx == hist_selected_idx {
                                                 Style::default()
                                                     .fg(theme
@@ -1079,170 +1081,71 @@ pub async fn run_ftui_repl(
                                             } else {
                                                 theme.widgets.foreground.to_style()
                                             };
-
-                                            Row::new(vec![
-                                                Cell::from(entry.command.clone()),
-                                                Cell::from(entry.cwd.clone()),
-                                                status_cell,
-                                                Cell::from(
-                                                    entry
-                                                        .duration_ms
-                                                        .map(|ms| format!("{ms}ms"))
-                                                        .unwrap_or_else(|| "—".to_string()),
+                                            ListItem::new(Line::from(vec![
+                                                Span::styled(
+                                                    " ~> ",
+                                                    theme.syntax.variable.to_style(),
                                                 ),
-                                                Cell::from(time_str),
-                                                Cell::from(
-                                                    kept.iter()
-                                                        .find(|result| {
-                                                            result.history_id == Some(entry.id)
-                                                        })
-                                                        .map(|result| {
-                                                            format!(
-                                                                "out {} ({})",
-                                                                result.number,
-                                                                result.items()
-                                                            )
-                                                        })
-                                                        .unwrap_or_default(),
-                                                ),
-                                            ])
-                                            .style(style)
+                                                Span::styled(cmd.clone(), style),
+                                            ]))
                                         })
-                                        .collect();
-
-                                    let table = Table::new(
-                                        rows,
-                                        [
-                                            Constraint::Percentage(35),
-                                            Constraint::Percentage(20),
-                                            Constraint::Length(8),
-                                            Constraint::Length(10),
-                                            Constraint::Length(20),
-                                            Constraint::Length(14),
-                                        ],
-                                    )
-                                    .header(header)
-                                    .block(hist_block);
-
-                                    f.render_widget(table, hist_area);
+                                        .collect()
                                 } else {
-                                    let hist_block = Block::default()
-                                        .borders(Borders::ALL)
-                                        .border_type(BorderType::Rounded)
-                                        .title(Span::styled(
-                                            format!(
-                                                " Fuzzy History: {} ({}) ",
-                                                history_mgr.query,
-                                                history_mgr.filter_mode.name()
-                                            ),
-                                            theme.status.info.to_style_bold(),
-                                        ));
+                                    history_mgr
+                                        .results
+                                        .iter()
+                                        .skip(hist_scroll_offset)
+                                        .take(max_h)
+                                        .enumerate()
+                                        .map(|(i, entry)| {
+                                            let idx = hist_scroll_offset + i;
+                                            let status_icon = if entry.exit_code == Some(0) {
+                                                Span::styled(" [ok] ", theme.status.ok.to_style())
+                                            } else {
+                                                Span::styled(" [!] ", theme.status.error.to_style())
+                                            };
+                                            let style = if idx == hist_selected_idx {
+                                                Style::default()
+                                                    .fg(theme
+                                                        .widgets
+                                                        .item_selected_fg
+                                                        .to_ratatui_color())
+                                                    .bg(theme
+                                                        .widgets
+                                                        .item_selected_bg
+                                                        .to_ratatui_color())
+                                                    .add_modifier(Modifier::BOLD)
+                                            } else {
+                                                theme.widgets.foreground.to_style()
+                                            };
+                                            ListItem::new(Line::from(vec![
+                                                status_icon,
+                                                Span::styled(entry.command.clone(), style),
+                                                Span::styled(
+                                                    format!(" ({})", entry.cwd),
+                                                    theme.status.muted.to_style(),
+                                                ),
+                                            ]))
+                                        })
+                                        .collect()
+                                };
 
-                                    let hist_scroll_offset = history_mgr.scroll_offset; // B8: pre-computed
-                                    let hist_selected_idx = history_mgr.selected_idx;
-                                    let max_h = hist_area.height.saturating_sub(2) as usize;
-                                    let items: Vec<ListItem> = if history_mgr.view()
-                                        == HistoryView::Aborted
-                                    {
-                                        let reversed_cmds: Vec<&String> =
-                                            history_mgr.aborted_commands.iter().rev().collect();
-
-                                        reversed_cmds
-                                            .iter()
-                                            .skip(hist_scroll_offset)
-                                            .take(max_h)
-                                            .enumerate()
-                                            .map(|(i, &cmd)| {
-                                                let idx = hist_scroll_offset + i;
-                                                let style = if idx == hist_selected_idx {
-                                                    Style::default()
-                                                        .fg(theme
-                                                            .widgets
-                                                            .item_selected_fg
-                                                            .to_ratatui_color())
-                                                        .bg(theme
-                                                            .widgets
-                                                            .item_selected_bg
-                                                            .to_ratatui_color())
-                                                        .add_modifier(Modifier::BOLD)
-                                                } else {
-                                                    theme.widgets.foreground.to_style()
-                                                };
-                                                ListItem::new(Line::from(vec![
-                                                    Span::styled(
-                                                        " ~> ",
-                                                        theme.syntax.variable.to_style(),
-                                                    ),
-                                                    Span::styled(cmd.clone(), style),
-                                                ]))
-                                            })
-                                            .collect()
+                                let items = if items.is_empty() {
+                                    let msg = if history_mgr.query.is_empty() {
+                                        "  No history entries yet".to_string()
                                     } else {
-                                        history_mgr
-                                            .results
-                                            .iter()
-                                            .skip(hist_scroll_offset)
-                                            .take(max_h)
-                                            .enumerate()
-                                            .map(|(i, entry)| {
-                                                let idx = hist_scroll_offset + i;
-                                                let status_icon = if entry.exit_code == Some(0) {
-                                                    Span::styled(
-                                                        " [ok] ",
-                                                        theme.status.ok.to_style(),
-                                                    )
-                                                } else {
-                                                    Span::styled(
-                                                        " [!] ",
-                                                        theme.status.error.to_style(),
-                                                    )
-                                                };
-                                                let style = if idx == hist_selected_idx {
-                                                    Style::default()
-                                                        .fg(theme
-                                                            .widgets
-                                                            .item_selected_fg
-                                                            .to_ratatui_color())
-                                                        .bg(theme
-                                                            .widgets
-                                                            .item_selected_bg
-                                                            .to_ratatui_color())
-                                                        .add_modifier(Modifier::BOLD)
-                                                } else {
-                                                    theme.widgets.foreground.to_style()
-                                                };
-                                                ListItem::new(Line::from(vec![
-                                                    status_icon,
-                                                    Span::styled(entry.command.clone(), style),
-                                                    Span::styled(
-                                                        format!(" ({})", entry.cwd),
-                                                        theme.status.muted.to_style(),
-                                                    ),
-                                                ]))
-                                            })
-                                            .collect()
+                                        format!("  No commands matching \"{}\"", history_mgr.query)
                                     };
+                                    vec![ListItem::new(Line::from(Span::styled(
+                                        msg,
+                                        theme.status.muted.to_style(),
+                                    )))]
+                                } else {
+                                    items
+                                };
 
-                                    let items = if items.is_empty() {
-                                        let msg = if history_mgr.query.is_empty() {
-                                            "  No history entries yet".to_string()
-                                        } else {
-                                            format!(
-                                                "  No commands matching \"{}\"",
-                                                history_mgr.query
-                                            )
-                                        };
-                                        vec![ListItem::new(Line::from(Span::styled(
-                                            msg,
-                                            theme.status.muted.to_style(),
-                                        )))]
-                                    } else {
-                                        items
-                                    };
-
-                                    let list_widget = List::new(items).block(hist_block);
-                                    f.render_widget(list_widget, hist_area);
-                                }
+                                let list_widget = List::new(items).block(hist_block);
+                                f.render_widget(list_widget, hist_area);
                             } else if modal == Some(Modal::Agent) {
                                 let agent_area = popup_area;
                                 let agent_block = Block::default()
@@ -1797,6 +1700,22 @@ pub async fn run_ftui_repl(
                 redraw = false;
             }
 
+            if accept_after_redraw && terminal.is_some() {
+                accept_after_redraw = false;
+                match accept::accept_line(&mut text_buf, &mut in_continuation) {
+                    accept::AcceptOutcome::Execute(command) => {
+                        continuation_hint = None;
+                        command_to_execute = Some(command);
+                        break 'input_loop;
+                    }
+                    accept::AcceptOutcome::Continue { hint } => continuation_hint = Some(hint),
+                    accept::AcceptOutcome::ClearContinuation
+                    | accept::AcceptOutcome::EmptySubmit => {}
+                }
+                redraw = true;
+                continue;
+            }
+
             // Deadline-based scheduling lives in the render scheduler: wake
             // exactly when the next dynamic source needs it (spinner 80ms,
             // busy widgets 50ms, clock on second boundary), otherwise slow
@@ -2109,16 +2028,35 @@ pub async fn run_ftui_repl(
                                         filtered_history: &mut filtered_history,
                                         temp_input: &mut temp_input,
                                     };
-                                    if let widgets::WidgetAction::AcceptLine =
-                                        widgets::execute_widget(&target, &mut ctx)
-                                    {
-                                        text_buf.commit_transaction();
-                                        let command_line = text_buf.text();
-                                        let trimmed = command_line.trim().to_string();
-                                        if !trimmed.is_empty() {
-                                            command_to_execute = Some(trimmed);
-                                            break 'input_loop;
+                                    match widgets::execute_widget(&target, &mut ctx) {
+                                        widgets::WidgetAction::AcceptLine => {
+                                            text_buf.commit_transaction();
+                                            let command_line = text_buf.text();
+                                            let trimmed = command_line.trim().to_string();
+                                            if !trimmed.is_empty() {
+                                                command_to_execute = Some(trimmed);
+                                                break 'input_loop;
+                                            }
                                         }
+                                        widgets::WidgetAction::OpenHistoryExplorer => {
+                                            match open_history_explorer(
+                                                &mut terminal,
+                                                &env,
+                                                &current_dir,
+                                                &hostname,
+                                                &session_id,
+                                            ) {
+                                                history_explorer::TuiResult::Execute(command) => {
+                                                    text_buf.replace_content(&command);
+                                                    accept_after_redraw = true;
+                                                }
+                                                history_explorer::TuiResult::Edit(command) => {
+                                                    text_buf.replace_content(&command);
+                                                }
+                                                history_explorer::TuiResult::Cancel => {}
+                                            }
+                                        }
+                                        _ => {}
                                     }
                                 } else {
                                     widget_explorer.close();
@@ -2405,6 +2343,26 @@ pub async fn run_ftui_repl(
                                     widgets::WidgetAction::Exit => {
                                         exit_repl = true;
                                         break 'input_loop;
+                                    }
+                                    widgets::WidgetAction::OpenHistoryExplorer => {
+                                        match open_history_explorer(
+                                            &mut terminal,
+                                            &env,
+                                            &current_dir,
+                                            &hostname,
+                                            &session_id,
+                                        ) {
+                                            history_explorer::TuiResult::Execute(command) => {
+                                                text_buf.replace_content(&command);
+                                                accept_after_redraw = true;
+                                            }
+                                            history_explorer::TuiResult::Edit(command) => {
+                                                text_buf.replace_content(&command);
+                                            }
+                                            history_explorer::TuiResult::Cancel => {}
+                                        }
+                                        redraw = true;
+                                        continue;
                                     }
                                     widgets::WidgetAction::InsertMacro(m) => {
                                         if m.ends_with('\n') {

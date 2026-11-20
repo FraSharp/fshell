@@ -729,20 +729,6 @@ fn render_preview(
     inner
 }
 
-pub fn run_history_tui(
-    current_cwd: &str,
-    current_host: &str,
-    current_session: &str,
-) -> Result<TuiResult, String> {
-    run_history_tui_with_theme(
-        current_cwd,
-        current_host,
-        current_session,
-        &Theme::default_theme(),
-        &[],
-    )
-}
-
 /// Runs the fullscreen interactive history explorer TUI with active theme.
 /// An entry whose result the session kept shows it in the preview.
 pub fn run_history_tui_with_theme(
