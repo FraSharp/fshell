@@ -131,7 +131,7 @@ fn a_stage_that_reads_text_passes_upstream_diagnostics_through() -> io::Result<(
     assert_output(
         &output,
         0,
-        "\n",
+        "",
         "<command-line>:1:1: error[FSH-IO-001]: cat: missing.txt: No such file or directory\n",
     );
     fixture.close()
