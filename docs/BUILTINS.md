@@ -262,6 +262,13 @@ ps | grep -i fsh
 - `undo`: puts back the files the most recent command line wrote through a `>`, `>>`, `>|` or `<>` redirection, removes the ones it created, and prints `restored`, `truncated` or `removed` with each path. Each `undo` reaches one line further back.
 - The journal is `<config dir>/undo`, one step per line typed at the prompt or `-c` command, and keeps the last 50 steps. Scripts are not journaled. The redirections of child shells (POSIX subshells and background lists) join their parent's step.
 - If any of a step's files has changed since the command finished, `undo` fails and changes none of them.
+- `undo --list` changes nothing: it emits one record per step `undo` can reach, newest first, with its `command`, its `files` (each a `path` and the `action` undoing would take: `restore`, `truncate` or `remove`) and the files `changed` since by anything but a newer step, which keep `undo` from reverting it.
+- At the interactive prompt, a line that overwrites a file holding something is followed by a note naming it: `↶ overwrote names.txt · `undo` puts it back`. Creating a file or appending to one leaves no note.
+
+```fsh
+undo --list | limit 1                 # what the next `undo` would do
+undo --list | filter changed != [] | map command changed   # the steps something else changed
+```
 
 ### `head` / `tail` / `uniq`
 - `head [-n N]`: yields the first `N` records or lines.

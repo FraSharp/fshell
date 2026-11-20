@@ -244,6 +244,30 @@ pub(crate) fn problem_line(problem: &Diagnostic, theme: &Theme) -> Line<'static>
     Line::from(spans)
 }
 
+/// The note a line that overwrote files leaves: which ones, named from the
+/// working directory, and that `undo` puts them back.
+///
+/// Only files that held something reach it: creating a file or appending to
+/// one loses nothing, while `sort names.txt > names.txt` empties a file before
+/// `sort` reads it, which is when knowing about `undo` matters.
+pub(crate) fn overwrite_note(
+    overwritten: &[std::path::PathBuf],
+    cwd: &std::path::Path,
+) -> Option<String> {
+    if overwritten.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = overwritten
+        .iter()
+        .map(|path| path.strip_prefix(cwd).unwrap_or(path).display().to_string())
+        .collect();
+    let them = if names.len() == 1 { "it" } else { "them" };
+    Some(format!(
+        "↶ overwrote {} · `undo` puts {them} back",
+        names.join(", ")
+    ))
+}
+
 pub(crate) fn apply_style_override(
     spans: Vec<Span<'static>>,
     start_char_idx: usize,
@@ -596,6 +620,20 @@ mod tests {
         assert_eq!(
             shown_problems(&problems, spaced, spaced.len(), true).len(),
             1
+        );
+    }
+
+    #[test]
+    fn an_overwrite_note_names_the_files_from_the_working_directory() {
+        let cwd = std::path::Path::new("/work");
+        assert_eq!(overwrite_note(&[], cwd), None);
+        assert_eq!(
+            overwrite_note(&["/work/names.txt".into()], cwd).as_deref(),
+            Some("↶ overwrote names.txt · `undo` puts it back")
+        );
+        assert_eq!(
+            overwrite_note(&["/work/a.txt".into(), "/elsewhere/b.txt".into()], cwd).as_deref(),
+            Some("↶ overwrote a.txt, /elsewhere/b.txt · `undo` puts them back")
         );
     }
 

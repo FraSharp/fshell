@@ -1278,6 +1278,23 @@ fn next_repl_line() -> u32 {
     REPL_LINE.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Say which files the line overwrote, and that `undo` puts them back.
+fn announce_overwrites(env: &Env, sealed: &fshell_engine::undo::Sealed) {
+    let Some(note) = ftui::render::overwrite_note(&sealed.overwritten, &env.cwd()) else {
+        return;
+    };
+    let colored = fshell_render::color_enabled(
+        env.options.read().error_color,
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+    );
+    if colored {
+        use crate::theme_ext::ThemeColorNu;
+        eprintln!("{}", env.active_theme().status.muted.to_style().paint(note));
+    } else {
+        eprintln!("{note}");
+    }
+}
+
 /// Offer the line editor the first machine-applicable fix that rewrites this
 /// line and nothing else.
 ///
@@ -1353,8 +1370,10 @@ pub(crate) async fn handle_line_generic(
     fshell_engine::undo::begin_step(line);
     let repl_line = next_repl_line();
     let result = handle_line_generic_inner(&invocation, line, pwd, session_id, repl_line).await;
-    if let Err(error) = fshell_engine::undo::finish_step() {
-        eprintln!("fsh: undo journal: {error}");
+    match fshell_engine::undo::finish_step() {
+        Ok(Some(sealed)) => announce_overwrites(env, &sealed),
+        Ok(None) => {}
+        Err(error) => eprintln!("fsh: undo journal: {error}"),
     }
     offer_fix(&invocation, repl_line, line.trim());
     env.finish_invocation(&invocation);

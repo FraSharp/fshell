@@ -48,6 +48,7 @@ const GIT_LOG: &[&str] = &[
 ];
 
 const OUT_LIST: &[&str] = &["number", "id", "command", "items", "size"];
+const UNDO_LIST: &[&str] = &["command", "files", "changed"];
 
 pub(crate) fn ls_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
     Some(LS)
@@ -91,6 +92,13 @@ pub(crate) fn out_schema(args: &[Val]) -> Option<&'static [&'static str]> {
     args.iter()
         .any(|arg| matches!(arg.to_text().as_str(), "--list" | "-l"))
         .then_some(OUT_LIST)
+}
+
+/// `undo --list` lists the steps it can reach; `undo` itself prints lines.
+pub(crate) fn undo_schema(args: &[Val]) -> Option<&'static [&'static str]> {
+    args.iter()
+        .any(|arg| matches!(arg.to_text().as_str(), "--list" | "-l"))
+        .then_some(UNDO_LIST)
 }
 
 #[cfg(test)]

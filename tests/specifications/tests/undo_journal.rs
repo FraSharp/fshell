@@ -136,3 +136,70 @@ fn a_script_file_is_not_journaled() -> io::Result<()> {
     assert_eq!(fixture.read_file("f.txt")?, b"new\n");
     fixture.close()
 }
+
+#[test]
+fn undo_list_shows_what_undo_would_do_without_doing_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("kept.txt", b"old\n")?;
+    fixture.create_file("log.txt", b"a\n")?;
+    run(&fixture, "--native", "echo first > kept.txt")?;
+    run(
+        &fixture,
+        "--native",
+        "echo new > kept.txt; echo b >> log.txt; echo c > made.txt",
+    )?;
+
+    let listing = "{\"changed\":[],\"command\":\"echo new > kept.txt; echo b >> log.txt; echo c > made.txt\",\
+                   \"files\":[{\"action\":\"restore\",\"path\":\"kept.txt\"},\
+                   {\"action\":\"truncate\",\"path\":\"log.txt\"},\
+                   {\"action\":\"remove\",\"path\":\"made.txt\"}]}\n\
+                   {\"changed\":[],\"command\":\"echo first > kept.txt\",\
+                   \"files\":[{\"action\":\"restore\",\"path\":\"kept.txt\"}]}\n";
+    assert_outcome(
+        &run(&fixture, "--native", "undo --list | @json")?,
+        0,
+        listing,
+        "",
+    );
+    assert_eq!(fixture.read_file("kept.txt")?, b"new\n");
+    assert!(fixture.workspace().join("made.txt").exists());
+
+    // Listing again changes nothing either: the same steps are still there.
+    assert_outcome(
+        &run(&fixture, "--native", "undo --list | @json")?,
+        0,
+        listing,
+        "",
+    );
+    fixture.close()
+}
+
+#[test]
+fn undo_list_names_the_files_changed_since_a_step() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    run(&fixture, "--native", "echo c > made.txt")?;
+    std::fs::write(fixture.workspace().join("made.txt"), b"edited\n")?;
+    assert_outcome(
+        &run(
+            &fixture,
+            "--native",
+            "undo --list | map command changed | @json",
+        )?,
+        0,
+        "{\"changed\":[\"made.txt\"],\"command\":\"echo c > made.txt\"}\n",
+        "",
+    );
+    fixture.close()
+}
+
+#[test]
+fn undo_list_is_empty_before_anything_was_written() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    assert_outcome(
+        &run(&fixture, "--native", "undo --list | count")?,
+        0,
+        "0\n",
+        "",
+    );
+    fixture.close()
+}

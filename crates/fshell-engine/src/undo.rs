@@ -209,21 +209,30 @@ pub fn preserve(path: &Path, write: Write) -> io::Result<()> {
     Ok(())
 }
 
+/// What a sealed step did that only `undo` can take back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sealed {
+    pub command: String,
+    /// The files whose content it replaced while they held some.
+    pub overwritten: Vec<PathBuf>,
+}
+
 /// End the step in progress. The shell that began it seals the entries every
 /// process recorded, keeping the earliest for each file, and the journal drops
-/// the steps beyond the ones it keeps.
-pub fn finish_step() -> io::Result<()> {
+/// the steps beyond the ones it keeps. Returns what the sealed step did, when
+/// this shell began it and it wrote anything.
+pub fn finish_step() -> io::Result<Option<Sealed>> {
     let Some(step) = STEP.lock().take() else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(command) = step.command else {
-        return Ok(());
+        return Ok(None);
     };
     let mut names = match std::fs::read_dir(&step.dir) {
         Ok(read) => read
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<io::Result<Vec<_>>>()?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     names.retain(|name| name.extension().is_some_and(|ext| ext == "json"));
@@ -242,6 +251,19 @@ pub fn finish_step() -> io::Result<()> {
     for entry in &mut entries {
         entry.after = Some(State::of(&entry.path));
     }
+    let overwritten = entries
+        .iter()
+        .filter(|entry| {
+            entry.data.as_ref().is_some_and(|data| {
+                std::fs::metadata(step.dir.join(data)).is_ok_and(|copy| copy.len() > 0)
+            })
+        })
+        .map(|entry| entry.path.clone())
+        .collect();
+    let sealed = Sealed {
+        command: command.clone(),
+        overwritten,
+    };
     std::fs::write(
         step.dir.join(RECORD),
         serde_json::to_vec(&Record { command, entries })?,
@@ -249,7 +271,7 @@ pub fn finish_step() -> io::Result<()> {
     if let Some(parent) = step.dir.parent() {
         prune(parent)?;
     }
-    Ok(())
+    Ok(Some(sealed))
 }
 
 /// The step directories, newest first.
@@ -275,22 +297,25 @@ fn prune(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Revert the most recent sealed step and drop it from the journal, so the
-/// next `undo` reaches the one before. Nothing is touched unless every file it
-/// wrote is still as the step left it.
-pub fn undo() -> Result<Undone, UndoError> {
-    let root = root().ok_or(UndoError::Nothing)?;
+/// The sealed step directories, newest first.
+fn sealed_steps() -> io::Result<Vec<PathBuf>> {
+    let Some(root) = root() else {
+        return Ok(Vec::new());
+    };
     let dirs = match steps(&root) {
         Ok(dirs) => dirs,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
-    let dir = dirs
+    Ok(dirs
         .into_iter()
-        .find(|dir| dir.join(RECORD).is_file())
-        .ok_or(UndoError::Nothing)?;
-    let record: Record = serde_json::from_slice(&std::fs::read(dir.join(RECORD))?)?;
-    let changed: Vec<PathBuf> = record
+        .filter(|dir| dir.join(RECORD).is_file())
+        .collect())
+}
+
+/// The files of `record` that something changed after the step was sealed.
+fn changed_since(record: &Record) -> Vec<PathBuf> {
+    record
         .entries
         .iter()
         .filter(|entry| {
@@ -299,7 +324,64 @@ pub fn undo() -> Result<Undone, UndoError> {
                 || matches!((&entry.before, now), (Before::Length(_), State::Absent))
         })
         .map(|entry| entry.path.clone())
-        .collect();
+        .collect()
+}
+
+/// What putting back an entry does to its file.
+fn restoration(before: &Before) -> Restoration {
+    match before {
+        Before::Absent => Restoration::Removed,
+        Before::Length(_) => Restoration::Truncated,
+        Before::Content => Restoration::Restored,
+    }
+}
+
+/// A step `undo` can reach, and what reverting it would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub command: String,
+    pub files: Vec<(PathBuf, Restoration)>,
+    /// The files something other than a newer step changed since the step
+    /// ran, which stop `undo` from reverting it. A file a newer step wrote
+    /// is put back by undoing that step first.
+    pub changed: Vec<PathBuf>,
+}
+
+/// Every step the journal keeps, newest first, without changing any of them.
+/// `undo` reverts the first; only once it is gone is the next reachable.
+pub fn pending() -> Result<Vec<Pending>, UndoError> {
+    let mut pending = Vec::new();
+    let mut written_since = FxHashSet::default();
+    for dir in sealed_steps()? {
+        let record: Record = serde_json::from_slice(&std::fs::read(dir.join(RECORD))?)?;
+        let changed = changed_since(&record)
+            .into_iter()
+            .filter(|path| !written_since.contains(path))
+            .collect();
+        written_since.extend(record.entries.iter().map(|entry| entry.path.clone()));
+        pending.push(Pending {
+            changed,
+            files: record
+                .entries
+                .iter()
+                .map(|entry| (entry.path.clone(), restoration(&entry.before)))
+                .collect(),
+            command: record.command,
+        });
+    }
+    Ok(pending)
+}
+
+/// Revert the most recent sealed step and drop it from the journal, so the
+/// next `undo` reaches the one before. Nothing is touched unless every file it
+/// wrote is still as the step left it.
+pub fn undo() -> Result<Undone, UndoError> {
+    let dir = sealed_steps()?
+        .into_iter()
+        .next()
+        .ok_or(UndoError::Nothing)?;
+    let record: Record = serde_json::from_slice(&std::fs::read(dir.join(RECORD))?)?;
+    let changed = changed_since(&record);
     if !changed.is_empty() {
         return Err(UndoError::Changed {
             command: record.command,
@@ -308,32 +390,27 @@ pub fn undo() -> Result<Undone, UndoError> {
     }
     let mut files = Vec::with_capacity(record.entries.len());
     for entry in record.entries.iter().rev() {
-        let restoration = match (&entry.before, &entry.data) {
-            (Before::Absent, _) => {
-                match std::fs::remove_file(&entry.path) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                        return Err(error.into());
-                    }
-                    _ => {}
+        match (&entry.before, &entry.data) {
+            (Before::Absent, _) => match std::fs::remove_file(&entry.path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    return Err(error.into());
                 }
-                Restoration::Removed
-            }
+                _ => {}
+            },
             (Before::Length(len), _) => {
                 std::fs::OpenOptions::new()
                     .write(true)
                     .open(&entry.path)?
                     .set_len(*len)?;
-                Restoration::Truncated
             }
             (Before::Content, data) => {
                 let data = data.as_deref().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "journal entry without its copy")
                 })?;
                 std::fs::copy(dir.join(data), &entry.path)?;
-                Restoration::Restored
             }
-        };
-        files.push((entry.path.clone(), restoration));
+        }
+        files.push((entry.path.clone(), restoration(&entry.before)));
     }
     files.reverse();
     std::fs::remove_dir_all(&dir)?;
