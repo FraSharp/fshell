@@ -756,6 +756,54 @@ impl<W: Write> FshellBackend<W> {
         Ok(())
     }
 
+    /// The surface cell under the terminal cell at `(column, row)`, given in
+    /// the absolute, zero-based coordinates a terminal reports a click in.
+    ///
+    /// The surface knows its origin only relative to the cursor, so the
+    /// origin's screen position is read back with one cursor-position query,
+    /// inside a synchronized update so the cursor's visit to the origin is
+    /// never painted. `None` when no frame is drawn or the cell lies outside
+    /// the surface.
+    pub fn relative_cell_at(&mut self, column: u16, row: u16) -> io::Result<Option<Position>> {
+        let CursorMode::Relative {
+            surface_height,
+            surface_width,
+            anchor_saved: true,
+            frame_drawn: true,
+            ..
+        } = self.cursor_mode
+        else {
+            return Ok(None);
+        };
+        self.flush_output()?;
+        let resume = self.cursor_position;
+        self.writer.write_all(b"\x1b[?2026h")?;
+        self.restore_relative_anchor()?;
+        self.writer.write_all(&self.output_buffer)?;
+        self.output_buffer.clear();
+        let origin = raw::cursor_position(&mut self.writer);
+        // Return the cursor to the editor's position whether or not the
+        // terminal answered, and end the update either way.
+        if let Some(position) = resume {
+            self.position_relative_cursor(position)?;
+        }
+        self.output_buffer.extend_from_slice(b"\x1b[?2026l");
+        self.writer.write_all(&self.output_buffer)?;
+        self.output_buffer.clear();
+        self.writer.flush()?;
+        let (origin_column, origin_row) = origin?;
+        let Some(down) = row.checked_sub(origin_row) else {
+            return Ok(None);
+        };
+        Ok(physical_to_logical(
+            &self.relative_cells,
+            surface_width,
+            surface_height,
+            origin_column,
+            (down, column),
+        ))
+    }
+
     fn reserve_relative_rows(&mut self, height: u16) -> io::Result<()> {
         // Relative cursor motion clears a terminal's deferred-wrap state. The
         // saved origin is therefore a local position, not a complete snapshot
@@ -1018,17 +1066,21 @@ fn relative_row_extent(cells: &[Cell], width: u16, row: u16) -> u16 {
     extent.min(width)
 }
 
-/// Display-column width of the first `up_to_x` cells of a logical row,
-/// summing grapheme widths so wide characters count correctly. Used to map a
-/// Ratatui cell coordinate to a physical terminal column.
+/// Display-column width of the first `up_to_x` cells of a logical row. Used to
+/// map a Ratatui cell coordinate to a physical terminal column, so it steps
+/// over the cells exactly as [`append_relative_cells_from`] emits them: a wide
+/// grapheme covers the cell after it, whatever that cell still holds.
 fn row_display_width_up_to(cells: &[Cell], width: u16, row: u16, up_to_x: u16) -> u32 {
     let row_start = usize::from(row) * usize::from(width);
     let mut disp = 0u32;
-    for x in 0..up_to_x.min(width) {
+    let mut x = 0;
+    while x < up_to_x.min(width) {
         let Some(cell) = cells.get(row_start + usize::from(x)) else {
             break;
         };
-        disp += u32::from(cell.cell_width());
+        let cell_width = cell.cell_width();
+        disp += u32::from(cell_width);
+        x = x.saturating_add(cell_width.max(1));
     }
     disp
 }
@@ -1077,6 +1129,57 @@ fn logical_to_physical(
         (base + width_up_to / w, (width_up_to % w) as u16)
     };
     Some((down.min(u32::from(u16::MAX)) as u16, col))
+}
+
+/// The inverse of [`logical_to_physical`]: the logical cell shown at
+/// `physical`, a `(rows below the anchor, terminal column)` pair, when the
+/// surface was emitted from terminal column `origin`. A point before the
+/// origin on its row, or below the last row, is not in the surface.
+fn physical_to_logical(
+    cells: &[Cell],
+    surface_width: u16,
+    surface_height: u16,
+    origin: u16,
+    (down, column): (u16, u16),
+) -> Option<Position> {
+    let w = u32::from(surface_width.max(1));
+    if u32::from(column) >= w {
+        return None;
+    }
+    let down = u32::from(down);
+    let mut base = 0u32;
+    for row in 0..surface_height {
+        let start = if row == 0 { u32::from(origin) } else { 0 };
+        let extent = u32::from(relative_row_extent(cells, surface_width, row));
+        let rows = physical_rows_for_row(extent, start, w);
+        if down < base + rows {
+            let display = ((down - base) * w + u32::from(column)).checked_sub(start)?;
+            let x = cell_at_display_column(cells, surface_width, row, display);
+            return Some(Position { x, y: row });
+        }
+        base += rows;
+    }
+    None
+}
+
+/// The cell of logical row `row` that covers display column `display`,
+/// stepping as [`row_display_width_up_to`] does. A wide grapheme covers both
+/// of its columns; a column past the row is its last cell.
+fn cell_at_display_column(cells: &[Cell], width: u16, row: u16, display: u32) -> u16 {
+    let row_start = usize::from(row) * usize::from(width);
+    let mut covered = 0u32;
+    let mut x = 0;
+    while x < width {
+        let cell_width = cells
+            .get(row_start + usize::from(x))
+            .map_or(1, |cell| cell.cell_width());
+        covered += u32::from(cell_width);
+        if covered > display {
+            return x;
+        }
+        x = x.saturating_add(cell_width.max(1));
+    }
+    width.saturating_sub(1)
 }
 
 fn append_cell_style(out: &mut Vec<u8>, cell: &Cell, sgr: &mut SgrState) -> io::Result<()> {
@@ -1719,5 +1822,69 @@ mod tests {
             super::logical_to_physical(&cells, 80, 0, Position { x: 0, y: 1 }),
             Some((1, 0))
         );
+    }
+
+    #[test]
+    fn physical_to_logical_inverts_logical_to_physical() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
+        buf.set_string(0, 0, "abcdefgh", ratatui::style::Style::default());
+        buf.set_string(0, 1, "日本x", ratatui::style::Style::default());
+        buf.set_string(0, 2, "z", ratatui::style::Style::default());
+        let cells = buf.content.clone();
+        for origin in [0, 4, 9] {
+            for y in 0..3 {
+                for x in 0..10 {
+                    // A wide grapheme's trailing cell is drawn by its lead.
+                    if y == 1 && (x == 1 || x == 3) {
+                        continue;
+                    }
+                    let target = Position { x, y };
+                    let physical = super::logical_to_physical(&cells, 10, origin, target)
+                        .expect("every surface cell has a physical position");
+                    assert_eq!(
+                        super::physical_to_logical(&cells, 10, 3, origin, physical),
+                        Some(target),
+                        "origin {origin}, cell {target:?} at {physical:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn physical_to_logical_resolves_wide_graphemes_and_the_edges() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 2));
+        buf.set_string(0, 0, "abcdefgh", ratatui::style::Style::default());
+        buf.set_string(0, 1, "日本x", ratatui::style::Style::default());
+        let cells = buf.content.clone();
+        // A wide grapheme's trailing cell is not a column of its own.
+        assert_eq!(
+            super::logical_to_physical(&cells, 10, 0, Position { x: 4, y: 1 }),
+            Some((1, 4))
+        );
+        // Both columns of a wide grapheme select it.
+        assert_eq!(
+            super::physical_to_logical(&cells, 10, 2, 0, (1, 3)),
+            Some(Position { x: 2, y: 1 })
+        );
+        // Row zero began at column 4 and wrapped: the click left of the origin
+        // is in the output before the prompt, and the wrapped part follows on
+        // the next row.
+        assert_eq!(super::physical_to_logical(&cells, 10, 2, 4, (0, 3)), None);
+        assert_eq!(
+            super::physical_to_logical(&cells, 10, 2, 4, (1, 1)),
+            Some(Position { x: 7, y: 0 })
+        );
+        assert_eq!(
+            super::physical_to_logical(&cells, 10, 2, 4, (2, 0)),
+            Some(Position { x: 0, y: 1 })
+        );
+        // Below the surface, or beyond the terminal's width.
+        assert_eq!(super::physical_to_logical(&cells, 10, 2, 0, (2, 0)), None);
+        assert_eq!(super::physical_to_logical(&cells, 10, 2, 0, (0, 10)), None);
     }
 }

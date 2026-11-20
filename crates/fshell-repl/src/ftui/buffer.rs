@@ -253,6 +253,16 @@ impl TextBuffer {
         self.char_index_at_column_in_range(0, line_end, col)
     }
 
+    /// The char index at display column `col` of line `line`: the grapheme
+    /// covering that column, or the line's end past its text. A line past the
+    /// last is the end of the buffer.
+    pub fn char_index_at_line_column(&self, line: usize, col: usize) -> usize {
+        match self.line_ranges().get(line) {
+            Some(&(start, end)) => self.char_index_at_column_in_range(start, end, col),
+            None => self.chars.len(),
+        }
+    }
+
     pub fn text_column_width(&self) -> usize {
         let line_start = self
             .chars
@@ -742,6 +752,21 @@ impl std::str::FromStr for TextBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_column_names_the_grapheme_covering_it() {
+        let mut buf = TextBuffer::new();
+        buf.insert_str("ls 日本\necho x");
+        assert_eq!(buf.char_index_at_line_column(0, 0), 0);
+        assert_eq!(buf.char_index_at_line_column(0, 3), 3);
+        // Both columns of a wide character are that character.
+        assert_eq!(buf.char_index_at_line_column(0, 6), 4);
+        // Past a line's text is its end, before the newline.
+        assert_eq!(buf.char_index_at_line_column(0, 40), 5);
+        assert_eq!(buf.char_index_at_line_column(1, 5), 11);
+        assert_eq!(buf.char_index_at_line_column(1, 40), 12);
+        assert_eq!(buf.char_index_at_line_column(2, 0), 12);
+    }
 
     #[test]
     fn test_paste_inserts_verbatim_without_synthetic_closers() {

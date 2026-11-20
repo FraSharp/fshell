@@ -447,6 +447,17 @@ query or a PTY-mediated terminal model.
 Full-screen interfaces keep their own Ratatui terminal lifecycle and
 known-coordinate model.
 
+The inline prompt never enables mouse reporting. It writes the semantic prompt
+marks instead: `OSC 133;A;click_events=1` before the surface saves its origin
+(a terminal may start a fresh line for the mark, and the origin must follow
+it), `OSC 133;C` before a command's output and `OSC 133;D;<status>` after it.
+A supporting terminal reports a click on the marked prompt as an SGR press in
+absolute coordinates. The backend resolves it to a surface cell by reading the
+origin's screen position back with one cursor-position query, inside a
+synchronized update, and inverting the same stream layout it emitted; each
+frame records which parts of the surface respond to a click
+(`crates/fshell-repl/src/ftui/click.rs`).
+
 ---
 
 ## security & sandboxing

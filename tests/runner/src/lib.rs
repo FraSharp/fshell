@@ -56,6 +56,8 @@ impl Suite {
                 "fshell-engine",
                 "fshell-history",
                 "fshell-repl",
+                "fshell-tty",
+                "fshell-terminal",
             ],
             Self::Support => &["fshell-test-support", "fshell-test-runner"],
             Self::Library => &[
@@ -65,6 +67,8 @@ impl Suite {
                 "fshell-engine",
                 "fshell-history",
                 "fshell-repl",
+                "fshell-tty",
+                "fshell-terminal",
             ],
             Self::Executable => &["fshell-specifications"],
             Self::Containment => &["fshell-test-support"],
@@ -172,14 +176,16 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "startup::tests::",
 ];
 /// The line editor's own models: what a keystroke does to a list whose rows the
-/// widget windows, how a scroll offset is clamped, and how terminal output is
-/// highlighted, styled and captured as text.
+/// widget windows, how a scroll offset is clamped, what a click on the prompt
+/// points at, and how terminal output is highlighted, styled and captured as
+/// text.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "fixes::",
     "format::tests::",
     "ftui::ansi::tests::",
     "ftui::buffer::tests::",
     "ftui::capture::tests::",
+    "ftui::click::tests::",
     "ftui::history_explorer::tests::",
     "ftui::render::tests::",
     "highlighter::tests::",
@@ -190,6 +196,12 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
 /// The ledger's schema, migration, connection settings and queries.
 const HISTORY_LIBRARY_FAMILIES: &[&str] = &["store::tests::"];
 
+/// The escape sequences fshell writes, byte for byte.
+const TTY_LIBRARY_FAMILIES: &[&str] = &["ansi::tests::"];
+
+/// The inline renderer's mapping between surface cells and terminal cells.
+const TERMINAL_LIBRARY_FAMILIES: &[&str] = &["backend::tests::"];
+
 /// Package-to-family manifest consumed by both the runner guard and the
 /// orchestration fault probe.
 pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static str])] {
@@ -199,6 +211,8 @@ pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static
         ("fshell-engine", ENGINE_LIBRARY_FAMILIES),
         ("fshell-history", HISTORY_LIBRARY_FAMILIES),
         ("fshell-repl", REPL_LIBRARY_FAMILIES),
+        ("fshell-tty", TTY_LIBRARY_FAMILIES),
+        ("fshell-terminal", TERMINAL_LIBRARY_FAMILIES),
     ]
 }
 

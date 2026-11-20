@@ -40,6 +40,22 @@ pub(crate) fn normalize_prompt_boundary(
     out.flush()
 }
 
+/// Mark where a command's output starts (OSC 133;C): from here the terminal
+/// no longer reports clicks to the prompt.
+pub(crate) fn mark_command_output(out: &mut impl std::io::Write) -> std::io::Result<()> {
+    out.write_all(fshell_terminal::ansi::COMMAND_OUTPUT_START.as_bytes())?;
+    out.flush()
+}
+
+/// Mark the end of a command's output with its exit status (OSC 133;D).
+pub(crate) fn mark_command_finished(
+    out: &mut impl std::io::Write,
+    status: i64,
+) -> std::io::Result<()> {
+    fshell_terminal::ansi::command_finished(out, status)?;
+    out.flush()
+}
+
 pub(crate) fn command_transcript_lines(prompt: &str, command: &str) -> Vec<String> {
     if command.contains('\n') {
         std::iter::once(prompt.to_string())

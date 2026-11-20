@@ -21,6 +21,7 @@ this document specifies fshell's interactive line editor widgets, terminal user 
   - [table inspector (`explore`, `@inspect`)](#table-inspector-explore-inspect)
   - [fuzzy search & picker (`Ctrl+R`)](#fuzzy-search--picker-ctrlr)
   - [inline status panel](#inline-status-panel)
+  - [clicking the prompt](#clicking-the-prompt)
   - [interactive config tui (`config tui`)](#interactive-config-tui-config-tui)
 - [custom keybinding configuration (`bind`)](#custom-keybinding-configuration-bind)
 
@@ -223,9 +224,15 @@ displays real-time system and session telemetry below the prompt and any active 
  ~/dev/fshell [main*] ── venv:(fsh-dev) ── jobs:0 ── 2026-08-24 16:20 ── [sess:default]
 ```
 
-The regular inline prompt does not capture mouse input because its origin is
-stream-relative and has no absolute screen row for hit testing. Full-screen
-interfaces manage mouse reporting within their own known screen coordinates.
+### clicking the prompt
+
+in a terminal that reports clicks on a marked prompt (kitty, Ghostty, and terminals built on Ghostty such as cmux), a left click on the prompt:
+
+- in the command line moves the cursor to the character clicked, on any line of a multi-line command; a click on the prompt or the line-number gutter moves it to the start of that row's text;
+- on a completion menu entry inserts that entry, as <kbd>Enter</kbd> does;
+- on an entry of the fuzzy history picker puts that command on the line, as <kbd>Enter</kbd> does.
+
+the prompt never turns on mouse reporting, so dragging still selects text, the wheel still scrolls back, and clicks outside the prompt reach the terminal as they always did. instead fshell marks the prompt with `OSC 133;A;click_events=1`, and the terminal sends it a plain left click inside the prompt; fshell reads back where the prompt is with one cursor-position query per click. it also marks where a command's output starts (`OSC 133;C`) and where it ends with its exit status (`OSC 133;D`), which these terminals use to jump between prompts and to select a command's output. a terminal that does not know the marks ignores them and clicks there change nothing; tmux does not pass the click reports on. full-screen interfaces such as the history explorer turn on mouse reporting within their own screens.
 
 ### interactive config tui (`config tui`)
 

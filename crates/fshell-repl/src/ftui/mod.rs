@@ -7,6 +7,7 @@ pub mod ansi;
 pub mod buffer;
 pub mod capability_prompt;
 pub mod capture;
+mod click;
 pub mod clipboard;
 pub mod completions;
 pub mod cursor;
@@ -14,7 +15,6 @@ pub mod history;
 pub mod history_explorer;
 pub mod margins;
 pub mod modal;
-pub mod mouse;
 pub mod prompt;
 pub mod raw;
 pub mod render;
@@ -27,7 +27,8 @@ mod width;
 
 use fshell_terminal::FshellBackend;
 use fshell_terminal::input::{
-    EventSource, InputError, InputEvent, InputPoll, Key, KeyAction, Modifiers, UnixEventSource,
+    EventSource, InputError, InputEvent, InputPoll, Key, KeyAction, Modifiers, MouseAction,
+    MouseButton, UnixEventSource,
 };
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -214,9 +215,9 @@ pub(crate) use self::render::append_slash_if_dir;
 pub use self::render::apply_completion;
 use self::render::{
     PromptBoundary, accept_first_tab_completion, apply_style_override, command_transcript_lines,
-    commit_surface_lines, get_command_for_cursor, normalize_prompt_boundary,
-    split_spans_by_newline, try_inline_alias_expansion, wrap_row_starts, wrap_spans,
-    wrapped_position,
+    commit_surface_lines, get_command_for_cursor, mark_command_finished, mark_command_output,
+    normalize_prompt_boundary, split_spans_by_newline, try_inline_alias_expansion, wrap_row_starts,
+    wrap_spans, wrapped_position,
 };
 use self::schedule::RenderScheduler;
 use agent::{AgentModeState, AgentPhase};
@@ -391,6 +392,8 @@ pub async fn run_ftui_repl(
         highlighter.update_theme(theme.clone());
         comp_mgr.update_theme(theme.clone());
         let mut terminal: Option<Terminal<FshellBackend<std::io::Stdout>>> = None;
+        // What the last frame drew where, for the clicks the terminal reports.
+        let mut click_targets = click::ClickTargets::default();
         let mut current_viewport_height = 0u16;
         let mut current_viewport_width = 0u16;
         let mut resized = false;
@@ -668,9 +671,16 @@ pub async fn run_ftui_repl(
                             std::io::stdout(),
                             origin_column,
                         );
-                        if backend
-                            .queue_establish_relative_surface(term_w, needed_height)
-                            .is_err()
+                        // The mark precedes the origin: a terminal may start a
+                        // fresh line for it, and the origin must follow.
+                        if std::io::Write::write_all(
+                            &mut backend,
+                            fshell_terminal::ansi::PROMPT_START.as_bytes(),
+                        )
+                        .is_err()
+                            || backend
+                                .queue_establish_relative_surface(term_w, needed_height)
+                                .is_err()
                         {
                             log_repl_exit("establish_relative_surface", &"establish failed");
                             break 'repl_loop;
@@ -860,6 +870,18 @@ pub async fn run_ftui_repl(
 
                             let prompt_line = chunks[prompt_area_idx];
                             let popup_area = chunks[popup_area_idx];
+                            let multi_line = multi_line_count > 1;
+                            click_targets = click::ClickTargets {
+                                input: Some(click::InputLayout {
+                                    area: prompt_line,
+                                    scroll: input_scroll,
+                                    header_rows,
+                                    gutter: if multi_line { gutter_prefix_width } else { 0 },
+                                    prompt_width: if multi_line { 0 } else { left_width },
+                                    row_starts: row_starts.clone(),
+                                }),
+                                ..click::ClickTargets::default()
+                            };
 
                             // Render captured output above the prompt
                             if !output_lines.is_empty() {
@@ -1069,6 +1091,7 @@ pub async fn run_ftui_repl(
                                     ));
 
                                 let hist_scroll_offset = history_mgr.scroll_offset; // B8: pre-computed
+                                click_targets.history = Some((hist_area, hist_scroll_offset));
                                 let hist_selected_idx = history_mgr.selected_idx;
                                 let max_h = hist_area.height.saturating_sub(2) as usize;
                                 let items: Vec<ListItem> = if history_mgr.view()
@@ -1283,6 +1306,8 @@ pub async fn run_ftui_repl(
                                     } else if selected_row < comp_mgr.scroll_offset {
                                         comp_mgr.scroll_offset = selected_row;
                                     }
+                                    click_targets.completions =
+                                        Some((comp_area, comp_mgr.scroll_offset));
 
                                     // Stale-while-revalidate: while a context change
                                     // recomputes in the background, keep showing
@@ -1828,9 +1853,52 @@ pub async fn run_ftui_repl(
                     continue;
                 }
 
-                if let InputEvent::Mouse(_) = event {
-                    // The inline editor has no absolute row for mouse hit testing.
-                    // Coordinate-based interaction remains available in full-screen UIs.
+                // Mouse reporting stays off: these are the clicks a terminal
+                // reports on the marked prompt (`ansi::PROMPT_START`).
+                if let InputEvent::Mouse(mouse) = event {
+                    if mouse.action != MouseAction::Down(MouseButton::Left) {
+                        continue;
+                    }
+                    let Some(cell) = terminal.as_mut().and_then(|surface| {
+                        surface
+                            .backend_mut()
+                            .relative_cell_at(mouse.column, mouse.row)
+                            .ok()
+                            .flatten()
+                    }) else {
+                        continue;
+                    };
+                    match click_targets.hit(cell) {
+                        Some(click::Click::Input { line, column }) if modal.is_none() => {
+                            text_buf.clear_selection();
+                            text_buf.set_cursor(text_buf.char_index_at_line_column(line, column));
+                            comp_mgr.update_from_buffer(&text_buf, false);
+                            redraw = true;
+                        }
+                        Some(click::Click::Completion { area, scroll, at }) => {
+                            if !comp_mgr.is_loading()
+                                && let Some(index) =
+                                    comp_mgr.suggestion_index_at(area, scroll, at.x, at.y)
+                                && let Some(suggestion) = comp_mgr.suggestions.get(index).cloned()
+                            {
+                                let line = text_buf.text().clone();
+                                apply_completion(&mut text_buf, &line, &suggestion);
+                                comp_mgr
+                                    .refresh_after_completion(&text_buf.text(), text_buf.cursor());
+                                redraw = true;
+                            }
+                        }
+                        Some(click::Click::History(index)) => {
+                            history_mgr.selected_idx = index;
+                            if let Some(command) = history_mgr.get_selected() {
+                                text_buf.replace_content(&command);
+                                history_mgr.reset();
+                                modal = None;
+                                redraw = true;
+                            }
+                        }
+                        Some(click::Click::Input { .. }) | None => {}
+                    }
                     continue;
                 }
 
@@ -3061,6 +3129,11 @@ pub async fn run_ftui_repl(
                     use std::io::Write;
                     let _ = writeln!(tty, "[anchor] executing anchored: {}", trimmed);
                 }
+                // Marked before the capture starts, or the mark is captured.
+                if mark_command_output(&mut std::io::stdout()).is_err() {
+                    log_repl_exit("mark command output", &"write failed");
+                    break 'repl_loop;
+                }
                 let capture_state = CaptureStateGuard::new(&mut env);
                 let mut guard = capture::CaptureGuard::new();
                 let capture_ok = guard.ok();
@@ -3124,6 +3197,10 @@ pub async fn run_ftui_repl(
                 comp_mgr.clear();
                 status_bar.end_command_timer();
                 let snap = crate::refresh_prompt_snapshot(&env, &current_dir);
+                if mark_command_finished(&mut std::io::stdout(), snap.exit_code).is_err() {
+                    log_repl_exit("mark command finished", &"write failed");
+                    break 'repl_loop;
+                }
                 status_bar.set_exit_code(snap.exit_code);
                 status_bar.set_job_count(snap.job_count);
                 if let Some(ref gs) = snap.git_status {
@@ -3152,6 +3229,10 @@ pub async fn run_ftui_repl(
                     }
                 };
                 let t_disable = ftui_start.elapsed();
+                if mark_command_output(&mut std::io::stdout()).is_err() {
+                    log_repl_exit("mark command output", &"write failed");
+                    break 'repl_loop;
+                }
 
                 status_bar.start_command_timer();
 
@@ -3187,6 +3268,10 @@ pub async fn run_ftui_repl(
                 current_dir = env.cwd().to_string_lossy().to_string();
                 prompt_mgr.refresh_snapshot(&current_dir);
                 let snap = &prompt_mgr.cached_snapshot;
+                if mark_command_finished(&mut std::io::stdout(), snap.exit_code).is_err() {
+                    log_repl_exit("mark command finished", &"write failed");
+                    break 'repl_loop;
+                }
                 status_bar.set_exit_code(snap.exit_code);
                 status_bar.set_job_count(snap.job_count);
                 if let Some(ref gs) = snap.git_status {

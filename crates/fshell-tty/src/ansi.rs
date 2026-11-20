@@ -59,6 +59,24 @@ pub const RESTORE_POSITION: &str = "\x1b8";
 /// Kitty keyboard enhancement reset written by the emergency restore path.
 pub const RESET_KEYBOARD_ENHANCEMENTS: &str = "\x1b[=0u";
 
+/// Mark the start of an interactive prompt (OSC 133;A, semantic prompts).
+///
+/// `click_events=1` asks the terminal to report a click on the prompt to the
+/// shell as an SGR left-button press with absolute coordinates, without the
+/// shell enabling mouse reporting. `redraw=0` stops the terminal from erasing
+/// the prompt on resize: the editor reanchors and repaints it itself. Some
+/// terminals start a fresh line when the cursor is not in column zero, so
+/// this is written before the prompt's origin is saved.
+pub const PROMPT_START: &str = "\x1b]133;A;click_events=1;redraw=0\x1b\\";
+/// Mark the end of the command line and the start of its output (OSC 133;C).
+/// The terminal stops treating clicks as prompt clicks from here on.
+pub const COMMAND_OUTPUT_START: &str = "\x1b]133;C\x1b\\";
+
+/// Mark the end of a command's output with its exit status (OSC 133;D).
+pub fn command_finished(out: &mut impl Write, status: i64) -> io::Result<()> {
+    write!(out, "\x1b]133;D;{status}\x1b\\")
+}
+
 /// Ask the terminal to put `text` on the system clipboard (OSC 52).
 pub fn copy_to_clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))
@@ -339,6 +357,17 @@ mod tests {
         assert_eq!(DISABLE_BRACKETED_PASTE.as_bytes(), b"\x1b[?2004l");
         assert_eq!(SAVE_POSITION.as_bytes(), b"\x1b7");
         assert_eq!(RESTORE_POSITION.as_bytes(), b"\x1b8");
+        assert_eq!(
+            PROMPT_START.as_bytes(),
+            b"\x1b]133;A;click_events=1;redraw=0\x1b\\"
+        );
+        assert_eq!(COMMAND_OUTPUT_START.as_bytes(), b"\x1b]133;C\x1b\\");
+    }
+
+    #[test]
+    fn command_finished_reports_the_exit_status() {
+        assert_eq!(buf(|o| command_finished(o, 0)), b"\x1b]133;D;0\x1b\\");
+        assert_eq!(buf(|o| command_finished(o, 130)), b"\x1b]133;D;130\x1b\\");
     }
 
     #[test]

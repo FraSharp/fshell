@@ -14,8 +14,9 @@ use fshell_terminal::{RawSession, RawSessionModes};
 
 pub use fshell_terminal::{PanicHookGuard, SignalGuard};
 
-/// The inline prompt has no absolute screen origin for mouse hit testing.
-/// Keep keyboard input modes enabled and leave mouse reporting disabled.
+/// Mouse reporting stays off so the terminal keeps selection and scrollback:
+/// the prompt learns of clicks on itself through its semantic marks
+/// (`ansi::PROMPT_START`), which supporting terminals answer without it.
 const MODES: RawSessionModes = RawSessionModes {
     bracketed_paste: true,
     focus_change: true,
