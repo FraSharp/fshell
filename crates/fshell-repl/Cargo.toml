@@ -15,7 +15,6 @@ ai = ["fshell-builtins/ai"]
 fshell-core = { workspace = true }
 fshell-engine = { workspace = true }
 fshell-builtins = { workspace = true }
-fshell-bridge = { workspace = true }
 fshell-render = { workspace = true }
 fshell-git = { workspace = true }
 fshell-hash = { workspace = true }
@@ -46,6 +45,7 @@ arboard = { workspace = true }
 workspace = true
 
 [dev-dependencies]
+fshell-bridge = { workspace = true }
 tempfile = { workspace = true }
 criterion = { workspace = true }
 
