@@ -81,6 +81,8 @@ pub struct WidgetContext<'a> {
     pub history_index: &'a mut Option<usize>,
     pub filtered_history: &'a mut Vec<String>,
     pub temp_input: &'a mut String,
+    /// What the line as it stands would do, when it has been analysed.
+    pub analysis: Option<&'a fshell_engine::line::LineAnalysis>,
 }
 
 /// Execute a widget by its canonical name against the supplied WidgetContext.
@@ -503,6 +505,27 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
             WidgetAction::Redraw
         }
         "history-explorer" => WidgetAction::OpenHistoryExplorer,
+        "apply-fix" => {
+            let text = ctx.text_buf.text();
+            let cursor = text
+                .char_indices()
+                .nth(ctx.text_buf.cursor())
+                .map_or(text.len(), |(offset, _)| offset);
+            let fixed = ctx.analysis.and_then(|analysis| {
+                let syntax_error = matches!(
+                    analysis.class,
+                    fshell_engine::frontend::InputClass::Invalid { .. }
+                );
+                let shown =
+                    super::render::shown_problems(&analysis.problems, &text, cursor, syntax_error);
+                super::render::fixed_text(shown.first()?, &text)
+            });
+            if let Some((fixed, cursor)) = fixed {
+                ctx.text_buf.replace_content(&fixed);
+                ctx.text_buf.set_cursor(cursor);
+            }
+            WidgetAction::Redraw
+        }
         "aborted-history-search" => {
             ctx.history_mgr.open(
                 super::history::HistoryView::Aborted,
@@ -754,6 +777,7 @@ mod tests {
             history_index: &mut history_index,
             filtered_history: &mut filtered_history,
             temp_input: &mut temp_input,
+            analysis: None,
         };
 
         execute_widget("kill-line", &mut ctx);
@@ -800,6 +824,7 @@ mod tests {
             history_index: &mut history_index,
             filtered_history: &mut filtered_history,
             temp_input: &mut temp_input,
+            analysis: None,
         };
 
         execute_widget("backward-kill-line", &mut ctx);
@@ -849,6 +874,7 @@ mod tests {
             history_index: &mut history_index,
             filtered_history: &mut filtered_history,
             temp_input: &mut temp_input,
+            analysis: None,
         };
 
         // First Tab: brings up completions
@@ -914,6 +940,7 @@ mod tests {
             history_index: &mut history_index,
             filtered_history: &mut filtered_history,
             temp_input: &mut temp_input,
+            analysis: None,
         };
 
         execute_widget("toggle-help", &mut ctx);

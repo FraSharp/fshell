@@ -10,7 +10,7 @@
 use super::buffer::{self, TextBuffer};
 use super::completions::CompletionsManager;
 use crate::theme_ext::ThemeColorRatatui;
-use fshell_core::diagnostic::{Diagnostic, LabelStyle};
+use fshell_core::diagnostic::{Applicability, Diagnostic, LabelStyle};
 use fshell_core::theme::Theme;
 use fshell_terminal::FshellBackend;
 use ratatui::Terminal;
@@ -232,7 +232,13 @@ pub(crate) fn shown_problems<'a>(
 }
 
 /// The row under the input that says what is wrong, and what would fix it.
-pub(crate) fn problem_line(problem: &Diagnostic, theme: &Theme) -> Line<'static> {
+/// `apply_key` names the key that applies the fix, when it can be applied to
+/// the line as typed.
+pub(crate) fn problem_line(
+    problem: &Diagnostic,
+    apply_key: Option<&str>,
+    theme: &Theme,
+) -> Line<'static> {
     let mut spans = vec![
         Span::styled("✗ ", theme.status.error.to_style_bold()),
         Span::styled(problem.message().to_string(), theme.status.error.to_style()),
@@ -241,7 +247,42 @@ pub(crate) fn problem_line(problem: &Diagnostic, theme: &Theme) -> Line<'static>
         spans.push(Span::styled(" · ", theme.status.muted.to_style()));
         spans.push(Span::styled(fix.to_string(), theme.status.muted.to_style()));
     }
+    if let Some(key) = apply_key {
+        spans.push(Span::styled(" · ", theme.status.muted.to_style()));
+        spans.push(Span::styled(
+            key.to_string(),
+            theme.status.info.to_style_bold(),
+        ));
+        spans.push(Span::styled(" applies it", theme.status.muted.to_style()));
+    }
     Line::from(spans)
+}
+
+/// The line `problem`'s fix makes of `text`, and the character the cursor
+/// moves to: just after the last edit. Only a fix the shell may apply without
+/// asking, whose every edit is to `text` as it stands, is taken.
+pub(crate) fn fixed_text(problem: &Diagnostic, text: &str) -> Option<(String, usize)> {
+    problem.fixes().iter().find_map(|fix| {
+        if fix.applicability != Applicability::MachineApplicable {
+            return None;
+        }
+        let source = &fix.edits.first()?.source;
+        if source.source_text() != text {
+            return None;
+        }
+        let fixed = fix.apply_to(source)?;
+        let mut edits: Vec<_> = fix.edits.iter().collect();
+        edits.sort_by_key(|edit| edit.range.offset());
+        let mut shift: isize = 0;
+        let mut cursor = 0;
+        for edit in edits {
+            let start = edit.range.offset().checked_add_signed(shift)?;
+            cursor = start + edit.replacement.len();
+            shift += edit.replacement.len() as isize - edit.range.len() as isize;
+        }
+        let cursor = fixed.get(..cursor)?.chars().count();
+        Some((fixed, cursor))
+    })
 }
 
 /// The note a line that overwrote files leaves: which ones, named from the
@@ -621,6 +662,53 @@ mod tests {
             shown_problems(&problems, spaced, spaced.len(), true).len(),
             1
         );
+    }
+
+    fn fixable(text: &str, offset: usize, len: usize, replacement: &str) -> Diagnostic {
+        let source = std::sync::Arc::new(fshell_core::SourceFile::new("<input>", text));
+        problem_at(text, offset, len).with_fix(fshell_core::diagnostic::Fix::new(
+            "did you mean it?",
+            Applicability::MachineApplicable,
+            vec![fshell_core::diagnostic::Edit {
+                source,
+                range: fshell_core::SpanRange::new(offset, len),
+                replacement: replacement.to_string(),
+            }],
+        ))
+    }
+
+    #[test]
+    fn a_fix_rewrites_the_line_and_leaves_the_cursor_after_its_edit() {
+        let text = "ls | sort nmae | count";
+        let problem = fixable(text, 10, 4, "name");
+        assert_eq!(
+            fixed_text(&problem, text),
+            Some(("ls | sort name | count".to_string(), 14))
+        );
+        let multibyte = "é | sort nmae";
+        let problem = fixable(multibyte, 10, 4, "name");
+        assert_eq!(
+            fixed_text(&problem, multibyte),
+            Some(("é | sort name".to_string(), 13))
+        );
+    }
+
+    #[test]
+    fn a_fix_for_other_text_or_one_to_confirm_is_not_applied() {
+        let problem = fixable("ls | sort nmae", 10, 4, "name");
+        assert_eq!(fixed_text(&problem, "ls | sort nmae "), None);
+        let source = std::sync::Arc::new(fshell_core::SourceFile::new("<input>", "ls | sort nmae"));
+        let unsure =
+            problem_at("ls | sort nmae", 10, 4).with_fix(fshell_core::diagnostic::Fix::new(
+                "maybe",
+                Applicability::MaybeIncorrect,
+                vec![fshell_core::diagnostic::Edit {
+                    source,
+                    range: fshell_core::SpanRange::new(10, 4),
+                    replacement: "name".to_string(),
+                }],
+            ));
+        assert_eq!(fixed_text(&unsure, "ls | sort nmae"), None);
     }
 
     #[test]

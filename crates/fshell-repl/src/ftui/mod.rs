@@ -146,6 +146,17 @@ fn log_repl_exit(context: &str, error: &dyn std::fmt::Display) {
     ftui_debug_log(format_args!("repl_loop exit: {context}: {error}"));
 }
 
+/// The analysis of the buffer as it stands, if the last one is still of it.
+fn current_analysis(
+    cached: &Option<(u64, Arc<LineAnalysis>)>,
+    text_buf: &TextBuffer,
+) -> Option<Arc<LineAnalysis>> {
+    cached
+        .as_ref()
+        .filter(|(revision, _)| *revision == text_buf.revision())
+        .map(|(_, analysis)| Arc::clone(analysis))
+}
+
 /// Leave the inline prompt for the full-screen history explorer and come back
 /// with what was chosen in it.
 ///
@@ -513,9 +524,15 @@ pub async fn run_ftui_repl(
                     cursor_byte_offset,
                     matches!(analysis.class, InputClass::Invalid { .. }),
                 );
-                let problem_line = shown_problems
-                    .first()
-                    .map(|problem| render::problem_line(problem, &theme));
+                let problem_line = shown_problems.first().map(|problem| {
+                    let apply_key = render::fixed_text(problem, &display_text).and_then(|_| {
+                        let keys = env.keybindings.read();
+                        keys.find_chords_for_widget(keys.active_mode, "apply-fix")
+                            .into_iter()
+                            .next()
+                    });
+                    render::problem_line(problem, apply_key.as_deref(), &theme)
+                });
 
                 // B2: dynamic viewport height — only uses the space actually needed
                 let multi_line_count = display_text.split('\n').count().max(1) as u16;
@@ -2010,6 +2027,7 @@ pub async fn run_ftui_repl(
                                     modal = None;
                                     let mut mode = env.keybindings.read().active_mode;
                                     let mut last_kill = None;
+                                    let analysis = current_analysis(&cached_analysis, &text_buf);
                                     let mut ctx = widgets::WidgetContext {
                                         text_buf: &mut text_buf,
                                         env: &env,
@@ -2027,6 +2045,7 @@ pub async fn run_ftui_repl(
                                         history_index: &mut history_index,
                                         filtered_history: &mut filtered_history,
                                         temp_input: &mut temp_input,
+                                        analysis: analysis.as_deref(),
                                     };
                                     match widgets::execute_widget(&target, &mut ctx) {
                                         widgets::WidgetAction::AcceptLine => {
@@ -2226,6 +2245,7 @@ pub async fn run_ftui_repl(
                             fshell_engine::keybindings::KeyAction::Widget(ref widget_name) => {
                                 let mut mode = env.keybindings.read().active_mode;
                                 let mut last_kill = None;
+                                let analysis = current_analysis(&cached_analysis, &text_buf);
                                 let mut ctx = widgets::WidgetContext {
                                     text_buf: &mut text_buf,
                                     env: &env,
@@ -2243,6 +2263,7 @@ pub async fn run_ftui_repl(
                                     history_index: &mut history_index,
                                     filtered_history: &mut filtered_history,
                                     temp_input: &mut temp_input,
+                                    analysis: analysis.as_deref(),
                                 };
                                 let prev_text = ctx.text_buf.text();
                                 let prev_cursor = ctx.text_buf.cursor();

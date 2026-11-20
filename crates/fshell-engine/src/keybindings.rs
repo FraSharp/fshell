@@ -377,6 +377,12 @@ impl KeybindingRegistry {
         .ok();
         self.bind(
             KeyMapMode::Emacs,
+            "alt-a",
+            KeyAction::Widget("apply-fix".to_string()),
+        )
+        .ok();
+        self.bind(
+            KeyMapMode::Emacs,
             "alt-r",
             KeyAction::Widget("aborted-history-search".to_string()),
         )
@@ -788,6 +794,13 @@ pub fn all_widgets() -> &'static [WidgetInfo] {
             category: "History Recall",
             description: "Open interactive fuzzy history search popup",
             default_chord_emacs: Some("ctrl-r"),
+            default_chord_vi: None,
+        },
+        WidgetInfo {
+            name: "apply-fix",
+            category: "Transformations",
+            description: "Apply the fix the problem under the input offers",
+            default_chord_emacs: Some("alt-a"),
             default_chord_vi: None,
         },
         WidgetInfo {
