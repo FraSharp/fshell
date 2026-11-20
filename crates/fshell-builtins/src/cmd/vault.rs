@@ -13,6 +13,10 @@ use fshell_core::Diagnostic;
 use fshell_core::RwLock;
 use fshell_core::span::Span;
 use fshell_core::{FxIndexMap, Val};
+use fshell_engine::command::{
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_terminal::FshellBackend;
 use fshell_terminal::input::{InputEvent, InputPoll, Key, KeyAction, UnixEventSource};
@@ -1555,37 +1559,307 @@ fn interactive_edit(
 
 // BUILTIN DISPATCH & HELPERS
 
+const fn sub(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    summary: &'static str,
+    signature: Signature,
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        aliases,
+        summary,
+        description: summary,
+        signature,
+        examples: &[],
+        related: &[],
+        contract: Contract::NONE,
+    }
+}
+
+const ENTRY: Positional = Positional {
+    name: "ENTRY",
+    kind: ValueKind::Text,
+    description: "An entry's name or id",
+    required: true,
+};
+
+const fn text(
+    id: &'static str,
+    short: char,
+    long: &'static str,
+    name: &'static str,
+    description: &'static str,
+) -> Flag {
+    Flag {
+        id,
+        short: Some(short),
+        long: Some(long),
+        aliases: &[],
+        value: FlagValue::Required(Value {
+            name,
+            kind: ValueKind::Text,
+        }),
+        description,
+    }
+}
+
+const SEPARATORS: &[Choice] = &[
+    Choice {
+        value: "hyphen",
+        aliases: &[],
+        description: "word-word",
+    },
+    Choice {
+        value: "space",
+        aliases: &[],
+        description: "word word",
+    },
+    Choice {
+        value: "camel",
+        aliases: &[],
+        description: "WordWord",
+    },
+    Choice {
+        value: "numeric",
+        aliases: &[],
+        description: "word4word",
+    },
+];
+
+pub static VAULT: CommandSpec = CommandSpec {
+    name: "vault",
+    aliases: &[],
+    summary: "Keep secrets and TOTP codes in an encrypted vault",
+    description: "Keeps credentials in `vault.enc` in the configuration directory, encrypted \
+        with a key derived from a master password. `unlock` holds the key in memory for the \
+        session and `lock` drops it. Without a subcommand it opens the vault browser.",
+    signature: Signature {
+        subcommands: &[
+            sub(
+                "init",
+                &[],
+                "Create the vault, asking for its master password",
+                Signature::NONE,
+            ),
+            sub(
+                "unlock",
+                &[],
+                "Hold the vault's key for this session",
+                Signature::NONE,
+            ),
+            sub("lock", &[], "Drop the session's key", Signature::NONE),
+            sub(
+                "status",
+                &[],
+                "Where the vault is and whether it is unlocked",
+                Signature::NONE,
+            ),
+            sub(
+                "list",
+                &[],
+                "One record per entry, secrets masked",
+                Signature {
+                    flags: &[Flag::switch(
+                        "reveal",
+                        None,
+                        Some("reveal"),
+                        "Show passwords and TOTP secrets",
+                    )],
+                    ..Signature::NONE
+                },
+            ),
+            sub(
+                "get",
+                &[],
+                "One entry, secrets shown",
+                Signature {
+                    positionals: &[ENTRY],
+                    ..Signature::NONE
+                },
+            ),
+            sub(
+                "add",
+                &[],
+                "Add an entry; without NAME, ask for each field",
+                Signature {
+                    flags: &[
+                        text("username", 'u', "username", "USER", "The user name"),
+                        text("password", 'p', "password", "PASSWORD", "The password"),
+                        text("url", 'l', "url", "URL", "The site's address"),
+                        text("totp", 's', "totp-secret", "SECRET", "The TOTP secret"),
+                        text("tags", 't', "tags", "TAGS", "Comma-separated tags"),
+                        text("notes", 'n', "notes", "TEXT", "Free notes"),
+                        Flag::switch(
+                            "gen",
+                            None,
+                            Some("gen"),
+                            "Generate the password when none is given",
+                        ),
+                    ],
+                    positionals: &[Positional {
+                        name: "NAME",
+                        kind: ValueKind::Text,
+                        description: "The entry's name",
+                        required: false,
+                    }],
+                    ..Signature::NONE
+                },
+            ),
+            sub(
+                "edit",
+                &[],
+                "Change an entry, asking for each field",
+                Signature {
+                    positionals: &[ENTRY],
+                    ..Signature::NONE
+                },
+            ),
+            sub(
+                "delete",
+                &[],
+                "Remove an entry, asking first",
+                Signature {
+                    flags: &[Flag::switch(
+                        "force",
+                        Some('f'),
+                        Some("force"),
+                        "Do not ask",
+                    )],
+                    positionals: &[ENTRY],
+                    ..Signature::NONE
+                },
+            ),
+            sub(
+                "gen",
+                &["generate"],
+                "Generate a password or passphrase",
+                Signature {
+                    flags: &[
+                        Flag {
+                            id: "length",
+                            short: Some('l'),
+                            long: Some("length"),
+                            aliases: &[],
+                            value: FlagValue::Required(Value {
+                                name: "N",
+                                kind: ValueKind::Count,
+                            }),
+                            description: "The password's length; 16 unless given",
+                        },
+                        Flag::switch(
+                            "no-symbols",
+                            None,
+                            Some("no-symbols"),
+                            "Only letters and digits",
+                        ),
+                        Flag::switch(
+                            "passphrase",
+                            None,
+                            Some("passphrase"),
+                            "Words instead of characters",
+                        ),
+                        Flag {
+                            id: "words",
+                            short: Some('w'),
+                            long: Some("words"),
+                            aliases: &[],
+                            value: FlagValue::Required(Value {
+                                name: "N",
+                                kind: ValueKind::Count,
+                            }),
+                            description: "A passphrase of N words, at least 3; 5 unless given",
+                        },
+                        Flag {
+                            id: "separator",
+                            short: None,
+                            long: Some("separator"),
+                            aliases: &[],
+                            value: FlagValue::Required(Value {
+                                name: "SEPARATOR",
+                                kind: ValueKind::Choice(SEPARATORS),
+                            }),
+                            description: "How a passphrase's words are joined",
+                        },
+                    ],
+                    ..Signature::NONE
+                },
+            ),
+            sub(
+                "totp",
+                &[],
+                "An entry's current TOTP code",
+                Signature {
+                    flags: &[Flag::switch(
+                        "copy",
+                        Some('c'),
+                        Some("copy"),
+                        "Also copy it to the clipboard",
+                    )],
+                    positionals: &[ENTRY],
+                    ..Signature::NONE
+                },
+            ),
+            sub(
+                "watch",
+                &[],
+                "Show every TOTP code, updating live",
+                Signature::NONE,
+            ),
+            sub("ui", &[], "Open the vault browser", Signature::NONE),
+        ],
+        subcommand_optional: true,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "vault add github -u octo --gen -t work",
+            explanation: "Add an entry with a generated password.",
+        },
+        Example {
+            input: "vault list | filter tags =~ work | map name username",
+            explanation: "The work entries' names and user names.",
+        },
+        Example {
+            input: "vault gen --passphrase -w 6 --separator space",
+            explanation: "A six-word passphrase.",
+        },
+    ],
+    related: &["config"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn vault_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut subcommand = "ui".to_string();
-    let mut sub_args = Vec::new();
-
-    if !args.is_empty() {
-        if let Val::String(ref s) = args[0] {
-            if s == "-h" || s == "--help" || s == "help" {
-                return show_vault_help(tx);
-            }
-            subcommand = s.clone();
-            sub_args = args[1..].to_vec();
-        } else {
-            return Err("vault: expected a subcommand string".to_string().into());
-        }
-    }
+    let Some(sub_args) = args.subcommand() else {
+        let path = get_vault_path()?;
+        env.enforce_capability("vault", CapAction::ReadFile(path.clone()))?;
+        return run_tui(&path, env);
+    };
+    let subcommand = sub_args.spec().name;
+    let entry_operand = || {
+        sub_args
+            .operand("ENTRY")
+            .map(Val::to_text)
+            .unwrap_or_default()
+    };
 
     let path = get_vault_path()?;
 
     env.enforce_capability("vault", CapAction::ReadFile(path.clone()))?;
-    if subcommand == "init" || subcommand == "add" || subcommand == "edit" || subcommand == "delete"
-    {
+    if matches!(subcommand, "init" | "add" | "edit" | "delete") {
         env.enforce_capability("vault", CapAction::WriteFile(path.clone()))?;
     }
 
-    match subcommand.as_str() {
+    match subcommand {
         "init" => {
             if path.exists() {
                 return Err("Vault database already exists! Delete it manually if you want to reinitialize.".to_string().into());
@@ -1663,12 +1937,7 @@ pub fn vault_builtin(
             }));
         }
         "list" => {
-            let mut reveal = false;
-            for arg in &sub_args {
-                if matches!(arg, Val::String(s) if s == "--reveal") {
-                    reveal = true;
-                }
-            }
+            let reveal = sub_args.flag("reveal");
             let entries = load_vault_with_session(&path, env)?;
             let env_clone = env.clone();
 
@@ -1709,10 +1978,7 @@ pub fn vault_builtin(
             });
         }
         "get" => {
-            if sub_args.is_empty() {
-                return Err("vault get: expected entry name or ID".to_string().into());
-            }
-            let target = sub_args[0].to_text();
+            let target = entry_operand();
             let entries = load_vault_with_session(&path, env)?;
             let found = entries
                 .iter()
@@ -1761,97 +2027,23 @@ pub fn vault_builtin(
             }
         }
         "add" => {
-            let mut name = None;
-            let mut username = None;
-            let mut password = None;
-            let mut url = None;
-            let mut totp = None;
-            let mut tags = Vec::new();
-            let mut notes = None;
-            let mut gen_flag = false;
-            let mut _words_count = 4;
-
-            let mut i = 0;
-            while i < sub_args.len() {
-                match &sub_args[i] {
-                    Val::String(s) => {
-                        if s == "-u" || s == "--username" {
-                            if i + 1 < sub_args.len() {
-                                username = Some(sub_args[i + 1].to_text());
-                                i += 2;
-                            } else {
-                                return Err("Missing username argument".to_string().into());
-                            }
-                        } else if s == "-p" || s == "--password" {
-                            if i + 1 < sub_args.len() {
-                                password = Some(sub_args[i + 1].to_text());
-                                i += 2;
-                            } else {
-                                return Err("Missing password argument".to_string().into());
-                            }
-                        } else if s == "-l" || s == "--url" {
-                            if i + 1 < sub_args.len() {
-                                url = Some(sub_args[i + 1].to_text());
-                                i += 2;
-                            } else {
-                                return Err("Missing url argument".to_string().into());
-                            }
-                        } else if s == "-s" || s == "--totp-secret" {
-                            if i + 1 < sub_args.len() {
-                                totp = Some(sub_args[i + 1].to_text());
-                                i += 2;
-                            } else {
-                                return Err("Missing totp-secret argument".to_string().into());
-                            }
-                        } else if s == "-t" || s == "--tags" {
-                            if i + 1 < sub_args.len() {
-                                tags = sub_args[i + 1]
-                                    .to_text()
-                                    .split(',')
-                                    .map(|t| t.trim().to_string())
-                                    .filter(|t| !t.is_empty())
-                                    .collect();
-                                i += 2;
-                            } else {
-                                return Err("Missing tags argument".to_string().into());
-                            }
-                        } else if s == "-n" || s == "--notes" {
-                            if i + 1 < sub_args.len() {
-                                notes = Some(sub_args[i + 1].to_text());
-                                i += 2;
-                            } else {
-                                return Err("Missing notes argument".to_string().into());
-                            }
-                        } else if s == "--gen" {
-                            gen_flag = true;
-                            i += 1;
-                        } else if s == "--words" {
-                            if i + 1 < sub_args.len() {
-                                if let Ok(n) = sub_args[i + 1].to_text().parse::<usize>() {
-                                    _words_count = n;
-                                }
-                                i += 2;
-                            } else {
-                                return Err("Missing words argument".to_string().into());
-                            }
-                        } else if s.starts_with('-') {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "vault".into(),
-                                arg: format!("unknown option '{s}'"),
-                                span,
-                            }
-                            .into());
-                        } else {
-                            name = Some(s.clone());
-                            i += 1;
-                        }
-                    }
-                    other => {
-                        name = Some(other.to_text());
-                        i += 1;
-                    }
-                }
-            }
+            let name = sub_args.operand("NAME").map(Val::to_text);
+            let text = |id: &str| sub_args.text(id).map(str::to_string);
+            let username = text("username");
+            let password = text("password");
+            let url = text("url");
+            let totp = text("totp");
+            let notes = text("notes");
+            let tags: Vec<String> = sub_args
+                .text("tags")
+                .map(|tags| {
+                    tags.split(',')
+                        .map(|tag| tag.trim().to_string())
+                        .filter(|tag| !tag.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let gen_flag = sub_args.flag("gen");
 
             let mut entries = load_vault_with_session(&path, env)?;
 
@@ -1903,10 +2095,7 @@ pub fn vault_builtin(
             }
         }
         "edit" => {
-            if sub_args.is_empty() {
-                return Err("vault edit: expected name or ID".to_string().into());
-            }
-            let target = sub_args[0].to_text();
+            let target = entry_operand();
             let mut entries = load_vault_with_session(&path, env)?;
             let idx = entries
                 .iter()
@@ -1924,16 +2113,8 @@ pub fn vault_builtin(
             }));
         }
         "delete" => {
-            if sub_args.is_empty() {
-                return Err("vault delete: expected name or ID".to_string().into());
-            }
-            let target = sub_args[0].to_text();
-            let mut force = false;
-            for arg in &sub_args[1..] {
-                if matches!(arg, Val::String(s) if s == "-f" || s == "--force") {
-                    force = true;
-                }
-            }
+            let target = entry_operand();
+            let force = sub_args.flag("force");
 
             let mut entries = load_vault_with_session(&path, env)?;
             let idx = entries
@@ -1964,66 +2145,29 @@ pub fn vault_builtin(
                     .await;
             }));
         }
-        "gen" | "generate" => {
-            let mut length = 16;
-            let mut words_count = 5;
-            let mut passphrase_mode = false;
-            let mut separator = Separator::Hyphen;
-            let mut no_symbols = false;
-
-            let mut i = 0;
-            while i < sub_args.len() {
-                if let Val::String(s) = &sub_args[i] {
-                    if s == "-l" || s == "--length" {
-                        if i + 1 < sub_args.len() {
-                            if let Ok(n) = sub_args[i + 1].to_text().parse::<usize>() {
-                                length = n;
-                            }
-                            i += 2;
-                        } else {
-                            return Err("Missing length argument".to_string().into());
-                        }
-                    } else if s == "-w" || s == "--words" {
-                        passphrase_mode = true;
-                        if i + 1 < sub_args.len() {
-                            if let Ok(n) = sub_args[i + 1].to_text().parse::<usize>() {
-                                words_count = n;
-                            }
-                            i += 2;
-                        } else {
-                            return Err("Missing words count argument".to_string().into());
-                        }
-                    } else if s == "--passphrase" {
-                        passphrase_mode = true;
-                        i += 1;
-                    } else if s == "--separator" {
-                        if i + 1 < sub_args.len() {
-                            separator = match sub_args[i + 1].to_text().as_str() {
-                                "space" => Separator::Space,
-                                "camel" => Separator::Camel,
-                                "numeric" => Separator::Numeric,
-                                _ => Separator::Hyphen,
-                            };
-                            i += 2;
-                        } else {
-                            return Err("Missing separator value".to_string().into());
-                        }
-                    } else if s == "--no-symbols" {
-                        no_symbols = true;
-                        i += 1;
-                    } else {
-                        i += 1;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
+        "gen" => {
+            let length = sub_args
+                .int("length")
+                .map_or(16, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            let words_count = sub_args
+                .int("words")
+                .map_or(5, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            let passphrase_mode = sub_args.flag("passphrase") || sub_args.int("words").is_some();
+            let separator = match sub_args.text("separator") {
+                Some("space") => Separator::Space,
+                Some("camel") => Separator::Camel,
+                Some("numeric") => Separator::Numeric,
+                _ => Separator::Hyphen,
+            };
+            let no_symbols = sub_args.flag("no-symbols");
 
             let result = if passphrase_mode {
                 if words_count < 3 {
-                    return Err("Passphrase must consist of at least 3 words"
-                        .to_string()
-                        .into());
+                    return Err(Diagnostic::for_code(
+                        fshell_core::diagnostic::ErrorCode::InvalidArgument,
+                        "vault gen: a passphrase has at least 3 words",
+                    )
+                    .maybe_with_span(span));
                 }
                 generate_passphrase(words_count, separator)
             } else {
@@ -2037,16 +2181,8 @@ pub fn vault_builtin(
             }));
         }
         "totp" => {
-            if sub_args.is_empty() {
-                return Err("vault totp: expected name or ID".to_string().into());
-            }
-            let target = sub_args[0].to_text();
-            let mut copy_flag = false;
-            for arg in &sub_args[1..] {
-                if matches!(arg, Val::String(s) if s == "-c" || s == "--copy") {
-                    copy_flag = true;
-                }
-            }
+            let target = entry_operand();
+            let copy_flag = sub_args.flag("copy");
 
             let entries = load_vault_with_session(&path, env)?;
             let entry = entries
@@ -2096,46 +2232,6 @@ pub fn vault_builtin(
         }
     }
 
-    Ok(())
-}
-
-fn show_vault_help(tx: PipeSender) -> Result<(), Diagnostic> {
-    let help = "Usage: vault <subcommand> [args...]
-
-fshell Secure Secrets Vault & Authenticator Manager
-
-Subcommands:
-  init                  Initialize a new vault file in ~/.config/fsh/vault.enc
-  unlock                Prompts for master password and unlocks session keys in memory
-  lock                  Clears stored session keys from memory
-  status                Check the vault file status and lock state
-  list [--reveal]       Lists all secrets in the vault (password/totps hidden by default)
-  get <name|id>         Get details of a single credential entry (unmasked to terminal)
-  add [flags]           Add a new credentials entry (spawns wizard if no args are set)
-                        Flags: -u <user> -p <pass> -l <url> -s <totp-secret> -t <tags> -n <notes> --gen
-  edit <name|id>        Edit an existing credential entry using interactive wizard
-  delete <name|id> [-f] Delete credential (spawns confirmation unless --force / -f is set)
-  totp <name|id> [-c]   Generate active 6-digit TOTP code (copy to clipboard using -c / --copy)
-  watch                 Launches raw-terminal live updating watch mode for TOTPs
-  ui                    Launches alternate-screen full Ratatui credential browser interface
-
-Standalone Generators:
-  gen / generate [flags]
-                        Generate random secure string.
-                        Flags:
-                          -l, --length <N>     Length of character password (default: 16)
-                          --no-symbols         Omit symbols in character password
-                          --passphrase         Activate passphrase generation
-                          -w, --words <N>      Number of words in passphrase (default: 5)
-                          --separator <sep>    Separator: hyphen, space, camel, numeric
-";
-    tokio::spawn(async move {
-        let _ = tx
-            .send(PipelinePayload::Data(Arc::new(Val::String(
-                help.to_string(),
-            ))))
-            .await;
-    });
     Ok(())
 }
 

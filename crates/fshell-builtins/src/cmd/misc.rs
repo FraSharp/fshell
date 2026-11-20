@@ -734,7 +734,72 @@ fn emit_predicate(env: &Env, tx: PipeSender, value: bool) {
     }
 }
 
+pub static TEST: CommandSpec = CommandSpec {
+    name: "test",
+    aliases: &[],
+    summary: "Evaluate a condition",
+    description: "Evaluates the POSIX expression its arguments form: file tests such as `-f PATH` and \\
+        `-d PATH`, string tests such as `-z TEXT` and `A = B`, integer comparisons such as \\
+        `A -lt B`, and `!`, `-a`, `-o` and parentheses to combine them. Its status is 0 \\
+        when the expression holds and 1 otherwise; with no arguments it is 1.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "EXPRESSION",
+            kind: ValueKind::Any,
+            description: "A word of the expression",
+            required: false,
+        }),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "test -f Cargo.toml && echo found",
+            explanation: "Print `found` when the file exists.",
+        },
+        Example {
+            input: "test $n -gt 3",
+            explanation: "True when `$n` exceeds 3.",
+        },
+    ],
+    related: &["["],
+    contract: Contract::NONE,
+};
+
+pub static BRACKET: CommandSpec = CommandSpec {
+    name: "[",
+    aliases: &[],
+    summary: "Evaluate a condition, closed by ]",
+    description: "The same as `test`, written with a closing `]` as its last argument.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "EXPRESSION",
+            kind: ValueKind::Any,
+            description: "A word of the expression, then `]`",
+            required: false,
+        }),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "[ -d src ] && cd src",
+        explanation: "Enter `src` when it is a directory.",
+    }],
+    related: &["test"],
+    contract: Contract::NONE,
+};
+
 pub fn test_builtin(
+    input: Option<PipeStream>,
+    args: Arguments,
+    env: &Env,
+    tx: PipeSender,
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    test_words(input, args.rest().to_vec(), env, tx, span)
+}
+
+fn test_words(
     _in_rx: Option<PipeStream>,
     args: Vec<Val>,
     env: &Env,
@@ -769,11 +834,12 @@ pub fn test_builtin(
 
 pub fn bracket_builtin(
     input: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
+    let args = args.rest().to_vec();
     if args.last().is_none_or(|a| val_to_display_string(a) != "]") {
         return Err(Diagnostic::for_code(
             ErrorCode::InvalidArgument,
@@ -783,30 +849,59 @@ pub fn bracket_builtin(
     }
     let len = args.len();
     let inner_args: Vec<Val> = args.into_iter().take(len - 1).collect();
-    test_builtin(input, inner_args, env, tx, span)
+    test_words(input, inner_args, env, tx, span)
 }
 
-/// `printf format [args…]`: the shared printf, whose output is bytes. An
-/// argument a numeric conversion cannot read is reported after the output
-/// and fails the command.
+pub static PRINTF: CommandSpec = CommandSpec {
+    name: "printf",
+    aliases: &[],
+    summary: "Print formatted text",
+    description: "Prints FORMAT, replacing each conversion (`%s`, `%d`, `%x`, `%f`, `%b` and \
+        the rest POSIX defines) with the next ARGUMENT and reusing FORMAT while arguments \
+        remain. It ends no line it is not told to. An argument a numeric conversion cannot \
+        read is reported after the output and fails the command.",
+    signature: Signature {
+        positionals: &[Positional {
+            name: "FORMAT",
+            kind: ValueKind::Text,
+            description: "The text and conversions to print",
+            required: true,
+        }],
+        rest: Some(Positional {
+            name: "ARGUMENT",
+            kind: ValueKind::Text,
+            description: "A value for the next conversion",
+            required: false,
+        }),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "printf '%s has %d files\\n' src 42",
+            explanation: "Print `src has 42 files`.",
+        },
+        Example {
+            input: "printf '%-10s|\\n' a b",
+            explanation: "Two left-aligned columns, one per line.",
+        },
+    ],
+    related: &["echo"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
+/// The shared printf, whose output is bytes.
 pub fn printf_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<Span>,
+    _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut args: Vec<String> = args.iter().map(val_to_display_string).collect();
-    if args.first().map(String::as_str) == Some("--") {
-        args.remove(0);
-    }
-    if args.is_empty() {
-        return Err(Diagnostic::for_code(
-            ErrorCode::MissingArgument,
-            "printf: missing format string",
-        )
-        .maybe_with_span(span));
-    }
+    let args: Vec<String> = args.operands().iter().map(val_to_display_string).collect();
     let result = fshell_core::printf::printf(&args[0], &args[1..]);
     let env = env.clone();
     tokio::spawn(async move {

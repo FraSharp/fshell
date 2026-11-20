@@ -12,6 +12,10 @@ use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
+use fshell_engine::command::{
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_semantic::{
     Action, Intent, IntentMode, Platform, RiskLevel, ShellTarget, all_specs, lower_fsh,
@@ -22,31 +26,111 @@ use std::io::IsTerminal;
 use std::io::Write;
 use std::sync::Arc;
 
-const HELP: &str = "\
-intent — run a structured semantic action
+const TARGETS: &[Choice] = &[
+    Choice {
+        value: "fsh",
+        aliases: &[],
+        description: "Render and run it as an fsh pipeline",
+    },
+    Choice {
+        value: "posix",
+        aliases: &["sh", "bash"],
+        description: "Render and run it as a POSIX command",
+    },
+];
 
-USAGE:
-  intent --json '<intent json>' [--target fsh|posix] [--run] [--explain] [--risk]
-  intent --file <path> [--target fsh|posix] [--run]
-  intent --actions
-  intent --schema [--pretty]
-
-FLAGS:
-  --json <JSON>    The Intent to process (may also arrive on stdin)
-  --file <PATH>    Read the Intent JSON from a file
-  --target <T>     Execution target: fsh (default) or posix
-  --run            Execute the action (default: print the plan only)
-  --explain        Print both renderings and stop (never executes)
-  --risk           Print only the risk classification
-  --actions        List the supported semantic actions
-  --schema         Print FunctionGemma tool schemas
-  --pretty         Pretty-print --schema output
-  --help, -h       Show this help
-
-EXAMPLES:
-  intent --json '{\"kind\":\"memory_info\"}' --run
-  intent --file plan.json --target posix
-  intent --actions";
+pub static INTENT: CommandSpec = CommandSpec {
+    name: "intent",
+    aliases: &[],
+    summary: "Run a structured semantic action",
+    description: "Validates an Intent, the typed action a function-calling model emits, and \
+        prints the plan it lowers to; `--run` executes it, asking first when it is risky. \
+        The Intent is JSON given with `--json`, read from `--file`, given as operands, or \
+        read from the input. There is no way to hand it a command line: it only accepts a \
+        typed action. See `docs/SEMANTIC.md`.",
+    signature: Signature {
+        flags: &[
+            Flag {
+                id: "json",
+                short: None,
+                long: Some("json"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "JSON",
+                    kind: ValueKind::Text,
+                }),
+                description: "The Intent",
+            },
+            Flag {
+                id: "file",
+                short: None,
+                long: Some("file"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "PATH",
+                    kind: ValueKind::Path,
+                }),
+                description: "Read the Intent from PATH",
+            },
+            Flag {
+                id: "target",
+                short: None,
+                long: Some("target"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "TARGET",
+                    kind: ValueKind::Choice(TARGETS),
+                }),
+                description: "What it lowers to; fsh unless given",
+            },
+            Flag::switch(
+                "run",
+                None,
+                Some("run"),
+                "Execute it instead of printing the plan",
+            ),
+            Flag::switch(
+                "explain",
+                None,
+                Some("explain"),
+                "Print both renderings and never execute",
+            ),
+            Flag::switch("risk", None, Some("risk"), "Print only its risk"),
+            Flag::switch(
+                "actions",
+                None,
+                Some("actions"),
+                "List the supported actions",
+            ),
+            Flag::switch(
+                "schema",
+                None,
+                Some("schema"),
+                "Print the tool schemas a model is given",
+            ),
+            Flag::switch("pretty", None, Some("pretty"), "Indent the `--schema` JSON"),
+        ],
+        rest: Some(Positional {
+            name: "JSON",
+            kind: ValueKind::Text,
+            description: "The Intent, when `--json` and `--file` are not given",
+            required: false,
+        }),
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "intent --json '{\"kind\":\"memory_info\"}' --run",
+            explanation: "Report memory use.",
+        },
+        Example {
+            input: "intent --file plan.json --target posix",
+            explanation: "Print the POSIX command the plan lowers to.",
+        },
+    ],
+    related: &["ai"],
+    contract: Contract::NONE,
+};
 
 struct Options {
     json: Option<String>,
@@ -58,25 +142,33 @@ struct Options {
     actions: bool,
     schema: bool,
     pretty: bool,
-    help: bool,
 }
 
 pub fn intent_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let Some(options) = parse_options(&args)? else {
-        send_string(&tx, HELP.to_string());
-        return Ok(());
+    let operands: Vec<String> = args.rest().iter().map(Val::to_text).collect();
+    let options = Options {
+        json: args
+            .text("json")
+            .map(str::to_string)
+            .or_else(|| (!operands.is_empty()).then(|| operands.join(" "))),
+        file: args.text("file").map(str::to_string),
+        target: match args.text("target") {
+            Some("posix") => ShellTarget::Posix,
+            _ => ShellTarget::Fsh,
+        },
+        run: args.flag("run"),
+        explain: args.flag("explain"),
+        risk_only: args.flag("risk"),
+        actions: args.flag("actions"),
+        schema: args.flag("schema"),
+        pretty: args.flag("pretty"),
     };
-
-    if options.help {
-        send_string(&tx, HELP.to_string());
-        return Ok(());
-    }
     if options.actions {
         send_string(&tx, actions_text());
         return Ok(());
@@ -108,100 +200,6 @@ pub fn intent_builtin(
     process(&json, &options, env, &tx)
 }
 
-fn parse_options(args: &[Val]) -> Result<Option<Options>, Diagnostic> {
-    let raw: Vec<String> = args.iter().map(Val::to_text).collect();
-    let mut options = Options {
-        json: None,
-        file: None,
-        target: ShellTarget::Fsh,
-        run: false,
-        explain: false,
-        risk_only: false,
-        actions: false,
-        schema: false,
-        pretty: false,
-        help: false,
-    };
-    let mut positional: Vec<String> = Vec::new();
-
-    let mut index = 0;
-    while index < raw.len() {
-        match raw[index].as_str() {
-            "--help" | "-h" => {
-                options.help = true;
-                return Ok(Some(options));
-            }
-            "--json" => {
-                options.json = Some(required_value(&raw, index, "--json")?);
-                index += 2;
-            }
-            "--file" => {
-                options.file = Some(required_value(&raw, index, "--file")?);
-                index += 2;
-            }
-            "--target" => {
-                let value = required_value(&raw, index, "--target")?;
-                options.target = ShellTarget::parse(&value).ok_or_else(|| {
-                    Diagnostic::for_code(
-                        ErrorCode::InvalidArgument,
-                        format!("intent: unknown target '{value}' (expected fsh or posix)"),
-                    )
-                })?;
-                index += 2;
-            }
-            "--run" => {
-                options.run = true;
-                index += 1;
-            }
-            "--explain" => {
-                options.explain = true;
-                index += 1;
-            }
-            "--risk" => {
-                options.risk_only = true;
-                index += 1;
-            }
-            "--actions" => {
-                options.actions = true;
-                index += 1;
-            }
-            "--schema" => {
-                options.schema = true;
-                index += 1;
-            }
-            "--pretty" => {
-                options.pretty = true;
-                index += 1;
-            }
-            other if other.starts_with("--") => {
-                return Err(Diagnostic::for_code(
-                    ErrorCode::InvalidArgument,
-                    format!("intent: unknown flag '{other}'"),
-                ));
-            }
-            other => {
-                positional.push(other.to_string());
-                index += 1;
-            }
-        }
-    }
-
-    if options.json.is_none() && !positional.is_empty() {
-        options.json = Some(positional.join(" "));
-    }
-    Ok(Some(options))
-}
-
-fn required_value(raw: &[String], index: usize, flag: &str) -> Result<String, Diagnostic> {
-    raw.get(index + 1).cloned().ok_or_else(|| {
-        Diagnostic::for_code(
-            ErrorCode::InvalidArgument,
-            format!("intent: {flag} requires a value"),
-        )
-    })
-}
-
-/// Drain the incoming stream (the Intent JSON) to completion.
 fn collect_stream(in_rx: Option<PipeStream>) -> String {
     let Some(mut rx) = in_rx else {
         return String::new();

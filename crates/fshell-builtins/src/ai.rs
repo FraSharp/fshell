@@ -5,6 +5,10 @@ use crate::ai_provider::*;
 use fshell_core::Diagnostic;
 use fshell_core::span::Span;
 use fshell_core::{Expr, Parser, PipelineStage, Stmt, Val};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Signature, Value, ValueKind,
+};
 use fshell_engine::{ChatConfig, Env, PipeSender, PipeStream, PipelinePayload};
 use std::io::Write;
 use std::path::PathBuf;
@@ -37,48 +41,90 @@ pub fn load_explain_prompt() -> String {
     EXPLAIN_PROMPT_EMBEDDED.to_string()
 }
 
+pub static AI: CommandSpec = CommandSpec {
+    name: "ai",
+    aliases: &[],
+    summary: "Turn a request in words into an fsh command",
+    description: "Asks an AI provider for the fsh command PROMPT describes, shows it, and runs \
+        it once confirmed; a destructive command is refused. `--explain` describes a command \
+        instead, and without a PROMPT, or with `--chat`, the prompt becomes a conversation. \
+        The provider comes from `--provider`, else `$FSH_AI_PROVIDER`, else NVIDIA NIM; its \
+        key from `$NVIDIA_API_KEY`, `$ANTHROPIC_API_KEY` or `$FSH_AI_API_KEY`.",
+    signature: Signature {
+        flags: &[
+            Flag::switch(
+                "run",
+                Some('r'),
+                Some("run"),
+                "Run the command without asking",
+            ),
+            Flag::switch(
+                "explain",
+                Some('e'),
+                Some("explain"),
+                "Describe the fsh command PROMPT instead",
+            ),
+            Flag::switch("chat", Some('c'), Some("chat"), "Start a conversation"),
+            Flag {
+                id: "provider",
+                short: Some('p'),
+                long: Some("provider"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "PROVIDER",
+                    kind: ValueKind::Text,
+                }),
+                description: "nvidia-nim, anthropic or ollama",
+            },
+            Flag {
+                id: "model",
+                short: Some('m'),
+                long: Some("model"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "MODEL",
+                    kind: ValueKind::Text,
+                }),
+                description: "The provider's model to use",
+            },
+            Flag::switch(
+                "list-providers",
+                None,
+                Some("list-providers"),
+                "List the providers and what each needs",
+            ),
+        ],
+        rest: Some(Positional {
+            name: "PROMPT",
+            kind: ValueKind::Text,
+            description: "What the command should do, in words",
+            required: false,
+        }),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "ai find all rust files",
+            explanation: "Propose a command and run it once confirmed.",
+        },
+        Example {
+            input: "ai --explain 'ls | filter size > 1000 | sort size desc'",
+            explanation: "Describe what a pipeline does.",
+        },
+    ],
+    related: &["intent", "explain"],
+    contract: Contract::NONE,
+};
+
 pub fn ai_main(
     _input: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let raw: Vec<String> = args
-        .iter()
-        .filter_map(|v| match v {
-            Val::String(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
-
-    if raw.first().map(|s| s.as_str()) == Some("--help")
-        || raw.first().map(|s| s.as_str()) == Some("-h")
-    {
-        let help = "\
-ai \u{2014} Natural language to fsh command generation
-
-USAGE:
-  ai [FLAGS] [PROMPT...]
-
-FLAGS:
-  --run, -r        Skip confirmation, execute immediately
-  --explain, -e    Explain an fsh command in natural language
-  --chat, -c       Enter conversational chat mode
-  --provider, -p   Override AI provider
-  --model, -m      Override model name
-  --list-providers Show available providers
-  --help, -h       Show this help
-
-EXAMPLES:
-  ai \"find all rust files\"
-  ai --run \"show disk usage by directory\"
-  ai --explain \"ls | filter size > 1000 | sort size desc\"";
-        send_string(tx, help.to_string());
-        return Ok(());
-    }
-
-    if raw.first().map(|s| s.as_str()) == Some("--list-providers") {
+    if args.flag("list-providers") {
         let mut msg = String::from("Available providers:\n");
         for (name, desc) in list_providers() {
             msg.push_str(&format!("  {name}: {desc}\n"));
@@ -88,30 +134,17 @@ EXAMPLES:
         return Ok(());
     }
 
-    let mut args_iter = raw.into_iter().peekable();
-    let mut run_mode = false;
-    let mut explain_mode = false;
-    let mut chat_mode = false;
-    let mut provider_override = None;
-    let mut model_override = None;
-
-    while let Some(arg) = args_iter.next() {
-        match arg.as_str() {
-            "--run" | "-r" => run_mode = true,
-            "--explain" | "-e" => explain_mode = true,
-            "--chat" | "-c" => chat_mode = true,
-            "--provider" | "-p" => provider_override = args_iter.next(),
-            "--model" | "-m" => model_override = args_iter.next(),
-            _ => {
-                let mut rest = vec![arg];
-                rest.extend(args_iter);
-                args_iter = rest.into_iter().peekable();
-                break;
-            }
-        }
-    }
-
-    let user_prompt: String = args_iter.collect::<Vec<_>>().join(" ");
+    let run_mode = args.flag("run");
+    let explain_mode = args.flag("explain");
+    let chat_mode = args.flag("chat");
+    let provider_override = args.text("provider").map(str::to_string);
+    let model_override = args.text("model").map(str::to_string);
+    let user_prompt: String = args
+        .rest()
+        .iter()
+        .map(Val::to_text)
+        .collect::<Vec<_>>()
+        .join(" ");
 
     if chat_mode || user_prompt.is_empty() {
         let config = ChatConfig {
@@ -511,30 +544,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_ai_help_via_main() {
-        let env = fshell_engine::Env::new();
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let result = ai_main(
-            None,
-            vec![Val::String("--help".into())],
-            &env,
-            tx.into(),
-            None,
-        );
-        assert!(result.is_ok());
+    fn ai(env: &Env, args: Vec<Val>, tx: PipeSender) -> Result<(), Diagnostic> {
+        match AI.parse(&args) {
+            Ok(fshell_engine::command::Invocation::Run(arguments)) => {
+                ai_main(None, arguments, env, tx, None)
+            }
+            other => panic!("ai parses its arguments: {other:?}"),
+        }
     }
 
     #[test]
     fn test_ai_list_providers_via_main() {
         let env = fshell_engine::Env::new();
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-        let result = ai_main(
-            None,
-            vec![Val::String("--list-providers".into())],
+        let result = ai(
             &env,
+            vec![Val::String("--list-providers".into())],
             tx.clone().into(),
-            None,
         );
         assert!(result.is_ok());
         // Should receive a message listing providers
@@ -555,13 +581,7 @@ mod tests {
     fn test_ai_chat_sets_env_flag() {
         let env = fshell_engine::Env::new();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let result = ai_main(
-            None,
-            vec![Val::String("--chat".into())],
-            &env,
-            tx.into(),
-            None,
-        );
+        let result = ai(&env, vec![Val::String("--chat".into())], tx.into());
         assert!(result.is_ok());
         let chat_mode = env.chat_mode.lock();
         assert!(chat_mode.is_some());
@@ -571,7 +591,7 @@ mod tests {
     fn test_ai_empty_prompt_sets_env_flag() {
         let env = fshell_engine::Env::new();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let result = ai_main(None, vec![], &env, tx.into(), None);
+        let result = ai(&env, vec![], tx.into());
         assert!(result.is_ok());
         let chat_mode = env.chat_mode.lock();
         assert!(chat_mode.is_some());
@@ -581,8 +601,8 @@ mod tests {
     fn test_ai_chat_with_provider_and_model() {
         let env = fshell_engine::Env::new();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let result = ai_main(
-            None,
+        let result = ai(
+            &env,
             vec![
                 Val::String("--chat".into()),
                 Val::String("--provider".into()),
@@ -590,9 +610,7 @@ mod tests {
                 Val::String("--model".into()),
                 Val::String("llama3.2".into()),
             ],
-            &env,
             tx.into(),
-            None,
         );
         assert!(result.is_ok());
         let chat_mode = env.chat_mode.lock();

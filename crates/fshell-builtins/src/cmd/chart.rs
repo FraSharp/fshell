@@ -7,6 +7,10 @@ use crate::error::BuiltinError;
 use fshell_core::span::Span;
 use fshell_core::theme::{Theme, ThemeColor};
 use fshell_core::{Diagnostic, Val};
+use fshell_engine::command::{
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature,
+    Value, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -26,238 +30,167 @@ pub enum SortOrder {
     Desc,
 }
 
+const TYPES: &[Choice] = &[
+    Choice {
+        value: "bar",
+        aliases: &[],
+        description: "One bar per group",
+    },
+    Choice {
+        value: "table",
+        aliases: &[],
+        description: "A table of the groups and their values",
+    },
+    Choice {
+        value: "histogram",
+        aliases: &["hist"],
+        description: "The distribution of the values",
+    },
+];
+
+const ORDERS: &[Choice] = &[
+    Choice {
+        value: "desc",
+        aliases: &[],
+        description: "Largest first",
+    },
+    Choice {
+        value: "asc",
+        aliases: &[],
+        description: "Smallest first",
+    },
+];
+
+pub static CHART: CommandSpec = CommandSpec {
+    name: "chart",
+    aliases: &[],
+    summary: "Chart records grouped by a field",
+    description: "Groups the records it is given, from the input or as a list operand, by the \
+        field `--by` names, and draws one bar per group: the sum of the `--val` field, or with \
+        `--count` how many records the group has. `--type` draws a table or a histogram \
+        instead.",
+    signature: Signature {
+        flags: &[
+            Flag {
+                id: "by",
+                short: None,
+                long: Some("by"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "FIELD",
+                    kind: ValueKind::Text,
+                }),
+                description: "The field to group by",
+            },
+            Flag {
+                id: "val",
+                short: None,
+                long: Some("val"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "FIELD",
+                    kind: ValueKind::Text,
+                }),
+                description: "The field whose values each group sums",
+            },
+            Flag::switch("count", None, Some("count"), "Count each group's records"),
+            Flag {
+                id: "type",
+                short: None,
+                long: Some("type"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "TYPE",
+                    kind: ValueKind::Choice(TYPES),
+                }),
+                description: "What to draw; bar unless given",
+            },
+            Flag {
+                id: "sort",
+                short: None,
+                long: Some("sort"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "ORDER",
+                    kind: ValueKind::Choice(ORDERS),
+                }),
+                description: "The order of the groups; desc unless given",
+            },
+            Flag {
+                id: "limit",
+                short: Some('n'),
+                long: Some("limit"),
+                aliases: &[],
+                value: FlagValue::Required(Value {
+                    name: "N",
+                    kind: ValueKind::Count,
+                }),
+                description: "Only the first N groups",
+            },
+        ],
+        positionals: &[Positional {
+            name: "RECORDS",
+            kind: ValueKind::Any,
+            description: "A list of records, instead of the input",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "ps | chart --by user --val cpu -n 5",
+            explanation: "The five users using the most CPU.",
+        },
+        Example {
+            input: "ls | chart --by type --count",
+            explanation: "How many entries of each type.",
+        },
+    ],
+    related: &["count", "sort"],
+    contract: Contract::NONE,
+};
+
 pub fn chart_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut by_field: Option<String> = None;
-    let mut val_field: Option<String> = None;
-    let mut count_mode = false;
-    let mut chart_type = ChartType::Bar;
-    let mut sort_order = SortOrder::Desc;
-    let mut limit: Option<usize> = None;
-    let mut direct_list: Option<Vec<Val>> = None;
-
-    let mut idx = 0;
-    while idx < args.len() {
-        match &args[idx] {
-            Val::String(s) if s == "--by" => {
-                if idx + 1 < args.len() {
-                    by_field = Some(args[idx + 1].to_text());
-                    idx += 1;
-                } else {
-                    return Err(BuiltinError::MissingArgument {
-                        cmd: "chart".into(),
-                        description: "field name after --by".into(),
-                        span,
-                    }
-                    .into());
-                }
-            }
-            Val::String(s) if s.starts_with("--by=") => {
-                if let Some(rest) = s.strip_prefix("--by=") {
-                    by_field = Some(rest.to_string());
-                }
-            }
-            Val::String(s) if s == "--val" => {
-                if idx + 1 < args.len() {
-                    val_field = Some(args[idx + 1].to_text());
-                    idx += 1;
-                } else {
-                    return Err(BuiltinError::MissingArgument {
-                        cmd: "chart".into(),
-                        description: "field name after --val".into(),
-                        span,
-                    }
-                    .into());
-                }
-            }
-            Val::String(s) if s.starts_with("--val=") => {
-                if let Some(rest) = s.strip_prefix("--val=") {
-                    val_field = Some(rest.to_string());
-                }
-            }
-            Val::String(s) if s == "--count" => {
-                count_mode = true;
-            }
-            Val::String(s) if s == "--type" => {
-                if idx + 1 < args.len() {
-                    let t = args[idx + 1].to_text();
-                    chart_type = match t.as_str() {
-                        "bar" => ChartType::Bar,
-                        "table" => ChartType::Table,
-                        "histogram" | "hist" => ChartType::Histogram,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "chart".into(),
-                                arg: format!(
-                                    "unknown chart type '{t}', expected bar, table, or histogram"
-                                ),
-                                span,
-                            }
-                            .into());
-                        }
-                    };
-                    idx += 1;
-                } else {
-                    return Err(BuiltinError::MissingArgument {
-                        cmd: "chart".into(),
-                        description: "chart type (bar, table, histogram) after --type".into(),
-                        span,
-                    }
-                    .into());
-                }
-            }
-            Val::String(s) if s.starts_with("--type=") => {
-                if let Some(t) = s.strip_prefix("--type=") {
-                    chart_type = match t {
-                        "bar" => ChartType::Bar,
-                        "table" => ChartType::Table,
-                        "histogram" | "hist" => ChartType::Histogram,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "chart".into(),
-                                arg: format!(
-                                    "unknown chart type '{t}', expected bar, table, or histogram"
-                                ),
-                                span,
-                            }
-                            .into());
-                        }
-                    };
-                }
-            }
-            Val::String(s) if s == "--sort" => {
-                if idx + 1 < args.len() {
-                    let s_val = args[idx + 1].to_text();
-                    sort_order = match s_val.as_str() {
-                        "asc" => SortOrder::Asc,
-                        "desc" => SortOrder::Desc,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "chart".into(),
-                                arg: format!(
-                                    "unknown sort direction '{s_val}', expected asc or desc"
-                                ),
-                                span,
-                            }
-                            .into());
-                        }
-                    };
-                    idx += 1;
-                } else {
-                    return Err(BuiltinError::MissingArgument {
-                        cmd: "chart".into(),
-                        description: "sort direction (asc, desc) after --sort".into(),
-                        span,
-                    }
-                    .into());
-                }
-            }
-            Val::String(s) if s.starts_with("--sort=") => {
-                if let Some(s_val) = s.strip_prefix("--sort=") {
-                    sort_order = match s_val {
-                        "asc" => SortOrder::Asc,
-                        "desc" => SortOrder::Desc,
-                        _ => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "chart".into(),
-                                arg: format!(
-                                    "unknown sort direction '{s_val}', expected asc or desc"
-                                ),
-                                span,
-                            }
-                            .into());
-                        }
-                    };
-                }
-            }
-            Val::String(s) if s == "-n" || s == "--limit" => {
-                if idx + 1 < args.len() {
-                    let n_str = args[idx + 1].to_text();
-                    match n_str.parse::<usize>() {
-                        Ok(n) => limit = Some(n),
-                        Err(_) => {
-                            return Err(BuiltinError::InvalidArgument {
-                                cmd: "chart".into(),
-                                arg: format!("invalid limit number '{n_str}'"),
-                                span,
-                            }
-                            .into());
-                        }
-                    }
-                    idx += 1;
-                } else {
-                    return Err(BuiltinError::MissingArgument {
-                        cmd: "chart".into(),
-                        description: "number after -n/--limit".into(),
-                        span,
-                    }
-                    .into());
-                }
-            }
-            Val::String(s) if s.starts_with("-n=") || s.starts_with("--limit=") => {
-                let num_str = s
-                    .strip_prefix("-n=")
-                    .or_else(|| s.strip_prefix("--limit="))
-                    .unwrap_or("");
-                match num_str.parse::<usize>() {
-                    Ok(n) => limit = Some(n),
-                    Err(_) => {
-                        return Err(BuiltinError::InvalidArgument {
-                            cmd: "chart".into(),
-                            arg: format!("invalid limit number '{num_str}'"),
-                            span,
-                        }
-                        .into());
-                    }
-                }
-            }
-            Val::List(l) => {
-                if direct_list.is_some() {
-                    return Err(BuiltinError::InvalidArgument {
-                        cmd: "chart".into(),
-                        arg: "multiple list arguments provided".into(),
-                        span,
-                    }
-                    .into());
-                }
-                direct_list = Some(l.clone());
-            }
-            Val::String(s) if s.starts_with('-') => {
-                return Err(BuiltinError::UnexpectedArgument {
-                    cmd: "chart".into(),
-                    arg: s.clone(),
-                    span,
-                }
-                .into());
-            }
-            other => {
-                return Err(BuiltinError::UnexpectedArgument {
-                    cmd: "chart".into(),
-                    arg: other.to_text(),
-                    span,
-                }
-                .into());
-            }
+    let Some(by) = args.text("by").map(str::to_string) else {
+        return Err(BuiltinError::MissingArgument {
+            cmd: "chart".into(),
+            description: "--by <field> is required".into(),
+            span,
         }
-        idx += 1;
-    }
-
-    let by = match by_field {
-        Some(b) => b,
-        None => {
-            return Err(BuiltinError::MissingArgument {
+        .into());
+    };
+    let direct_list = match args.operand("RECORDS") {
+        None => None,
+        Some(Val::List(items)) => Some(items.clone()),
+        Some(other) => {
+            return Err(BuiltinError::UnexpectedArgument {
                 cmd: "chart".into(),
-                description: "--by <field> is required".into(),
+                arg: other.to_text(),
                 span,
             }
             .into());
         }
     };
+    let val_field = args.text("val").map(str::to_string);
+    let count_mode = args.flag("count");
+    let chart_type = match args.text("type") {
+        Some("table") => ChartType::Table,
+        Some("histogram") => ChartType::Histogram,
+        _ => ChartType::Bar,
+    };
+    let sort_order = match args.text("sort") {
+        Some("asc") => SortOrder::Asc,
+        _ => SortOrder::Desc,
+    };
+    let limit = args
+        .int("limit")
+        .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
 
     let env_clone = env.clone();
     let theme = env.active_theme();

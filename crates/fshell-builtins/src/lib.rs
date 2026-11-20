@@ -3,8 +3,6 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
-#[cfg(feature = "ai")]
-use fshell_core::Diagnostic;
 #[allow(unused_imports)]
 use fshell_core::span::Span;
 #[allow(unused_imports)]
@@ -64,18 +62,8 @@ pub use utils::*;
 
 pub fn init(env: &Env) {
     #[allow(unused_mut)]
-    let mut entries: Vec<(String, fshell_engine::BuiltinHandler)> = vec![
-        ("kill".to_string(), Arc::new(kill_builtin)),
-        ("echo".to_string(), Arc::new(echo_builtin)),
-        ("set".to_string(), Arc::new(set_builtin)),
-        ("test".to_string(), Arc::new(test_builtin)),
-        ("[".to_string(), Arc::new(bracket_builtin)),
-        ("printf".to_string(), Arc::new(printf_builtin)),
-        ("trap".to_string(), Arc::new(trap::trap_builtin)),
-        ("self".to_string(), Arc::new(cmd::self_cmd::self_builtin)),
-        ("intent".to_string(), Arc::new(intent::intent_builtin)),
-        ("chart".to_string(), Arc::new(cmd::chart::chart_builtin)),
-    ];
+    let mut entries: Vec<(String, fshell_engine::BuiltinHandler)> =
+        vec![("trap".to_string(), Arc::new(trap::trap_builtin))];
 
     #[cfg(feature = "sandbox")]
     {
@@ -109,28 +97,18 @@ pub fn init(env: &Env) {
         entries.push(("caps-audit".to_string(), Arc::new(caps_audit_builtin)));
     }
 
-    #[cfg(feature = "ai")]
-    {
-        fn ai_builtin(
-            input: Option<PipeStream>,
-            args: Vec<Val>,
-            env: &Env,
-            tx: PipeSender,
-            span: Option<Span>,
-        ) -> Result<(), Diagnostic> {
-            crate::ai::ai_main(input, args, env, tx, span)
-        }
-        entries.push(("ai".to_string(), Arc::new(ai_builtin)));
-    }
-
-    #[cfg(feature = "vault")]
-    entries.push(("vault".to_string(), Arc::new(cmd::vault::vault_builtin)));
-
     env.register_builtins(entries);
     env.register_command(&cmd::bind::BIND, cmd::bind::bind_builtin);
     env.register_command(&read::READ, read::read_builtin);
     env.register_command(&cmd::hash::HASH, cmd::hash::hash_builtin);
     env.register_command(&help::HELP, help::help_builtin);
+    env.register_command(&cmd::self_cmd::SELF, cmd::self_cmd::self_builtin);
+    env.register_command(&intent::INTENT, intent::intent_builtin);
+    env.register_command(&cmd::chart::CHART, cmd::chart::chart_builtin);
+    #[cfg(feature = "ai")]
+    env.register_command(&ai::AI, ai::ai_main);
+    #[cfg(feature = "vault")]
+    env.register_command(&cmd::vault::VAULT, cmd::vault::vault_builtin);
     env.register_command(&complete::COMPLETE, complete::complete_builtin);
     env.register_command(&complete::COMPGEN, complete::compgen_builtin);
     #[cfg(feature = "extract")]
@@ -193,14 +171,12 @@ pub fn init(env: &Env) {
     env.register_command(&files::FILES, files::files_builtin);
     env.register_command(&grep::GREP, grep::grep_builtin);
     env.register_command(&ff::FF, ff::ff_builtin);
-    env.register_builtin_with_contract(
-        "echo",
-        Arc::new(echo_builtin),
-        fshell_engine::BuiltinContract {
-            query: true,
-            ..Default::default()
-        },
-    );
+    env.register_command(&cmd::fs::ECHO, echo_builtin);
+    env.register_command(&cmd::misc::TEST, test_builtin);
+    env.register_command(&cmd::misc::BRACKET, bracket_builtin);
+    env.register_command(&cmd::misc::PRINTF, printf_builtin);
+    env.register_command(&cmd::config::SET, set_builtin);
+    env.register_command(&cmd::jobs::KILL, kill_builtin);
     env.register_async_command(&ps::PS, ps::ps_builtin);
     env.register_async_command(&cmd::du::DU, cmd::du::du_builtin);
     env.register_async_command(&cmd::df::DF, cmd::df::df_builtin);

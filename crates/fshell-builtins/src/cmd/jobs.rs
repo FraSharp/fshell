@@ -7,7 +7,7 @@ use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
 use fshell_engine::command::{
-    Arguments, CommandSpec, Contract, Example, Positional, Signature, ValueKind,
+    Arguments, CommandSpec, Contract, Example, OptionSyntax, Positional, Signature, ValueKind,
 };
 use fshell_engine::jobs::{Disposition, JobState, WaitTarget};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
@@ -360,13 +360,51 @@ fn signal_job(env: &Env, job_id: usize, signal: libc::c_int) -> Result<(), Strin
     Ok(())
 }
 
+pub static KILL: CommandSpec = CommandSpec {
+    name: "kill",
+    aliases: &[],
+    summary: "Send a signal to processes or jobs",
+    description: "Sends SIGTERM, or the signal named before the first target, to each TARGET: a process \\
+        id, a negative process group id, or a job as `%N`. The signal is written `-s NAME`, \\
+        `-n NUMBER`, `-NAME` or `-NUMBER`, with or without the `SIG` prefix. `kill -l` lists \\
+        the signal names, and `kill -l STATUS` names the signal a number or a `128 + n` \\
+        exit status stands for.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "TARGET",
+            kind: ValueKind::Any,
+            description: "A process id, a negative process group id, or `%N`",
+            required: false,
+        }),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "kill %1",
+            explanation: "End job 1.",
+        },
+        Example {
+            input: "kill -HUP 1234",
+            explanation: "Send SIGHUP to process 1234.",
+        },
+        Example {
+            input: "kill -l 137",
+            explanation: "Name the signal behind status 137: KILL.",
+        },
+    ],
+    related: &["jobs", "wait", "trap"],
+    contract: Contract::NONE,
+};
+
 pub fn kill_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
+    let args = args.rest();
     // POSIX: `kill [-s signal | -n number | -signal] pid...`. A signal option
     // is only recognised before the first operand, so `kill -9 -1234` treats
     // `-1234` as a (process-group) target, not another signal.

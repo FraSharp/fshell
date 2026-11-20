@@ -208,13 +208,48 @@ pub fn unset_builtin(
     Ok(())
 }
 
+pub static SET: CommandSpec = CommandSpec {
+    name: "set",
+    aliases: &[],
+    summary: "Show or change options, variables and positional parameters",
+    description: "Without arguments, lists the variables. `-e`, `-x`, `-u`, `-v`, `-n`, `-C` and `-f` \\
+        turn on errexit, xtrace, nounset, verbose, noexec, noclobber and nullglob, and the \\
+        same letters after `+` turn them off; `-o NAME` and `+o NAME` do so by name, and a \\
+        lone `-o` lists every option. Words after the options, or after `--`, become the \\
+        positional parameters. Without a leading option, `set KEY` shows a setting and \\
+        `set KEY VALUE...` changes it.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "ARGUMENT",
+            kind: ValueKind::Any,
+            description: "An option, a parameter, or a setting and its value",
+            required: false,
+        }),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "set -eu",
+            explanation: "Stop at the first failure and on an unset variable.",
+        },
+        Example {
+            input: "set -- a b c",
+            explanation: "Make `$1`, `$2` and `$3` a, b and c.",
+        },
+    ],
+    related: &["setopt", "unsetopt", "config"],
+    contract: Contract::NONE,
+};
+
 pub fn set_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
+    let args = args.rest();
     if args.is_empty() {
         return set_list(env, tx);
     }
@@ -222,7 +257,7 @@ pub fn set_builtin(
     if let Val::String(first) = &args[0]
         && (first.starts_with('-') || first.starts_with('+'))
     {
-        return set_flags_or_positional(&args, env, tx);
+        return set_flags_or_positional(args, env, tx);
     }
 
     match args.len() {

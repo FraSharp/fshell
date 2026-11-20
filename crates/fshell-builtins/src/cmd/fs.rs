@@ -11,8 +11,8 @@ use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
 use fshell_engine::command::{
-    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing,
-    Signature, Value, ValueKind,
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Shadowing, Signature, Value, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_hash::{FxHashMap, FxHashSet};
@@ -1949,13 +1949,49 @@ pub fn uniq_builtin(
     Ok(())
 }
 
+pub static ECHO: CommandSpec = CommandSpec {
+    name: "echo",
+    aliases: &[],
+    summary: "Print its arguments",
+    description: "Prints its arguments separated by spaces and ends the line. Leading words made only of \\
+        `n`, `e` and `E` after a dash are options, as in bash: `-n` leaves the line \\
+        unended, `-e` interprets backslash escapes and `-E` stops interpreting them. Any \\
+        other word, `--help` included, is printed.",
+    signature: Signature {
+        rest: Some(Positional {
+            name: "WORD",
+            kind: ValueKind::Any,
+            description: "A value to print",
+            required: false,
+        }),
+        options: OptionSyntax::Verbatim,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "echo -n 'no newline'",
+            explanation: "Print without ending the line.",
+        },
+        Example {
+            input: "echo -e 'a\\tb'",
+            explanation: "Print `a`, a tab and `b`.",
+        },
+    ],
+    related: &["printf"],
+    contract: Contract {
+        query: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn echo_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     _env: &Env,
     tx: PipeSender,
     _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
+    let args = args.rest();
     let mut no_newline = false;
     let mut interpret_escapes = false;
     let mut idx = 0;

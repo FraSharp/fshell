@@ -58,6 +58,18 @@ const COMPLETE_RULES: &[&str] = &[
     "description",
     "choices",
 ];
+const SELF_INFO: &[&str] = &[
+    "exe",
+    "pid",
+    "version",
+    "full_version",
+    "build_datetime",
+    "build_datetime_iso",
+    "build_timestamp",
+    "git_commit",
+    "profile",
+    "argv0",
+];
 const BIND_WIDGETS: &[&str] = &["widget", "category", "emacs", "vi", "description"];
 const BIND_BINDINGS: &[&str] = &["chord", "kind", "action", "mode"];
 
@@ -113,6 +125,13 @@ pub(crate) fn hash_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
 /// `complete` emits its rules when it lists them, and nothing otherwise.
 pub(crate) fn complete_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
     Some(COMPLETE_RULES)
+}
+
+/// `self --info` emits a record; the other forms emit a scalar.
+pub(crate) fn self_schema(args: &[Val]) -> Option<&'static [&'static str]> {
+    args.iter()
+        .any(|arg| matches!(arg.to_text().as_str(), "--info" | "--structured" | "--json"))
+        .then_some(SELF_INFO)
 }
 
 /// `bind --widgets` lists widgets; otherwise `bind` shows bindings.

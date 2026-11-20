@@ -620,8 +620,10 @@ preserving scrollback.
 
 ### `self`
 
-the path of the running `fsh` binary (`self [--exe|--pid|--version|--info]`,
-`self exec ...`).
+the path of the running `fsh` binary, or with `--pid` its process id (an
+integer), `--version` its version and build time, or `--info` one record of
+everything about it. `self exec ARG...` replaces the shell with a new run of the
+same binary.
 
 ### completion & keybindings
 
