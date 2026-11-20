@@ -75,11 +75,39 @@ where
 pub fn classify_posix(input: &str) -> Option<PosixSyntax> {
     POSIX_CLASSIFIER.read().as_ref().map(|c| c(input))
 }
+
+/// What the POSIX parser made of an input, for an editor to show.
+#[derive(Debug, Clone)]
+pub struct PosixAnalysis {
+    pub syntax: PosixSyntax,
+    /// The roles of the words, when the input parsed.
+    pub words: Vec<fshell_core::syntax::SyntaxSpan>,
+    /// Why the input did not parse, when that is a definite error.
+    pub error: Option<fshell_core::diagnostic::Diagnostic>,
+}
+
+type PosixAnalyser = Arc<dyn Fn(Arc<fshell_core::span::SourceFile>) -> PosixAnalysis + Send + Sync>;
+static POSIX_ANALYSER: fshell_core::RwLock<Option<PosixAnalyser>> = fshell_core::RwLock::new(None);
+
+/// Register the POSIX analyser (see [`PosixAnalysis`]).
+pub fn register_posix_analyser<F>(analyser: F)
+where
+    F: Fn(Arc<fshell_core::span::SourceFile>) -> PosixAnalysis + Send + Sync + 'static,
+{
+    *POSIX_ANALYSER.write() = Some(Arc::new(analyser));
+}
+
+/// Analyse `source` as POSIX shell, if an analyser is registered.
+pub fn analyse_posix(source: Arc<fshell_core::span::SourceFile>) -> Option<PosixAnalysis> {
+    let analyser = POSIX_ANALYSER.read().clone();
+    analyser.map(|analyse| analyse(source))
+}
 pub mod arithmetic;
 pub mod background;
 pub mod caps;
 pub mod completions;
 pub mod frontend;
+pub mod line;
 pub mod login;
 pub mod options;
 pub mod settings;

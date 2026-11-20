@@ -31,6 +31,7 @@
 
 use fshell_core::QuoteKind;
 use fshell_core::ast::{Expr, Pipeline, PipelineStage, Stmt, StringPart};
+use fshell_core::visit::{self, Visit};
 
 /// A POSIX semantic native deliberately does not provide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +67,9 @@ impl PosixRequirement {
 /// `None` means native owns this input. Reporting only the first requirement
 /// keeps the recorded reason stable and meaningful: one input, one reason.
 pub fn required_posix_semantics(stmts: &[Stmt]) -> Option<PosixRequirement> {
-    let mut found = None;
-    for stmt in stmts {
-        visit_stmt(stmt, &mut found);
-        if found.is_some() {
-            break;
-        }
-    }
-    found
+    let mut finder = RequirementFinder { found: None };
+    visit::walk_stmts(&mut finder, stmts);
+    finder.found
 }
 
 /// Whether `name` is a parameter native cannot model.
@@ -106,187 +102,55 @@ fn word_has_tilde_user(parts: &[StringPart]) -> bool {
     )
 }
 
-fn record(found: &mut Option<PosixRequirement>, requirement: PosixRequirement) {
-    if found.is_none() {
-        *found = Some(requirement);
+/// The walk reaches every word and parameter a statement holds. Raw string
+/// literals and `PosixBlock` bodies carry nothing to find: the latter run
+/// under the POSIX engine by definition.
+struct RequirementFinder {
+    found: Option<PosixRequirement>,
+}
+
+impl RequirementFinder {
+    fn record(&mut self, requirement: PosixRequirement) {
+        self.found.get_or_insert(requirement);
     }
 }
 
-// The walk covers command arguments, assignments, control-flow bodies and the
-// expressions nested inside them — enough to reach every word and parameter an
-// input can use. Constructs it does not descend into hold no command words:
-// comments, arithmetic strings, raw string literals and `PosixBlock` bodies
-// (which run under the POSIX engine by definition, so there is nothing to
-// divert).
-
-fn visit_stmt(stmt: &Stmt, found: &mut Option<PosixRequirement>) {
-    if found.is_some() {
-        return;
+impl Visit for RequirementFinder {
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        if self.found.is_none() {
+            visit::walk_stmt(self, stmt);
+        }
     }
-    match stmt {
-        Stmt::Local { expr, .. } => {
-            if let Some(expr) = expr {
-                visit_expr(expr, found);
-            }
-        }
-        Stmt::Let { expr, .. }
-        | Stmt::Assign { expr, .. }
-        | Stmt::Update { expr, .. }
-        | Stmt::Source { path: expr, .. }
-        | Stmt::Return(expr) => visit_expr(expr, found),
-        Stmt::Exit(expr) => {
-            if let Some(expr) = expr {
-                visit_expr(expr, found);
-            }
-        }
-        Stmt::While {
-            condition, body, ..
-        } => {
-            visit_expr(condition, found);
-            visit_stmts(body, found);
-        }
-        Stmt::For { iter, body, .. } => {
-            visit_expr(iter, found);
-            visit_stmts(body, found);
-        }
-        Stmt::FnDef { body, .. }
-        | Stmt::Unsafe { body }
-        | Stmt::ReactiveCellEvery { body, .. }
-        | Stmt::Every { body, .. } => visit_stmts(body, found),
-        Stmt::TryCatch {
-            try_body,
-            catch,
-            finally_body,
-        } => {
-            visit_stmts(try_body, found);
-            if let Some(catch) = catch {
-                visit_stmts(&catch.body, found);
-            }
-            if let Some(finally_body) = finally_body {
-                visit_stmts(finally_body, found);
-            }
-        }
-        Stmt::Match { expr, arms } => {
-            visit_expr(expr, found);
-            for arm in arms {
-                visit_stmts(&arm.body, found);
-            }
-        }
-        Stmt::WithCaps { caps, body } => {
-            for cap in caps {
-                visit_expr(cap, found);
-            }
-            visit_stmts(body, found);
-        }
-        Stmt::ReactiveCell { pipeline, .. } => visit_pipeline(pipeline, found),
-        Stmt::Background(inner) | Stmt::Spanned { stmt: inner, .. } => visit_stmt(inner, found),
-        Stmt::And(left, right) | Stmt::Or(left, right) => {
-            visit_stmt(left, found);
-            visit_stmt(right, found);
-        }
-        Stmt::Expr(expr) => visit_expr(expr, found),
-        Stmt::Break
-        | Stmt::Continue
-        | Stmt::Comment(_)
-        | Stmt::On { .. }
-        | Stmt::PosixBlock { .. } => {}
-    }
-}
 
-fn visit_stmts(stmts: &[Stmt], found: &mut Option<PosixRequirement>) {
-    for stmt in stmts {
-        visit_stmt(stmt, found);
-        if found.is_some() {
+    fn visit_expr(&mut self, expr: &Expr) {
+        if self.found.is_some() {
             return;
         }
-    }
-}
-
-fn visit_expr(expr: &Expr, found: &mut Option<PosixRequirement>) {
-    if found.is_some() {
-        return;
-    }
-    match expr {
-        Expr::Variable(name) | Expr::VarWithModifier { name, .. } => {
-            if is_unmodelled_parameter(name) {
-                record(found, PosixRequirement::PosixSpecialParameter);
-            }
-        }
-        Expr::String(parts) => {
-            if word_has_tilde_user(parts) {
-                record(found, PosixRequirement::PosixTildeUser);
-            }
-            for part in parts {
-                if let StringPart::Expr { expr, .. } = part {
-                    visit_expr(expr, found);
+        match expr {
+            Expr::Variable(name) | Expr::VarWithModifier { name, .. } => {
+                if is_unmodelled_parameter(name) {
+                    self.record(PosixRequirement::PosixSpecialParameter);
                 }
             }
-        }
-        // A bare word is unquoted by definition.
-        Expr::Ident(word) => {
-            if is_tilde_user(word) {
-                record(found, PosixRequirement::PosixTildeUser);
+            Expr::String(parts) if word_has_tilde_user(parts) => {
+                self.record(PosixRequirement::PosixTildeUser);
             }
-        }
-        Expr::List(items) => {
-            for item in items {
-                visit_expr(item, found);
+            // A bare word is unquoted by definition.
+            Expr::Ident(word) if is_tilde_user(word) => {
+                self.record(PosixRequirement::PosixTildeUser);
             }
+            _ => visit::walk_expr(self, expr),
         }
-        Expr::Map(pairs) => {
-            for (_, value) in pairs {
-                visit_expr(value, found);
-            }
-        }
-        Expr::BinaryOp { lhs, rhs, .. } => {
-            visit_expr(lhs, found);
-            visit_expr(rhs, found);
-        }
-        Expr::Not(inner)
-        | Expr::Neg(inner)
-        | Expr::MemberAccess { expr: inner, .. }
-        | Expr::ArithmeticExpansion(inner)
-        | Expr::Spanned { expr: inner, .. } => visit_expr(inner, found),
-        Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline) => {
-            visit_pipeline(pipeline, found)
-        }
-        // The body is a statement list; the commands inside it are native, but
-        // their words can still carry a POSIX-only form.
-        Expr::Substitution(stmts) => visit_stmts(stmts, found),
-        Expr::If {
-            condition,
-            then_body,
-            else_body,
-        } => {
-            visit_expr(condition, found);
-            visit_stmts(then_body, found);
-            if let Some(body) = else_body {
-                visit_stmts(body, found);
-            }
-        }
-        // Native owns process substitution, so its pipeline is not a diversion;
-        // the commands inside it are still ordinary words, though.
-        Expr::ProcessSubst { pipeline, .. } => visit_pipeline(pipeline, found),
-        Expr::Null
-        | Expr::Bool(_)
-        | Expr::Int(_)
-        | Expr::Range(_)
-        | Expr::Float(_)
-        | Expr::AnsiCQuote(_)
-        | Expr::RawMultiLineString(_)
-        | Expr::MultiLineString { .. } => {}
     }
-}
 
-fn visit_pipeline(pipeline: &Pipeline, found: &mut Option<PosixRequirement>) {
-    if exec_shell_redirection(pipeline) {
-        record(found, PosixRequirement::ExecShellRedirection);
-    }
-    for stage in &pipeline.stages {
-        visit_stage(stage, found);
-        if found.is_some() {
+    fn visit_pipeline(&mut self, pipeline: &Pipeline) {
+        if self.found.is_some() {
             return;
         }
+        if exec_shell_redirection(pipeline) {
+            self.record(PosixRequirement::ExecShellRedirection);
+        }
+        visit::walk_pipeline(self, pipeline);
     }
 }
 
@@ -318,37 +182,6 @@ pub(crate) fn exec_shell_redirection(pipeline: &Pipeline) -> bool {
         }
     }
     exec_without_command && has_redirection
-}
-
-fn visit_stage(stage: &PipelineStage, found: &mut Option<PosixRequirement>) {
-    match stage {
-        PipelineStage::CommandCall { args, env, .. } => {
-            for arg in args {
-                visit_expr(arg, found);
-            }
-            for (_, value) in env {
-                visit_expr(value, found);
-            }
-        }
-        PipelineStage::Filter { condition } => visit_expr(condition, found),
-        PipelineStage::Map { projections } => {
-            for projection in projections {
-                visit_expr(projection, found);
-            }
-        }
-        PipelineStage::BoundaryOperator { .. }
-        | PipelineStage::Count
-        | PipelineStage::FdRedirect { .. }
-        | PipelineStage::Hash { .. }
-        | PipelineStage::Heredoc { .. }
-        | PipelineStage::HereString { .. }
-        | PipelineStage::Limit { .. }
-        | PipelineStage::Mark { .. }
-        | PipelineStage::Read { .. }
-        | PipelineStage::Sort { .. }
-        | PipelineStage::Traverse { .. }
-        | PipelineStage::Write { .. } => {}
-    }
 }
 
 #[cfg(test)]

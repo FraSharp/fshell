@@ -12,8 +12,8 @@
 //! yet, so choosing POSIX cannot double-run side effects.
 
 use crate::{EngineError, Env, Flow, PosixSyntax};
-use fshell_core::ValidationResult;
 use fshell_core::diagnostic::Diagnostic;
+use fshell_core::{InputInspection, ValidationResult};
 
 /// Which engine should interpret shell input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -51,7 +51,11 @@ pub enum InputClass {
 /// error such as a stray `}` must not become an endless continuation just
 /// because brush reports it as an unterminated program.
 pub fn classify_input(input: &str) -> InputClass {
-    let inspection = fshell_core::inspect_input(input);
+    classify_inspection(input, fshell_core::inspect_input(input))
+}
+
+/// [`classify_input`] for a buffer the native parser has already inspected.
+pub(crate) fn classify_inspection(input: &str, inspection: InputInspection) -> InputClass {
     match inspection.result {
         ValidationResult::Complete => InputClass::Complete,
         ValidationResult::Incomplete { prompt_hint } => {

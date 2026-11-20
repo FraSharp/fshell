@@ -632,7 +632,7 @@ impl Parser {
             let pipeline = self.parse_pipeline()?;
             return Ok(Expr::Pipeline(pipeline));
         } else {
-            self.pos = before_pipeline_whitespace;
+            self.rewind(before_pipeline_whitespace);
         }
 
         // Check for member access (e.g. `$val.member`)
@@ -676,7 +676,7 @@ impl Parser {
                 // language: `a or b and c` parses as `a or (b and c)`.
                 let prec = if ident == "and" { 2 } else { 1 };
                 if prec < min_prec {
-                    self.pos = before_whitespace;
+                    self.rewind(before_whitespace);
                     break;
                 }
                 // Consume the identifier
@@ -702,7 +702,7 @@ impl Parser {
                     // `\n*.txt` start the next statement.
                     let spaced = self.peek().is_none_or(char::is_whitespace);
                     if prec < min_prec || (crossed_newline && !spaced) {
-                        self.pos = before_whitespace;
+                        self.rewind(before_whitespace);
                         break;
                     }
                     let rhs = self.parse_expr_with_precedence(prec + 1)?;
@@ -714,7 +714,7 @@ impl Parser {
                     };
                 }
                 None => {
-                    self.pos = before_whitespace;
+                    self.rewind(before_whitespace);
                     break;
                 }
             }
@@ -2738,7 +2738,7 @@ impl Parser {
             // The terminator must be the whole line: trailing blanks name a
             // different line, exactly as they do in posix.
             if trimmed_line == delimiter {
-                self.pos = saved;
+                self.rewind(saved);
                 while let Some(c) = self.peek() {
                     if c == '\n' {
                         self.next_char();
@@ -2756,7 +2756,7 @@ impl Parser {
                 found_delimiter = true;
                 break;
             }
-            self.pos = saved;
+            self.rewind(saved);
             while let Some(c) = self.peek() {
                 if c == '\n' || c == '\r' {
                     if c == '\r' {

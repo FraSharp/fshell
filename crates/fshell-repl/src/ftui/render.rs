@@ -9,10 +9,13 @@
 
 use super::buffer::{self, TextBuffer};
 use super::completions::CompletionsManager;
+use crate::theme_ext::ThemeColorRatatui;
+use fshell_core::diagnostic::{Diagnostic, LabelStyle};
+use fshell_core::theme::Theme;
 use fshell_terminal::FshellBackend;
 use ratatui::Terminal;
 use ratatui::style::Style;
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy)]
@@ -188,6 +191,51 @@ pub(crate) fn error_underline(
     } else {
         (start, end.max(start + 1).min(total))
     })
+}
+
+/// The ranges a problem marks in the line: its primary labels.
+pub(crate) fn problem_ranges(problem: &Diagnostic) -> Vec<fshell_core::span::SpanRange> {
+    problem
+        .labels()
+        .iter()
+        .filter(|label| label.style == LabelStyle::Primary)
+        .map(|label| label.range)
+        .collect()
+}
+
+/// The problems worth showing while the cursor is at `cursor` in `text`.
+///
+/// A problem whose mark runs up to the cursor at the end of the line is
+/// about the word still being typed: `sort nam` on the way to `sort name`.
+/// It is shown once the word is left.
+pub(crate) fn shown_problems<'a>(
+    problems: &'a [Diagnostic],
+    text: &str,
+    cursor: usize,
+) -> Vec<&'a Diagnostic> {
+    let typing_at_end = cursor >= text.len();
+    problems
+        .iter()
+        .filter(|problem| {
+            !(typing_at_end
+                && problem_ranges(problem)
+                    .iter()
+                    .any(|range| range.end() >= text.len()))
+        })
+        .collect()
+}
+
+/// The row under the input that says what is wrong, and what would fix it.
+pub(crate) fn problem_line(problem: &Diagnostic, theme: &Theme) -> Line<'static> {
+    let mut spans = vec![
+        Span::styled("✗ ", theme.status.error.to_style_bold()),
+        Span::styled(problem.message().to_string(), theme.status.error.to_style()),
+    ];
+    if let Some(fix) = problem.fix() {
+        spans.push(Span::styled(" · ", theme.status.muted.to_style()));
+        spans.push(Span::styled(fix.to_string(), theme.status.muted.to_style()));
+    }
+    Line::from(spans)
 }
 
 pub(crate) fn apply_style_override(
@@ -505,6 +553,40 @@ pub(crate) fn split_spans_by_newline(spans: &[Span<'static>]) -> Vec<Vec<Span<'s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn problem_at(text: &str, offset: usize, len: usize) -> Diagnostic {
+        let source = std::sync::Arc::new(fshell_core::SourceFile::new("<input>", text));
+        Diagnostic::engine(fshell_core::ErrorCode::UnknownField, "no field").maybe_with_span(Some(
+            fshell_core::Span::new(source, fshell_core::SpanRange::new(offset, len)),
+        ))
+    }
+
+    #[test]
+    fn a_problem_about_the_word_being_typed_waits_until_it_is_left() {
+        let text = "ls | sort nam";
+        let problems = [problem_at(text, 10, 3)];
+        assert!(shown_problems(&problems, text, text.len()).is_empty());
+        assert_eq!(shown_problems(&problems, text, 3).len(), 1);
+        let left = "ls | sort nam ";
+        let problems = [problem_at(left, 10, 3)];
+        assert_eq!(shown_problems(&problems, left, left.len()).len(), 1);
+    }
+
+    #[test]
+    fn a_problem_before_the_cursor_is_shown_at_once() {
+        let text = "ls | sort nam | count";
+        let problems = [problem_at(text, 10, 3)];
+        assert_eq!(shown_problems(&problems, text, text.len()).len(), 1);
+    }
+
+    #[test]
+    fn a_problem_marks_its_primary_label() {
+        let problem = problem_at("ls | sort nam", 10, 3);
+        assert_eq!(
+            problem_ranges(&problem),
+            vec![fshell_core::SpanRange::new(10, 3)]
+        );
+    }
 
     #[test]
     fn the_prompt_boundary_restores_the_cursor_the_margin_reset_homes() {

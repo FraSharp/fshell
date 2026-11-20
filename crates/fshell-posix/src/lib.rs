@@ -28,6 +28,7 @@ pub mod parser;
 mod positional;
 pub mod posix_builtins;
 mod redirect;
+pub mod syntax;
 
 pub use arithmetic::eval_arithmetic_expr;
 pub use eval::{EvalConfig, PosixExit, eval_source, eval_source_capture, eval_source_stream};
@@ -39,9 +40,9 @@ pub type ExitCode = i32;
 
 /// Install the POSIX engine into `fshell-engine`.
 ///
-/// Registers both the evaluation handler and the syntax classifier, so the
-/// engine's unified front-end can fall back to POSIX and decide continuation
-/// state. Idempotent; call once per process (the binary and the test harness
+/// Registers the evaluation handler, the syntax classifier and the analyser,
+/// so the engine's unified front-end can fall back to POSIX, decide
+/// continuation state and tell an editor what a POSIX line holds. Idempotent; call once per process (the binary and the test harness
 /// both do).
 pub fn install_engine_hooks() {
     fshell_engine::register_posix_handler(
@@ -69,4 +70,5 @@ pub fn install_engine_hooks() {
         PosixSyntax::Incomplete => fshell_engine::PosixSyntax::Incomplete,
         PosixSyntax::Invalid => fshell_engine::PosixSyntax::Invalid,
     });
+    fshell_engine::register_posix_analyser(syntax::analyse);
 }

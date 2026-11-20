@@ -28,9 +28,11 @@ pub mod shell_glob;
 pub mod source;
 pub mod span;
 pub mod stack;
+pub mod syntax;
 pub mod theme;
 pub mod val;
 pub mod validator;
+pub mod visit;
 
 pub use ast::{
     BinOp, CatchClause, Expr, HashMode, LiteralPattern, MAX_HASH_XOF_OUTPUT_BYTES, MatchArm,
@@ -48,7 +50,8 @@ pub use range::IntRange;
 pub use span::{Position, SourceFile, SourceText, Span, SpanRange, SpanSource};
 pub use val::{EdgeData, FxIndexMap, GraphStorage, NodeData, NodeId, ResourceHandle, Val};
 pub use validator::{
-    InputInspection, ValidationResult, compute_indent_depth_at, inspect_input, validate_input,
+    InputAnalysis, InputInspection, ValidationResult, analyse_input, compute_indent_depth_at,
+    inspect_input, validate_input,
 };
 
 /// Initialize core module.

@@ -245,6 +245,9 @@ pub struct Parser {
     /// The file the spans of this parse belong to. `None` produces detached
     /// spans: a caller that knows the origin supplies it with `with_source`.
     source: Option<std::sync::Arc<crate::span::SourceFile>>,
+    /// The roles given to words so far, when the caller asked for them with
+    /// `recording_syntax`.
+    syntax: Option<Vec<crate::syntax::SyntaxSpan>>,
 }
 
 /// A `<<DELIM` / `<<-DELIM` header whose body has not been read yet.
@@ -297,7 +300,7 @@ impl Parser {
     }
 
     pub(crate) fn restore(&mut self, checkpoint: ParserCheckpoint) {
-        self.pos = checkpoint.pos;
+        self.rewind(checkpoint.pos);
         self.redirect_mode = checkpoint.redirect_mode;
         self.cmd_arg_mode = checkpoint.cmd_arg_mode;
         self.is_subsequent_stage = checkpoint.is_subsequent_stage;

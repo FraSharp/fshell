@@ -17,21 +17,36 @@ use crate::{EngineError, Env};
 use fshell_core::diagnostic::{Applicability, Diagnostic, Edit, Fix};
 use fshell_core::span::SpanRange;
 use fshell_core::{Expr, Pipeline, PipelineStage, StringPart, Val};
+use fshell_hash::FxHashSet;
 use std::sync::Arc;
 
 /// The fields of the records leaving `pipeline`, when they are known.
 pub fn output_fields(pipeline: &Pipeline, env: &Env) -> Option<Vec<String>> {
-    walk(pipeline, env).ok().flatten()
+    walk(pipeline, env, &FxHashSet::default()).ok().flatten()
 }
 
 /// Reject `pipeline` when one of its stages names a field that none of the
 /// records reaching it carries.
 pub fn check(pipeline: &Pipeline, env: &Env) -> Result<(), Diagnostic> {
-    walk(pipeline, env).map(|_| ())
+    walk(pipeline, env, &FxHashSet::default()).map(|_| ())
+}
+
+/// [`check`] a pipeline that runs only once the names in `bound` are bound:
+/// a condition may read them although `env` does not hold them yet.
+pub fn check_with_bindings(
+    pipeline: &Pipeline,
+    env: &Env,
+    bound: &FxHashSet<String>,
+) -> Result<(), Diagnostic> {
+    walk(pipeline, env, bound).map(|_| ())
 }
 
 /// The record fields after every stage, `None` once they are unknown.
-fn walk(pipeline: &Pipeline, env: &Env) -> Result<Option<Vec<String>>, Diagnostic> {
+fn walk(
+    pipeline: &Pipeline,
+    env: &Env,
+    bound: &FxHashSet<String>,
+) -> Result<Option<Vec<String>>, Diagnostic> {
     let mut fields: Option<Vec<String>> = None;
     let mut producer = true;
     for stage in &pipeline.stages {
@@ -51,7 +66,7 @@ fn walk(pipeline: &Pipeline, env: &Env) -> Result<Option<Vec<String>>, Diagnosti
             }
             PipelineStage::Filter { condition } => {
                 if let Some(fields) = &fields {
-                    check_filter(condition, fields, env)?;
+                    check_filter(condition, fields, env, bound)?;
                 }
             }
             PipelineStage::Map { projections } => {
@@ -114,13 +129,17 @@ fn literal_words(args: &[Expr], env: &Env) -> Option<Vec<Val>> {
 /// A `filter` keeps a record only when every name its condition reads is a
 /// field of the record or bound outside it, so a name that is neither drops
 /// every record.
-fn check_filter(condition: &Expr, fields: &[String], env: &Env) -> Result<(), Diagnostic> {
+fn check_filter(
+    condition: &Expr,
+    fields: &[String],
+    env: &Env,
+    bound: &FxHashSet<String>,
+) -> Result<(), Diagnostic> {
     let mut names: Vec<String> = referenced_idents(condition).into_iter().collect();
     names.sort();
-    match names
-        .into_iter()
-        .find(|name| !fields.contains(name) && !binds_outside_record(env, name))
-    {
+    match names.into_iter().find(|name| {
+        !fields.contains(name) && !binds_outside_record(env, name) && !bound.contains(name)
+    }) {
         Some(name) => Err(unknown_field(
             &name,
             fields,

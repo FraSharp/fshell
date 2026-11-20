@@ -168,6 +168,8 @@ use crate::alias_expansion::AliasExpansionState;
 use crate::highlighter::FshellHighlighter;
 use crate::theme_ext::ThemeColorRatatui;
 use fshell_engine::Env;
+use fshell_engine::frontend::InputClass;
+use fshell_engine::line::LineAnalysis;
 
 pub(crate) use self::render::append_slash_if_dir;
 pub use self::render::apply_completion;
@@ -266,16 +268,7 @@ pub async fn run_ftui_repl(
         env.get_all_aliases().into_iter().collect();
     alias_state.update_registered(initial_aliases);
 
-    // Initialize highlighter (include common external commands so they're recognized without a PATH lookup)
-    let mut builtins = env.get_all_builtins();
-    for &(name, _) in crate::COMMON_EXTERNAL_COMMANDS {
-        if !builtins.contains(&name.to_string()) {
-            builtins.push(name.to_string());
-        }
-    }
-    let mut highlighter = FshellHighlighter::new(builtins)
-        .with_env(env.clone())
-        .with_alias_state(alias_state.clone());
+    let mut highlighter = FshellHighlighter::new().with_alias_state(alias_state.clone());
 
     let mut prompt_mgr = PromptManager::new(env.clone());
     let mut text_buf = TextBuffer::new();
@@ -299,7 +292,7 @@ pub async fn run_ftui_repl(
     let mut continuation_hint: Option<&'static str> = None;
     // Repaints happen for cursor blink and resize as well as edits; parsing the
     // buffer on each one is wasted work. The revision changes on every edit.
-    let mut cached_validation: Option<(u64, fshell_core::ValidationResult)> = None;
+    let mut cached_analysis: Option<(u64, Arc<LineAnalysis>)> = None;
 
     let mut temp_input = String::new();
     let mut history_index: Option<usize> = None;
@@ -453,32 +446,41 @@ pub async fn run_ftui_repl(
                 let display_text = text_buf.text();
                 let revision = text_buf.revision();
 
-                let validation = match cached_validation.as_ref() {
-                    Some((cached_revision, validation)) if *cached_revision == revision => {
-                        validation.clone()
+                let analysis = match cached_analysis.as_ref() {
+                    Some((cached_revision, analysis)) if *cached_revision == revision => {
+                        Arc::clone(analysis)
                     }
                     _ => {
-                        let validation = if display_text.trim().is_empty() {
-                            fshell_core::ValidationResult::Complete
-                        } else {
-                            fshell_core::validate_input(&display_text)
-                        };
-                        cached_validation = Some((revision, validation.clone()));
-                        validation
+                        let source = Arc::new(fshell_core::SourceFile::new(
+                            "<input>",
+                            display_text.as_str(),
+                        ));
+                        let analysis = Arc::new(fshell_engine::line::analyse_line(source, &env));
+                        cached_analysis = Some((revision, Arc::clone(&analysis)));
+                        highlighted = None;
+                        analysis
                     }
                 };
                 // What the shell is still waiting for, shown in the footer. The
-                // native scan is authoritative while it has something to say;
-                // the stored hint covers input the unified classifier placed in
-                // the POSIX engine's continuation state.
-                let active_hint = match &validation {
-                    fshell_core::ValidationResult::Complete => {
+                // analysis is authoritative while it has something to say; the
+                // stored hint covers a line split inside a multi-line buffer.
+                let active_hint = match &analysis.class {
+                    InputClass::Complete => {
                         continuation_hint = None;
                         None
                     }
-                    fshell_core::ValidationResult::Incomplete { prompt_hint } => Some(*prompt_hint),
-                    fshell_core::ValidationResult::Invalid { .. } => continuation_hint,
+                    InputClass::Incomplete { hint } => Some(*hint),
+                    InputClass::Invalid { .. } => continuation_hint,
                 };
+                let cursor_byte_offset = display_text
+                    .char_indices()
+                    .nth(text_buf.cursor())
+                    .map_or(display_text.len(), |(offset, _)| offset);
+                let shown_problems =
+                    render::shown_problems(&analysis.problems, &display_text, cursor_byte_offset);
+                let problem_line = shown_problems
+                    .first()
+                    .map(|problem| render::problem_line(problem, &theme));
 
                 // B2: dynamic viewport height — only uses the space actually needed
                 let multi_line_count = display_text.split('\n').count().max(1) as u16;
@@ -564,6 +566,8 @@ pub async fn run_ftui_repl(
                     needed_h.clamp(4, 18).min(max_cap)
                 } else if help_visible {
                     6.min(content_cap.saturating_sub(prompt_h))
+                } else if problem_line.is_some() {
+                    1.min(content_cap.saturating_sub(prompt_h))
                 } else {
                     0
                 };
@@ -647,23 +651,28 @@ pub async fn run_ftui_repl(
                     let mut text_line_spans = match &highlighted {
                         Some((text, spans)) if *text == display_text => spans.clone(),
                         _ => {
-                            let spans = highlighter.highlight_ratatui(&display_text);
+                            let spans =
+                                highlighter.highlight_ratatui(&display_text, &analysis.words);
                             highlighted = Some((display_text.clone(), spans.clone()));
                             spans
                         }
                     };
 
-                    // Apply real-time syntax error underlining on invalid syntax
-                    if let fshell_core::ValidationResult::Invalid { span, .. } = validation
-                        && let Some((start, end)) = render::error_underline(&display_text, span)
-                    {
-                        let error_style = theme
-                            .status
-                            .error
-                            .to_style()
-                            .add_modifier(Modifier::UNDERLINED);
-                        text_line_spans =
-                            apply_style_override(text_line_spans, start, end, error_style);
+                    // Underline what would stop the line before it ran.
+                    for problem in &shown_problems {
+                        for range in render::problem_ranges(problem) {
+                            if let Some((start, end)) =
+                                render::error_underline(&display_text, range)
+                            {
+                                let error_style = theme
+                                    .status
+                                    .error
+                                    .to_style()
+                                    .add_modifier(Modifier::UNDERLINED);
+                                text_line_spans =
+                                    apply_style_override(text_line_spans, start, end, error_style);
+                            }
+                        }
                     }
 
                     // Derived ghost text: when completion popup is visible and cursor is at end of line,
@@ -1731,6 +1740,9 @@ pub async fn run_ftui_repl(
                                 // dismissed completions/help doesn't linger on screen.
                                 // The inline backend owns and repaints complete rows.
                                 f.render_widget(Clear, popup_area);
+                                if let Some(line) = &problem_line {
+                                    f.render_widget(Paragraph::new(line.clone()), popup_area);
+                                }
                             }
 
                             if let Some(status_area_idx) = status_area_idx

@@ -182,6 +182,7 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "ftui::capture::tests::",
     "ftui::history_explorer::tests::",
     "ftui::render::tests::",
+    "highlighter::tests::",
     "tui::components::scrollable_pane::tests::",
 ];
 

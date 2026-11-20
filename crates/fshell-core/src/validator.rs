@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+use crate::ast::Stmt;
 use crate::parser::{ParseError, Parser, scan_heredoc_delimiter};
-use crate::span::SpanRange;
+use crate::span::{SourceFile, SpanRange};
+use crate::syntax::SyntaxSpan;
+use std::sync::Arc;
 
 /// Result of validating a shell input buffer for completion status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,9 +39,48 @@ pub fn inspect_input(input: &str) -> InputInspection {
     // This reports only whether the buffer is complete; it returns no AST and
     // no span, so it does not claim an origin for the caller's buffer.
     let mut parser = Parser::new(input);
-    let result = match parser.parse_statements() {
-        Ok(_) => ValidationResult::Complete,
-        Err(error) => classify_parse_error(input, error),
+    let parsed = parser.parse_statements();
+    inspection(input, &parser, parsed.err())
+}
+
+/// One native parse of a buffer, with everything an editor shows about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputAnalysis {
+    pub inspection: InputInspection,
+    /// The statements, when the buffer parsed.
+    pub statements: Option<Vec<Stmt>>,
+    /// The roles of the words the parser read, up to an error if there was one.
+    pub syntax: Vec<SyntaxSpan>,
+    /// Why the buffer did not parse, labelled in its source.
+    pub error: Option<ParseError>,
+}
+
+/// Parse a buffer as [`inspect_input`] does, keeping the statements and the
+/// role of each word. Spans and errors point into `source`.
+pub fn analyse_input(source: Arc<SourceFile>) -> InputAnalysis {
+    let input = source.source_text();
+    let mut parser = Parser::new(input)
+        .with_source(Arc::clone(&source))
+        .recording_syntax();
+    let parsed = parser.parse_statements();
+    let syntax = parser.take_syntax();
+    let (statements, error) = match parsed {
+        Ok(statements) => (Some(statements), None),
+        Err(error) => (None, Some(error)),
+    };
+    InputAnalysis {
+        inspection: inspection(input, &parser, error.clone()),
+        statements,
+        syntax,
+        error,
+    }
+}
+
+fn inspection(input: &str, parser: &Parser, error: Option<ParseError>) -> InputInspection {
+    let result = match error {
+        None => ValidationResult::Complete,
+        Some(_) if input.trim().is_empty() => ValidationResult::Complete,
+        Some(error) => classify_parse_error(input, error),
     };
     InputInspection {
         result,

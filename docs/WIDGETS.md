@@ -17,9 +17,10 @@ this document specifies fshell's interactive line editor widgets, terminal user 
 - [vi mode keybindings & motions](#vi-mode-keybindings--motions)
 - [interactive ftui components](#interactive-ftui-components)
   - [sqlite history explorer (`Alt+H`)](#sqlite-history-explorer-alth)
+  - [live line analysis](#live-line-analysis)
   - [fuzzy search & picker (`Ctrl+R`)](#fuzzy-search--picker-ctrlr)
   - [inline status panel](#inline-status-panel)
-  - [interactive config tui (`config edit`)](#interactive-config-tui-config-edit)
+  - [interactive config tui (`config tui`)](#interactive-config-tui-config-tui)
 - [custom keybinding configuration (`bind`)](#custom-keybinding-configuration-bind)
 
 ---
@@ -30,6 +31,7 @@ fshell provides a custom, transactional terminal line editor engine (`crates/fsh
 
 key features:
 - **transactional buffer**: multiline text buffer with syntax highlighting, visual selection, and bracket matching.
+- **live line analysis**: words coloured by the role the parser gave them and problems underlined before the line runs (see [live line analysis](#live-line-analysis)).
 - **dual keymaps**: first-class Emacs and Vi modal keymaps.
 - **embedded sqlite explorer**: search and filter historic commands by directory, exit code, and time duration.
 - **interactive widgets**: interactive completion grids, fuzzy pickers, status bars, and configuration TUI.
@@ -175,6 +177,16 @@ an interactive full-screen TUI for analyzing command history:
 - **scrolling**: the wheel scrolls the pane it points at, a click selects a row, <kbd>j</kbd>/<kbd>k</kbd> (or the arrows) move the selection, <kbd>PageUp</kbd>/<kbd>PageDown</kbd> move a screenful, <kbd>g</kbd>/<kbd>G</kbd> jump to the newest or oldest loaded row. the window always follows the selection.
 - **paging**: the ledger is read a page at a time, so the title reads `Commands (200+)` when older rows are still on disk; reaching the end of the loaded rows asks for the next page.
 - **actions**: <kbd>Enter</kbd> runs the selected command, <kbd>e</kbd> (or <kbd>Ctrl+E</kbd>) opens it in the editor, <kbd>Esc</kbd> / <kbd>Ctrl+C</kbd> leaves without running anything.
+
+### live line analysis
+
+while you type, the line is parsed by the engine that would run it, so what the editor shows is what pressing <kbd>Enter</kbd> would do:
+
+- **words are coloured by their role in the parse**: a reserved word, a native record stage (`filter`, `map`, `sort size`), or a command. `sort size` is a stage and `sort -n` a command; `if` is a keyword at the start of a command and a plain word as an argument. a command name is coloured by what it resolves to: a function, an alias or builtin, an executable, or nothing (`unknown_command`).
+- **problems are underlined before the line runs**: a syntax error, or a pipeline naming a field none of its records carry (`ls | sort nmae`). the row under the input says what is wrong and, when the shell knows one, the fix (`did you mean `name`?`).
+- **a problem about the word being typed waits**: while the cursor is at the end of the line and the mark reaches it, the problem is not shown, so `sort nam` on the way to `sort name` stays quiet until the word is left.
+
+a POSIX line (`for i in 1 2; do echo $i; done`) is read by the POSIX parser, so it is not reported as a native syntax error.
 
 ### fuzzy search & picker (`Ctrl+R`)
 

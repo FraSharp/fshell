@@ -3,22 +3,23 @@
 
 use crate::theme_ext::ThemeColorNu;
 use fshell_core::theme::Theme;
-use fshell_engine::Env;
-use fshell_hash::FxHashSet;
+use fshell_engine::line::{CommandKind, Role, Word};
 use nu_ansi_term::Style as NuStyle;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StyledText {
     pub buffer: Vec<(NuStyle, String)>,
+    len: usize,
 }
 
 impl StyledText {
     pub fn new() -> Self {
-        Self { buffer: Vec::new() }
+        Self::default()
     }
 
     pub fn push(&mut self, pair: (NuStyle, String)) {
+        self.len += pair.1.len();
         self.buffer.push(pair);
     }
 
@@ -27,32 +28,34 @@ impl StyledText {
     }
 }
 
-/// fshell syntax highlighter with command validation (like fish).
+/// Colours an input line.
+///
+/// Quotes, comments, here-documents and expansions are lexical, and the same
+/// in both grammars, so this pass finds them itself. Whether a word is a
+/// keyword, a stage or a command, and whether that command exists, depends on
+/// the grammar: those roles come from the line's analysis, which parsed it
+/// with the engine that would run it.
 pub struct FshellHighlighter {
-    builtins: FxHashSet<String>,
     alias_state: Option<Arc<crate::alias_expansion::AliasExpansionState>>,
     theme: Arc<Theme>,
-    env: Option<Env>,
+}
+
+impl Default for FshellHighlighter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FshellHighlighter {
-    pub fn new(builtins: Vec<String>) -> Self {
-        let builtins = builtins.into_iter().collect();
+    pub fn new() -> Self {
         Self {
-            builtins,
             alias_state: None,
             theme: Arc::new(Theme::default_theme()),
-            env: None,
         }
     }
 
     pub fn with_theme(mut self, theme: Arc<Theme>) -> Self {
         self.theme = theme;
-        self
-    }
-
-    pub fn with_env(mut self, env: Env) -> Self {
-        self.env = Some(env);
         self
     }
 
@@ -68,47 +71,13 @@ impl FshellHighlighter {
         self
     }
 
-    fn is_user_function(&self, token: &str) -> bool {
-        if let Some(ref env) = self.env {
-            return env.fns.read().contains_key(token);
-        }
-        false
-    }
-
-    fn is_external_command(&self, token: &str) -> bool {
-        if let Some(ref env) = self.env {
-            let env_path = Some(env.vars.read()).and_then(|vars| {
-                if let Some(fshell_core::Val::String(s)) = vars.get("PATH") {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            });
-            return fshell_engine::is_external_command_at(token, env_path.as_deref(), &env.cwd());
-        }
-        false
-    }
-
-    fn classify_token(&self, tok: &str) -> NuStyle {
-        let s = &self.theme.syntax;
-        match tok {
-            "let" | "fn" | "match" | "try" | "catch" | "finally" | "with" | "caps" | "true"
-            | "false" | "null" | "if" | "else" | "while" | "source" | "unsafe" => {
-                s.keyword.to_style_bold()
-            }
-            "filter" | "map" | "sort" | "grep" | "count" | "limit" => s.pipe.to_style(),
-            _ if tok.starts_with('@') => s.variable.to_style(),
-            _ => s.normal_text.to_style(),
-        }
-    }
-
-    /// Tokenizer that emits ratatui styles natively — avoids the reedline
-    /// `StyledText(Vec<(NuStyle,String)>)` + per-frame `convert_ansi_style`
-    /// indirection on the ftui hot path (A3). Shares the same lexing logic
-    /// as `highlight()` but returns `Vec<ratatui::text::Span>` directly.
-    pub fn highlight_ratatui(&self, line: &str) -> Vec<ratatui::text::Span<'static>> {
-        let styled = self.highlight(line, 0);
-        styled
+    /// [`Self::highlight`] in ratatui styles, for the line editor.
+    pub fn highlight_ratatui(
+        &self,
+        line: &str,
+        words: &[Word],
+    ) -> Vec<ratatui::text::Span<'static>> {
+        self.highlight(line, words)
             .buffer
             .into_iter()
             .map(|(ns, s)| {
@@ -118,45 +87,44 @@ impl FshellHighlighter {
             .collect()
     }
 
-    fn flush_token(&self, token: &mut String, styled: &mut StyledText, is_first_word: &mut bool) {
+    fn role_style(&self, role: Role) -> NuStyle {
+        let s = &self.theme.syntax;
+        match role {
+            Role::Keyword => s.keyword.to_style_bold(),
+            Role::Stage => s.pipe.to_style(),
+            Role::Command(CommandKind::Builtin | CommandKind::Alias) => s.builtin.to_style_bold(),
+            Role::Command(CommandKind::Function | CommandKind::External) => {
+                s.function.to_style_bold()
+            }
+            Role::Command(CommandKind::Dynamic) => s.variable.to_style(),
+            Role::Command(CommandKind::Missing) => s.unknown_command.to_style_bold(),
+        }
+    }
+
+    fn flush_token(&self, token: &mut String, styled: &mut StyledText, words: &[Word]) {
         if token.is_empty() {
             return;
         }
-        let tok = token.clone();
+        let tok = std::mem::take(token);
+        let start = styled.len;
+        let end = start + tok.len();
         let s = &self.theme.syntax;
-        let is_alias = self.alias_state.as_ref().is_some_and(|a| a.is_alias(&tok));
-        let style = if self.builtins.contains(&tok) || is_alias {
-            s.builtin.to_style_bold()
+        let role = words
+            .iter()
+            .find(|word| word.range.offset() < end && start < word.range.end())
+            .map(|word| word.role);
+        let style = if let Some(role) = role {
+            self.role_style(role)
         } else if tok.starts_with('$') || tok.starts_with('@') {
             s.variable.to_style()
         } else if is_number(&tok) {
             s.number.to_style()
         } else if is_operator(&tok) {
             s.operator.to_style_bold()
-        } else if *is_first_word
-            && !tok.starts_with('-')
-            && !tok.starts_with('/')
-            && !tok.starts_with('.')
-            && !tok.starts_with('~')
-            && !tok.starts_with('#')
-            && !tok.starts_with('|')
-            && !tok.starts_with('\"')
-            && !tok.starts_with('\'')
-        {
-            // First word on the line that isn't a flag, path, or keyword — check if it's a known command
-            if is_keyword(&tok) {
-                s.keyword.to_style_bold()
-            } else if self.is_user_function(&tok) || self.is_external_command(&tok) {
-                s.function.to_style_bold()
-            } else {
-                s.unknown_command.to_style_bold()
-            }
         } else {
-            self.classify_token(&tok)
+            s.normal_text.to_style()
         };
         styled.push((style, tok));
-        token.clear();
-        *is_first_word = false;
     }
 }
 
@@ -203,36 +171,6 @@ fn is_operator(s: &str) -> bool {
     )
 }
 
-fn is_keyword(token: &str) -> bool {
-    matches!(
-        token,
-        "let"
-            | "fn"
-            | "match"
-            | "try"
-            | "catch"
-            | "with"
-            | "caps"
-            | "true"
-            | "false"
-            | "null"
-            | "if"
-            | "else"
-            | "while"
-            | "source"
-            | "unsafe"
-            | "filter"
-            | "map"
-            | "sort"
-            | "grep"
-            | "count"
-            | "limit"
-            | "return"
-            | "exit"
-            | "quit"
-    )
-}
-
 impl FshellHighlighter {
     /// Highlight a whole buffer.
     ///
@@ -240,7 +178,7 @@ impl FshellHighlighter {
     /// here-document in one command cannot tint the next one. The concatenation
     /// of the returned spans is always exactly `input`; styling never drops or
     /// invents a character.
-    pub fn highlight(&self, input: &str, _cursor: usize) -> StyledText {
+    pub fn highlight(&self, input: &str, words: &[Word]) -> StyledText {
         let mut styled = StyledText::new();
         let s = &self.theme.syntax;
         let comment_style = s.comment.to_style();
@@ -253,7 +191,6 @@ impl FshellHighlighter {
 
         let chars: Vec<char> = input.chars().collect();
         let mut current_token = String::new();
-        let mut is_first = true;
         let mut in_single = false;
         let mut in_double = false;
         let mut escaped = false;
@@ -294,7 +231,6 @@ impl FshellHighlighter {
                     styled.push((string_style, span));
                 }
                 i = end;
-                is_first = true;
                 if matched {
                     heredoc = None;
                 }
@@ -324,7 +260,7 @@ impl FshellHighlighter {
                 && chars[i + 1] == c
                 && chars[i + 2] == c
             {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 triple = Some((i, c));
                 i += 3;
                 continue;
@@ -349,6 +285,12 @@ impl FshellHighlighter {
 
             if in_double {
                 if c == '\\' {
+                    if matches!(
+                        chars.get(i + 1),
+                        Some('n' | 't' | 'r' | '\\' | '"' | '0' | 'x' | 'u')
+                    ) {
+                        styled.push((string_style, std::mem::take(&mut current_token)));
+                    }
                     current_token.push(c);
                     i += 1;
                     if let Some(&nc) = chars.get(i) {
@@ -403,7 +345,7 @@ impl FshellHighlighter {
             }
 
             if c == '#' && current_token.is_empty() {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 let start = i;
                 while i < chars.len() && chars[i] != '\n' {
                     i += 1;
@@ -415,7 +357,7 @@ impl FshellHighlighter {
             if c == '<' && chars.get(i + 1) == Some(&'<') {
                 let rest: String = chars[i..].iter().collect();
                 if let Some(spec) = fshell_core::scan_heredoc_delimiter(&rest) {
-                    self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                    self.flush_token(&mut current_token, &mut styled, words);
                     let consumed_chars = rest[..spec.consumed].chars().count();
                     styled.push((string_style, chars[i..i + consumed_chars].iter().collect()));
                     i += consumed_chars;
@@ -425,7 +367,7 @@ impl FshellHighlighter {
             }
 
             if c == '$' && chars.get(i + 1) == Some(&'(') && chars.get(i + 2) == Some(&'(') {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 current_token.push_str("$((");
                 arithmetic_depth = 2;
                 i += 3;
@@ -446,7 +388,7 @@ impl FshellHighlighter {
             }
 
             if c == '$' && chars.get(i + 1) == Some(&'{') {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 current_token.push_str("${");
                 parameter_depth = 1;
                 i += 2;
@@ -467,7 +409,7 @@ impl FshellHighlighter {
             }
 
             if c == '$' {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 let mut name = String::from("$");
                 i += 1;
                 if i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
@@ -489,14 +431,14 @@ impl FshellHighlighter {
             }
 
             if c == '\'' {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 current_token.push('\'');
                 in_single = true;
                 i += 1;
                 continue;
             }
             if c == '"' {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 current_token.push('"');
                 in_double = true;
                 i += 1;
@@ -504,7 +446,7 @@ impl FshellHighlighter {
             }
 
             if c == '`' {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 let start = i;
                 i += 1;
                 while i < chars.len() {
@@ -523,15 +465,14 @@ impl FshellHighlighter {
             }
 
             if c == '|' {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 styled.push((pipe_style, "|".to_string()));
-                is_first = true;
                 i += 1;
                 continue;
             }
 
             if c == ';' || c == '&' {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 let mut text = String::from(c);
                 i += 1;
                 if c == '&' && i < chars.len() && chars[i] == '&' {
@@ -539,20 +480,18 @@ impl FshellHighlighter {
                     i += 1;
                 }
                 styled.push((plain_style, text));
-                is_first = true;
                 continue;
             }
 
             if c == '\n' {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 styled.push((plain_style, "\n".to_string()));
-                is_first = true;
                 i += 1;
                 continue;
             }
 
             if c.is_whitespace() {
-                self.flush_token(&mut current_token, &mut styled, &mut is_first);
+                self.flush_token(&mut current_token, &mut styled, words);
                 styled.push((plain_style, c.to_string()));
                 i += 1;
                 continue;
@@ -579,7 +518,7 @@ impl FshellHighlighter {
                 styled.push((string_style, current_token));
             }
         } else {
-            self.flush_token(&mut current_token, &mut styled, &mut is_first);
+            self.flush_token(&mut current_token, &mut styled, words);
         }
 
         if let Some(ref alias_state) = self.alias_state {
@@ -603,79 +542,129 @@ impl FshellHighlighter {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "a missing span is the failure these tests report"
+)]
 mod tests {
     use super::*;
+    use fshell_core::span::SpanRange;
 
-    #[test]
-    fn test_highlight_keywords() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string()]);
-        let result = hl.highlight("let x = 42", 0);
-        assert!(!result.buffer.is_empty());
+    fn word(offset: usize, len: usize, role: Role) -> Word {
+        Word {
+            range: SpanRange::new(offset, len),
+            role,
+        }
+    }
+
+    fn style_of<'a>(text: &'a StyledText, piece: &str) -> &'a NuStyle {
+        &text.buffer.iter().find(|(_, s)| s == piece).unwrap().0
     }
 
     #[test]
-    fn test_highlight_multibyte() {
-        let hl = FshellHighlighter::new(vec![]);
-        // Emoji is 4 bytes but 1 char — char_indices tracks both
-        let result = hl.highlight("let x = \"\u{1f680}\"", 0);
-        assert!(!result.buffer.is_empty());
-        // Verify the emoji is in the output intact
-        let raw = result.raw_string();
-        assert!(raw.contains('\u{1f680}'));
-    }
-
-    #[test]
-    fn test_highlight_comments() {
-        let hl = FshellHighlighter::new(vec![]);
-        let result = hl.highlight("ls # comment", 0);
-        let last = result.buffer.last().unwrap();
-        assert!(last.1.contains("# comment"));
-    }
-
-    #[test]
-    fn test_highlight_variables() {
-        let hl = FshellHighlighter::new(vec![]);
-        let result = hl.highlight("echo $HOME", 0);
-        let raw = result.raw_string();
-        assert!(raw.contains("$HOME"));
-    }
-
-    #[test]
-    fn test_highlight_builtins() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string(), "cd".to_string()]);
-        let result = hl.highlight("ls -la", 0);
-        // First token should be "ls"
-        assert_eq!(result.buffer[0].1, "ls");
-    }
-
-    #[test]
-    fn test_highlight_raw_string() {
-        let hl = FshellHighlighter::new(vec![]);
-        let result = hl.highlight(r##"let x = r#"hello"#"##, 0);
-        let raw = result.raw_string();
-        assert!(
-            raw.contains("hello"),
-            "raw string content should be present: {:?}",
-            raw
-        );
-    }
-
-    #[test]
-    fn test_highlight_heredoc_start() {
-        let hl = FshellHighlighter::new(vec![]);
-        let input = "cat << EOF\nhello\nEOF\n";
-        let result = hl.highlight(input, 0);
+    fn every_role_has_its_theme_style() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        let input = "if a b c d e f g";
+        let roles = [
+            ("if", Role::Keyword, s.keyword.to_style_bold()),
+            ("a", Role::Stage, s.pipe.to_style()),
+            (
+                "b",
+                Role::Command(CommandKind::Builtin),
+                s.builtin.to_style_bold(),
+            ),
+            (
+                "c",
+                Role::Command(CommandKind::Alias),
+                s.builtin.to_style_bold(),
+            ),
+            (
+                "d",
+                Role::Command(CommandKind::Function),
+                s.function.to_style_bold(),
+            ),
+            (
+                "e",
+                Role::Command(CommandKind::External),
+                s.function.to_style_bold(),
+            ),
+            (
+                "f",
+                Role::Command(CommandKind::Dynamic),
+                s.variable.to_style(),
+            ),
+            (
+                "g",
+                Role::Command(CommandKind::Missing),
+                s.unknown_command.to_style_bold(),
+            ),
+        ];
+        let words: Vec<Word> = roles
+            .iter()
+            .map(|(piece, role, _)| {
+                let offset = input.find(&format!(" {piece}")).map_or(0, |at| at + 1);
+                word(offset, piece.len(), *role)
+            })
+            .collect();
+        let result = hl.highlight(input, &words);
         assert_eq!(result.raw_string(), input);
-        assert!(
-            result.buffer.iter().any(|(_, s)| s.contains("EOF")),
-            "heredoc marker should be highlighted: {:?}",
-            result.buffer
-        );
+        for (piece, _, style) in roles {
+            assert_eq!(style_of(&result, piece), &style, "style of {piece:?}");
+        }
     }
 
     #[test]
-    fn test_highlight_is_lossless() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string()]);
+    fn a_word_without_a_role_is_never_a_command_or_keyword() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        let result = hl.highlight("if sort zzz", &[]);
+        for piece in ["if", "sort", "zzz"] {
+            assert_eq!(
+                style_of(&result, piece),
+                &s.normal_text.to_style(),
+                "{piece:?} has no role"
+            );
+        }
+    }
+
+    #[test]
+    fn roles_follow_byte_offsets_past_multibyte_text() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        let input = "echo \"è\" | grep x";
+        let grep = input.find("grep").unwrap();
+        let result = hl.highlight(
+            input,
+            &[word(grep, 4, Role::Command(CommandKind::External))],
+        );
+        assert_eq!(style_of(&result, "grep"), &s.function.to_style_bold());
+        assert_eq!(style_of(&result, "echo"), &s.normal_text.to_style());
+    }
+
+    #[test]
+    fn lexical_classes_are_found_without_an_analysis() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        let result = hl.highlight("echo $HOME 42 == 'q' # note", &[]);
+        assert_eq!(style_of(&result, "$HOME"), &s.variable.to_style());
+        assert_eq!(style_of(&result, "42"), &s.number.to_style());
+        assert_eq!(style_of(&result, "=="), &s.operator.to_style_bold());
+        assert_eq!(style_of(&result, "'q'"), &s.string.to_style());
+        assert_eq!(style_of(&result, "# note"), &s.comment.to_style());
+    }
+
+    #[test]
+    fn escapes_in_double_quotes_are_their_own_span() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        let result = hl.highlight(r#""hello\nworld""#, &[]);
+        assert_eq!(style_of(&result, r"\n"), &s.escape.to_style_bold());
+    }
+
+    #[test]
+    fn highlighting_is_lossless() {
+        let hl = FshellHighlighter::new();
         for input in [
             "cat <<EOF\n    indented\n      more\nEOF\n",
             "cat <<-'EOF'\n\tvalue\n\tEOF\n",
@@ -690,9 +679,11 @@ mod tests {
             "let x = r#\"a \"b\" c\"#\n",
             "cat <<EOF\r\nbody\r\nEOF\r\n",
             "echo `date\n +%s`\n",
+            "let x = \"\u{1f680}\"",
+            "è",
         ] {
             assert_eq!(
-                hl.highlight(input, 0).raw_string(),
+                hl.highlight(input, &[]).raw_string(),
                 input,
                 "highlighting lost characters for {input:?}"
             );
@@ -700,170 +691,58 @@ mod tests {
     }
 
     #[test]
-    fn test_highlight_heredoc_state_does_not_leak() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string()]);
-        let theme = Theme::default_theme();
-
-        let heredoc = hl.highlight("cat <<EOF\nbody\nEOF\n", 0);
-        assert_eq!(heredoc.raw_string(), "cat <<EOF\nbody\nEOF\n");
-
-        let next = hl.highlight("ls\n", 0);
-        let ls = next
-            .buffer
-            .iter()
-            .find(|(_, s)| s == "ls")
-            .expect("ls span");
-        assert_ne!(
-            ls.0,
-            theme.syntax.string.to_style(),
-            "a previous heredoc must not tint the next buffer"
-        );
+    fn a_heredoc_does_not_tint_the_next_buffer() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        hl.highlight("cat <<EOF\nbody\nEOF\n", &[]);
+        let next = hl.highlight("ls\n", &[]);
+        assert_eq!(style_of(&next, "ls"), &s.normal_text.to_style());
     }
 
     #[test]
-    fn test_highlight_heredoc_terminator_is_the_whole_line() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string()]);
-        let theme = Theme::default_theme();
+    fn only_an_exact_delimiter_line_ends_a_heredoc() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
         let input = "cat <<EOF\nEOF   \nEOF\nls\n";
-        let result = hl.highlight(input, 0);
+        let result = hl.highlight(input, &[]);
         assert_eq!(result.raw_string(), input);
-        let ls = result
-            .buffer
-            .iter()
-            .find(|(_, s)| s == "ls")
-            .expect("ls span");
-        assert_ne!(
-            ls.0,
-            theme.syntax.string.to_style(),
-            "only an exact delimiter line ends the body"
-        );
+        assert_eq!(style_of(&result, "EOF   \n"), &s.string.to_style());
+        assert_eq!(style_of(&result, "ls"), &s.normal_text.to_style());
     }
 
     #[test]
-    fn test_highlight_triple_quoted_body_is_one_string_span() {
-        let hl = FshellHighlighter::new(vec!["echo".to_string()]);
-        let theme = Theme::default_theme();
+    fn a_triple_quoted_body_is_one_string_span() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
         let input = "let q = \"\"\"\n  multi\n  line\n\"\"\"\necho q\n";
-        let result = hl.highlight(input, 0);
-        assert_eq!(result.raw_string(), input);
-        let body = result
-            .buffer
-            .iter()
-            .find(|(_, s)| s.contains("multi"))
-            .expect("body span");
-        assert_eq!(body.0, theme.syntax.string.to_style());
-        let echo = result
-            .buffer
-            .iter()
-            .find(|(_, s)| s == "echo")
-            .expect("echo");
-        assert_eq!(echo.0, theme.syntax.builtin.to_style_bold());
-    }
-
-    #[test]
-    fn test_highlight_comment_stops_at_the_newline() {
-        let hl = FshellHighlighter::new(vec!["echo".to_string()]);
-        let theme = Theme::default_theme();
-        let input = "# comment\necho hi\n";
-        let result = hl.highlight(input, 0);
-        assert_eq!(result.raw_string(), input);
-        let echo = result
-            .buffer
-            .iter()
-            .find(|(_, s)| s == "echo")
-            .expect("echo");
-        assert_eq!(echo.0, theme.syntax.builtin.to_style_bold());
-    }
-
-    #[test]
-    fn test_highlight_escape_seq() {
-        let hl = FshellHighlighter::new(vec![]);
-        let result = hl.highlight(r#""hello\nworld""#, 0);
-        let raw = result.raw_string();
-        assert!(raw.contains("hello"), "string content should be present");
-        assert!(raw.contains(r#"\n"#), "escape sequence should be present");
-    }
-
-    #[test]
-    fn test_highlight_invalid_command_is_red() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string(), "cd".to_string()]);
-        let result = hl.highlight("zzzunknown", 0);
-        // The first (and only) token should be colored with unknown_command color
-        assert_eq!(result.buffer[0].1, "zzzunknown");
-        let theme = Theme::default_theme();
+        let result = hl.highlight(input, &[]);
         assert_eq!(
-            result.buffer[0].0,
-            theme.syntax.unknown_command.to_style_bold()
+            style_of(&result, "\"\"\"\n  multi\n  line\n\"\"\""),
+            &s.string.to_style()
         );
     }
 
     #[test]
-    fn test_highlight_known_builtin_not_red() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string(), "cd".to_string()]);
-        let result = hl.highlight("ls -la", 0);
-        // First token should be builtin color, not unknown_command
-        assert_eq!(result.buffer[0].1, "ls");
-        let theme = Theme::default_theme();
-        assert_eq!(result.buffer[0].0, theme.syntax.builtin.to_style_bold());
+    fn a_comment_stops_at_the_newline() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        let result = hl.highlight("# comment\necho hi\n", &[]);
+        assert_eq!(style_of(&result, "# comment"), &s.comment.to_style());
+        assert_eq!(style_of(&result, "echo"), &s.normal_text.to_style());
     }
 
     #[test]
-    fn test_highlight_argument_not_red() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string()]);
-        let result = hl.highlight("ls foo", 0);
-        // Second token should not be unknown_command color
-        let arg = result.buffer.iter().find(|(_, s)| s == "foo");
-        assert!(arg.is_some(), "argument foo should be present");
-        let theme = Theme::default_theme();
-        assert_ne!(
-            arg.unwrap().0,
-            theme.syntax.unknown_command.to_style_bold(),
-            "argument should not be unknown_command color"
-        );
+    fn a_raw_string_is_one_span() {
+        let hl = FshellHighlighter::new();
+        let s = Theme::default_theme().syntax;
+        let result = hl.highlight(r##"let x = r#"hello"#"##, &[]);
+        assert_eq!(style_of(&result, r##"r#"hello"#"##), &s.string.to_style());
     }
 
     #[test]
-    fn test_highlight_keyword_not_red() {
-        let hl = FshellHighlighter::new(vec![]);
-        let result = hl.highlight("let x = 42", 0);
-        // First token is a keyword, should be keyword color
-        assert_eq!(result.buffer[0].1, "let");
-        let theme = Theme::default_theme();
-        assert_eq!(result.buffer[0].0, theme.syntax.keyword.to_style_bold());
-    }
-
-    #[test]
-    fn test_highlight_pipe_resets_command_validation() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string(), "grep".to_string()]);
-        let result = hl.highlight("ls | grep", 0);
-        let ls = result.buffer.iter().find(|(_, s)| s == "ls").unwrap();
-        let grep = result.buffer.iter().find(|(_, s)| s == "grep").unwrap();
-        let theme = Theme::default_theme();
-        assert_eq!(
-            ls.0,
-            theme.syntax.builtin.to_style_bold(),
-            "ls should be builtin color"
-        );
-        assert_eq!(
-            grep.0,
-            theme.syntax.builtin.to_style_bold(),
-            "grep after pipe should be builtin color"
-        );
-    }
-
-    #[test]
-    fn test_highlight_accented_unicode_characters() {
-        let hl = FshellHighlighter::new(vec!["ls".to_string()]);
-        let result = hl.highlight("è", 0);
-        assert_eq!(result.buffer.len(), 1);
-        assert_eq!(result.buffer[0].1, "è");
-
-        let result2 = hl.highlight("echo è à é ì ò ù", 0);
-        let text: String = result2.buffer.iter().map(|(_, s)| s.as_str()).collect();
-        assert_eq!(text, "echo è à é ì ò ù");
-
-        let spans = hl.highlight_ratatui("è");
-        assert_eq!(spans.len(), 1);
+    fn ratatui_spans_keep_unicode_text() {
+        let hl = FshellHighlighter::new();
+        let spans = hl.highlight_ratatui("è", &[]);
         assert_eq!(spans[0].content, "è");
     }
 }

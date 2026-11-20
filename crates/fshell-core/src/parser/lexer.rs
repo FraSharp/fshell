@@ -3,6 +3,7 @@
 
 use super::Closer;
 use crate::span::{SourceFile, Span, SpanRange};
+use crate::syntax::{SyntaxClass, SyntaxSpan};
 use crate::{ParseError, Parser};
 use std::sync::Arc;
 
@@ -32,6 +33,44 @@ impl Parser {
             heredoc_bodies: Vec::new(),
             saw_native_construct: false,
             source: None,
+            syntax: None,
+        }
+    }
+
+    /// Record the role of each word the parse consumes, for
+    /// [`Parser::take_syntax`].
+    pub fn recording_syntax(mut self) -> Self {
+        self.syntax = Some(Vec::new());
+        self
+    }
+
+    /// The roles recorded so far, in source order. Words an abandoned
+    /// alternative consumed are not among them.
+    pub fn take_syntax(&mut self) -> Vec<SyntaxSpan> {
+        let mut spans = self.syntax.take().unwrap_or_default();
+        spans.sort_by_key(|span| span.range.offset());
+        spans
+    }
+
+    /// Give the characters `start..end` the role `class`.
+    pub(crate) fn note_syntax(&mut self, start: usize, end: usize, class: SyntaxClass) {
+        if start >= end {
+            return;
+        }
+        let from = self.byte_offset(start);
+        let to = self.byte_offset(end);
+        if let Some(spans) = self.syntax.as_mut() {
+            spans.push(SyntaxSpan::new(SpanRange::new(from, to - from), class));
+        }
+    }
+
+    /// Move the cursor back to `pos`, forgetting what was recorded past it:
+    /// the text there is about to be parsed again.
+    pub(crate) fn rewind(&mut self, pos: usize) {
+        self.pos = pos;
+        let from = self.byte_offset(pos);
+        if let Some(spans) = self.syntax.as_mut() {
+            spans.retain(|span| span.range.offset() < from);
         }
     }
 
@@ -350,7 +389,9 @@ impl Parser {
         {
             return false;
         }
+        let start = self.pos;
         self.pos = temp_pos;
+        self.note_syntax(start, temp_pos, SyntaxClass::Keyword);
         true
     }
 

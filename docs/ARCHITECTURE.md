@@ -407,7 +407,7 @@ renders every `Diagnostic` through one `Sink`. A sink resolves the configured fo
 
 `Auto` is human on a terminal and compact everywhere else, so a redirected stderr is grep-able and an interactive shell still draws the excerpt. `ColorChoice` resolves colour for the same destination, `NO_COLOR` and `TERM=dumb` are honoured through one resolver, and the width comes from `COLUMNS`, then the terminal, then 100. A record's `rendered` text is always human, colourless, width 100 and unicode, so it does not depend on where the record was printed.
 
-`miette` is used only here, behind a borrowed adapter over the model. `Code::posix_presentation` is exhaustive, so a new code cannot reach a POSIX run without deciding whether it is written exactly, plainly, or through the rich report. The explain format prints a code's metadata, related codes and `docs_url`, which anchors its section in the generated `docs/ERRORS.md`; human and compact reports stay terse and do not print the link.
+`annotate-snippets` draws the framed report, and is used only here. `Code::posix_presentation` is exhaustive, so a new code cannot reach a POSIX run without deciding whether it is written exactly, plainly, or through the rich report. The explain format prints a code's metadata, related codes and `docs_url`, which anchors its section in the generated `docs/ERRORS.md`; human and compact reports stay terse and do not print the link.
 
 ### fshell-sandbox
 prepares kernel confinement for external commands, which `fshell-bridge` installs on the ordinary child process:
@@ -415,7 +415,9 @@ prepares kernel confinement for external commands, which `fshell-bridge` install
 - **macOS**: an SBPL (Seatbelt) profile compiled in the parent and entered with `sandbox_init` before `exec`.
 
 ### fshell-repl
-the interactive terminal frontend. integrates Reedline for line editing, FTUI for TUI rendering, interactive configuration visual editor (`config tui`), prompt customizer studio, SQLite history storage, fuzzy completion menus, and real-time syntax highlighting.
+the interactive terminal frontend: its own line editor (FTUI) drawn with Ratatui, the interactive configuration editor (`config tui`), the prompt customizer, the history explorer, fuzzy completion menus, and live line analysis.
+
+On every edit the editor asks `fshell_engine::line::analyse_line` what the line would do. The line is parsed by the engine that would run it, routed exactly as the prompt routes it: the native parser records the role it gave each word (`fshell_core::syntax`), and a line native refuses and POSIX accepts is read by the POSIX analyser that `fshell-posix` registers, which takes the command names from the brush AST and treats a word token no AST word covers as a reserved word. Command names are resolved in dispatch order, and every pipeline is checked against its producers' record schemas (`fshell_engine::shape`) with the names the line itself binds counted as bound. The highlighter colours words from these roles and finds only the lexical classes (quotes, expansions, comments, here-documents) itself, so it holds no keyword or command list and cannot disagree with what Enter does.
 
 The ordinary FTUI prompt uses a stream-oriented Ratatui backend. It saves the
 terminal's current cursor as an opaque origin, emits frame rows from that origin,

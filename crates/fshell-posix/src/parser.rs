@@ -11,7 +11,7 @@ pub struct ParsedScript {
 }
 
 /// Strip a leading `#!` shebang line, which is not part of the grammar.
-fn strip_shebang(source: &str) -> &str {
+pub(crate) fn strip_shebang(source: &str) -> &str {
     if let Some(first_nl) = source.find('\n') {
         if source[..first_nl].starts_with("#!") {
             &source[first_nl + 1..]
@@ -25,7 +25,7 @@ fn strip_shebang(source: &str) -> &str {
     }
 }
 
-fn posix_parser_options() -> ParserOptions {
+pub(crate) fn posix_parser_options() -> ParserOptions {
     ParserOptions {
         enable_extended_globbing: false,
         posix_mode: true,

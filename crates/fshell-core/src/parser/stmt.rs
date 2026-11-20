@@ -5,6 +5,7 @@ use super::Closer;
 use crate::ast::*;
 use crate::expand_braces;
 use crate::span::{Span, SpanRange};
+use crate::syntax::SyntaxClass;
 use crate::{ParseError, Parser};
 
 use super::PendingHeredoc;
@@ -609,7 +610,7 @@ impl Parser {
                                         continue;
                                     }
                                 }
-                                self.pos = saved;
+                                self.rewind(saved);
                                 break;
                             }
                             // Parse the rest as a pipeline stage
@@ -2064,7 +2065,7 @@ impl Parser {
                 }
                 if peek_pos < self.input.len() && self.input[peek_pos] == '=' {
                     if peek_pos + 1 < self.input.len() && self.input[peek_pos + 1] == '=' {
-                        self.pos = saved_pos;
+                        self.rewind(saved_pos);
                         break;
                     }
                     for _ in 0..ident_len {
@@ -2077,7 +2078,7 @@ impl Parser {
                     self.skip_horizontal_whitespace();
                     continue;
                 } else {
-                    self.pos = saved_pos;
+                    self.rewind(saved_pos);
                     break;
                 }
             } else {
@@ -2106,21 +2107,7 @@ impl Parser {
             };
             return Ok(PipelineStage::BoundaryOperator { format });
         }
-        let name = self.parse_command_name()?;
-        reject_posix_reserved_word(&name, self.ast_span_from(start))?;
-        self.skip_horizontal_whitespace();
-        let has_flag = {
-            let mut p = self.pos;
-            while p < self.input.len() && (self.input[p] == ' ' || self.input[p] == '\t') {
-                p += 1;
-            }
-            p < self.input.len() && self.input[p] == '-'
-        };
-        let mut stage = self.parse_stage_inner(name, has_flag, inline_env)?;
-        if let PipelineStage::CommandCall { span, .. } = &mut stage {
-            *span = self.ast_span_from(start);
-        }
-        Ok(stage)
+        self.parse_named_stage(start, inline_env)
     }
 
     pub(crate) fn parse_pipeline_stage_with_env(
@@ -2129,7 +2116,19 @@ impl Parser {
     ) -> Result<PipelineStage, ParseError> {
         self.skip_whitespace();
         let start = self.pos;
+        self.parse_named_stage(start, inline_env)
+    }
+
+    /// The stage whose name starts at the cursor; `start` is where the stage,
+    /// with any inline assignments, began.
+    fn parse_named_stage(
+        &mut self,
+        start: usize,
+        inline_env: Vec<(String, Expr)>,
+    ) -> Result<PipelineStage, ParseError> {
+        let name_start = self.pos;
         let name = self.parse_command_name()?;
+        let name_end = self.pos;
         reject_posix_reserved_word(&name, self.ast_span_from(start))?;
         self.skip_horizontal_whitespace();
         let has_flag = {
@@ -2140,9 +2139,14 @@ impl Parser {
             p < self.input.len() && self.input[p] == '-'
         };
         let mut stage = self.parse_stage_inner(name, has_flag, inline_env)?;
-        if let PipelineStage::CommandCall { span, .. } = &mut stage {
-            *span = self.ast_span_from(start);
-        }
+        let class = match &mut stage {
+            PipelineStage::CommandCall { span, .. } => {
+                *span = self.ast_span_from(start);
+                SyntaxClass::Command
+            }
+            _ => SyntaxClass::Stage,
+        };
+        self.note_syntax(name_start, name_end, class);
         Ok(stage)
     }
 
