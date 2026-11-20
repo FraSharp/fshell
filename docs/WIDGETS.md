@@ -176,6 +176,7 @@ an interactive full-screen TUI for analyzing command history:
 - **panes**: <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> move focus between search, list and preview; the footer only lists the keys the focused pane answers to.
 - **scrolling**: the wheel scrolls the pane it points at, a click selects a row, <kbd>j</kbd>/<kbd>k</kbd> (or the arrows) move the selection, <kbd>PageUp</kbd>/<kbd>PageDown</kbd> move a screenful, <kbd>g</kbd>/<kbd>G</kbd> jump to the newest or oldest loaded row. the window always follows the selection.
 - **paging**: the ledger is read a page at a time, so the title reads `Commands (200+)` when older rows are still on disk; reaching the end of the loaded rows asks for the next page.
+- **results**: a command whose result this session kept shows it in the preview: its `out` number, how many items it holds, its fields and its first items.
 - **actions**: <kbd>Enter</kbd> runs the selected command, <kbd>e</kbd> (or <kbd>Ctrl+E</kbd>) opens it in the editor, <kbd>Esc</kbd> / <kbd>Ctrl+C</kbd> leaves without running anything.
 
 ### live line analysis

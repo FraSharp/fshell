@@ -47,6 +47,8 @@ const GIT_LOG: &[&str] = &[
     "oid", "short", "author", "email", "time", "subject", "message", "parents",
 ];
 
+const OUT_LIST: &[&str] = &["number", "id", "command", "items", "size"];
+
 pub(crate) fn ls_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
     Some(LS)
 }
@@ -81,6 +83,14 @@ pub(crate) fn git_schema(args: &[Val]) -> Option<&'static [&'static str]> {
         Some("status") => Some(GIT_STATUS),
         _ => None,
     }
+}
+
+/// `out --list` lists the kept results; otherwise `out` emits a kept result,
+/// whose shape is whatever its command produced.
+pub(crate) fn out_schema(args: &[Val]) -> Option<&'static [&'static str]> {
+    args.iter()
+        .any(|arg| matches!(arg.to_text().as_str(), "--list" | "-l"))
+        .then_some(OUT_LIST)
 }
 
 #[cfg(test)]

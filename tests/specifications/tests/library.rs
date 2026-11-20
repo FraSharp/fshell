@@ -15,6 +15,7 @@ mod digest_text;
 mod evaluation_effects;
 mod file_colors;
 mod invocation_state;
+mod kept_results;
 mod line_analysis;
 mod native_evaluation;
 mod native_parsing;

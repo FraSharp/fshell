@@ -531,7 +531,7 @@ $_ | map path size | limit 5      # `$rows` and `$_` are the same list
 1 + 2                             # `$_` is now 3
 ```
 
-a command that emits bytes (an external program, `cat`) and one whose result is empty leave `_` unchanged, so `_` names the last result rather than the last command. `_` is a shell variable, not an exported one.
+a command that emits bytes (an external program, `cat`) and one whose result is empty leave `_` unchanged, so `_` names the last result rather than the last command. `_` is a shell variable, not an exported one. the interactive shell also keeps the results before the last one; `out` reaches them (see `docs/BUILTINS.md`).
 
 ### special variables
 

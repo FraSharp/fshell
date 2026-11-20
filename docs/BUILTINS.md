@@ -13,7 +13,8 @@ this document is the definitive reference for all built-in commands in fshell (`
 - [process management & job control](#process-management--job-control)
 - [data streams & transformation](#data-streams--transformation)
 - [shell introspection & assistance](#shell-introspection--assistance)
-- [terminal multiplexing & integrations](#terminal-multiplexing--integrations)
+- [integrations](#integrations)
+- [additional builtins](#additional-builtins)
 - [feature-gated builtins](#feature-gated-builtins)
   - [sandbox & capabilities (`feature = "sandbox"`)](#sandbox--capabilities-feature--sandbox)
   - [secrets vault (`feature = "vault"`)](#secrets-vault-feature--vault)
@@ -532,6 +533,27 @@ one that replaced the shell process with `exec`.
 history --global | filter invocation == "command" | sort duration_ms desc | limit 5
 history --global --exit 1 | sort timestamp desc | map command | limit 20
 ```
+
+### `out`
+emits a result the interactive session showed earlier, without running its
+command again. the shell keeps each result it shows (a pipeline's records, an
+expression's value), numbered from 1 for the session: the last 100, up to
+64 MiB together. results stay in memory and end with the session, so nothing a
+command printed is written to disk.
+
+```fsh
+out                         # the last result, like `$_`
+out 3 | map name            # result 3
+out --back 2                # the result before the last one
+out --id 812                # the result of the command `history` lists with id 812
+out --list                  # number, id, command, items and size of each kept result
+```
+
+a pipeline's records come out one by one, so `out` feeds `filter`, `map` and
+`sort` as the original command did. NUMBER, `--back`, `--id` and `--list` each
+choose what to emit; giving two is an invalid argument, and a result the session
+has not kept is not found. the history explorer shows a kept result beside the
+command that produced it.
 
 ---
 

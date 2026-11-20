@@ -1036,7 +1036,12 @@ pub async fn run_ftui_repl(
                                             .style(theme.widgets.title.to_style_bold()),
                                         Cell::from("Time")
                                             .style(theme.widgets.title.to_style_bold()),
+                                        Cell::from("Result")
+                                            .style(theme.widgets.title.to_style_bold()),
                                     ]);
+                                    // What `out` can reach for each entry this
+                                    // session showed a result for.
+                                    let kept = env.results.lock().newest_first();
 
                                     let rows: Vec<Row> = history_mgr
                                         .results
@@ -1086,6 +1091,20 @@ pub async fn run_ftui_repl(
                                                         .unwrap_or_else(|| "—".to_string()),
                                                 ),
                                                 Cell::from(time_str),
+                                                Cell::from(
+                                                    kept.iter()
+                                                        .find(|result| {
+                                                            result.history_id == Some(entry.id)
+                                                        })
+                                                        .map(|result| {
+                                                            format!(
+                                                                "out {} ({})",
+                                                                result.number,
+                                                                result.items()
+                                                            )
+                                                        })
+                                                        .unwrap_or_default(),
+                                                ),
                                             ])
                                             .style(style)
                                         })
@@ -1094,11 +1113,12 @@ pub async fn run_ftui_repl(
                                     let table = Table::new(
                                         rows,
                                         [
-                                            Constraint::Percentage(40),
-                                            Constraint::Percentage(25),
+                                            Constraint::Percentage(35),
+                                            Constraint::Percentage(20),
                                             Constraint::Length(8),
                                             Constraint::Length(10),
                                             Constraint::Length(20),
+                                            Constraint::Length(14),
                                         ],
                                     )
                                     .header(header)

@@ -21,7 +21,9 @@ use crate::terminal_mode::FullscreenTerminalGuard;
 use crate::tui::components::{KeyHint, ScrollState, SearchBarState, StatusFooter};
 use crate::tui::theme;
 use chrono::TimeZone;
+use fshell_core::Val;
 use fshell_core::theme::Theme;
+use fshell_engine::results::StoredResult;
 use fshell_terminal::FshellBackend;
 use fshell_terminal::input::{
     InputEvent, InputPoll, Key, KeyAction, Modifiers, MouseAction, MouseButton, MouseEvent,
@@ -36,7 +38,7 @@ use ratatui::{
 };
 use std::borrow::Cow;
 use std::io;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Rows per database read. Large enough that scrolling rarely waits, small
@@ -333,13 +335,22 @@ impl Preview {
         }
     }
 
-    fn ensure(&mut self, entry: &HistoryEntry, width: usize, theme: &Theme) {
+    fn ensure(
+        &mut self,
+        entry: &HistoryEntry,
+        result: Option<&StoredResult>,
+        width: usize,
+        theme: &Theme,
+    ) {
         if self.for_entry == Some(entry.id) && self.width == width {
             return;
         }
         self.for_entry = Some(entry.id);
         self.width = width;
         self.rows = preview_rows(entry, width, theme);
+        if let Some(result) = result {
+            result_rows(&mut self.rows, result, width, theme);
+        }
         self.scroll = ScrollState::new();
     }
 }
@@ -493,6 +504,68 @@ fn preview_rows(entry: &HistoryEntry, width: usize, theme: &Theme) -> Vec<Line<'
     rows
 }
 
+/// How many of a kept result's items the preview shows.
+const RESULT_PREVIEW_ITEMS: usize = 8;
+
+/// The result the session kept for the entry: how to reach it, its fields,
+/// and its first items, one row each.
+fn result_rows(rows: &mut Vec<Line<'static>>, result: &StoredResult, width: usize, theme: &Theme) {
+    let label_style = theme::muted_style(theme);
+    let items = match &result.value {
+        Val::List(items) => items.as_slice(),
+        value => std::slice::from_ref(value),
+    };
+    let count = match items.len() {
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
+    };
+    rows.push(Line::raw(""));
+    field_rows(
+        rows,
+        "Result",
+        &format!("out {} · {count}", result.number),
+        theme::title_style(theme),
+        label_style,
+        width,
+    );
+    if let Some(Val::Map(first)) = items.first() {
+        let fields: Vec<&str> = first.keys().map(|key| key.as_str()).collect();
+        field_rows(
+            rows,
+            "Fields",
+            &fields.join(", "),
+            Style::default(),
+            label_style,
+            width,
+        );
+    }
+    let value_width = width.saturating_sub(LABEL_WIDTH).max(8);
+    let indent = " ".repeat(LABEL_WIDTH);
+    for item in items.iter().take(RESULT_PREVIEW_ITEMS) {
+        let text = match item {
+            Val::Map(record) => record
+                .iter()
+                .map(|(key, value)| format!("{key}={}", value.to_text()))
+                .collect::<Vec<_>>()
+                .join("  "),
+            value => value.to_text(),
+        };
+        rows.push(Line::from(vec![
+            Span::raw(indent.clone()),
+            Span::raw(command_row(&text, value_width).into_owned()),
+        ]));
+    }
+    if items.len() > RESULT_PREVIEW_ITEMS {
+        rows.push(Line::from(vec![
+            Span::raw(indent),
+            Span::styled(
+                format!("… {} more", items.len() - RESULT_PREVIEW_ITEMS),
+                label_style,
+            ),
+        ]));
+    }
+}
+
 /// One labelled field, its value wrapped under the label column.
 fn field_rows(
     rows: &mut Vec<Line<'static>>,
@@ -610,6 +683,7 @@ fn render_preview(
     frame: &mut Frame,
     area: Rect,
     entry: Option<&HistoryEntry>,
+    results: &[Arc<StoredResult>],
     preview: &mut Preview,
     focused: bool,
     theme: &Theme,
@@ -636,7 +710,10 @@ fn render_preview(
     // The last column carries the scrollbar.
     let text_width = inner.width.saturating_sub(1) as usize;
     let text_height = inner.height as usize;
-    preview.ensure(entry, text_width, theme);
+    let result = results
+        .iter()
+        .find(|result| result.history_id == Some(entry.id));
+    preview.ensure(entry, result.map(Arc::as_ref), text_width, theme);
     preview.scroll.update(preview.rows.len(), text_height);
     let visible: Vec<Line> = preview
         .rows
@@ -662,15 +739,18 @@ pub fn run_history_tui(
         current_host,
         current_session,
         &Theme::default_theme(),
+        &[],
     )
 }
 
 /// Runs the fullscreen interactive history explorer TUI with active theme.
+/// An entry whose result the session kept shows it in the preview.
 pub fn run_history_tui_with_theme(
     current_cwd: &str,
     current_host: &str,
     current_session: &str,
     theme: &Theme,
+    results: &[Arc<StoredResult>],
 ) -> Result<TuiResult, String> {
     if fshell_engine::is_test_mode() {
         return Ok(TuiResult::Cancel);
@@ -846,6 +926,7 @@ pub fn run_history_tui_with_theme(
                     frame,
                     preview_area,
                     page.selected(&selection),
+                    results,
                     &mut preview,
                     focus == FocusPane::Preview,
                     theme,

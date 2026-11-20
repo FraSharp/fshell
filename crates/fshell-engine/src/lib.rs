@@ -126,6 +126,7 @@ pub mod profiler;
 pub mod prompt;
 pub mod reactive;
 pub mod read_input;
+pub mod results;
 mod row;
 pub mod scope;
 mod standard_input;
@@ -1292,6 +1293,9 @@ pub struct Shared {
     pub exec_handler: Arc<RwLock<Option<ExecHandler>>>,
     pub config_tui_handler: Arc<RwLock<Option<ConfigTuiHandler>>>,
     pub builtins_cache: Arc<Mutex<Option<Vec<String>>>>,
+    /// The results the interactive session showed. A leaf lock: nothing else
+    /// is acquired while it is held.
+    pub results: Arc<Mutex<results::ResultLog>>,
 }
 
 #[derive(Clone)]
@@ -2329,6 +2333,7 @@ impl Env {
             exec_handler: Arc::new(RwLock::new(None)),
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
+            results: Arc::new(Mutex::new(results::ResultLog::default())),
             command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
             command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),
@@ -2481,6 +2486,7 @@ impl Env {
             exec_handler: Arc::new(RwLock::new(None)),
             builtins: Arc::new(RwLock::new(FxHashMap::default())),
             builtins_cache: Arc::new(Mutex::new(None)),
+            results: Arc::new(Mutex::new(results::ResultLog::default())),
             command_contracts: Arc::new(RwLock::new(FxHashMap::default())),
             command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),

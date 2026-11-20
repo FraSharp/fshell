@@ -18,6 +18,7 @@ pub mod hash;
 pub mod history;
 pub mod jobs;
 pub mod misc;
+pub mod out;
 pub mod profiler_builtin;
 pub mod security;
 pub mod self_cmd;

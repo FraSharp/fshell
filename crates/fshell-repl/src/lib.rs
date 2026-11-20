@@ -166,12 +166,14 @@ async fn history_async_builtin(
             }
         };
         let theme = env.active_theme();
+        let results = env.results.lock().newest_first();
         let history_result = tokio::task::spawn_blocking(move || {
             ftui::history_explorer::run_history_tui_with_theme(
                 &current_pwd,
                 &current_host,
                 &current_session,
                 &theme,
+                &results,
             )
         })
         .await
@@ -1618,6 +1620,7 @@ async fn handle_line_generic_inner(
     if let Some(span) = history_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
     }
+    let history_id = history_run.as_ref().map(fshell_history::Run::id);
 
     let force_posix = env.options.read().interp_mode == fshell_engine::frontend::InterpMode::Posix;
     let line_source = Arc::new(fshell_core::span::SourceFile::repl(repl_line, line_trimmed));
@@ -1747,7 +1750,12 @@ async fn handle_line_generic_inner(
                             let output = output::run(pipeline, env).await;
                             let vals = output.rows;
                             if !vals.is_empty() {
-                                remember_result(env, Val::List(vals.clone()));
+                                remember_result(
+                                    env,
+                                    line_trimmed,
+                                    history_id,
+                                    Val::List(vals.clone()),
+                                );
                             }
                             let has_errors = output.has_errors;
                             let output_item_count = output.item_count;
@@ -1803,7 +1811,7 @@ async fn handle_line_generic_inner(
                             match fshell_engine::eval_expr(other_expr, env).await {
                                 Ok(val) => {
                                     if val != Val::Null {
-                                        remember_result(env, val.clone());
+                                        remember_result(env, line_trimmed, history_id, val.clone());
                                         if matches!(&val, Val::List(_) | Val::Map(_)) {
                                             if line_trimmed.len() > 5 {
                                                 println!("{} =", line_trimmed);
@@ -2127,13 +2135,17 @@ pub fn init(env: &Env) {
     }));
 }
 
-/// Bind the last result the interactive shell showed as `_`.
+/// Bind the last result the interactive shell showed as `_`, and keep it in
+/// the session's result log for `out`.
 ///
 /// A pipeline's records are kept so they can be re-sliced without running the
 /// command again (`$_ | map name`), and an expression's value is kept the same
 /// way. A command that emits bytes, or one whose result is empty, leaves `_`
 /// alone: it names the last *result*, not the last command.
-fn remember_result(env: &Env, value: Val) {
+fn remember_result(env: &Env, command: &str, history_id: Option<i64>, value: Val) {
+    env.results
+        .lock()
+        .record(command, history_id, value.clone());
     env.vars.write().insert("_".to_string(), value);
 }
 
@@ -2155,12 +2167,17 @@ mod tests {
         let mut first = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
         first.insert(ustr::ustr("name"), Val::String("a".into()));
         let rows = vec![Val::Map(first)];
-        remember_result(&env, Val::List(rows.clone()));
-        assert_eq!(env.vars.read().get("_"), Some(&Val::List(rows)));
+        remember_result(&env, "ls", Some(4), Val::List(rows.clone()));
+        assert_eq!(env.vars.read().get("_"), Some(&Val::List(rows.clone())));
 
-        // A later result replaces it rather than appending.
-        remember_result(&env, Val::Int(7));
+        // A later result replaces it as `_`; the log keeps both.
+        remember_result(&env, "3 + 4", None, Val::Int(7));
         assert_eq!(env.vars.read().get("_"), Some(&Val::Int(7)));
+        let log = env.results.lock();
+        let last = log.back(1).unwrap();
+        assert_eq!((last.number, last.command.as_str()), (2, "3 + 4"));
+        let first = log.for_history_id(4).unwrap();
+        assert_eq!((first.number, &first.value), (1, &Val::List(rows)));
     }
 
     #[test]

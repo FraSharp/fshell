@@ -119,3 +119,37 @@ fn session_commands_reject_arguments_outside_their_signature() -> io::Result<()>
     }
     Ok(())
 }
+
+/// `out` emits a result the interactive session kept; a shell that kept none,
+/// or two ways of choosing one, is a failure rather than empty output.
+#[test]
+fn out_refuses_what_it_cannot_emit() -> io::Result<()> {
+    let not_kept = |which: &str| {
+        format!(
+            "<command-line>:1:1: error[FSH-BLT-005]: out: this session has not kept {which}\n  \
+             help: the interactive shell keeps the results it shows; `out --list` lists them\n"
+        )
+    };
+    for (program, status, stderr) in [
+        ("out", 1, not_kept("a result")),
+        ("out 9", 1, not_kept("result 9")),
+        (
+            "out 1 --back 2",
+            2,
+            "<command-line>:1:1: error[FSH-BLT-002]: out: NUMBER, `--back`, `--id` and \
+             `--list` each choose what to emit; give one\n"
+                .to_string(),
+        ),
+    ] {
+        let (fixture, output) = native(program)?;
+        assert_eq!(output.status.code(), Some(status), "{program}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stderr),
+            stderr,
+            "{program}"
+        );
+        assert!(output.capture.stdout.is_empty(), "{program}: {output:?}");
+        fixture.close()?;
+    }
+    Ok(())
+}
