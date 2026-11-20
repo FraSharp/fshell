@@ -57,7 +57,7 @@ widgets are named actions dispatched by key chords or macros (`bind <key> <widge
 
 | widget name | default chord | description |
 |---|---|---|
-| `up-line-or-history` | <kbd>Up</kbd> | move up in multiline buffer or search previous history matching current prefix |
+| `up-line-or-history` | <kbd>Up</kbd> | move up in multiline buffer or search previous history matching current prefix; a recalled entry puts the cursor on its first line, so the next press steps further back |
 | `down-line-or-history` | <kbd>Down</kbd> | move down in multiline buffer or search next history matching current prefix |
 | `interactive-history-search` | <kbd>Ctrl+R</kbd> | open interactive fuzzy history search popup |
 | `history-explorer` | <kbd>Alt+H</kbd> | launch full-screen SQLite history explorer |

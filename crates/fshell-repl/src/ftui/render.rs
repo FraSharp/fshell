@@ -122,6 +122,55 @@ pub(crate) fn extract_columns_by_width(s: &str, start_col: usize, end_col: usize
     out
 }
 
+/// How one logical line soft-wraps into rows `width` columns wide: the
+/// column each row starts at. A wide cluster that would straddle the right
+/// edge moves to the next row, and a line that fills its last row exactly
+/// gets an empty row after it, where the terminal would put the cursor.
+pub(crate) fn wrap_row_starts(text: &str, width: usize) -> Vec<usize> {
+    let width = width.max(1);
+    let mut starts = vec![0];
+    let mut room = width;
+    let mut col = 0;
+    for grapheme in text.graphemes(true) {
+        let grapheme_width = super::width::grapheme_width(grapheme);
+        if grapheme_width > room && room < width {
+            starts.push(col);
+            room = width;
+        }
+        room = room.saturating_sub(grapheme_width);
+        col += grapheme_width;
+    }
+    if room == 0 {
+        starts.push(col);
+    }
+    starts
+}
+
+/// The row and screen column of line column `col` in a line wrapped at
+/// `starts`.
+pub(crate) fn wrapped_position(starts: &[usize], col: usize) -> (usize, usize) {
+    let row = starts.iter().rposition(|&start| start <= col).unwrap_or(0);
+    (row, col - starts[row])
+}
+
+/// The spans of one logical line cut into the rows `starts` describes. Text
+/// past the line's own columns, such as a ghost suggestion, is clipped at the
+/// last row's edge rather than adding rows.
+pub(crate) fn wrap_spans(
+    spans: &[Span<'static>],
+    starts: &[usize],
+    width: usize,
+) -> Vec<Vec<Span<'static>>> {
+    starts
+        .iter()
+        .enumerate()
+        .map(|(row, &start)| {
+            let end = starts.get(row + 1).copied().unwrap_or(start + width);
+            slice_spans_by_column(spans, start, end - start)
+        })
+        .collect()
+}
+
 /// The characters to underline for a syntax error at the byte span `span`:
 /// at least one, and the last one when the error is at the end of the line.
 pub(crate) fn error_underline(
@@ -410,15 +459,9 @@ pub(crate) fn try_inline_alias_expansion(
 // Feature 8: multi-line gutter helpers
 
 /// Split highlighted spans into per-line Vec<Vec<Span>> at '\n' boundaries.
-/// Each Span's content may contain embedded '\n' characters. The `start_col`
-/// and `len_cols` are passed through to `slice_spans_by_column` for horizontal
-/// scroll clipping. Correctly handles leading and consecutive newlines (R3).
-pub(crate) fn split_spans_by_newline(
-    spans: &[Span<'static>],
-    active_line: usize,
-    start_col: usize,
-    len_cols: usize,
-) -> Vec<Vec<Span<'static>>> {
+/// Each Span's content may contain embedded '\n' characters. Correctly
+/// handles leading and consecutive newlines (R3).
+pub(crate) fn split_spans_by_newline(spans: &[Span<'static>]) -> Vec<Vec<Span<'static>>> {
     // Flatten all span contents into a single char stream with per-char style,
     // then split at '\n'. This avoids the multi-span byte_offset bug where
     // consecutive spans each starting with '\n' were miscounted.
@@ -429,7 +472,7 @@ pub(crate) fn split_spans_by_newline(
         }
     }
     if styled_chars.is_empty() {
-        return vec![slice_spans_by_column(&[], start_col, len_cols)];
+        return vec![Vec::new()];
     }
     let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
@@ -446,14 +489,7 @@ pub(crate) fn split_spans_by_newline(
     for (ch, style) in styled_chars {
         if ch == '\n' {
             flush(&mut cur_text, &mut cur_style, &mut current);
-            let line_idx = lines.len();
-            let col = if line_idx == active_line {
-                start_col
-            } else {
-                0
-            };
-            lines.push(slice_spans_by_column(&current, col, len_cols));
-            current = Vec::new();
+            lines.push(std::mem::take(&mut current));
         } else {
             if cur_style != Some(style) {
                 flush(&mut cur_text, &mut cur_style, &mut current);
@@ -463,13 +499,7 @@ pub(crate) fn split_spans_by_newline(
         }
     }
     flush(&mut cur_text, &mut cur_style, &mut current);
-    let line_idx = lines.len();
-    let col = if line_idx == active_line {
-        start_col
-    } else {
-        0
-    };
-    lines.push(slice_spans_by_column(&current, col, len_cols));
+    lines.push(current);
     lines
 }
 #[cfg(test)]
@@ -560,7 +590,7 @@ mod tests {
     #[test]
     fn test_split_spans_by_newline_basic() {
         let spans = vec![Span::raw("fn foo() {\n    echo 1\n}")];
-        let lines = split_spans_by_newline(&spans, 0, 0, 80);
+        let lines = split_spans_by_newline(&spans);
         assert_eq!(lines.len(), 3);
         assert_eq!(
             lines[0]
@@ -585,42 +615,63 @@ mod tests {
         );
     }
 
+    fn row_texts(rows: &[Vec<Span<'static>>]) -> Vec<String> {
+        rows.iter()
+            .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+            .collect()
+    }
+
     #[test]
-    fn test_split_spans_by_newline_active_line_scrolling() {
-        let spans = vec![Span::raw(
-            "first line is long and scrolling\nsecond line\nthird line",
-        )];
-        // Line 0 is active and scrolled by 6 columns
-        let lines = split_spans_by_newline(&spans, 0, 6, 80);
-        assert_eq!(lines.len(), 3);
+    fn a_long_line_wraps_after_the_prompt_instead_of_scrolling() {
+        let line = "$ > echo abcdefghij";
+        let starts = wrap_row_starts(line, 8);
+        assert_eq!(starts, vec![0, 8, 16]);
+        let spans = vec![Span::raw("$ > "), Span::raw("echo abcdefghij")];
         assert_eq!(
-            lines[0]
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect::<String>(),
-            "line is long and scrolling"
+            row_texts(&wrap_spans(&spans, &starts, 8)),
+            ["$ > echo", " abcdefg", "hij"]
         );
-        // Non-active lines are NOT scrolled
-        assert_eq!(
-            lines[1]
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect::<String>(),
-            "second line"
-        );
-        assert_eq!(
-            lines[2]
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect::<String>(),
-            "third line"
-        );
+        assert_eq!(wrapped_position(&starts, 4), (0, 4));
+        assert_eq!(wrapped_position(&starts, 9), (1, 1));
+        assert_eq!(wrapped_position(&starts, 19), (2, 3));
+    }
+
+    #[test]
+    fn a_prompt_wider_than_the_terminal_wraps_with_the_input() {
+        let starts = wrap_row_starts("0123456789> ab", 6);
+        assert_eq!(starts, vec![0, 6, 12]);
+        assert_eq!(wrapped_position(&starts, 12), (2, 0));
+    }
+
+    #[test]
+    fn a_line_that_fills_its_last_row_puts_the_cursor_on_a_new_row() {
+        let starts = wrap_row_starts("> abcd", 6);
+        assert_eq!(starts, vec![0, 6]);
+        assert_eq!(wrapped_position(&starts, 6), (1, 0));
+        assert_eq!(wrap_row_starts("", 8), vec![0]);
+    }
+
+    #[test]
+    fn a_wide_cluster_never_straddles_the_right_edge() {
+        let line = "ab日本";
+        let starts = wrap_row_starts(line, 5);
+        assert_eq!(starts, vec![0, 4]);
+        let spans = vec![Span::raw(line)];
+        assert_eq!(row_texts(&wrap_spans(&spans, &starts, 5)), ["ab日", "本"]);
+        assert_eq!(wrapped_position(&starts, 4), (1, 0));
+    }
+
+    #[test]
+    fn a_ghost_suggestion_is_clipped_at_the_last_row() {
+        let starts = wrap_row_starts("> ab", 6);
+        let spans = vec![Span::raw("> ab"), Span::raw("cdefgh")];
+        assert_eq!(row_texts(&wrap_spans(&spans, &starts, 6)), ["> abcd"]);
     }
 
     #[test]
     fn test_split_spans_by_newline_consecutive_and_trailing_newlines() {
         let spans = vec![Span::raw("a\n\nb\n")];
-        let lines = split_spans_by_newline(&spans, 0, 0, 80);
+        let lines = split_spans_by_newline(&spans);
         assert_eq!(lines.len(), 4);
         assert_eq!(
             lines[0]

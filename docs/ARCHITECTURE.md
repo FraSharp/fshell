@@ -426,7 +426,11 @@ Only an unknown or nonzero origin reserves one possible first-row wrap while
 sizing and clearing the surface. Known column-zero transitions use the terminal's
 bottom row without a permanent spacer. The editor restores its origin and replays
 the same row content to place the cursor, so cursor placement follows the
-terminal's own wrapping decisions. On submission, it commits the prompt and
+terminal's own wrapping decisions. Input longer than a row wraps onto further
+rows rather than scrolling sideways: the prompt and a single-line command wrap
+as one stream, as the terminal wraps the committed transcript, and each line of
+a multi-line command wraps inside its gutter.
+On submission, it commits the prompt and
 command before releasing the real TTY to the child process; after the child exits,
 it restores terminal modes without unconditionally appending another line feed.
 Output that already ended a line is therefore followed directly by the next

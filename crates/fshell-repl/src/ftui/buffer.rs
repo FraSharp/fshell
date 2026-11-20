@@ -148,6 +148,15 @@ impl TextBuffer {
         }
     }
 
+    /// Replace the content with an older history entry. The cursor ends on
+    /// the first line, so the next Up steps further back instead of climbing
+    /// through a multi-line entry.
+    pub fn recall_older(&mut self, s: &str) {
+        self.replace_content(s);
+        self.move_to_start();
+        self.move_to_line_end();
+    }
+
     pub fn replace_content(&mut self, s: &str) {
         let s = normalize_input(s);
         let old_text = self.text();
@@ -1015,5 +1024,17 @@ mod tests {
         assert_eq!(buf.cursor(), 6); // 'w' in "world"
         buf.move_to_line_end();
         assert_eq!(buf.cursor(), 11); // end of "world"
+    }
+
+    #[test]
+    fn recalling_an_older_entry_leaves_the_cursor_on_its_first_line() {
+        let mut buf = TextBuffer::new();
+        buf.insert_str("typed");
+        buf.recall_older("for x in 1 2\ndo echo $x\ndone");
+        assert_eq!(buf.cursor(), 12);
+        assert!(!buf.move_up());
+
+        buf.recall_older("echo one");
+        assert_eq!(buf.cursor(), 8);
     }
 }

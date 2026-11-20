@@ -4,7 +4,7 @@
 //! The editor's one model of how wide text is on screen.
 //!
 //! The terminal backend draws each grapheme cluster with its string width,
-//! so the cursor, horizontal scrolling and the renderer must all measure by
+//! so the cursor, soft wrapping and the renderer must all measure by
 //! cluster too: `❤️` is two columns and `👨‍👩‍👧` is two, not six. A tab is
 //! shown as one space, which is how the editor draws it.
 

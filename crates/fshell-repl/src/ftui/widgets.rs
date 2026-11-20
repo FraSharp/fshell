@@ -136,7 +136,7 @@ pub fn execute_widget(widget_name: &str, ctx: &mut WidgetContext<'_>) -> WidgetA
                 };
                 if let Some(idx) = next_idx {
                     *ctx.history_index = Some(idx);
-                    ctx.text_buf.replace_content(&ctx.filtered_history[idx]);
+                    ctx.text_buf.recall_older(&ctx.filtered_history[idx]);
                 }
             }
             ctx.comp_mgr.clear();

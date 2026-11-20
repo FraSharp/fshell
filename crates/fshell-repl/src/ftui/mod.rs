@@ -173,8 +173,9 @@ pub(crate) use self::render::append_slash_if_dir;
 pub use self::render::apply_completion;
 use self::render::{
     PromptBoundary, accept_first_tab_completion, apply_style_override, command_transcript_lines,
-    commit_surface_lines, get_command_for_cursor, normalize_prompt_boundary, slice_spans_by_column,
-    split_spans_by_newline, try_inline_alias_expansion,
+    commit_surface_lines, get_command_for_cursor, normalize_prompt_boundary,
+    split_spans_by_newline, try_inline_alias_expansion, wrap_row_starts, wrap_spans,
+    wrapped_position,
 };
 use self::schedule::RenderScheduler;
 use agent::{AgentModeState, AgentPhase};
@@ -303,7 +304,6 @@ pub async fn run_ftui_repl(
     let mut temp_input = String::new();
     let mut history_index: Option<usize> = None;
     let mut filtered_history: Vec<String> = Vec::new();
-    let mut text_scroll_offset = 0;
     let mut help_visible = false;
     let mut modal: Option<Modal> = None;
     let mut widget_explorer = widget_explorer::WidgetExplorerManager::new();
@@ -481,11 +481,7 @@ pub async fn run_ftui_repl(
                 };
 
                 // B2: dynamic viewport height — only uses the space actually needed
-                let multi_line_count = if display_text.contains('\n') {
-                    display_text.split('\n').count().max(1) as u16
-                } else {
-                    1
-                };
+                let multi_line_count = display_text.split('\n').count().max(1) as u16;
                 let (term_w, term_h) = fshell_terminal::size().unwrap_or((80, 24));
                 let term_w = term_w.max(1);
                 let term_h = term_h.max(1);
@@ -498,12 +494,49 @@ pub async fn run_ftui_repl(
                     None
                 };
                 let right_prompt_height = u16::from(right_prompt.is_some());
-                let prompt_h = if multi_line_count > 1 {
-                    multi_line_count
-                        .saturating_add(2) // 1 header + N code lines + 1 footer
+                let prompt_left = prompt_mgr.render_prompt_left();
+                // Long input soft-wraps onto further rows. A single line's first
+                // row starts after the prompt; code lines wrap inside the gutter.
+                let gutter_num_width = multi_line_count.to_string().len().max(2);
+                let gutter_prefix_width = gutter_num_width + 4; // "▶ " or "  " (2) + num + "│ " (2)
+                let left_spans: Vec<Span<'static>> = if multi_line_count > 1 {
+                    Vec::new()
+                } else if in_continuation {
+                    vec![Span::styled("> ", theme.status.muted.to_style())]
+                } else {
+                    prompt_left.spans.clone()
+                };
+                let left_text: String = left_spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect();
+                let left_width = width::text_width(&left_text);
+                let wrap_width = if multi_line_count > 1 {
+                    usize::from(term_w)
+                        .saturating_sub(gutter_prefix_width)
+                        .max(3)
+                } else {
+                    usize::from(term_w)
+                };
+                let row_starts: Vec<Vec<usize>> = if multi_line_count > 1 {
+                    display_text
+                        .split('\n')
+                        .map(|line| wrap_row_starts(line, wrap_width))
+                        .collect()
+                } else {
+                    vec![wrap_row_starts(
+                        &format!("{left_text}{display_text}"),
+                        wrap_width,
+                    )]
+                };
+                let input_rows = u16::try_from(row_starts.iter().map(Vec::len).sum::<usize>())
+                    .unwrap_or(u16::MAX);
+                let prompt_rows = if multi_line_count > 1 {
+                    input_rows
+                        .saturating_add(2) // 1 header + code rows + 1 footer
                         .saturating_add(right_prompt_height)
                 } else {
-                    1 + right_prompt_height
+                    input_rows.saturating_add(right_prompt_height)
                 };
                 // Only an origin reclaimed from a direct-TTY command needs
                 // capacity for a first-row soft wrap. Fshell-owned boundaries
@@ -516,6 +549,7 @@ pub async fn run_ftui_repl(
                     0
                 };
                 let content_cap = stream_height_cap.saturating_sub(status_height).max(1);
+                let prompt_h = prompt_rows.min(content_cap);
                 let popup_needed_lines: u16 = if modal.is_some() {
                     10.min(content_cap.saturating_sub(prompt_h))
                 } else if comp_mgr.is_visible() {
@@ -605,10 +639,6 @@ pub async fn run_ftui_repl(
                         effect: cursor::CursorEffect::None,
                         ..CursorConfig::default()
                     };
-
-                    // Calculate logical cursor layout coordinate
-                    let prompt_left = prompt_mgr.render_prompt_left();
-                    let prompt_len = prompt_left.width() as u16;
 
                     // Highlight natively in ratatui style — avoids the double
                     // conversion that used to happen here (highlight → nu_ansi_term
@@ -704,43 +734,28 @@ pub async fn run_ftui_repl(
                     let cursor_col = text_buf
                         .char_index_to_column_cached(text_buf.cursor(), Some(line_start_char));
 
-                    let left_width = prompt_len as usize;
-                    let (prefix_width, available_width) = if multi_line_count > 1 {
-                        let gutter_num_width = format!("{}", multi_line_count).len().max(2);
-                        let gutter_prefix_width = gutter_num_width + 4; // "▶ " or "  " (2) + num + "│ " (2)
-                        let avail = (size.width as usize)
-                            .saturating_sub(gutter_prefix_width)
-                            .max(3);
-                        (gutter_prefix_width, avail)
-                    } else {
-                        let avail = (size.width as usize).saturating_sub(left_width).max(3);
-                        (left_width, avail)
-                    };
-
-                    let visible_width = available_width.saturating_sub(1);
-
-                    // Horizontal scroll update — column-based for wide char support
-                    if text_scroll_offset > cursor_col {
-                        text_scroll_offset = cursor_col;
-                    } else if visible_width > 0 && cursor_col >= text_scroll_offset + visible_width
-                    {
-                        text_scroll_offset = cursor_col + 1 - visible_width;
-                    }
-
-                    let input_line = Line::from(slice_spans_by_column(
-                        &text_line_spans,
-                        text_scroll_offset,
-                        available_width,
-                    ));
-
-                    let render_x = (prefix_width as u16)
-                        + (cursor_col as u16).saturating_sub(text_scroll_offset as u16);
-                    let target_y = if multi_line_count > 1 {
-                        1 + right_prompt_height
-                            + (cursor_visual_line as u16).min(multi_line_count.saturating_sub(1))
+                    let (cursor_row_in_line, cursor_x) =
+                        wrapped_position(&row_starts[cursor_visual_line], left_width + cursor_col);
+                    let header_rows = if multi_line_count > 1 {
+                        1 + usize::from(right_prompt_height)
                     } else {
                         0
                     };
+                    let cursor_row = header_rows
+                        + row_starts[..cursor_visual_line]
+                            .iter()
+                            .map(Vec::len)
+                            .sum::<usize>()
+                        + cursor_row_in_line;
+                    // Input taller than the surface scrolls to keep the cursor row shown.
+                    let input_scroll =
+                        cursor_row.saturating_sub(usize::from(prompt_h).saturating_sub(1));
+                    let render_x = if multi_line_count > 1 {
+                        gutter_prefix_width + cursor_x
+                    } else {
+                        cursor_x
+                    } as u16;
+                    let target_y = (cursor_row - input_scroll) as u16;
 
                     // Map buffer cursor position to visual column
                     cursor_state.update_logical_pos(Coord::new(render_x, target_y), &cursor_config);
@@ -811,16 +826,10 @@ pub async fn run_ftui_repl(
 
                             // Render Prompt and Text Line(s)
                             if multi_line_count > 1 {
-                                let per_line_spans = split_spans_by_newline(
-                                    &text_line_spans,
-                                    cursor_visual_line,
-                                    text_scroll_offset,
-                                    available_width,
-                                );
+                                let per_line_spans = split_spans_by_newline(&text_line_spans);
                                 let mut text_lines: Vec<Line> =
-                                    Vec::with_capacity(prompt_h as usize);
+                                    Vec::with_capacity(prompt_rows as usize);
                                 let left_spans = prompt_left.spans.clone();
-                                let gutter_num_width = format!("{}", multi_line_count).len().max(2);
 
                                 // Row 0 begins at an unknown terminal column,
                                 // so the right prompt gets its own row, which
@@ -863,9 +872,24 @@ pub async fn run_ftui_repl(
                                     let sep_span =
                                         Span::styled("│ ", theme.syntax.separator.to_style());
 
-                                    let mut spans: Vec<Span> = vec![indicator, num_span, sep_span];
-                                    spans.extend(line_spans.iter().cloned());
-                                    text_lines.push(Line::from(spans));
+                                    let rows =
+                                        wrap_spans(line_spans, &row_starts[line_idx], wrap_width);
+                                    for (row_idx, row) in rows.into_iter().enumerate() {
+                                        let mut spans: Vec<Span> = if row_idx == 0 {
+                                            vec![
+                                                indicator.clone(),
+                                                num_span.clone(),
+                                                sep_span.clone(),
+                                            ]
+                                        } else {
+                                            vec![
+                                                Span::raw(" ".repeat(gutter_num_width + 2)),
+                                                sep_span.clone(),
+                                            ]
+                                        };
+                                        spans.extend(row);
+                                        text_lines.push(Line::from(spans));
+                                    }
                                 }
 
                                 // Row multi_line_count + 1: Minimalist Transient Footer
@@ -902,16 +926,13 @@ pub async fn run_ftui_repl(
                                 text_lines.push(Line::from(footer_spans));
 
                                 f.render_widget(
-                                    Paragraph::new(Text::from(text_lines)),
+                                    Paragraph::new(Text::from(text_lines))
+                                        .scroll((input_scroll as u16, 0)),
                                     prompt_line,
                                 );
                                 // Cursor positioned on the visual line
                                 let render_x = animated_cursor.x.min(size.width.saturating_sub(1));
-                                let cursor_y = prompt_line.y
-                                    + 1
-                                    + right_prompt_height
-                                    + (cursor_visual_line as u16)
-                                        .min(multi_line_count.saturating_sub(1));
+                                let cursor_y = prompt_line.y + target_y;
                                 if let Some(cursor_style) =
                                     cursor_state.get_style(true, &cursor_config, &theme)
                                 {
@@ -925,15 +946,13 @@ pub async fn run_ftui_repl(
                                     render_x, cursor_y,
                                 ));
                             } else {
-                                let left_spans = if in_continuation {
-                                    vec![Span::styled("> ", theme.status.muted.to_style())]
-                                } else {
-                                    prompt_left.spans.clone()
-                                };
-                                let mut combined_spans = left_spans;
-                                combined_spans.extend(input_line.spans.clone());
-
-                                let mut text_lines = vec![Line::from(combined_spans)];
+                                let mut line_spans = left_spans.clone();
+                                line_spans.extend(text_line_spans.iter().cloned());
+                                let mut text_lines: Vec<Line> =
+                                    wrap_spans(&line_spans, &row_starts[0], wrap_width)
+                                        .into_iter()
+                                        .map(Line::from)
+                                        .collect();
                                 if let Some(right_prompt) = &right_prompt {
                                     let right_width = right_prompt.width();
                                     let pad = usize::from(size.width).saturating_sub(right_width);
@@ -950,16 +969,18 @@ pub async fn run_ftui_repl(
                                     text_lines.push(Line::from(right_spans));
                                 }
                                 f.render_widget(
-                                    Paragraph::new(Text::from(text_lines)),
+                                    Paragraph::new(Text::from(text_lines))
+                                        .scroll((input_scroll as u16, 0)),
                                     prompt_line,
                                 );
 
                                 // Render visual animated cursor overlay
                                 let render_x = animated_cursor.x.min(size.width.saturating_sub(1));
+                                let cursor_y = prompt_line.y + target_y;
                                 if let Some(cursor_style) =
                                     cursor_state.get_style(true, &cursor_config, &theme)
                                 {
-                                    let cursor_area = Rect::new(render_x, prompt_line.y, 1, 1);
+                                    let cursor_area = Rect::new(render_x, cursor_y, 1, 1);
                                     f.render_widget(
                                         Block::default().style(cursor_style),
                                         cursor_area,
@@ -967,8 +988,7 @@ pub async fn run_ftui_repl(
                                 }
                                 // Move the system cursor to match
                                 f.set_cursor_position(ratatui::layout::Position::new(
-                                    render_x,
-                                    prompt_line.y,
+                                    render_x, cursor_y,
                                 ));
                             }
 
@@ -1269,11 +1289,7 @@ pub async fn run_ftui_repl(
                                     max_w
                                 };
 
-                                let visual_cursor_col =
-                                    cursor_col.saturating_sub(text_scroll_offset);
-                                let popup_x = (prompt_line.x
-                                    + prompt_len
-                                    + visual_cursor_col as u16)
+                                let popup_x = (prompt_line.x + render_x)
                                     .clamp(f.area().x, f.area().right().saturating_sub(popup_w));
 
                                 let needed_rows = comp_mgr
@@ -2527,7 +2543,7 @@ pub async fn run_ftui_repl(
                                 };
                                 if let Some(idx) = next_idx {
                                     history_index = Some(idx);
-                                    text_buf.replace_content(&filtered_history[idx]);
+                                    text_buf.recall_older(&filtered_history[idx]);
                                     redraw = true;
                                 }
                             }
@@ -2984,7 +3000,6 @@ pub async fn run_ftui_repl(
             comp_mgr.clear();
             history_mgr.reset();
             history_index = None;
-            text_scroll_offset = 0;
         } else if let Some(trimmed) = command_to_execute {
             let submit_span = env.trace.span(
                 env.trace_context,
@@ -3198,14 +3213,12 @@ pub async fn run_ftui_repl(
             comp_mgr.clear();
             history_mgr.reset();
             history_index = None;
-            text_scroll_offset = 0;
             if let Some(span) = submit_span {
                 span.finish(fshell_engine::trace::SpanOutcome::Ok);
             }
         } else if !exit_repl {
             history_mgr.reset();
             history_index = None;
-            text_scroll_offset = 0;
         }
     }
     capability_prompt.shutdown().await;
