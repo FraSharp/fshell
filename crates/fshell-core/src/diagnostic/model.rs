@@ -237,6 +237,12 @@ impl Label {
         self.text = Some(text.into());
         self
     }
+
+    /// Context for the primary label rather than the failure itself.
+    pub fn secondary(mut self) -> Self {
+        self.style = LabelStyle::Secondary;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,10 +621,15 @@ impl Diagnostic {
         Self::for_code(code, format!("{subject}: {}", os_message(error)))
     }
 
+    /// A command that names nothing runnable, worded as a POSIX shell words
+    /// it: a name that is not on `PATH`, or a path that does not exist.
     pub fn command_not_found(cmd: &str, span: Option<crate::span::Span>) -> Self {
-        Self::for_code(Code::CommandNotFound, format!("command not found: {cmd}"))
-            .with_help("Check the command name or path.")
-            .maybe_with_span(span)
+        let message = if cmd.contains('/') {
+            format!("{cmd}: No such file or directory")
+        } else {
+            format!("{cmd}: command not found")
+        };
+        Self::for_code(Code::CommandNotFound, message).maybe_with_span(span)
     }
 
     pub fn invalid_argument(cmd: &str, arg: &str, span: Option<crate::span::Span>) -> Self {

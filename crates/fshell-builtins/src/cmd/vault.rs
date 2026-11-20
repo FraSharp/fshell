@@ -223,8 +223,9 @@ struct RawModeGuard;
 
 impl RawModeGuard {
     fn new() -> Result<Self, Diagnostic> {
-        fshell_terminal::enable_raw_mode()
-            .map_err(|e| format!("Failed to enable raw mode: {}", e))?;
+        fshell_terminal::enable_raw_mode().map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io("Failed to enable raw mode", &e)
+        })?;
         Ok(Self)
     }
 }
@@ -620,7 +621,9 @@ fn save_vault_file(path: &Path, entries: &[VaultEntry], password: &str) -> Resul
     };
 
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create vault dir: {}", e))?;
+    std::fs::create_dir_all(parent).map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io("Failed to create vault dir", &e)
+    })?;
     #[cfg(unix)]
     {
         let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
@@ -638,7 +641,9 @@ fn save_vault_file(path: &Path, entries: &[VaultEntry], password: &str) -> Resul
             .truncate(true)
             .mode(0o600)
             .open(&tmp_path)
-            .map_err(|e| format!("Failed to create vault temp file: {}", e))?;
+            .map_err(|e| {
+                fshell_core::diagnostic::Diagnostic::from_io("Failed to create vault temp file", &e)
+            })?;
         #[cfg(not(unix))]
         let mut f = std::fs::OpenOptions::new()
             .create(true)
@@ -657,8 +662,9 @@ fn save_vault_file(path: &Path, entries: &[VaultEntry], password: &str) -> Resul
             let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
         }
     }
-    std::fs::rename(&tmp_path, path)
-        .map_err(|e| format!("Failed to atomically move vault file: {}", e))?;
+    std::fs::rename(&tmp_path, path).map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io("Failed to atomically move vault file", &e)
+    })?;
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();
     }
@@ -748,8 +754,9 @@ fn save_vault_with_session(
         };
 
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create vault dir: {}", e))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io("Failed to create vault dir", &e)
+        })?;
         #[cfg(unix)]
         {
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
@@ -767,7 +774,12 @@ fn save_vault_with_session(
                 .truncate(true)
                 .mode(0o600)
                 .open(&tmp_path)
-                .map_err(|e| format!("Failed to create vault temp file: {}", e))?;
+                .map_err(|e| {
+                    fshell_core::diagnostic::Diagnostic::from_io(
+                        "Failed to create vault temp file",
+                        &e,
+                    )
+                })?;
             #[cfg(not(unix))]
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
@@ -786,8 +798,9 @@ fn save_vault_with_session(
                 let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
             }
         }
-        std::fs::rename(&tmp_path, path)
-            .map_err(|e| format!("Failed to atomically move vault file: {}", e))?;
+        std::fs::rename(&tmp_path, path).map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io("Failed to atomically move vault file", &e)
+        })?;
         if let Ok(dir) = std::fs::File::open(parent) {
             let _ = dir.sync_all();
         }
@@ -1009,8 +1022,8 @@ pub fn run_tui(path: &Path, env: &Env) -> Result<(), Diagnostic> {
     let mut input = UnixEventSource::new();
 
     let backend = FshellBackend::new(stdout);
-    let mut terminal =
-        Terminal::new(backend).map_err(|e| format!("Failed to init terminal: {}", e))?;
+    let mut terminal = Terminal::new(backend)
+        .map_err(|e| fshell_core::diagnostic::Diagnostic::from_io("Failed to init terminal", &e))?;
 
     let mut list_state = ListState::default();
     if !entries.is_empty() {
@@ -1155,7 +1168,7 @@ pub fn run_tui(path: &Path, env: &Env) -> Result<(), Diagnostic> {
                 let status_block = Paragraph::new(display_status)
                     .block(Block::default().borders(Borders::ALL));
                 f.render_widget(status_block, chunks[2]);
-            }).map_err(|e| format!("Draw error: {}", e))?;
+            }).map_err(|e| fshell_core::diagnostic::Diagnostic::from_io("Draw error", &e))?;
 
             let key_event = match input
                 .poll(Duration::from_millis(200))

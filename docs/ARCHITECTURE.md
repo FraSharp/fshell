@@ -92,7 +92,7 @@ fshell-hash, fshell-search, fshell-tty                                  (none)
 | `fshell-git` | git metadata and status without git subprocesses | `gix` |
 | `fshell-terminal` | ratatui backend, scoped terminal sessions, TUI runner | `ratatui` |
 | `fshell-capabilities` | capability tokens and the checks against them | `globset` |
-| `fshell-render` | one sink per destination: human, compact, explain, JSON and POSIX diagnostic rendering | `miette` |
+| `fshell-render` | one sink per destination: human, compact, explain, JSON and POSIX diagnostic rendering | `annotate-snippets` |
 | `fshell-sandbox` | landlock (Linux) and SBPL (macOS) confinement for external commands | `libc` |
 | `fshell-semantic` | the shell-independent semantic action layer | `serde` |
 | `fshell-ls` | directory listing, file colours, metadata formatting, tree layout | `rayon` |

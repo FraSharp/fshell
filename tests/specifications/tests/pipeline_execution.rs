@@ -56,7 +56,8 @@ async fn drain(mut rx: PipeStream) -> Vec<PipelinePayload> {
 async fn execute(pipeline: &Pipeline, env: &Env) -> Vec<PipelinePayload> {
     let (tx, rx) = mpsc::channel(1);
     let (result, output) =
-        bounded(async { tokio::join!(execute_pipeline(pipeline, env, tx), drain(rx)) }).await;
+        bounded(async { tokio::join!(execute_pipeline(pipeline, env, tx.into()), drain(rx)) })
+            .await;
     result.expect("pipeline dispatch and task joins");
     output
 }
@@ -253,7 +254,7 @@ async fn execution_returns_only_after_every_stage_task_has_finished() {
     bounded(execute_pipeline(
         &Pipeline::new(vec![command("slow-stage")]),
         &env,
-        tx,
+        tx.into(),
     ))
     .await
     .expect("pipeline dispatch and task joins");
@@ -269,7 +270,7 @@ async fn execution_returns_only_after_every_stage_task_has_finished() {
 #[tokio::test]
 async fn full_channel_suspends_a_send_until_the_consumer_releases_capacity() {
     let env = environment();
-    let (tx, mut rx) = mpsc::channel(1);
+    let (tx, mut rx) = fshell_engine::pipe_channel(1);
     tx.send(data(Val::Int(1))).await.expect("first payload");
     {
         let send = send_with_backpressure(&env, &tx, data(Val::Int(2)));
@@ -291,7 +292,7 @@ async fn full_channel_suspends_a_send_until_the_consumer_releases_capacity() {
 #[tokio::test]
 async fn shell_cancellation_wakes_a_backpressured_send_without_delivering_its_payload() {
     let env = environment();
-    let (tx, mut rx) = mpsc::channel(1);
+    let (tx, mut rx) = fshell_engine::pipe_channel(1);
     tx.send(data(Val::Int(1))).await.expect("first payload");
     {
         let send = send_with_backpressure(&env, &tx, data(Val::Int(2)));
@@ -312,7 +313,7 @@ async fn shell_cancellation_wakes_a_backpressured_send_without_delivering_its_pa
 #[tokio::test]
 async fn closing_the_receiver_wakes_a_backpressured_send_and_reports_failure() {
     let env = environment();
-    let (tx, rx) = mpsc::channel(1);
+    let (tx, rx) = fshell_engine::pipe_channel(1);
     tx.send(data(Val::Int(1))).await.expect("first payload");
     let send = send_with_backpressure(&env, &tx, data(Val::Int(2)));
     tokio::pin!(send);
@@ -781,6 +782,7 @@ async fn intrinsic_filter_and_map_shadow_record_fields_but_retain_enclosing_bind
             op: fshell_core::BinOp::Gt,
             lhs: Box::new(Expr::Variable("field".into())),
             rhs: Box::new(Expr::Int(1)),
+            span: fshell_core::span::Span::detached(),
         },
     };
     let map = PipelineStage::Map {
@@ -790,6 +792,7 @@ async fn intrinsic_filter_and_map_shadow_record_fields_but_retain_enclosing_bind
                 op: fshell_core::BinOp::Add,
                 lhs: Box::new(Expr::Variable("field".into())),
                 rhs: Box::new(Expr::Variable("offset".into())),
+                span: fshell_core::span::Span::detached(),
             },
         ],
     };
@@ -891,6 +894,7 @@ async fn filter_skips_a_record_missing_its_column_but_processes_the_following_re
             op: fshell_core::BinOp::Gt,
             lhs: Box::new(Expr::Variable("field".into())),
             rhs: Box::new(Expr::Int(1)),
+            span: fshell_core::span::Span::detached(),
         },
     };
     let output = execute(&Pipeline::new(vec![command("source-stage"), filter]), &env).await;
@@ -917,6 +921,7 @@ async fn filter_reads_record_fields_through_parentheses_and_negation() {
                 op: fshell_core::BinOp::Eq,
                 lhs: Box::new(Expr::Ident("field".into())),
                 rhs: Box::new(rhs),
+                span: fshell_core::span::Span::detached(),
             }),
             span: (0, 1).into(),
         }))

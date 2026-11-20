@@ -372,7 +372,7 @@ async fn try_run_startup_builtin(
     }
     let evaluated_args = env.builtin_arguments(name, evaluated_args);
 
-    let (out_tx, _out_rx) = tokio::sync::mpsc::channel(1);
+    let (out_tx, _out_rx) = crate::pipe_channel(1);
 
     match handler(None, evaluated_args, &builtin_env, out_tx, None) {
         Ok(()) => {
@@ -402,13 +402,35 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::Receiver;
 use tokio::sync::watch;
 use ustr::ustr;
 
 /// The operand types of a binary operation, for a type mismatch message.
-fn operand_types((lhs, rhs): &(Val, Val)) -> String {
-    format!("{} and {}", lhs.type_name(), rhs.type_name())
+/// An arithmetic operator applied to operands it does not combine, worded the
+/// way the operation reads: "cannot add `String` to `List`".
+fn operand_error(op: BinOp, (lhs, rhs): &(Val, Val)) -> Diagnostic {
+    let (l, r) = (lhs.type_name(), rhs.type_name());
+    let message = match op {
+        BinOp::Add => format!("cannot add `{r}` to `{l}`"),
+        BinOp::Sub => format!("cannot subtract `{r}` from `{l}`"),
+        BinOp::Mul => format!("cannot multiply `{l}` by `{r}`"),
+        _ => format!("cannot divide `{l}` by `{r}`"),
+    };
+    let help = match (op, lhs, rhs) {
+        (BinOp::Add, Val::List(_), _) => {
+            Some("to append one item, add a list holding it: `$list + [item]`")
+        }
+        (BinOp::Add, Val::String(_), _) | (BinOp::Add, _, Val::String(_)) => {
+            Some("to join text, interpolate both values: `\"{a}{b}\"`")
+        }
+        _ => None,
+    };
+    let diag = Diagnostic::engine(fshell_core::diagnostic::Code::TypeError, message);
+    match help {
+        Some(help) => diag.with_help(help),
+        None => diag,
+    }
 }
 
 pub(crate) fn val_to_bool(val: &Val) -> Result<bool, Diagnostic> {
@@ -595,7 +617,7 @@ pub(crate) fn with_diagnostic_span(
 
 pub(crate) fn try_eval_sync(expr: &Expr, env: &Env) -> Option<Result<Val, Diagnostic>> {
     let (cur, span) = strip_expr_spans(expr);
-    let res = stacker::maybe_grow(32 * 1024, 1024 * 1024, || try_eval_sync_inner(cur, env));
+    let res = fshell_core::stack::guarded(|| try_eval_sync_inner(cur, env));
     res.map(|r| r.map_err(|err| with_diagnostic_span(err, span)))
 }
 
@@ -637,12 +659,13 @@ fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, Diagnostic>
             }
             Some(lookup_variable_fallback(name, env))
         }
-        Expr::BinaryOp { op, lhs, rhs } => {
+        Expr::BinaryOp { op, lhs, rhs, span } => {
+            let at = |error| with_diagnostic_span(error, Some(span.clone()));
             if *op == BinOp::And || *op == BinOp::Or {
                 let l = eval_sync_val!(lhs, env);
                 let b = match val_to_bool(&l) {
                     Ok(b) => b,
-                    Err(e) => return Some(Err(e)),
+                    Err(e) => return Some(Err(at(e))),
                 };
                 if *op == BinOp::And && !b {
                     return Some(Ok(Val::Bool(false)));
@@ -651,11 +674,11 @@ fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, Diagnostic>
                     return Some(Ok(Val::Bool(true)));
                 }
                 let r = eval_sync_val!(rhs, env);
-                return Some(eval_binop(*op, l, r));
+                return Some(eval_binop(*op, l, r).map_err(at));
             }
             let l = eval_sync_val!(lhs, env);
             let r = eval_sync_val!(rhs, env);
-            Some(eval_binop(*op, l, r))
+            Some(eval_binop(*op, l, r).map_err(at))
         }
         Expr::Neg(inner) => {
             let v = eval_sync_val!(inner, env);
@@ -1066,6 +1089,24 @@ fn warn_auto_declare(env: &Env, name: &str) {
     );
 }
 
+/// A map or record asked for a field it does not carry: name the nearest field
+/// it does, and list them when there are few enough to read.
+fn no_such_field<'a>(member: &str, fields: impl Iterator<Item = &'a str> + Clone) -> Diagnostic {
+    let mut diag = Diagnostic::engine(
+        fshell_core::diagnostic::Code::NoSuchField,
+        format!("this map has no field `{member}`"),
+    );
+    if let Some(nearest) = crate::suggestions::closest(member, fields.clone()) {
+        diag = diag.with_suggestion(format!("`{nearest}`"));
+    }
+    let listed: Vec<String> = fields.take(9).map(|field| format!("`{field}`")).collect();
+    match listed.len() {
+        0 => diag.with_note("the map is empty"),
+        1..=8 => diag.with_note(format!("the map has {}", listed.join(", "))),
+        _ => diag,
+    }
+}
+
 pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Diagnostic> {
     let mut base = val;
     // A captured single-record pipeline yields a one-element list holding a map;
@@ -1078,9 +1119,10 @@ pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Diag
         base = v;
     }
     match base {
-        Val::Map(map) => map.get(&ustr(member)).cloned().ok_or_else(|| {
-            Diagnostic::from(EngineError::from(format!("Map has no field '{member}'")))
-        }),
+        Val::Map(map) => map
+            .get(&ustr(member))
+            .cloned()
+            .ok_or_else(|| no_such_field(member, map.keys().map(|key| key.as_str()))),
         Val::ObjectGraph { root, graph } => {
             if let Some(node_data) = graph.nodes.get(&root) {
                 if let Some(prop_val) = node_data.properties.get(&ustr(member)) {
@@ -1094,10 +1136,10 @@ pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Diag
                         graph: graph.clone(),
                     });
                 }
-                Err(EngineError::from(format!(
-                    "Node {root} has no property or outgoing edge with label '{member}'"
+                Err(Diagnostic::engine(
+                    fshell_core::diagnostic::Code::NoSuchField,
+                    format!("node {root} has no property or edge `{member}`"),
                 ))
-                .into())
             } else {
                 Err(EngineError::from(format!("Invalid root node ID: {root}")).into())
             }
@@ -1108,10 +1150,11 @@ pub(crate) fn member_access_dispatch(val: Val, member: &str) -> Result<Val, Diag
         Val::String(s) if s == "net" && member == "all" => {
             Ok(Val::Capability(fshell_core::ResourceHandle::NetworkAll))
         }
-        _ => Err(EngineError::from(
-            "Member access is only supported on Map, ObjectGraph, or capability modules",
+        other => Err(Diagnostic::engine(
+            fshell_core::diagnostic::Code::NoSuchField,
+            format!("`{}` has no field `{member}`", other.type_name()),
         )
-        .into()),
+        .with_note("only maps, records and graph nodes have fields")),
     }
 }
 
@@ -1308,10 +1351,11 @@ pub fn eval_expr_flow<'a>(
                 let b = val_to_bool(&v)?;
                 Ok(ExprOutcome::Value(Val::Bool(!b)))
             }
-            Expr::BinaryOp { op, lhs, rhs } => {
+            Expr::BinaryOp { op, lhs, rhs, span } => {
+                let at = |error| with_diagnostic_span(error, Some(span.clone()));
                 if *op == BinOp::And || *op == BinOp::Or {
                     let l = eval_async_flow!(lhs, env);
-                    let b = val_to_bool(&l)?;
+                    let b = val_to_bool(&l).map_err(at)?;
                     if *op == BinOp::And && !b {
                         return Ok(ExprOutcome::Value(Val::Bool(false)));
                     }
@@ -1319,18 +1363,19 @@ pub fn eval_expr_flow<'a>(
                         return Ok(ExprOutcome::Value(Val::Bool(true)));
                     }
                     let r = eval_async_flow!(rhs, env);
-                    return eval_binop(*op, l, r).map(ExprOutcome::Value);
+                    return eval_binop(*op, l, r).map(ExprOutcome::Value).map_err(at);
                 }
                 let l = eval_async_flow!(lhs, env);
                 let r = eval_async_flow!(rhs, env);
-                eval_binop(*op, l, r).map(ExprOutcome::Value)
+                eval_binop(*op, l, r).map(ExprOutcome::Value).map_err(at)
             }
             Expr::MemberAccess { expr, member } => {
                 let val = eval_async_flow!(expr, env);
                 member_access_dispatch(val, member).map(ExprOutcome::Value)
             }
             Expr::Pipeline(pipeline) => {
-                if let Some((name, args, def)) = crate::function::called_function(pipeline, env) {
+                if let Some((name, args, _, def)) = crate::function::called_function(pipeline, env)
+                {
                     return call_for_value(name, args, &def, env).await;
                 }
                 let results = collect_pipeline(pipeline, env).await?;
@@ -1477,7 +1522,7 @@ pub fn eval_expr_flow<'a>(
                         // Keep the FIFO (and its directory) alive until the
                         // consumer finishes.
                         let _dir = dir;
-                        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(100);
+                        let (out_tx, mut out_rx) = crate::pipe_channel(100);
                         let pipe = tokio::spawn(async move {
                             let _ = crate::execute_pipeline(&consumer, &env_clone, out_tx).await;
                         });
@@ -1819,12 +1864,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, Diagnostic> {
                 a.extend(b);
                 Ok(Val::List(a))
             }
-            other => Err(EngineError::TypeMismatch {
-                expected: "Int, Float, String, or List".to_string(),
-                found: operand_types(&other),
-                span: None,
-            }
-            .into()),
+            other => Err(operand_error(op, &other)),
         },
         BinOp::Sub => match (l, r) {
             (Val::Int(a), Val::Int(b)) => a.checked_sub(b).map(Val::Int).ok_or_else(|| {
@@ -1837,12 +1877,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, Diagnostic> {
             (Val::Float(a), Val::Float(b)) => Ok(Val::Float(a - b)),
             (Val::Int(a), Val::Float(b)) => Ok(Val::Float(a as f64 - b)),
             (Val::Float(a), Val::Int(b)) => Ok(Val::Float(a - b as f64)),
-            other => Err(EngineError::TypeMismatch {
-                expected: "Int or Float".to_string(),
-                found: operand_types(&other),
-                span: None,
-            }
-            .into()),
+            other => Err(operand_error(op, &other)),
         },
         BinOp::Mul => match (l, r) {
             (Val::Int(a), Val::Int(b)) => a.checked_mul(b).map(Val::Int).ok_or_else(|| {
@@ -1855,12 +1890,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, Diagnostic> {
             (Val::Float(a), Val::Float(b)) => Ok(Val::Float(a * b)),
             (Val::Int(a), Val::Float(b)) => Ok(Val::Float(a as f64 * b)),
             (Val::Float(a), Val::Int(b)) => Ok(Val::Float(a * b as f64)),
-            other => Err(EngineError::TypeMismatch {
-                expected: "Int or Float".to_string(),
-                found: operand_types(&other),
-                span: None,
-            }
-            .into()),
+            other => Err(operand_error(op, &other)),
         },
         BinOp::Div => match (l, r) {
             (Val::Int(a), Val::Int(b)) => {
@@ -1897,12 +1927,7 @@ pub(crate) fn eval_binop(op: BinOp, l: Val, r: Val) -> Result<Val, Diagnostic> {
                     Ok(Val::Float(a / b as f64))
                 }
             }
-            other => Err(EngineError::TypeMismatch {
-                expected: "Int or Float".to_string(),
-                found: operand_types(&other),
-                span: None,
-            }
-            .into()),
+            other => Err(operand_error(op, &other)),
         },
         BinOp::Eq => Ok(Val::Bool(values_equal(&l, &r))),
         BinOp::Neq => Ok(Val::Bool(!values_equal(&l, &r))),
@@ -2011,15 +2036,31 @@ fn bind_local(env: &Env, name: &str, value: Val) {
 
 /// Bind a `let`: check the declared type, publish the value as `_`, and update
 /// the innermost binding or declare a global.
+/// Check a declared variable's value against its annotation. A mismatch names
+/// the variable and points at the value.
+fn check_declared(
+    name: &str,
+    value: &Val,
+    constraint: Option<&fshell_core::ast::TypeConstraint>,
+    expr: Option<&Expr>,
+) -> Result<(), Diagnostic> {
+    let Some(constraint) = constraint else {
+        return Ok(());
+    };
+    check_type_constraint(value, constraint).map_err(|error| {
+        let error = crate::function::in_context(error, &format!("`{name}`"));
+        with_diagnostic_span(error, expr.and_then(|expr| strip_expr_spans(expr).1))
+    })
+}
+
 fn bind_let(
     env: &Env,
     name: &str,
     ty: Option<&fshell_core::ast::TypeConstraint>,
+    expr: &Expr,
     value: Val,
 ) -> Result<Flow, Diagnostic> {
-    if let Some(constraint) = ty {
-        crate::pipeline::check_type_constraint(&value, constraint)?;
-    }
+    check_declared(name, &value, ty, Some(expr))?;
     remember_result(env, &value);
     if let Some(locals) = &env.local_vars
         && locals.update(name, value.clone())
@@ -2087,9 +2128,7 @@ pub(crate) fn try_eval_stmt_sync(
     _unsafe_context: bool,
 ) -> Option<Result<Flow, Diagnostic>> {
     let (cur, span) = strip_stmt_spans(stmt);
-    let res = stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
-        try_eval_stmt_sync_inner(cur, env, _unsafe_context)
-    })?;
+    let res = fshell_core::stack::guarded(|| try_eval_stmt_sync_inner(cur, env, _unsafe_context))?;
     Some(
         res.map(|flow| flow.located(span.as_ref()))
             .map_err(|err| with_diagnostic_span(err, span)),
@@ -2112,9 +2151,7 @@ fn try_eval_stmt_sync_inner(
             } else {
                 Val::Null
             };
-            if let Some(constraint) = ty
-                && let Err(error) = crate::pipeline::check_type_constraint(&val, constraint)
-            {
+            if let Err(error) = check_declared(name, &val, ty.as_ref(), expr.as_ref()) {
                 return Some(Err(error));
             }
             bind_local(env, name, val);
@@ -2130,7 +2167,7 @@ fn try_eval_stmt_sync_inner(
                 Err(e) => return Some(Err(e)),
             };
             env.set_exit_code(0);
-            Some(bind_let(env, name, ty.as_ref(), val))
+            Some(bind_let(env, name, ty.as_ref(), expr, val))
         }
         Stmt::Assign { name, expr } => {
             if let Err(error) = check_assignable(name) {
@@ -2629,11 +2666,7 @@ async fn eval_stmt_inner(stmt: &Stmt, env: &Env, unsafe_context: bool) -> Result
             } else {
                 Val::Null
             };
-            if let Some(constraint) = ty
-                && let Err(error) = check_type_constraint(&val, constraint)
-            {
-                return Err(error);
-            }
+            check_declared(name, &val, ty.as_ref(), expr.as_ref())?;
             bind_local(env, name, val);
             Ok(Flow::Normal)
         }
@@ -2643,7 +2676,7 @@ async fn eval_stmt_inner(stmt: &Stmt, env: &Env, unsafe_context: bool) -> Result
             let val = eval_rhs!(expr, env);
             // An assignment's status is its last substitution's, or success.
             env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
-            bind_let(env, name, ty.as_ref(), val)
+            bind_let(env, name, ty.as_ref(), expr, val)
         }
         Stmt::Assign { name, expr } => {
             check_assignable(name)?;
@@ -2844,8 +2877,9 @@ async fn eval_stmt_inner(stmt: &Stmt, env: &Env, unsafe_context: bool) -> Result
                     return Err(EngineError::CapabilityDenied {
                         cmd_name: "with caps".to_string(),
                         action: format!(
-                            "{handle}, which the script's approved manifest does not include"
+                            "cannot grant {handle}: the script's approved manifest does not include it"
                         ),
+                        grant: None,
                         span: None,
                     }
                     .into());
@@ -3350,7 +3384,7 @@ async fn boundary_permit() -> tokio::sync::OwnedSemaphorePermit {
 
 /// Report a boundary-stage failure the same way every operator does: mark the
 /// stage failed and surface the message as a structured payload.
-async fn report_decode_error(out_tx: &Sender<PipelinePayload>, env: &Env, message: String) {
+async fn report_decode_error(out_tx: &crate::PipeSender, env: &Env, message: String) {
     let diag = Diagnostic::engine(fshell_core::diagnostic::ErrorCode::PipelineError, message);
     env.record_stage_failure(diag.clone());
     let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
@@ -3358,7 +3392,7 @@ async fn report_decode_error(out_tx: &Sender<PipelinePayload>, env: &Env, messag
 
 pub(crate) fn run_boundary_operator<F, G, H>(
     current_rx: Option<Receiver<PipelinePayload>>,
-    out_tx: Sender<PipelinePayload>,
+    out_tx: crate::PipeSender,
     env: &Env,
     decode_str: F,
     decode_bytes: G,
@@ -3442,7 +3476,7 @@ pub(crate) fn run_boundary_operator<F, G, H>(
 /// operators: `ps | filter cpu > 20.0 | @json` writes one object per line.
 pub(crate) fn run_json_boundary(
     current_rx: Option<Receiver<PipelinePayload>>,
-    out_tx: Sender<PipelinePayload>,
+    out_tx: crate::PipeSender,
     env: &Env,
 ) {
     let env = env.clone();
@@ -3522,7 +3556,7 @@ pub(crate) fn run_json_boundary(
 async fn feed_json(
     decoder: &mut crate::json::StreamDecoder,
     text: &str,
-    out_tx: &Sender<PipelinePayload>,
+    out_tx: &crate::PipeSender,
     env: &Env,
 ) -> bool {
     match decoder.push(text) {
@@ -3548,7 +3582,7 @@ async fn feed_json(
 /// boundary operators (`ps | @csv` writes rows as they arrive).
 pub(crate) fn run_document_boundary<D, E>(
     current_rx: Option<Receiver<PipelinePayload>>,
-    out_tx: Sender<PipelinePayload>,
+    out_tx: crate::PipeSender,
     env: &Env,
     decode: D,
     encode: E,

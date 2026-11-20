@@ -423,6 +423,7 @@ mod tests {
             op: BinOp::Add,
             lhs: Box::new(Expr::Int(10)),
             rhs: Box::new(Expr::Int(20)),
+            span: fshell_core::span::Span::detached(),
         };
         let res = eval_expr(&expr, &env).await.unwrap();
         assert_eq!(res, Val::Int(30));
@@ -1242,7 +1243,9 @@ mod tests {
             member: "nonexistent".into(),
         };
         let err = eval_expr(&expr, &env).await.unwrap_err();
-        assert_eq!(err.message(), "Map has no field 'nonexistent'");
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::NoSuchField);
+        assert_eq!(err.message(), "this map has no field `nonexistent`");
+        assert_eq!(err.notes(), ["the map is empty"]);
     }
 
     #[tokio::test]
@@ -1254,10 +1257,8 @@ mod tests {
             member: "field".into(),
         };
         let err = eval_expr(&expr, &env).await.unwrap_err();
-        assert_eq!(
-            err.message(),
-            "Member access is only supported on Map, ObjectGraph, or capability modules"
-        );
+        assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::NoSuchField);
+        assert_eq!(err.message(), "`Int` has no field `field`");
     }
 
     #[tokio::test]
@@ -1305,6 +1306,7 @@ mod tests {
             op: BinOp::Add,
             lhs: Box::new(Expr::Int(1)),
             rhs: Box::new(Expr::Bool(true)),
+            span: fshell_core::span::Span::detached(),
         };
         let err = eval_expr(&expr, &env).await.unwrap_err();
         assert_eq!(err.code(), fshell_core::diagnostic::ErrorCode::TypeError);
@@ -2404,7 +2406,7 @@ mod proptests {
     #[tokio::test]
     async fn cancellation_wakes_backpressured_output() {
         let env = Env::new();
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let (tx, _rx) = crate::pipe_channel(1);
         tx.send(crate::PipelinePayload::Data(Arc::new(Val::Int(0))))
             .await
             .unwrap();

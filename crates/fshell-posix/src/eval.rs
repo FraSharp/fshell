@@ -2959,7 +2959,7 @@ async fn eval_simple_command_inner(
     {
         let argv: Vec<Val> = args.iter().map(|a| Val::String(a.clone())).collect();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<fshell_engine::PipelinePayload>(64);
-        if let Err(error) = handler(None, argv, env, tx, None) {
+        if let Err(error) = handler(None, argv, env, tx.into(), None) {
             report(env, &error.to_string()).await;
             return Ok(1);
         }
@@ -3664,7 +3664,7 @@ fn eval_binary_primary(left: &str, op: &str, right: &str, env: &Env) -> Result<b
 fn parse_test_int(s: &str) -> Result<i64, String> {
     s.trim()
         .parse::<i64>()
-        .map_err(|error| format!("integer expression expected: {:?} ({})", s.trim(), error))
+        .map_err(|_| format!("{}: integer expression expected", s.trim()))
 }
 
 #[cfg(test)]
@@ -3797,7 +3797,7 @@ mod exit_trap_status {
             .await
             .expect_err("hard error");
         assert!(
-            matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "${required}" && message == "supply value")
+            matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "required" && message == "supply value")
         );
         assert_eq!(env.vars.read().get("seen"), Some(&Val::String("1".into())));
         assert_eq!(env.exit_code(), 1);

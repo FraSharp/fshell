@@ -26,7 +26,7 @@ fn sleep_rejects_durations_it_cannot_wait() -> io::Result<()> {
         assert_eq!(output.status.code(), Some(2), "{program}: {output:?}");
         assert!(
             String::from_utf8_lossy(&output.capture.stderr)
-                .contains(&format!("sleep: invalid value '{duration}' for DURATION")),
+                .contains(&format!("sleep: invalid value `{duration}` for DURATION")),
             "{program}: {output:?}"
         );
         fixture.close()?;
@@ -41,15 +41,15 @@ fn runners_reject_invocations_outside_their_signature() -> io::Result<()> {
     for (program, message) in [
         (
             "serve 70000",
-            "serve: invalid value '70000' for PORT: expected a port from 0 to 65535",
+            "serve: invalid value `70000` for PORT: expected a port from 0 to 65535",
         ),
         (
             "serve --bind",
-            "serve: option '--bind' requires a value (ADDRESS)",
+            "serve: option `--bind` requires a value (ADDRESS)",
         ),
         ("command", "command: missing operand COMMAND"),
-        ("command -v ls", "command: unknown option '-v'"),
-        ("exec -l ls", "exec: unknown option '-l'"),
+        ("command -v ls", "command: unknown option `-v`"),
+        ("exec -l ls", "exec: unknown option `-l`"),
     ] {
         let (fixture, output) = native(program)?;
         assert_eq!(output.status.code(), Some(2), "{program}: {output:?}");
@@ -92,17 +92,17 @@ fn session_commands_reject_arguments_outside_their_signature() -> io::Result<()>
     for (program, message) in [
         (
             "history --limit -1",
-            "history: invalid value '-1' for --limit: expected a non-negative integer",
+            "history: invalid value `-1` for --limit: expected a non-negative integer",
         ),
-        ("profile report", "profile: unknown subcommand 'report'"),
+        ("profile report", "profile: unknown subcommand `report`"),
         ("theme diff nord", "theme diff: missing operand OTHER"),
         (
             "prompt add clock",
-            "prompt add: invalid value 'clock' for TYPE",
+            "prompt add: invalid value `clock` for TYPE",
         ),
         (
             "prompt add time middle",
-            "prompt add: invalid value 'middle' for SIDE",
+            "prompt add: invalid value `middle` for SIDE",
         ),
         (
             "session rename work",

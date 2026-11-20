@@ -274,7 +274,7 @@ mod tests {
         let (input_tx, input_rx) = tokio::sync::mpsc::channel(2);
         let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(2);
 
-        hash_builtin(Some(input_rx), Vec::new(), &env, output_tx, None).unwrap();
+        hash_builtin(Some(input_rx), Vec::new(), &env, output_tx.into(), None).unwrap();
         input_tx
             .send(PipelinePayload::Bytes(b"raw".to_vec().into()))
             .await
@@ -309,6 +309,6 @@ mod tests {
             Val::String("-o".into()),
             Val::Int(-1),
         ];
-        assert!(hash_builtin(None, args, &env, output_tx, None).is_err());
+        assert!(hash_builtin(None, args, &env, output_tx.into(), None).is_err());
     }
 }

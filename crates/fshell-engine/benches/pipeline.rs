@@ -54,6 +54,7 @@ fn pipeline_filter(c: &mut Criterion) {
                     op: fshell_core::BinOp::Gt,
                     lhs: Box::new(Expr::Ident("value".to_string())),
                     rhs: Box::new(Expr::Int(5000)),
+                    span: fshell_core::span::Span::detached(),
                 },
             },
         ],
@@ -67,7 +68,7 @@ fn pipeline_filter(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -107,7 +108,7 @@ fn pipeline_sort(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -145,7 +146,7 @@ fn pipeline_map(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -174,6 +175,7 @@ fn pipeline_multi_stage(c: &mut Criterion) {
                     op: fshell_core::BinOp::Gt,
                     lhs: Box::new(Expr::Ident("value".to_string())),
                     rhs: Box::new(Expr::Int(2000)),
+                    span: fshell_core::span::Span::detached(),
                 },
             },
             PipelineStage::Sort {
@@ -196,7 +198,7 @@ fn pipeline_multi_stage(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -238,7 +240,7 @@ fn pipeline_grep_10k(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -273,7 +275,7 @@ fn pipeline_count_10k(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -310,7 +312,7 @@ fn pipeline_limit_10k_100(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -349,7 +351,7 @@ fn pipeline_sort_desc_10k(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -380,6 +382,7 @@ fn pipeline_filter_string_10k(c: &mut Criterion) {
                     rhs: Box::new(Expr::String(vec![StringPart::unquoted(
                         "alpha".to_string(),
                     )])),
+                    span: fshell_core::span::Span::detached(),
                 },
             },
         ],
@@ -392,7 +395,7 @@ fn pipeline_filter_string_10k(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {
@@ -421,6 +424,7 @@ fn pipeline_multi_stage_all_10k(c: &mut Criterion) {
                     op: fshell_core::BinOp::Gt,
                     lhs: Box::new(Expr::Ident("value".to_string())),
                     rhs: Box::new(Expr::Int(2000)),
+                    span: fshell_core::span::Span::detached(),
                 },
             },
             PipelineStage::Sort {
@@ -451,7 +455,7 @@ fn pipeline_multi_stage_all_10k(c: &mut Criterion) {
             async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(100);
                 tokio::spawn(async move {
-                    let _ = execute_pipeline(&pipe, &e, tx).await;
+                    let _ = execute_pipeline(&pipe, &e, tx.into()).await;
                 });
                 let mut count = 0usize;
                 while let Some(payload) = rx.recv().await {

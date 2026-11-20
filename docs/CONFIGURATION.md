@@ -177,7 +177,7 @@ config set --save error_format compact # scripts and CI stay one line per failur
 
 `error_color` is `auto` by default: colour only on a terminal, never when `NO_COLOR` is set, and never on a terminal whose `TERM` is `dumb`. `ascii` (or `--ascii`) selects ASCII box drawing for reports that need it, and `TERM=dumb` selects it too. `always` colours a pipe too, but `NO_COLOR` still wins; `never` is `--no-color`. the saved spelling accepts the earlier booleans: `true` is `auto`, `false` is `never`.
 
-the width comes from `COLUMNS`, then the terminal's own width, then 100 columns. JSON output does not depend on any of it: it is one line per diagnostic, always with `schema_version`, the record and a deterministic `rendered` report at width 100.
+the human report trims a source line wider than the terminal around its label, keeping the marker under the text it points at; messages and help are never wrapped. the width comes from `COLUMNS`, then the terminal's own width, then 100 columns. JSON output does not depend on any of it: it is one line per diagnostic, always with `schema_version`, the record and a deterministic `rendered` report at width 100.
 
 ### error policy (`error_policy`)
 

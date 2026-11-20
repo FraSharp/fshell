@@ -73,7 +73,7 @@ mod tests {
     async fn forwards_before_eof_and_preserves_split_and_invalid_utf8() {
         let (mut writer, reader) = tokio::io::duplex(64);
         let (tx, mut rx) = mpsc::channel(16);
-        let task = tokio::spawn(forward(reader, tx, 1024));
+        let task = tokio::spawn(forward(reader, tx.into(), 1024));
         writer.write_all(b"early\xc3").await.unwrap();
         let mut output = bytes(
             tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -99,7 +99,7 @@ mod tests {
     async fn truncation_drains_excess_without_failing_the_writer() {
         let (mut writer, reader) = tokio::io::duplex(64);
         let (tx, mut rx) = mpsc::channel(16);
-        let task = tokio::spawn(forward(reader, tx, 7));
+        let task = tokio::spawn(forward(reader, tx.into(), 7));
         tokio::time::timeout(Duration::from_secs(1), writer.write_all(&[b'x'; 10000]))
             .await
             .unwrap()
@@ -123,7 +123,7 @@ mod tests {
             let (tx, mut rx) = mpsc::channel(16);
             writer.write_all(input).await.unwrap();
             drop(writer);
-            forward(reader, tx, limit).await.unwrap();
+            forward(reader, tx.into(), limit).await.unwrap();
             let mut output = Vec::new();
             while let Some(payload) = rx.recv().await {
                 output.extend(bytes(payload));

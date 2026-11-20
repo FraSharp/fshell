@@ -133,15 +133,18 @@ a builtin that answers with records (`ls`, `ps`, `du`, `df`, `files`, `doctor`, 
 
 ```console
 $ ls | sort sise
-FSH-PIPE-004
-
-  × no record reaching this stage has a field `sise`
-   ╭─[command:1:11]
- 1 │ ls | sort sise
-   ·           ──┬─
-   ·             ╰── not a field of these records
-   ╰────
-  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions, git_status, is_executable, is_symlink.
+error[FSH-PIPE-004]: no record reaching this stage has a field `sise`
+  ╭▸ <command-line>:1:11
+  │
+1 │ ls | sort sise
+  │           ━━━━
+  │
+  ╰ note: the records carry `name`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
+help: did you mean `size`?
+  ╭╴
+1 - ls | sort sise
+1 + ls | sort size
+  ╰╴
 ```
 
 the error is `FSH-PIPE-004`, an engine error: the statement fails with status 1 and a script stops. without the check, such a `sort` orders nothing, such a `map` fills its column with nulls, and such a `filter` drops every record (see step 5 below), so `ls | filter type == dir` would print nothing; the text is written `"dir"`.

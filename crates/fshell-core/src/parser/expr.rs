@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+use super::Closer;
 use super::{dedent, parse_ansi_escapes, parse_string_parts, strip_leading_tabs, trim_block_tail};
 use crate::ast::*;
 use crate::{ParseError, Parser};
@@ -147,7 +148,7 @@ impl Parser {
     pub fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
+        crate::stack::guarded(|| {
             let start = self.pos;
             let expr = self.parse_expr_with_pipeline(true)?;
             let span = self.ast_span_from(start);
@@ -378,9 +379,7 @@ impl Parser {
     ) -> Result<Expr, ParseError> {
         let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
-            self.parse_expr_with_pipeline_inner(allow_pipeline)
-        })
+        crate::stack::guarded(|| self.parse_expr_with_pipeline_inner(allow_pipeline))
     }
 
     /// Whether a token at `from` is followed by an operand on the same command
@@ -654,12 +653,11 @@ impl Parser {
     pub(crate) fn parse_expr_with_precedence(&mut self, min_prec: u8) -> Result<Expr, ParseError> {
         let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
-            self.parse_expr_with_precedence_inner(min_prec)
-        })
+        crate::stack::guarded(|| self.parse_expr_with_precedence_inner(min_prec))
     }
 
     fn parse_expr_with_precedence_inner(&mut self, min_prec: u8) -> Result<Expr, ParseError> {
+        let start = self.pos;
         let mut lhs = self.parse_primary_expr()?;
 
         loop {
@@ -690,6 +688,7 @@ impl Parser {
                     op,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
+                    span: self.ast_span_from(start),
                 };
                 continue;
             }
@@ -711,6 +710,7 @@ impl Parser {
                         op,
                         lhs: Box::new(lhs),
                         rhs: Box::new(rhs),
+                        span: self.ast_span_from(start),
                     };
                 }
                 None => {
@@ -1028,6 +1028,7 @@ impl Parser {
                         }
                         continue;
                     }
+                    let open = self.pos;
                     self.next_char();
                     let mut quoted = String::new();
                     loop {
@@ -1037,9 +1038,9 @@ impl Parser {
                             None => {
                                 return Err(ParseError::Incomplete {
                                     construct: "squote",
-                                    message: "Unterminated single-quoted string literal"
-                                        .to_string(),
+                                    message: "unterminated string".to_string(),
                                     span: self.error_span(),
+                                    closer: Closer::new("'".into(), self.mark(open, 1)),
                                 });
                             }
                         }
@@ -1228,7 +1229,7 @@ impl Parser {
     pub(crate) fn parse_primary_expr(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_primary_expr_inner())
+        crate::stack::guarded(|| self.parse_primary_expr_inner())
     }
 
     fn parse_primary_expr_inner(&mut self) -> Result<Expr, ParseError> {
@@ -1253,7 +1254,7 @@ impl Parser {
     pub(crate) fn parse_atom(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_atom_inner())
+        crate::stack::guarded(|| self.parse_atom_inner())
     }
 
     fn parse_atom_inner(&mut self) -> Result<Expr, ParseError> {
@@ -1385,11 +1386,11 @@ impl Parser {
                 }
                 let Some(name) = self.parse_variable_name() else {
                     return Err(ParseError::ExpectedToken {
-                        expected: "variable name".to_string(),
+                        expected: "a variable name".to_string(),
                         found: self
                             .peek()
-                            .map(|c| format!("'{c}'"))
-                            .unwrap_or_else(|| "end of input".to_string()),
+                            .map(|c| format!("`{c}`"))
+                            .unwrap_or_else(|| "the end of the input".to_string()),
                         span: self.error_span(),
                     });
                 };
@@ -1444,6 +1445,7 @@ impl Parser {
                 {
                     return self.parse_triple_single_quoted_string();
                 }
+                let open = self.pos;
                 self.next_char();
                 let mut s = String::new();
                 let mut closed = false;
@@ -1460,8 +1462,9 @@ impl Parser {
                 if !closed {
                     return Err(ParseError::Incomplete {
                         construct: "squote",
-                        message: "Unterminated single-quoted string literal".to_string(),
+                        message: "unterminated string".to_string(),
                         span: self.error_span(),
+                        closer: Closer::new("'".into(), self.mark(open, 1)),
                     });
                 }
                 Ok(Expr::String(vec![StringPart::Lit {
@@ -1673,10 +1676,20 @@ impl Parser {
                     })
                 } else {
                     let c = self.peek().unwrap_or('\0');
-                    Err(ParseError::ExpectedToken {
-                        expected: "expression".to_string(),
-                        found: format!("'{c}'"),
-                        span: self.error_span(),
+                    let previous = self.input[..self.pos]
+                        .iter()
+                        .rev()
+                        .find(|c| !c.is_whitespace())
+                        .copied();
+                    let span = self.error_span();
+                    Err(match (previous, c) {
+                        (Some('('), ')') => ParseError::EmptyParentheses { span },
+                        (Some(',' | '[' | '{'), ',') => ParseError::ExtraComma { span },
+                        _ => ParseError::ExpectedToken {
+                            expected: "an expression".to_string(),
+                            found: format!("`{c}`"),
+                            span,
+                        },
                     })
                 }
             }
@@ -1830,8 +1843,9 @@ impl Parser {
                 None => {
                     return Err(ParseError::Incomplete {
                         construct: "quoted string",
-                        message: "Unterminated backquote substitution".to_string(),
+                        message: "unterminated command substitution".to_string(),
                         span: self.error_span(),
+                        closer: Closer::new("`".into(), self.mark(start, 1)),
                     });
                 }
                 Some('`') => break,
@@ -1844,8 +1858,9 @@ impl Parser {
                     None => {
                         return Err(ParseError::Incomplete {
                             construct: "quoted string",
-                            message: "Unterminated backquote substitution".to_string(),
+                            message: "unterminated command substitution".to_string(),
                             span: self.error_span(),
+                            closer: Closer::new("`".into(), self.mark(start, 1)),
                         });
                     }
                 },
@@ -2239,7 +2254,7 @@ impl Parser {
     pub(crate) fn parse_if_expr(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
         let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_if_expr_inner())
+        crate::stack::guarded(|| self.parse_if_expr_inner())
     }
 
     fn parse_if_expr_inner(&mut self) -> Result<Expr, ParseError> {
@@ -2291,6 +2306,8 @@ impl Parser {
     }
 
     pub(crate) fn parse_string_literal(&mut self) -> Result<Expr, ParseError> {
+        self.skip_whitespace();
+        let open = self.pos;
         self.expect('"')?;
         let mut parts = Vec::new();
         let mut current_lit = String::new();
@@ -2300,8 +2317,9 @@ impl Parser {
                 None => {
                     return Err(ParseError::Incomplete {
                         construct: "dquote",
-                        message: "Unterminated string literal".to_string(),
+                        message: "unterminated string".to_string(),
                         span: self.error_span(),
+                        closer: Closer::new("\"".into(), self.mark(open, 1)),
                     });
                 }
                 Some('"') => {
@@ -2375,6 +2393,7 @@ impl Parser {
                         self.next_char(); // skip second {
                         current_lit.push('{');
                     } else {
+                        let brace = self.pos;
                         self.next_char();
                         if !current_lit.is_empty() {
                             parts.push(StringPart::Lit {
@@ -2387,9 +2406,19 @@ impl Parser {
                         self.cmd_arg_mode = false;
                         // allow_pipeline=false so a bare identifier inside `{...}`
                         // is a variable reference (e.g. `"a{b}"`), not a command call.
-                        let expr = self.parse_expr_with_pipeline(false)?;
+                        let expr = self.parse_expr_with_pipeline(false);
                         self.cmd_arg_mode = saved_arg;
-                        self.expect('}')?;
+                        // Text that is not an expression and a `}` that never
+                        // comes both mean the `{` was meant literally.
+                        let brace_span = self.mark(brace, 1);
+                        let unclosed = |error: ParseError| match error {
+                            ParseError::Incomplete { .. } => error,
+                            _ => ParseError::UnclosedInterpolation {
+                                span: brace_span.clone().unwrap_or_else(|| error.span()),
+                            },
+                        };
+                        let expr = expr.map_err(unclosed)?;
+                        self.expect('}').map_err(unclosed)?;
                         parts.push(StringPart::Expr {
                             expr: Box::new(expr),
                             quote: QuoteKind::Double,
@@ -2416,6 +2445,7 @@ impl Parser {
 
     /// Parse a triple-quoted string """...""" with dedent and interpolation.
     pub(crate) fn parse_triple_quoted_string(&mut self) -> Result<Expr, ParseError> {
+        let open = self.pos;
         // Consume the three opening quotes
         self.next_char(); // "
         self.next_char(); // "
@@ -2433,8 +2463,9 @@ impl Parser {
                 None => {
                     return Err(ParseError::Incomplete {
                         construct: "triple_dquote",
-                        message: "Unterminated triple-quoted string".to_string(),
+                        message: "unterminated string".to_string(),
                         span: self.error_span(),
+                        closer: Closer::new("\"\"\"".into(), self.mark(open, 3)),
                     });
                 }
                 Some('"')
@@ -2471,6 +2502,7 @@ impl Parser {
                 span: self.error_span(),
             });
         }
+        let open = self.pos;
         self.next_char(); // opening "
         let mut s = String::new();
         loop {
@@ -2478,8 +2510,9 @@ impl Parser {
                 None => {
                     return Err(ParseError::Incomplete {
                         construct: "quoted string",
-                        message: "Unterminated raw string literal".to_string(),
+                        message: "unterminated string".to_string(),
                         span: self.error_span(),
+                        closer: Closer::new("\"".into(), self.mark(open, 1)),
                     });
                 }
                 Some('"') => {
@@ -2499,6 +2532,7 @@ impl Parser {
     /// taken verbatim (no interpolation, no escapes) and commonly indented lines
     /// are dedented, mirroring `"""..."""`.
     pub(crate) fn parse_triple_single_quoted_string(&mut self) -> Result<Expr, ParseError> {
+        let open = self.pos;
         self.next_char(); // '
         self.next_char(); // '
         self.next_char(); // '
@@ -2511,8 +2545,9 @@ impl Parser {
                 None => {
                     return Err(ParseError::Incomplete {
                         construct: "triple_squote",
-                        message: "Unterminated triple-single-quoted string".to_string(),
+                        message: "unterminated string".to_string(),
                         span: self.error_span(),
+                        closer: Closer::new("'''".into(), self.mark(open, 3)),
                     });
                 }
                 Some('\'')
@@ -2544,6 +2579,7 @@ impl Parser {
     /// Parse an ANSI-C quoted string: $'...' with C-style escape sequences.
     pub(crate) fn parse_ansi_c_quote_expr(&mut self) -> Result<Expr, ParseError> {
         // $' already consumed, we're at the opening '
+        let open = self.pos;
         self.next_char(); // consume '
         let mut raw = String::new();
         loop {
@@ -2568,8 +2604,9 @@ impl Parser {
                 None => {
                     return Err(ParseError::Incomplete {
                         construct: "quoted string",
-                        message: "Unterminated ANSI-C quoted string".to_string(),
+                        message: "unterminated string".to_string(),
                         span: self.error_span(),
+                        closer: Closer::new("'".into(), self.mark(open.saturating_sub(1), 2)),
                     });
                 }
             }
@@ -2605,8 +2642,9 @@ impl Parser {
                             None => {
                                 return Err(ParseError::Incomplete {
                                     construct: "heredoc",
-                                    message: "Unterminated here-document delimiter".to_string(),
+                                    message: "unterminated here-document delimiter".to_string(),
                                     span: self.error_span(),
+                                    closer: None,
                                 });
                             }
                         }
@@ -2625,8 +2663,9 @@ impl Parser {
                             None => {
                                 return Err(ParseError::Incomplete {
                                     construct: "heredoc",
-                                    message: "Unterminated here-document delimiter".to_string(),
+                                    message: "unterminated here-document delimiter".to_string(),
                                     span: self.error_span(),
+                                    closer: None,
                                 });
                             }
                         }
@@ -2640,8 +2679,9 @@ impl Parser {
                         None => {
                             return Err(ParseError::Incomplete {
                                 construct: "heredoc",
-                                message: "Unterminated here-document delimiter".to_string(),
+                                message: "unterminated here-document delimiter".to_string(),
                                 span: self.error_span(),
+                                closer: None,
                             });
                         }
                     }
@@ -2735,8 +2775,9 @@ impl Parser {
         if !found_delimiter {
             return Err(ParseError::Incomplete {
                 construct: "heredoc",
-                message: "Unterminated here-document".to_string(),
+                message: format!("unterminated here-document: no line reads `{delimiter}`"),
                 span: self.error_span(),
+                closer: Closer::new(format!("\n{delimiter}"), None),
             });
         }
         Ok(content)

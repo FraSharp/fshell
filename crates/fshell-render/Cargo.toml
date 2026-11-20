@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 fshell-core = { workspace = true }
 fshell-tty = { workspace = true }
-miette = { workspace = true }
+annotate-snippets = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

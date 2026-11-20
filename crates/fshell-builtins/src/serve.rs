@@ -93,16 +93,21 @@ pub async fn serve_builtin(
     env.enforce_capability("serve", CapAction::Network(address.clone()))?;
     let listener = TcpListener::bind((address.as_str(), port))
         .await
-        .map_err(|error| format!("serve: cannot listen on {address}:{port}: {error}"))?;
+        .map_err(|error| {
+            fshell_core::diagnostic::Diagnostic::from_io(
+                format!("serve: cannot listen on {address}:{port}"),
+                &error,
+            )
+        })?;
     let local = listener
         .local_addr()
-        .map_err(|error| format!("serve: {error}"))?;
+        .map_err(|error| fshell_core::diagnostic::Diagnostic::from_io("serve", &error))?;
     eprintln!("serving {} on http://{local}", root.display());
 
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (socket, _) = accepted.map_err(|error| format!("serve: {error}"))?;
+                let (socket, _) = accepted.map_err(|error| fshell_core::diagnostic::Diagnostic::from_io("serve", &error))?;
                 let root = root.clone();
                 tokio::spawn(async move { respond(socket, &root).await });
             }

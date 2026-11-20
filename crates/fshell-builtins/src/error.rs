@@ -23,7 +23,7 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 pub enum BuiltinError {
     /// An argument value is invalid for its position or flag.
-    #[error("{cmd}: invalid argument '{arg}'")]
+    #[error("{cmd}: invalid argument `{arg}`")]
     InvalidArgument {
         cmd: String,
         arg: String,
@@ -31,7 +31,7 @@ pub enum BuiltinError {
     },
 
     /// An argument or flag was not expected in this position.
-    #[error("{cmd}: unexpected argument '{arg}'")]
+    #[error("{cmd}: unexpected argument `{arg}`")]
     UnexpectedArgument {
         cmd: String,
         arg: String,
@@ -47,7 +47,7 @@ pub enum BuiltinError {
     },
 
     /// A file or directory referenced by the command was not found.
-    #[error("{cmd}: file not found: '{path}'")]
+    #[error("{cmd}: {path}: No such file or directory")]
     FileNotFound {
         cmd: String,
         path: String,
@@ -55,7 +55,7 @@ pub enum BuiltinError {
     },
 
     /// An IO error occurred while the builtin was operating.
-    #[error("{cmd}: I/O error: {message}")]
+    #[error("{cmd}: {message}")]
     IoError {
         cmd: String,
         message: String,
@@ -87,7 +87,7 @@ pub enum BuiltinError {
     },
 
     /// Permission denied for a resource.
-    #[error("{cmd}: permission denied: '{path}'")]
+    #[error("{cmd}: {path}: Permission denied")]
     PermissionDenied {
         cmd: String,
         path: String,
@@ -95,7 +95,7 @@ pub enum BuiltinError {
     },
 
     /// A resource the command tried to create already exists.
-    #[error("{cmd}: '{path}' already exists")]
+    #[error("{cmd}: {path}: already exists")]
     AlreadyExists {
         cmd: String,
         path: String,
@@ -172,43 +172,18 @@ impl From<BuiltinError> for Diagnostic {
     fn from(error: BuiltinError) -> Self {
         let code = error.error_code();
         let message = error.to_string();
+        // Only an argument mistake has a next step the message does not
+        // already say: the command's own usage.
         let help = match &error {
-            BuiltinError::InvalidArgument { cmd, .. } => {
-                format!("Use `help {cmd}` to see valid arguments and syntax.")
-            }
-            BuiltinError::UnexpectedArgument { .. } => {
-                "Remove the unexpected argument or check the command syntax.".to_string()
-            }
-            BuiltinError::MissingArgument { cmd, .. } => {
-                format!("Provide the required argument. Use `help {cmd}` for syntax.")
-            }
-            BuiltinError::FileNotFound { .. } => {
-                "Check that the path exists and is spelled correctly.".to_string()
-            }
-            BuiltinError::IoError { .. } => {
-                "Check file permissions, disk space, and that the path is accessible.".to_string()
-            }
-            BuiltinError::CommandFailed { .. } => {
-                "Check the external command output for details.".to_string()
-            }
-            BuiltinError::ParseFailed { cmd, .. } => {
-                format!("Check the input format. Use `help {cmd}` for syntax details.")
-            }
-            BuiltinError::NotFound { .. } => {
-                "Check the name or identifier and try again.".to_string()
-            }
-            BuiltinError::PermissionDenied { .. } => {
-                "Check file permissions or run with elevated capabilities.".to_string()
-            }
-            BuiltinError::AlreadyExists { .. } => {
-                "Use a different name or path, or remove the existing resource first.".to_string()
+            BuiltinError::InvalidArgument { cmd, .. }
+            | BuiltinError::UnexpectedArgument { cmd, .. }
+            | BuiltinError::MissingArgument { cmd, .. } => {
+                Some(format!("run `{cmd} --help` for usage"))
             }
             BuiltinError::InternalError { .. } => {
-                "This is an unexpected error. Please file a bug report.".to_string()
+                Some("this is a bug in fsh; please report it".to_string())
             }
-            BuiltinError::Cancelled { .. } => {
-                "The operation was cancelled before it completed.".to_string()
-            }
+            _ => None,
         };
         let mut diagnostic = match &error {
             BuiltinError::CommandFailed { status, .. } if (1..=255).contains(status) => {
@@ -217,54 +192,10 @@ impl From<BuiltinError> for Diagnostic {
             }
             _ => Diagnostic::for_code(code, message),
         };
-        diagnostic = diagnostic
-            .with_help(help)
-            .with_suggestions(error.suggestions())
-            .maybe_with_span(error.span());
-        diagnostic
-    }
-}
-
-impl BuiltinError {
-    fn suggestions(&self) -> Vec<String> {
-        match self {
-            BuiltinError::InvalidArgument { cmd, .. } => {
-                vec![format!("Use `help {cmd}` to see valid arguments.")]
-            }
-            BuiltinError::UnexpectedArgument { cmd, .. } => {
-                vec![format!("Use `help {cmd}` for the correct argument syntax.")]
-            }
-            BuiltinError::MissingArgument { cmd, .. } => {
-                vec![format!("Use `help {cmd}` to see required arguments.")]
-            }
-            BuiltinError::FileNotFound { .. } => {
-                vec![
-                    "Check the spelling of the path.".into(),
-                    "Use an absolute path if the file is outside the current directory.".into(),
-                ]
-            }
-            BuiltinError::CommandFailed { cmd, stderr, .. } => {
-                let mut suggestions = Vec::new();
-                if !stderr.is_empty() {
-                    suggestions.push("Review the stderr output above.".to_string());
-                }
-                suggestions.push(format!("Run `{cmd}` with --help for usage."));
-                suggestions
-            }
-            BuiltinError::ParseFailed { cmd, .. } => {
-                vec![format!("Use `help {cmd}` for syntax and format details.")]
-            }
-            BuiltinError::NotFound { cmd, .. } => {
-                vec![format!("Use `help {cmd}` to see available resources.")]
-            }
-            BuiltinError::PermissionDenied { .. } => {
-                vec!["Use `caps(...)` to grant the required capability.".into()]
-            }
-            BuiltinError::InternalError { .. } => {
-                vec!["Please file a bug report with steps to reproduce.".into()]
-            }
-            _ => vec![],
+        if let Some(help) = help {
+            diagnostic = diagnostic.with_help(help);
         }
+        diagnostic.maybe_with_span(error.span())
     }
 }
 
@@ -286,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn every_variant_keeps_its_code_message_help_and_span() {
+    fn every_variant_keeps_its_code_and_message_and_only_actionable_help() {
         let cases = [
             (
                 BuiltinError::InvalidArgument {
@@ -295,7 +226,8 @@ mod tests {
                     span: span(),
                 },
                 ErrorCode::InvalidArgument,
-                "invalid argument",
+                "test: invalid argument `--bad-flag`",
+                Some("run `test --help` for usage"),
             ),
             (
                 BuiltinError::UnexpectedArgument {
@@ -304,7 +236,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::InvalidArgument,
-                "unexpected argument",
+                "ff: unexpected argument `--bogus`",
+                Some("run `ff --help` for usage"),
             ),
             (
                 BuiltinError::MissingArgument {
@@ -313,7 +246,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::InvalidArgument,
-                "missing argument",
+                "http: missing argument: URL",
+                Some("run `http --help` for usage"),
             ),
             (
                 BuiltinError::FileNotFound {
@@ -322,7 +256,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::FileNotFound,
-                "file not found",
+                "ff: /nonexistent: No such file or directory",
+                None,
             ),
             (
                 BuiltinError::IoError {
@@ -331,7 +266,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::IoError,
-                "I/O error",
+                "cat: denied",
+                None,
             ),
             (
                 BuiltinError::CommandFailed {
@@ -340,7 +276,8 @@ mod tests {
                     stderr: "fatal".into(),
                 },
                 ErrorCode::CommandFailed,
-                "exited with status 128",
+                "git: command exited with status 128: fatal",
+                None,
             ),
             (
                 BuiltinError::ParseFailed {
@@ -349,7 +286,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::ParseError,
-                "failed to parse",
+                "json: failed to parse input: bad",
+                None,
             ),
             (
                 BuiltinError::NotFound {
@@ -358,7 +296,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::NotFound,
-                "not found",
+                "which: foobar not found",
+                None,
             ),
             (
                 BuiltinError::PermissionDenied {
@@ -367,7 +306,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::PermissionDenied,
-                "permission denied",
+                "cat: /root: Permission denied",
+                None,
             ),
             (
                 BuiltinError::AlreadyExists {
@@ -376,7 +316,8 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::AlreadyExists,
-                "already exists",
+                "mkdir: /tmp/foo: already exists",
+                None,
             ),
             (
                 BuiltinError::InternalError {
@@ -385,19 +326,22 @@ mod tests {
                     span: None,
                 },
                 ErrorCode::InternalError,
-                "internal error",
+                "reload: internal error: unexpected state",
+                Some("this is a bug in fsh; please report it"),
             ),
             (
                 BuiltinError::Cancelled { cmd: "caps".into() },
                 ErrorCode::Cancelled,
-                "cancelled",
+                "caps: cancelled",
+                None,
             ),
         ];
-        for (error, code, message) in cases {
+        for (error, code, message, help) in cases {
             let diagnostic = diagnostic(error);
             assert_eq!(diagnostic.code(), code);
-            assert!(diagnostic.message().contains(message), "{diagnostic:?}");
-            assert!(diagnostic.help().is_some(), "{diagnostic:?}");
+            assert_eq!(diagnostic.message(), message);
+            assert_eq!(diagnostic.help(), help);
+            assert!(diagnostic.suggestions().is_empty(), "{diagnostic:?}");
         }
     }
 
@@ -426,17 +370,6 @@ mod tests {
                 status: ExitStatus::new(128)
             }
         );
-    }
-
-    #[test]
-    fn suggestions_survive_conversion() {
-        let diagnostic = diagnostic(BuiltinError::FileNotFound {
-            cmd: "cat".into(),
-            path: "/missing".into(),
-            span: span(),
-        });
-        assert_eq!(diagnostic.suggestions().len(), 2);
-        assert!(diagnostic.suggestions()[0].contains("spelling"));
     }
 
     #[test]

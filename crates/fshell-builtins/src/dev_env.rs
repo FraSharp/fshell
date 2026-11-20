@@ -139,8 +139,9 @@ fn load_env_file_internal(env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
     // Check capability to read the file
     env.enforce_capability("load_env", CapAction::ReadFile(dotenv_path.clone()))?;
 
-    let content = std::fs::read_to_string(&dotenv_path)
-        .map_err(|e| format!("Failed to read .env file: {}", e))?;
+    let content = std::fs::read_to_string(&dotenv_path).map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io("Failed to read .env file", &e)
+    })?;
 
     let mut vars = env.vars.write();
     for line in content.lines() {

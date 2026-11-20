@@ -84,8 +84,9 @@ async fn a_type_mismatch_names_the_operation_and_is_an_engine_failure() {
         fshell_core::diagnostic::FailureClass::Engine,
         "{error:?}"
     );
-    assert!(
-        error.message().contains("expected Int or Float"),
+    assert_eq!(
+        error.message(),
+        "cannot multiply `String` by `Int`",
         "{error:?}"
     );
 }
@@ -101,10 +102,12 @@ async fn a_missing_record_field_is_an_engine_failure_not_a_silent_null() {
     .expect_err("the record has no such field");
     assert_eq!(
         error.code(),
-        fshell_core::diagnostic::ErrorCode::EngineFailure,
+        fshell_core::diagnostic::ErrorCode::NoSuchField,
         "{error:?}"
     );
-    assert!(error.message().contains("non_existent_key"), "{error:?}");
+    assert_eq!(error.class(), fshell_core::diagnostic::FailureClass::Engine);
+    assert_eq!(error.message(), "this map has no field `non_existent_key`");
+    assert_eq!(error.notes(), ["the map has `name`"]);
 }
 
 #[tokio::test]

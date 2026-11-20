@@ -24,7 +24,7 @@ pub(crate) fn stream(env: &Env, capacity: usize) -> Option<PipeStream> {
         return None;
     }
     let fd = Arc::new(crate::descriptors::duplicate_raw(fd, 3).ok()?);
-    let (tx, rx) = tokio::sync::mpsc::channel(capacity.max(1));
+    let (tx, rx) = crate::pipe_channel(capacity.max(1));
     let env = env.clone();
     tokio::spawn(async move {
         let mut pending = Vec::new();

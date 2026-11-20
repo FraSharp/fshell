@@ -94,16 +94,19 @@ fn eval_binary_ops(c: &mut Criterion) {
             op: BinOp::Add,
             lhs: Box::new(Expr::Int(1)),
             rhs: Box::new(Expr::Int(2)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Add,
             lhs: Box::new(Expr::Float(1.5)),
             rhs: Box::new(Expr::Float(2.5)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Add,
             lhs: Box::new(Expr::Int(1)),
             rhs: Box::new(Expr::Float(2.5)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Add,
@@ -113,81 +116,97 @@ fn eval_binary_ops(c: &mut Criterion) {
             rhs: Box::new(Expr::String(vec![StringPart::unquoted(
                 "world".to_string(),
             )])),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Sub,
             lhs: Box::new(Expr::Int(10)),
             rhs: Box::new(Expr::Int(3)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Mul,
             lhs: Box::new(Expr::Int(6)),
             rhs: Box::new(Expr::Int(7)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Div,
             lhs: Box::new(Expr::Int(10)),
             rhs: Box::new(Expr::Int(3)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Div,
             lhs: Box::new(Expr::Int(5)),
             rhs: Box::new(Expr::Int(0)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Eq,
             lhs: Box::new(Expr::Int(1)),
             rhs: Box::new(Expr::Int(1)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Eq,
             lhs: Box::new(Expr::Int(1)),
             rhs: Box::new(Expr::Int(2)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Neq,
             lhs: Box::new(Expr::Int(1)),
             rhs: Box::new(Expr::Int(2)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Lt,
             lhs: Box::new(Expr::Int(3)),
             rhs: Box::new(Expr::Int(7)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Lte,
             lhs: Box::new(Expr::Int(5)),
             rhs: Box::new(Expr::Int(5)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Gt,
             lhs: Box::new(Expr::Int(7)),
             rhs: Box::new(Expr::Int(3)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Gte,
             lhs: Box::new(Expr::Int(5)),
             rhs: Box::new(Expr::Int(5)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::And,
             lhs: Box::new(Expr::Bool(true)),
             rhs: Box::new(Expr::Bool(true)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::And,
             lhs: Box::new(Expr::Bool(false)),
             rhs: Box::new(Expr::Bool(true)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Or,
             lhs: Box::new(Expr::Bool(false)),
             rhs: Box::new(Expr::Bool(false)),
+            span: fshell_core::span::Span::detached(),
         },
         Expr::BinaryOp {
             op: BinOp::Or,
             lhs: Box::new(Expr::Bool(true)),
             rhs: Box::new(Expr::Bool(false)),
+            span: fshell_core::span::Span::detached(),
         },
     ];
     c.bench_function("eval/binary_ops", |b| {
@@ -254,6 +273,7 @@ fn eval_statements(c: &mut Criterion) {
                 op: BinOp::Div,
                 lhs: Box::new(Expr::Int(5)),
                 rhs: Box::new(Expr::Int(0)),
+                span: fshell_core::span::Span::detached(),
             })],
             catch: Some(CatchClause {
                 var: "e".to_string(),

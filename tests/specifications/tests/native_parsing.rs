@@ -30,11 +30,13 @@ fn expression_statement(expr: Expr, bytes: Range<usize>) -> Stmt {
     statement(Stmt::Expr(expression(expr, bytes.clone())), bytes)
 }
 
-fn binary(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
+/// An operation and the bytes it covers, from its left operand to its right.
+fn binary(op: BinOp, lhs: Expr, rhs: Expr, bytes: Range<usize>) -> Expr {
     Expr::BinaryOp {
         op,
         lhs: Box::new(lhs),
         rhs: Box::new(rhs),
+        span: (bytes.start, bytes.len()).into(),
     }
 }
 
@@ -76,7 +78,8 @@ fn arithmetic_precedence_and_left_associativity_have_distinct_complete_trees() {
             binary(
                 BinOp::Add,
                 Expr::Int(2),
-                binary(BinOp::Mul, Expr::Int(3), Expr::Int(4))
+                binary(BinOp::Mul, Expr::Int(3), Expr::Int(4), 4..9),
+                0..9
             ),
             0..source.len()
         )]
@@ -87,8 +90,9 @@ fn arithmetic_precedence_and_left_associativity_have_distinct_complete_trees() {
         [expression_statement(
             binary(
                 BinOp::Sub,
-                binary(BinOp::Sub, Expr::Int(9), Expr::Int(3)),
-                Expr::Int(1)
+                binary(BinOp::Sub, Expr::Int(9), Expr::Int(3), 0..5),
+                Expr::Int(1),
+                0..9
             ),
             0..source.len()
         )]
@@ -105,8 +109,9 @@ fn parentheses_change_grouping_and_retain_the_inner_source_span() {
         [expression_statement(
             binary(
                 BinOp::Mul,
-                expression(binary(BinOp::Add, Expr::Int(2), Expr::Int(3)), 1..6),
-                Expr::Int(4)
+                expression(binary(BinOp::Add, Expr::Int(2), Expr::Int(3), 1..6), 1..6),
+                Expr::Int(4),
+                0..11
             ),
             0..source.len()
         )]
@@ -127,8 +132,9 @@ fn boolean_operators_in_a_declaration_are_value_operators_not_status_chains() {
                 expr: expression(
                     binary(
                         BinOp::Or,
-                        binary(BinOp::And, Expr::Bool(true), Expr::Bool(false)),
-                        Expr::Bool(true)
+                        binary(BinOp::And, Expr::Bool(true), Expr::Bool(false), 11..24),
+                        Expr::Bool(true),
+                        11..32
                     ),
                     11..source.len()
                 )
@@ -383,7 +389,7 @@ fn descriptor_duplication_and_file_redirection_preserve_source_order() {
     assert_eq!(
         pipeline("echo 2>&1>out.txt"),
         Pipeline {
-            stages: vec![command("echo", Vec::new(), 0..5), duplicate(), write()],
+            stages: vec![command("echo", Vec::new(), 0..4), duplicate(), write()],
             boundaries: Vec::new()
         }
     );
@@ -473,7 +479,7 @@ fn a_lone_slash_after_a_command_word_is_a_path_argument_not_division() {
     assert_eq!(
         parsed.stages,
         [
-            command("ls", vec![literal("/", QuoteKind::Unquoted)], 0..5),
+            command("ls", vec![literal("/", QuoteKind::Unquoted)], 0..4),
             PipelineStage::Count
         ]
     );
@@ -482,7 +488,7 @@ fn a_lone_slash_after_a_command_word_is_a_path_argument_not_division() {
     assert_eq!(
         parser(source).parse_statements().expect("division"),
         [expression_statement(
-            binary(BinOp::Div, Expr::Ident("total".into()), Expr::Int(2)),
+            binary(BinOp::Div, Expr::Ident("total".into()), Expr::Int(2), 0..9),
             0..source.len()
         )]
     );
@@ -551,7 +557,7 @@ fn angle_brackets_compare_in_value_contexts_and_redirect_in_commands() {
         ref other => unreachable!("one statement expected: {other:?}"),
     };
     let comparison =
-        |op, lhs, rhs| serde_json::to_value(binary(op, lhs, rhs)).expect("serializable");
+        |op, lhs, rhs| serde_json::to_value(binary(op, lhs, rhs, 0..0)).expect("serializable");
     assert_eq!(
         value("let c = 1 > 2"),
         comparison(BinOp::Gt, Expr::Int(1), Expr::Int(2))
@@ -597,9 +603,9 @@ fn an_operator_without_a_right_operand_is_an_expected_expression_error() {
             .parse_statements()
             .expect_err("dangling operator"),
         ParseError::ExpectedToken {
-            expected: "expression".into(),
-            found: "'+'".into(),
-            span: (2, 1).into()
+            expected: "an expression".into(),
+            found: "`+`".into(),
+            span: (2, 1).into(),
         }
     );
     assert!(matches!(

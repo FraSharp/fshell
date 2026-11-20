@@ -296,7 +296,7 @@ fn native_math_error_has_a_structured_diagnostic_and_nonzero_status() -> io::Res
         serde_json::from_slice(&output.capture.stderr).expect("one structured diagnostic");
     assert_eq!(error["code"], "FSH-MATH-001");
     assert_eq!(error["category"], "arithmetic");
-    assert_eq!(error["message"], "Division by zero");
+    assert_eq!(error["message"], "division by zero");
     assert!(
         !error["labels"]
             .as_array()
@@ -571,27 +571,28 @@ fn binding_the_environment_map_is_refused_not_silently_lost() -> io::Result<()> 
 fn a_value_that_breaks_a_declared_type_is_a_type_constraint_error() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     for (script, message) in [
-        ("let port: Int = \"8080\"", "expected Int, got String"),
+        (
+            "let port: Int = \"8080\"",
+            "`port`: expected `Int`, found `String`",
+        ),
         (
             "let cfg: { host: String, .. } = {port: 1}",
-            "missing field `host`",
+            "`cfg`: missing field `host`",
         ),
         (
             "fn add(a: Int, b: Int) -> Int { return a + b }\nadd 1 \"two\"",
-            "argument `b` of `add`: expected Int, got String",
+            "argument `b` of `add`: expected `Int`, found `String`",
         ),
     ] {
         let output = command(&fixture)?
             .args(["--native", "--error-format", "json", "-c", script])
             .run()
             .expect("type constraint violation");
-        let stderr = String::from_utf8_lossy(&output.capture.stderr);
         assert_eq!(output.status.code(), Some(1), "{script}: {output:?}");
-        assert!(
-            stderr.contains("\"code\":\"FSH-TYPE-003\""),
-            "{script}: {stderr}"
-        );
-        assert!(stderr.contains(message), "{script}: {stderr}");
+        let error: serde_json::Value =
+            serde_json::from_slice(&output.capture.stderr).expect("one structured diagnostic");
+        assert_eq!(error["code"], "FSH-TYPE-003", "{script}: {error}");
+        assert_eq!(error["message"], message, "{script}: {error}");
     }
     fixture.close()
 }
@@ -609,13 +610,14 @@ fn a_type_mismatch_names_the_types_not_the_values() -> io::Result<()> {
         ])
         .run()
         .expect("type mismatch");
-    let stderr = String::from_utf8_lossy(&output.capture.stderr);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(
-        stderr.contains("expected Int, Float, String, or List, found Int and String"),
-        "{stderr}"
+    let error: serde_json::Value =
+        serde_json::from_slice(&output.capture.stderr).expect("one structured diagnostic");
+    assert_eq!(error["message"], "cannot add `String` to `Int`", "{error}");
+    assert_eq!(
+        error["help"], "to join text, interpolate both values: `\"{a}{b}\"`",
+        "{error}"
     );
-    assert!(!stderr.contains("Int(10)"), "{stderr}");
     fixture.close()
 }
 
@@ -1174,17 +1176,17 @@ fn version_is_one_line_naming_the_shell() -> io::Result<()> {
 fn a_malformed_command_line_is_a_usage_error() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let usage =
-        "usage: fsh [OPTION]... [SCRIPT] [ARG]...\nTry 'fsh --help' for more information.\n";
+        "usage: fsh [OPTION]... [SCRIPT] [ARG]...\nTry `fsh --help` for more information.\n";
     for (arguments, problem) in [
         (
             &["--natve", "-c", "1"][..],
-            "fsh: unknown option '--natve'\ndid you mean '--native'?\n",
+            "fsh: unknown option `--natve`\ndid you mean `--native`?\n",
         ),
         (
             &["--error-format", "fancy", "-c", "1"][..],
-            "fsh: invalid value 'fancy' for --error-format: expected one of 'auto', 'human', 'compact', 'explain', 'json', 'posix'\n",
+            "fsh: invalid value `fancy` for --error-format: expected one of `auto`, `human`, `compact`, `explain`, `json`, `posix`\n",
         ),
-        (&["-c"][..], "fsh: option '-c' requires a value (COMMAND)\n"),
+        (&["-c"][..], "fsh: option `-c` requires a value (COMMAND)\n"),
     ] {
         let output = fixture
             .command(shell_executable()?)

@@ -43,27 +43,32 @@ fn check(source: &str, env: &Env) -> Result<(), fshell_core::diagnostic::Diagnos
     shape::check(&pipeline(source), env)
 }
 
+/// The report for `field`, unknown at `offset`: it names the fields the
+/// records do carry and, for a near miss, offers the replacement.
 fn unknown(
     source: &str,
     field: &str,
-    help: &str,
+    help: Option<&str>,
+    carried: &[&str],
     offset: usize,
     suggested: Option<&str>,
 ) -> fshell_core::diagnostic::Diagnostic {
     let file = std::sync::Arc::new(fshell_core::span::SourceFile::eval(source));
     let range = fshell_core::span::SpanRange::new(offset, field.len());
-    let mut diagnostic: fshell_core::diagnostic::Diagnostic = EngineError::UnknownField {
+    let listed: Vec<String> = carried.iter().map(|field| format!("`{field}`")).collect();
+    let mut diagnostic = EngineError::UnknownField {
         field: field.to_string(),
-        help: help.to_string(),
+        help: help.unwrap_or_default().to_string(),
         span: Some(fshell_core::span::Span::new(
             std::sync::Arc::clone(&file),
             range,
         )),
     }
-    .diagnostic();
+    .diagnostic()
+    .with_note(format!("the records carry {}", listed.join(", ")));
     if let Some(suggested) = suggested {
         diagnostic = diagnostic.with_fix(fshell_core::diagnostic::Fix::new(
-            format!("replace `{field}` with `{suggested}`"),
+            format!("did you mean `{suggested}`?"),
             fshell_core::diagnostic::Applicability::MachineApplicable,
             vec![fshell_core::diagnostic::Edit {
                 source: file,
@@ -75,20 +80,16 @@ fn unknown(
     diagnostic
 }
 
-fn carried(fields: &[&str]) -> String {
-    format!("The records carry: {}.", fields.join(", "))
-}
-
 #[test]
 fn a_stage_naming_an_undeclared_field_is_rejected_where_it_is_named() {
     let env = environment();
-    let near = format!("Did you mean `size`? {}", carried(LS));
     assert_eq!(
         check("ls | map name sise", &env),
         Err(unknown(
             "ls | map name sise",
             "sise",
-            &near,
+            None,
+            LS,
             14,
             Some("size")
         ))
@@ -98,7 +99,8 @@ fn a_stage_naming_an_undeclared_field_is_rejected_where_it_is_named() {
         Err(unknown(
             "ls | sort sise desc",
             "sise",
-            &near,
+            None,
+            LS,
             10,
             Some("size")
         ))
@@ -108,7 +110,8 @@ fn a_stage_naming_an_undeclared_field_is_rejected_where_it_is_named() {
         Err(unknown(
             "ls | filter sise > 1KB",
             "sise",
-            &near,
+            None,
+            LS,
             12,
             Some("size")
         ))
@@ -118,13 +121,16 @@ fn a_stage_naming_an_undeclared_field_is_rejected_where_it_is_named() {
 #[test]
 fn an_unquoted_word_in_a_filter_is_a_field_that_no_record_carries() {
     let env = environment();
-    let quote = format!(
-        "To compare with the text itself, quote it: \"dir\". {}",
-        carried(LS)
-    );
     assert_eq!(
         check("ls | filter type == dir", &env),
-        Err(unknown("ls | filter type == dir", "dir", &quote, 20, None))
+        Err(unknown(
+            "ls | filter type == dir",
+            "dir",
+            Some("to compare with the text itself, quote it: `\"dir\"`"),
+            LS,
+            20,
+            None
+        ))
     );
     assert_eq!(check("ls | filter type == \"dir\"", &env), Ok(()));
 }
@@ -146,7 +152,8 @@ fn the_fields_follow_each_stage() {
         Err(unknown(
             "ls | map name | sort size",
             "size",
-            &carried(&["name"]),
+            None,
+            &["name"],
             21,
             None
         ))

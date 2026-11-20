@@ -49,8 +49,12 @@ fn clone_workspace_root() -> Result<PathBuf, Diagnostic> {
     let home = get_home_dir().ok_or("Could not determine home directory")?;
     let cache_dir = home.join(".cache").join("fsh").join("src");
 
-    std::fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("Failed to create cache dir {}: {e}", cache_dir.display()))?;
+    std::fs::create_dir_all(&cache_dir).map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io(
+            format!("cannot create cache directory {}", cache_dir.display()),
+            &e,
+        )
+    })?;
 
     let cargo_toml = cache_dir.join("Cargo.toml");
     if cargo_toml.exists() {
@@ -58,7 +62,9 @@ fn clone_workspace_root() -> Result<PathBuf, Diagnostic> {
             .args(["pull", "--ff-only"])
             .current_dir(&cache_dir)
             .status()
-            .map_err(|e| format!("Failed to run git pull: {e}"))?;
+            .map_err(|e| {
+                fshell_core::diagnostic::Diagnostic::from_io("Failed to run git pull", &e)
+            })?;
         if !status.success() {
             return Err(BuiltinError::CommandFailed {
                 cmd: "git".into(),
@@ -72,7 +78,9 @@ fn clone_workspace_root() -> Result<PathBuf, Diagnostic> {
             .args(["clone", "--depth", "1", repo_url, "."])
             .current_dir(&cache_dir)
             .status()
-            .map_err(|e| format!("Failed to run git clone: {e}"))?;
+            .map_err(|e| {
+                fshell_core::diagnostic::Diagnostic::from_io("Failed to run git clone", &e)
+            })?;
         if !status.success() {
             return Err(BuiltinError::CommandFailed {
                 cmd: "git".into(),

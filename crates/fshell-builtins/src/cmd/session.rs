@@ -490,7 +490,7 @@ mod tests {
         let _sd = setup();
         let (tx, mut rx) = mpsc::channel(100);
 
-        cmd_list(tx).unwrap();
+        cmd_list(tx.into()).unwrap();
         let payload = rx.recv().await.unwrap();
         if let PipelinePayload::Data(val) = payload {
             let s = val.to_text();
@@ -507,7 +507,7 @@ mod tests {
         write_test_session("def456", None, Some("/tmp"));
         let (tx, mut rx) = mpsc::channel(100);
 
-        cmd_list(tx).unwrap();
+        cmd_list(tx.into()).unwrap();
         let payload = rx.recv().await.unwrap();
         if let PipelinePayload::Data(val) = payload {
             let s = val.to_text();
@@ -586,8 +586,15 @@ mod tests {
         crate::init(&env);
         let (tx, _rx) = mpsc::channel(100);
         let session = env.get_builtin("session").unwrap();
-        let err = session(None, vec![Val::String("blargh".into())], &env, tx, None).unwrap_err();
-        assert_eq!(err.message(), "session: unknown subcommand 'blargh'");
+        let err = session(
+            None,
+            vec![Val::String("blargh".into())],
+            &env,
+            tx.into(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.message(), "session: unknown subcommand `blargh`");
     }
 
     #[test]

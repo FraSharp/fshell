@@ -233,6 +233,10 @@ define_codes! {
     Error, (engine), "A `break`, `continue` or `return` reached a context with no loop or function to end.",
     aliases: [], related: [];
 
+    NoSuchField, "FSH-RT-006", "NoSuchField", "runtime",
+    Error, (engine), "A value was asked for a field or property it does not have.",
+    aliases: [], related: [UnknownField];
+
     ConfigurationError, "FSH-CFG-001", "ConfigurationError", "configuration",
     Error, (command(2)), "A configuration value or policy is not valid.",
     aliases: [], related: [];
@@ -446,6 +450,8 @@ impl Code {
             // A syntax error is where the script went wrong: a POSIX shell
             // names the file and line before the message.
             Code::PosixSyntaxError => Located,
+            // Arithmetic fails at a line of the script, as in any shell.
+            Code::DivisionByZero | Code::NumericOverflow => Located,
             // The POSIX layer's own wording; the compatibility corpus pins
             // these bytes.
             Code::ParameterExpansion
@@ -456,6 +462,7 @@ impl Code {
             // A failure a POSIX shell can state in one line: written after
             // the shell's name, without a code or a frame.
             Code::ParseError
+            | Code::EngineFailure
             | Code::General
             | Code::TypeErrorArgCount
             | Code::RuntimeError
@@ -488,15 +495,13 @@ impl Code {
             | Code::ImmutableVariable
             | Code::TypeError
             | Code::TypeConstraintError
-            | Code::DivisionByZero
-            | Code::NumericOverflow
             | Code::CapabilityDenied
             | Code::ShellIoError
             | Code::UnknownField
             | Code::PipelinePlan
-            | Code::EngineFailure
             | Code::CycleDetected
             | Code::StrayControlFlow
+            | Code::NoSuchField
             | Code::LintParseError
             | Code::LintEmptyStage
             | Code::LintDuplicateKey
@@ -676,6 +681,7 @@ mod tests {
             "FSH-RT-002",
             "FSH-RT-003",
             "FSH-RT-005",
+            "FSH-RT-006",
             "FSH-CFG-001",
             "FSH-LNT-001",
             "FSH-LNT-002",

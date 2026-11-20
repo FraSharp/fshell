@@ -277,10 +277,10 @@ impl Cli {
                 let shell_error = fshell_core::Diagnostic::from(error);
                 let mut message = shell_error.message().to_string();
                 if let Some(suggestion) = shell_error.suggestions().first() {
-                    message.push_str(&format!("\ndid you mean '{suggestion}'?"));
+                    message.push_str(&format!("\ndid you mean `{suggestion}`?"));
                 }
                 message.push_str(&format!(
-                    "\nusage: {}\nTry 'fsh --help' for more information.",
+                    "\nusage: {}\nTry `fsh --help` for more information.",
                     FSH.synopsis()
                 ));
                 return Err(Exit::Usage(message));

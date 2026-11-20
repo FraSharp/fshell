@@ -469,7 +469,10 @@ fn errors_as_values() -> io::Result<()> {
         "try {\n    let port: Int = \"8080\"\n} catch |err| {\n    echo \"bad config: {err.message}\"\n}",
     )?;
     assert_success(&output);
-    assert_eq!(stdout(&output), "bad config: expected Int, got String\n");
+    assert_eq!(
+        stdout(&output),
+        "bad config: `port`: expected `Int`, found `String`\n"
+    );
     fixture.close()
 }
 
@@ -518,19 +521,38 @@ fn parse_error_report() -> io::Result<()> {
     assert_eq!(
         report.trim_end(),
         "\
-FSH-PARSE-005
-
-  × Expected expression, found ','
-   ╭─[build.fsh:1:15]
- 1 │ let x = [1, 2,, 3]
-   ·               ┬
-   ·               ╰── here
-   ╰────
-  help: Check the syntax around this position. Did you miss an operator or a value?"
+error[FSH-PARSE-005]: expected an expression, found `,`
+  ╭▸ build.fsh:1:15
+  │
+1 │ let x = [1, 2,, 3]
+  │               ━
+  │
+  ╰ help: remove the extra `,`"
     );
-    assert!(
-        !report.contains("╰─▶"),
-        "the message is reported once, not repeated as its own cause: {report}"
+    fixture.close()
+}
+
+#[test]
+fn unterminated_string_report() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args(["--error-format", "human", "-c", "let greeting = \"hello"])
+        .run()
+        .map_err(io::Error::other)?;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output).trim_end(),
+        "\
+error[FSH-PARSE-003]: unterminated string
+  ╭▸ <command-line>:1:16
+  │
+1 │ let greeting = \"hello
+  │                ━ this `\"` is never closed
+  ╰╴
+help: add `\"` to close it
+  ╭╴
+1 │ let greeting = \"hello\"
+  ╰╴                     +"
     );
     fixture.close()
 }
@@ -554,17 +576,18 @@ fn misspelt_field_is_reported_before_running() -> io::Result<()> {
     assert_eq!(
         stderr(&output).trim_end(),
         "\
-FSH-PIPE-004
-
-  × no record reaching this stage has a field `sise`
-   ╭─[<command-line>:1:11]
- 1 │ ls | sort sise
-   ·           ──┬─
-   ·             ╰── not a field of these records
-   ╰────
-  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions,
-        git_status, is_executable, is_symlink.
-  fix: replace `sise` with `size`"
+error[FSH-PIPE-004]: no record reaching this stage has a field `sise`
+  ╭▸ <command-line>:1:11
+  │
+1 │ ls | sort sise
+  │           ━━━━
+  │
+  ╰ note: the records carry `name`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
+help: did you mean `size`?
+  ╭╴
+1 - ls | sort sise
+1 + ls | sort size
+  ╰╴"
     );
     let output = native(&fixture, "ls | filter type == \"file\" | map name | @json")?;
     assert_success(&output);
@@ -614,7 +637,7 @@ fn error_codes_and_json_reports() -> io::Result<()> {
     let report: Value = serde_json::from_slice(&output.capture.stderr).map_err(io::Error::other)?;
     assert_eq!(report["code"], "FSH-PARSE-005");
     assert_eq!(report["name"], "ExpectedToken");
-    assert_eq!(report["message"], "Expected expression, found ','");
+    assert_eq!(report["message"], "expected an expression, found `,`");
     fixture.close()
 }
 

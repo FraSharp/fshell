@@ -677,18 +677,11 @@ pub fn exec_external(
     let error = cmd.exec();
     Err(match error.raw_os_error() {
         Some(libc::ENOENT) => {
-            let mut not_found = Diagnostic::for_code(
-                ErrorCode::CommandNotFound,
-                format!("Command not found: {name}"),
-            )
-            .with_help(
-                "Check the command name, PATH variable, or type `help` for available builtins.",
-            )
-            .maybe_with_span(span.clone());
-            if let Some(suggestion) = lookup_cached(name) {
-                not_found = not_found.with_suggestion(suggestion);
+            let not_found = Diagnostic::command_not_found(name, span.clone());
+            match lookup_cached(name) {
+                Some(install) => not_found.with_help(format!("install it with `{install}`")),
+                None => not_found,
             }
-            not_found
         }
         Some(libc::EACCES) => Diagnostic::for_code(
             ErrorCode::PermissionDenied,
@@ -1002,15 +995,9 @@ pub async fn run_external(
                 // filter condition `size > 100` followed by a pipeline stage `KB`.
                 // The size literal must be written without a space: `100KB`.
                 if is_size_unit(name) {
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::CommandNotFound,
-                        format!("Command not found: {name}"),
-                    )
-                    .with_help(
-                        "Hint: size literals must not have a space — use 100KB not 100 KB. Valid units: B, KB (1000), MB, GB, TB, PB, EB and KiB (1024), MiB, GiB, TiB, PiB, EiB, or shorthand K/M/G/T/P/E (1024-based). Example: ls | filter size > 10KB",
-                    )
-                    .with_fix_text(format!("remove the space: 100{name}"))
-                    .maybe_with_span(span));
+                    return Err(Diagnostic::command_not_found(name, span)
+                        .with_note(format!("`{name}` is a size unit, read here as a command because of the space before it"))
+                        .with_fix_text(format!("write the size without a space: `100{name}`")));
                 }
                 let cache_start = std::time::Instant::now();
                 if let Some(suggestion) = lookup_cached(name) {
@@ -1023,13 +1010,8 @@ pub async fn run_external(
                             cache_start.elapsed()
                         );
                     }
-                    return Err(Diagnostic::for_code(
-                        ErrorCode::CommandNotFound,
-                        format!("Command not found: {name}"),
-                    )
-                    .with_suggestion(suggestion)
-                    .with_help("Check the command spelling or install the package.")
-                    .maybe_with_span(span));
+                    return Err(Diagnostic::command_not_found(name, span)
+                        .with_help(format!("install it with `{suggestion}`")));
                 }
                 if cnf_debug {
                     eprintln!(
@@ -1049,14 +1031,7 @@ pub async fn run_external(
                         total_elapsed
                     );
                 }
-                return Err(Diagnostic::for_code(
-                    ErrorCode::CommandNotFound,
-                    format!("Command not found: {name}"),
-                )
-                .with_help(
-                    "Check the command name, PATH variable, or type `help` for available builtins.",
-                )
-                .maybe_with_span(span));
+                return Err(Diagnostic::command_not_found(name, span));
             }
             return Err(Diagnostic::for_code(
                 ErrorCode::CommandNotExecutable,

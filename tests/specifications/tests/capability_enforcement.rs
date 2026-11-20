@@ -40,7 +40,7 @@ fn strict_command_denies_reads_outside_the_grants_in_both_engines() -> io::Resul
             "{engine}: {output:?}"
         );
         assert!(
-            String::from_utf8_lossy(&output.capture.stderr).contains("Capability denied"),
+            String::from_utf8_lossy(&output.capture.stderr).contains("capability denied: "),
             "{engine}: {output:?}"
         );
     }

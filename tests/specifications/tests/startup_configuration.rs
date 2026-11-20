@@ -165,7 +165,7 @@ fn an_option_of_one_session_cannot_be_saved() -> io::Result<()> {
         &output,
         2,
         "",
-        "error[FSH-BLT-002]: xtrace applies to this session only and cannot be saved\n",
+        "<command-line>:1:1: error[FSH-BLT-002]: xtrace applies to this session only and cannot be saved\n",
     );
     assert_eq!(configuration_files(&fixture)?, Vec::<String>::new());
     fixture.close()
@@ -451,7 +451,7 @@ fn the_options_screen_needs_an_interactive_shell() -> io::Result<()> {
         &fsh(&fixture, &["--native", "-c", "config tui"])?,
         1,
         "",
-        "error[FSH-GEN-001]: config tui: interactive configuration is only available in an interactive REPL session\n",
+        "<command-line>:1:1: error[FSH-GEN-001]: config tui: interactive configuration is only available in an interactive REPL session\n",
     );
     fixture.close()
 }
@@ -510,8 +510,7 @@ fn an_init_fsh_failure_keeps_its_code_and_location() -> io::Result<()> {
         0,
         "after\n",
         &format!(
-            "{}:1:8: error[FSH-MATH-001]: Division by zero\n  \
-             help: Ensure the divisor is not zero before dividing.\n",
+            "{}:1:9: error[FSH-MATH-001]: division by zero\n",
             init.display()
         ),
     );

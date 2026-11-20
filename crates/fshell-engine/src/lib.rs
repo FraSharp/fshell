@@ -764,7 +764,82 @@ impl PipelinePayload {
 }
 
 pub type PipeStream = Receiver<PipelinePayload>;
-pub type PipeSender = Sender<PipelinePayload>;
+/// The sending half of a pipeline stage's stream.
+///
+/// A sender may carry the span of the stage it belongs to. A diagnostic sent
+/// through it without a location of its own is located there, so a failure
+/// reported by any command, builtin or external, points at the command that
+/// failed.
+#[derive(Clone, Debug)]
+pub struct PipeSender {
+    inner: Sender<PipelinePayload>,
+    span: Option<fshell_core::span::Span>,
+}
+
+impl PipeSender {
+    /// This sender, locating its unlocated diagnostics at `span`.
+    #[must_use]
+    pub fn at(mut self, span: &fshell_core::span::Span) -> Self {
+        if span.source().is_some() {
+            self.span = Some(span.clone());
+        }
+        self
+    }
+
+    fn locate(&self, payload: PipelinePayload) -> PipelinePayload {
+        match payload {
+            PipelinePayload::Control(ControlPayload::Diagnostic(diag)) if self.span.is_some() => {
+                PipelinePayload::Control(ControlPayload::Diagnostic(eval::with_diagnostic_span(
+                    diag,
+                    self.span.clone(),
+                )))
+            }
+            payload => payload,
+        }
+    }
+
+    pub async fn send(
+        &self,
+        payload: PipelinePayload,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<PipelinePayload>> {
+        self.inner.send(self.locate(payload)).await
+    }
+
+    pub fn try_send(
+        &self,
+        payload: PipelinePayload,
+    ) -> Result<(), tokio::sync::mpsc::error::TrySendError<PipelinePayload>> {
+        self.inner.try_send(self.locate(payload))
+    }
+
+    pub fn blocking_send(
+        &self,
+        payload: PipelinePayload,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<PipelinePayload>> {
+        self.inner.blocking_send(self.locate(payload))
+    }
+}
+
+impl std::ops::Deref for PipeSender {
+    type Target = Sender<PipelinePayload>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl From<Sender<PipelinePayload>> for PipeSender {
+    fn from(inner: Sender<PipelinePayload>) -> Self {
+        Self { inner, span: None }
+    }
+}
+
+/// A pipeline stream: the sender a stage writes to and the receiver the next
+/// one reads.
+pub fn pipe_channel(capacity: usize) -> (PipeSender, PipeStream) {
+    let (tx, rx) = tokio::sync::mpsc::channel(capacity);
+    (tx.into(), rx)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapPromptResponse {
@@ -1212,6 +1287,9 @@ pub struct Env {
     /// the command finishes; see [`Env::take_prompt_customizer_request`].
     prompt_customizer_requested: Arc<AtomicBool>,
     pub is_last_stage: bool,
+    /// Where the command this stage runs was written. A failure the stage
+    /// records without a location of its own is located there.
+    pub stage_span: Option<fshell_core::span::Span>,
     /// Descriptor destinations for an external command stage with output
     /// redirections. `None` means the stage has no redirections and the
     /// pipeline's route stage owns its output.
@@ -1749,6 +1827,7 @@ impl Env {
     /// whether the command failed is a fact about the command. A warning or
     /// note records nothing: it is not a failure.
     pub fn record_stage_failure(&self, diag: fshell_core::diagnostic::Diagnostic) {
+        let diag = eval::with_diagnostic_span(diag, self.stage_span.clone());
         if let Some(stage) = &self.stage
             && let Some(failure) = classify_diag(&diag, self)
         {
@@ -2034,50 +2113,35 @@ impl Env {
             }
         }
 
-        let err_desc = match &action {
-            CapAction::ProcessSpawn => {
-                if cmd_name == "extract" {
-                    "process-spawn capability is required for archive extraction".to_string()
-                } else if cmd_name == "echo" {
-                    "Spawn process capability is not active".to_string()
-                } else {
-                    "process-spawn capability is required".to_string()
-                }
-            }
-            CapAction::ReadDir(p) => format!("No read permission granted for path {:?}", p),
-            CapAction::WriteDir(p) => {
-                if cmd_name == "extract" {
-                    format!(
-                        "No write permission granted for destination directory {:?}",
-                        p
-                    )
-                } else if cmd_name == "cp" || cmd_name == "mv" {
-                    format!("No write permission for {:?}", p)
-                } else {
-                    format!("No write permission granted for path {:?}", p)
-                }
-            }
-            CapAction::ReadFile(p) => {
-                if cmd_name == "extract" {
-                    format!("No read permission granted for archive path {:?}", p)
-                } else if cmd_name == "cp" {
-                    format!("No read permission for {:?}", p)
-                } else {
-                    format!("No read permission granted for {:?}", p)
-                }
-            }
-            CapAction::WriteFile(p) => format!("No write permission granted for path {:?}", p),
-            _ => format!("No permission granted for {}", audit_msg),
+        let (refused, grant) = match &action {
+            CapAction::ProcessSpawn => (
+                "may not start processes".to_string(),
+                Some("process.spawn".to_string()),
+            ),
+            CapAction::ReadDir(p) | CapAction::ReadFile(p) => (
+                format!("may not read `{}`", p.display()),
+                Some(format!("\"fs.read:{}\"", p.display())),
+            ),
+            CapAction::WriteDir(p) | CapAction::WriteFile(p) => (
+                format!("may not write to `{}`", p.display()),
+                Some(format!("\"fs.write:{}\"", p.display())),
+            ),
+            _ => (format!("may not use {audit_msg}"), None),
         };
-        let err_desc = if sealed {
-            format!("{err_desc}, and the script's approved manifest does not include it")
+        // A sealed session cannot be granted more than its manifest holds.
+        let (refused, grant) = if sealed {
+            (
+                format!("{refused}: the script's approved manifest does not include it"),
+                None,
+            )
         } else {
-            err_desc
+            (refused, grant)
         };
 
         Err(EngineError::CapabilityDenied {
             cmd_name: cmd_name.to_string(),
-            action: err_desc,
+            action: refused,
+            grant,
             span: None,
         })
     }
@@ -2105,6 +2169,7 @@ impl Env {
             .map_err(|e| EngineError::CapabilityDenied {
                 cmd_name: "open_cap_file".to_string(),
                 action: e,
+                grant: None,
                 span: None,
             })
     }
@@ -2129,6 +2194,7 @@ impl Env {
             .map_err(|e| EngineError::CapabilityDenied {
                 cmd_name: "acquire_cap_dir".to_string(),
                 action: e,
+                grant: None,
                 span: None,
             })
     }
@@ -2277,6 +2343,7 @@ impl Env {
             options: Arc::new(RwLock::new(ShellOptions::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            stage_span: None,
             stdio_plan: None,
             confinement: None,
             stage: None,
@@ -2430,6 +2497,7 @@ impl Env {
             options: Arc::new(RwLock::new(ShellOptions::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            stage_span: None,
             stdio_plan: None,
             confinement: None,
             stage: None,
@@ -2530,6 +2598,7 @@ impl Env {
             options: self.options.clone(),
             prompt_customizer_requested: self.prompt_customizer_requested.clone(),
             is_last_stage: self.is_last_stage,
+            stage_span: self.stage_span.clone(),
             stdio_plan: self.stdio_plan.clone(),
             confinement: self.confinement.clone(),
             stage: self.stage.clone(),
@@ -3786,7 +3855,7 @@ pub async fn run_hooks(event: &str, env: &Env) -> Option<i32> {
                 ),
             }
         } else if let Some(builtin) = env.get_builtin(&fn_name) {
-            let (tx, _rx) = tokio::sync::mpsc::channel(100);
+            let (tx, _rx) = crate::pipe_channel(100);
             if let Err(diag) = builtin(None, vec![], env, tx, None) {
                 env.report_diagnostic(
                     &diag.with_note(format!("in the `{event}` hook `{fn_name}`")),
@@ -4360,7 +4429,8 @@ mod shell_error_mapping {
             EngineError::MatchNonExhaustive { span: None },
             EngineError::CapabilityDenied {
                 cmd_name: "cmd".into(),
-                action: "write".into(),
+                action: "may not write to `x`".into(),
+                grant: None,
                 span: None,
             },
             EngineError::Generic {

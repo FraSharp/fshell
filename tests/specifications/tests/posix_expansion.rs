@@ -216,7 +216,7 @@ fn required_parameters_report_typed_errors_without_assigning_a_value() {
     for word in ["${value?required}", "${value:?required}"] {
         let error = expand_word(word, &env, &cfg, &[]).expect_err("missing parameter");
         assert!(
-            matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "${value}" && message == "required"),
+            matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "value" && message == "required"),
             "{error:?}"
         );
         assert!(!env.vars.read().contains_key("value"));

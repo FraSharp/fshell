@@ -344,9 +344,10 @@ error output follows the destination. `--error-format` (or `error_format`) choos
 
 ```console
 $ fsh --native -c 'let r = 1 / 0'
-<command-line>:1:8: error[FSH-MATH-001]: Division by zero
-  help: Ensure the divisor is not zero before dividing.
+<command-line>:1:9: error[FSH-MATH-001]: division by zero
 ```
+
+the human report reads like a compiler's: it opens with the same `error[CODE]: message` line as the compact form, then the source lines its labels point at. a label covers only the text it names (`1 / 0`, not the whitespace before it), a command's failure points at that command, and an error inside a function also points at each call that led to it. help appears only when it says something the message does not; a concrete fix is drawn as the changed line, such as the closing quote an unterminated string needs or the field a misspelt one meant. messages are lowercase and quote code in backticks: ``variable `port` is not defined``, ``cannot add `String` to `List` ``, `nosuchcmd: command not found`. a file error states the operating system's reason without its number, as `cat: notes.txt: No such file or directory` does, and is `FSH-IO-001` wherever it comes from. a member access on a value without that field is `FSH-RT-006`. in a POSIX script, the messages are bash's: `nope: unbound variable`, `x: parameter not set`, `test: a: integer expression expected`, and ``unexpected end of file while looking for matching `"' `` for an unterminated quote.
 
 in the library, `fshell_core::diagnostic::ErrorCode` is still the name the code type is re-exported under, for one release; new code uses `Code`.
 

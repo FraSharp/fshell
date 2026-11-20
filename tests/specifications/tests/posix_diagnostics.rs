@@ -70,9 +70,7 @@ fn a_sourced_shell_file_names_itself_in_its_syntax_error() -> io::Result<()> {
     assert_eq!(
         stderr(&output),
         format!(
-            "{0}:2:4: error[FSH-PARSE-007]: syntax error\n  \
-             {0}:2:4: syntax error here\n  \
-             help: Check the POSIX shell syntax at this position.\n",
+            "{}:2:4: error[FSH-PARSE-007]: syntax error\n",
             script.display()
         ),
         "{output:?}"
@@ -100,14 +98,11 @@ fn an_explicit_human_format_reports_a_posix_syntax_error_richly() -> io::Result<
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(
         stderr(&output),
-        "FSH-PARSE-007\n\n  \
-         × syntax error\n   \
-         ╭─[<command-line>:1:1]\n \
-         1 │ )\n   \
-         · ┬\n   \
-         · ╰── syntax error here\n   \
-         ╰────\n  \
-         help: Check the POSIX shell syntax at this position.\n",
+        "error[FSH-PARSE-007]: syntax error\n  \
+         ╭▸ <command-line>:1:1\n  \
+         │\n\
+         1 │ )\n  \
+         ╰╴━\n",
         "{output:?}"
     );
     fixture.close()
@@ -140,10 +135,18 @@ fn a_script_names_itself_in_the_label() -> io::Result<()> {
         &["--error-format", "human", &script.to_string_lossy()],
     )?;
     assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let text = stderr(&output);
-    let expected = format!("{}:2:4]", script.display());
-    assert!(text.contains(&expected), "{text}");
-    assert!(text.contains("FSH-PARSE-007"), "{text}");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "error[FSH-PARSE-007]: syntax error\n  \
+             ╭▸ {}:2:4\n  \
+             │\n\
+             2 │ for\n  \
+             ╰╴   ━\n",
+            script.display()
+        ),
+        "{output:?}"
+    );
     fixture.close()
 }
 
@@ -172,9 +175,7 @@ fn an_explicit_compact_format_is_one_line_with_the_code() -> io::Result<()> {
     )?;
     assert_eq!(
         stderr(&output),
-        "<command-line>:1:1: error[FSH-PARSE-007]: syntax error\n  \
-         <command-line>:1:1: syntax error here\n  \
-         help: Check the POSIX shell syntax at this position.\n",
+        "<command-line>:1:1: error[FSH-PARSE-007]: syntax error\n",
         "{output:?}"
     );
     fixture.close()

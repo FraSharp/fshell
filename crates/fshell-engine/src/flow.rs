@@ -55,11 +55,16 @@ impl Flow {
             Flow::Return(_, span) => ("return", span),
             Flow::Normal | Flow::ConditionFalse | Flow::Exit(_) | Flow::Interrupted => return None,
         };
+        let help = match keyword {
+            "return" => "`return` ends a function; to end a script, use `exit`",
+            _ => "`break` and `continue` only work inside a `for` or `while` loop",
+        };
         Some(
             Diagnostic::engine(
                 Code::StrayControlFlow,
                 format!("stray `{keyword}` {context}"),
             )
+            .with_help(help)
             .maybe_with_span(span.clone()),
         )
     }

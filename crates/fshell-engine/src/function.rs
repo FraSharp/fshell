@@ -24,13 +24,13 @@ use std::sync::Arc;
 pub(crate) fn called_function<'a>(
     pipeline: &'a Pipeline,
     env: &Env,
-) -> Option<(&'a str, &'a [Expr], Arc<FnDef>)> {
+) -> Option<(&'a str, &'a [Expr], &'a fshell_core::span::Span, Arc<FnDef>)> {
     let [
         PipelineStage::CommandCall {
             name,
             args,
             env: inline_env,
-            ..
+            span,
         },
     ] = pipeline.stages.as_slice()
     else {
@@ -45,7 +45,7 @@ pub(crate) fn called_function<'a>(
         return None;
     }
     let def = env.fns.read().get(name).cloned()?;
-    Some((name, args, def))
+    Some((name, args, span, def))
 }
 
 /// How a function body ended.
@@ -234,7 +234,34 @@ async fn run_body_statement(stmt: &Stmt, env: &Env) -> Result<Step, Diagnostic> 
 }
 
 /// Name what a type constraint error was about: `argument `b` of `add`: ...`.
-fn in_context(error: Diagnostic, subject: &str) -> Diagnostic {
+/// An error from inside a function's body also points at the call that ran
+/// it, so a failure deep in a helper leads back to the line that used it. The
+/// chain stops after a few calls: every frame of a deep recursion says the
+/// same thing.
+pub(crate) fn through_call(
+    diag: Diagnostic,
+    name: &str,
+    call: &fshell_core::span::Span,
+) -> Diagnostic {
+    const MAX_FRAMES: usize = 4;
+    let Some(source) = call.source() else {
+        return diag;
+    };
+    let range = fshell_core::span::SpanRange::new(call.offset(), call.len());
+    let Some(first) = diag.labels().first() else {
+        return diag;
+    };
+    if (first.source == *source && first.range == range) || diag.labels().len() > MAX_FRAMES {
+        return diag;
+    }
+    diag.with_label(
+        fshell_core::diagnostic::Label::new(Arc::clone(source), range)
+            .with_text(format!("in this call to `{name}`"))
+            .secondary(),
+    )
+}
+
+pub(crate) fn in_context(error: Diagnostic, subject: &str) -> Diagnostic {
     if error.code() == ErrorCode::TypeConstraintError {
         let message = error.message().to_string();
         error.with_message(format!("{subject}: {message}"))

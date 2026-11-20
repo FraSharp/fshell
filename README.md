@@ -73,17 +73,18 @@ the same fields are checked before a pipeline runs, so a misspelt field is an er
 
 ```console
 $ ls | sort sise
-FSH-PIPE-004
-
-  × no record reaching this stage has a field `sise`
-   ╭─[<command-line>:1:11]
- 1 │ ls | sort sise
-   ·           ──┬─
-   ·             ╰── not a field of these records
-   ╰────
-  help: Did you mean `size`? The records carry: name, type, size, last_modified, permissions,
-        git_status, is_executable, is_symlink.
-  fix: replace `sise` with `size`
+error[FSH-PIPE-004]: no record reaching this stage has a field `sise`
+  ╭▸ <command-line>:1:11
+  │
+1 │ ls | sort sise
+  │           ━━━━
+  │
+  ╰ note: the records carry `name`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
+help: did you mean `size`?
+  ╭╴
+1 - ls | sort sise
+1 + ls | sort size
+  ╰╴
 ```
 
 an unquoted word in a `filter` names a field too: `ls | filter type == dir` is rejected, and the text is written `"dir"`.
@@ -191,7 +192,8 @@ in the interactive shell, a mistyped command gets a suggestion you can run or ed
 
 ```console
 $ gti status
-Command not found: gti. Did you mean 'git status'? Enter 'd' to run it, or 'e' to edit it.
+gti: command not found
+help: did you mean `git status`? press `d` to run it, `e` to edit it
 ```
 
 ### errors you can read
@@ -200,15 +202,29 @@ errors point at the exact spot in your code and suggest a fix:
 
 ```console
 $ fsh build.fsh
-FSH-PARSE-005
+error[FSH-PARSE-005]: expected an expression, found `,`
+  ╭▸ build.fsh:1:15
+  │
+1 │ let x = [1, 2,, 3]
+  │               ━
+  │
+  ╰ help: remove the extra `,`
+```
 
-  × Expected expression, found ','
-   ╭─[build.fsh:1:15]
- 1 │ let x = [1, 2,, 3]
-   ·               ┬
-   ·               ╰── here
-   ╰────
-  help: Check the syntax around this position. Did you miss an operator or a value?
+an unfinished construct points at where it was opened and shows the text that closes it:
+
+```console
+$ fsh -c 'let greeting = "hello'
+error[FSH-PARSE-003]: unterminated string
+  ╭▸ <command-line>:1:16
+  │
+1 │ let greeting = "hello
+  │                ━ this `"` is never closed
+  ╰╴
+help: add `"` to close it
+  ╭╴
+1 │ let greeting = "hello"
+  ╰╴                     +
 ```
 
 every error has a code: `explain FSH-PARSE-005` describes it in more detail, and `explain --list` lists them all. `fsh --explain FSH-PARSE-005` answers without starting a shell, and `fsh --error-format json` prints errors as JSON, for editors and CI.

@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 #![allow(clippy::unnecessary_cast)]
-use crate::error::BuiltinError;
 use crate::utils::{
     change_dir_and_update_caps, check_read_file, expand_tilde_for_env, interpret_ansi_escapes,
     resolve_user_path, val_to_display_string,
@@ -559,7 +558,12 @@ pub fn ls_builtin(
                         &sub_config,
                         &mut git_status_cache,
                     )
-                    .map_err(|e| format!("{}: {e}", sub_config.path.display()))?;
+                    .map_err(|e| {
+                        fshell_core::diagnostic::Diagnostic::from_io(
+                            format!("ls: {}", sub_config.path.display()),
+                            &e,
+                        )
+                    })?;
                     if !is_first {
                         println!();
                     }
@@ -575,7 +579,12 @@ pub fn ls_builtin(
                         |p| env.may_read_dir(p),
                         || env.pipeline_cancelled(),
                     )
-                    .map_err(|e| format!("{}: {e}", sub_config.path.display()))?;
+                    .map_err(|e| {
+                        fshell_core::diagnostic::Diagnostic::from_io(
+                            format!("ls: {}", sub_config.path.display()),
+                            &e,
+                        )
+                    })?;
 
                     let mut subdirs = Vec::new();
                     for entry in &sub_result.entries {
@@ -593,15 +602,24 @@ pub fn ls_builtin(
                     paths.extend(subdirs);
                 }
             } else {
-                let all_entries = fshell_ls::list_dir(&t_config)
-                    .map_err(|e| format!("{}: {}", t_config.path.display(), e))?;
+                let all_entries = fshell_ls::list_dir(&t_config).map_err(|e| {
+                    fshell_core::diagnostic::Diagnostic::from_io(
+                        format!("ls: {}", t_config.path.display()),
+                        &e,
+                    )
+                })?;
                 fshell_ls::render(
                     &all_entries,
                     &t_config,
                     |p| env.may_read_dir(p),
                     || env.pipeline_cancelled(),
                 )
-                .map_err(|e| format!("{}: {}", t_config.path.display(), e))?;
+                .map_err(|e| {
+                    fshell_core::diagnostic::Diagnostic::from_io(
+                        format!("ls: {}", t_config.path.display()),
+                        &e,
+                    )
+                })?;
             }
         }
         drop(tx);
@@ -634,7 +652,12 @@ pub fn ls_builtin(
                 |p| env.may_read_dir(p),
                 || env.pipeline_cancelled(),
             )
-            .map_err(|e| format!("{}: {}", t_config.path.display(), e))?;
+            .map_err(|e| {
+                fshell_core::diagnostic::Diagnostic::from_io(
+                    format!("ls: {}", t_config.path.display()),
+                    &e,
+                )
+            })?;
         }
 
         let lines: Vec<String> = String::from_utf8_lossy(&buf)
@@ -670,7 +693,12 @@ pub fn ls_builtin(
         } else {
             fshell_ls::list_dir(&t_config)
         }
-        .map_err(|e| format!("{}: {}", t_config.path.display(), e))?;
+        .map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io(
+                format!("ls: {}", t_config.path.display()),
+                &e,
+            )
+        })?;
         let do_raw = config.raw;
 
         if config.recursive {
@@ -807,10 +835,8 @@ pub fn cd_builtin(
         raw_path.clone()
     };
 
-    let target_path = std::fs::canonicalize(&resolved_raw).map_err(|e| BuiltinError::IoError {
-        cmd: "cd".into(),
-        message: format!("invalid path {raw_path:?}: {e}"),
-        span,
+    let target_path = std::fs::canonicalize(&resolved_raw).map_err(|e| {
+        Diagnostic::from_io(format!("cd: {}", raw_path.display()), &e).maybe_with_span(span)
     })?;
 
     cd_change_dir(&target_path, env)?;
@@ -857,8 +883,9 @@ pub fn pushd_builtin(
     let current_dir = env.cwd();
 
     if let Some(target_arg) = args.operand("DIRECTORY").map(Val::to_text) {
-        let target = std::fs::canonicalize(resolve_user_path(&target_arg, env))
-            .map_err(|e| format!("pushd: {}: {}", target_arg, e))?;
+        let target = std::fs::canonicalize(resolve_user_path(&target_arg, env)).map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io(format!("pushd: {}", target_arg), &e)
+        })?;
 
         stack.insert(0, Val::String(current_dir.to_string_lossy().to_string()));
         vars.insert("DIRSTACK".to_string(), Val::List(stack));
@@ -1190,7 +1217,8 @@ fn resolve_canonical_paths(
     let mut canonical = Vec::new();
     for p in paths {
         let raw = resolve_user_path(p, env);
-        let path = std::fs::canonicalize(&raw).map_err(|e| format!("Invalid path {raw:?}: {e}"))?;
+        let path = std::fs::canonicalize(&raw)
+            .map_err(|e| Diagnostic::from_io(format!("{cmd}: {p}"), &e))?;
         check_read_file(env, cmd, path.clone())?;
         canonical.push(path);
     }
@@ -1813,7 +1841,8 @@ pub fn uniq_builtin(
 
     let canonical_input = if let Some(ref p) = config.input_file {
         let raw = resolve_user_path(p, env);
-        let path = std::fs::canonicalize(&raw).map_err(|e| format!("Invalid path {raw:?}: {e}"))?;
+        let path = std::fs::canonicalize(&raw)
+            .map_err(|e| Diagnostic::from_io(format!("uniq: {p}"), &e))?;
         check_read_file(env, "uniq", path.clone())?;
         Some(path)
     } else {
@@ -1823,10 +1852,11 @@ pub fn uniq_builtin(
     let canonical_output = if let Some(ref p) = config.output_file {
         let raw = resolve_user_path(p, env);
         let path = if raw.exists() {
-            std::fs::canonicalize(&raw).map_err(|e| format!("Invalid path {raw:?}: {e}"))?
+            std::fs::canonicalize(&raw)
+                .map_err(|e| Diagnostic::from_io(format!("uniq: {p}"), &e))?
         } else if let Some(parent) = raw.parent() {
-            let canon_parent =
-                std::fs::canonicalize(parent).map_err(|e| format!("Invalid path {raw:?}: {e}"))?;
+            let canon_parent = std::fs::canonicalize(parent)
+                .map_err(|e| Diagnostic::from_io(format!("uniq: {p}"), &e))?;
             canon_parent.join(raw.file_name().unwrap_or_default())
         } else {
             raw
@@ -2225,15 +2255,19 @@ pub fn watch_builtin(
     };
 
     let target_path = std::fs::canonicalize(&raw_path)
-        .map_err(|e| format!("Invalid path {:?}: {}", raw_path, e))?;
+        .map_err(|e| Diagnostic::from_io(format!("watch: {}", raw_path.display()), &e))?;
 
     env.enforce_capability("watch", CapAction::ReadDir(target_path.clone()))?;
 
     env.track_read(target_path.clone());
 
     if target_path.is_dir() {
-        let entries = std::fs::read_dir(&target_path)
-            .map_err(|e| format!("Failed to read directory {:?}: {}", target_path, e))?;
+        let entries = std::fs::read_dir(&target_path).map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io(
+                format!("watch: cannot read {}", target_path.display()),
+                &e,
+            )
+        })?;
 
         tokio::spawn(async move {
             for entry in entries.flatten() {
@@ -2274,8 +2308,12 @@ pub fn watch_builtin(
             }
         });
     } else {
-        let metadata = std::fs::metadata(&target_path)
-            .map_err(|e| format!("Failed to access file {:?}: {}", target_path, e))?;
+        let metadata = std::fs::metadata(&target_path).map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io(
+                format!("watch: {}", target_path.display()),
+                &e,
+            )
+        })?;
         tokio::spawn(async move {
             let file_name = target_path
                 .file_name()
@@ -2345,11 +2383,17 @@ pub fn mkdir_builtin(
 
         if make_parents {
             std::fs::create_dir_all(&path).map_err(|e| {
-                format!("mkdir: cannot create directory '{}': {}", path.display(), e)
+                Diagnostic::from_io(
+                    format!("mkdir: cannot create directory '{}'", path.display()),
+                    &e,
+                )
             })?;
         } else {
             std::fs::create_dir(&path).map_err(|e| {
-                format!("mkdir: cannot create directory '{}': {}", path.display(), e)
+                Diagnostic::from_io(
+                    format!("mkdir: cannot create directory '{}'", path.display()),
+                    &e,
+                )
             })?;
         }
     }
@@ -2416,15 +2460,24 @@ pub fn touch_builtin(
         env.enforce_capability("touch", CapAction::WriteFile(path.clone()))?;
 
         if path.exists() {
-            touch_existing_file(&path)
-                .map_err(|e| format!("touch: cannot set times for '{}': {}", path.display(), e))?;
+            touch_existing_file(&path).map_err(|e| {
+                fshell_core::diagnostic::Diagnostic::from_io(
+                    format!("touch: cannot set times for '{}'", path.display()),
+                    &e,
+                )
+            })?;
         } else {
             std::fs::OpenOptions::new()
                 .create(true)
                 .truncate(true)
                 .write(true)
                 .open(&path)
-                .map_err(|e| format!("touch: cannot create file '{}': {}", path.display(), e))?;
+                .map_err(|e| {
+                    fshell_core::diagnostic::Diagnostic::from_io(
+                        format!("touch: cannot create file '{}'", path.display()),
+                        &e,
+                    )
+                })?;
         }
     }
 

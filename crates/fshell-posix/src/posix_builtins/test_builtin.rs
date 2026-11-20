@@ -109,7 +109,7 @@ fn eval_binary_test(
 fn parse_int(s: &str) -> Result<i64, String> {
     s.trim()
         .parse::<i64>()
-        .map_err(|error| format!("integer expression expected: {:?} ({})", s.trim(), error))
+        .map_err(|_| format!("{}: integer expression expected", s.trim()))
 }
 
 pub(crate) fn eval_file_binary(op: &str, left: &std::path::Path, right: &std::path::Path) -> bool {

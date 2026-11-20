@@ -22,6 +22,10 @@ pub enum Expr {
         op: BinOp,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
+        /// The operation's text, from its left operand to its right, where an
+        /// error in applying the operator is reported.
+        #[serde(skip, default = "default_span")]
+        span: Span,
     },
     /// Unary boolean negation: `!expr`
     Not(Box<Expr>),

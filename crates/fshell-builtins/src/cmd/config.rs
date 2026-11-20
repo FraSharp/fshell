@@ -1079,8 +1079,9 @@ pub fn funced_builtin(
     // 3. Create temp file
     let tmp_dir = std::env::temp_dir();
     let tmp_path = tmp_dir.join(format!("fsh_funced_{}_{}.fsh", name, std::process::id()));
-    std::fs::write(&tmp_path, &formatted)
-        .map_err(|e| format!("funced: failed to write temp file: {}", e))?;
+    std::fs::write(&tmp_path, &formatted).map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io("funced: failed to write temp file", &e)
+    })?;
 
     // 4. Determine editor to open
     let editor = std::env::var("EDITOR")
@@ -1151,9 +1152,12 @@ pub fn funced_builtin(
 
     let _guard = EditorTerminalGuard::new();
 
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("funced: failed to spawn editor '{}': {}", editor, e))?;
+    let mut child = command.spawn().map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io(
+            format!("funced: failed to spawn editor '{}'", editor),
+            &e,
+        )
+    })?;
 
     // Give child's process group ownership of the terminal
     #[cfg(unix)]
@@ -1163,9 +1167,9 @@ pub fn funced_builtin(
         libc::signal(libc::SIGTTOU, libc::SIG_DFL);
     }
 
-    let status = child
-        .wait()
-        .map_err(|e| format!("funced: editor process error: {}", e))?;
+    let status = child.wait().map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io("funced: editor process error", &e)
+    })?;
 
     drop(_guard);
 
@@ -1179,8 +1183,9 @@ pub fn funced_builtin(
     }
 
     // 6. Read edited content
-    let edited = std::fs::read_to_string(&tmp_path)
-        .map_err(|e| format!("funced: failed to read edited temp file: {}", e))?;
+    let edited = std::fs::read_to_string(&tmp_path).map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io("funced: failed to read edited temp file", &e)
+    })?;
     let _ = std::fs::remove_file(&tmp_path);
 
     // 7. Parse the edited content

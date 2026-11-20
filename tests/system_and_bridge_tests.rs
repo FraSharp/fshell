@@ -127,7 +127,7 @@ async fn test_alias_expansion_pipeline_output() {
     };
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-    execute_pipeline(&pipeline, &env, tx).await.unwrap();
+    execute_pipeline(&pipeline, &env, tx.into()).await.unwrap();
 
     let mut results = Vec::new();
     let mut diagnostics: Vec<fshell_engine::ControlPayload> = Vec::new();
@@ -220,7 +220,7 @@ async fn test_alias_pipeline_failure_keeps_emitted_data_and_forwards_its_diagnos
             _ => panic!("expected expression statement"),
         },
         &env,
-        tx,
+        tx.into(),
     )
     .await
     .expect("parent pipeline should complete after forwarding the alias diagnostic");
@@ -474,7 +474,7 @@ my_fshell_test_func() {
     };
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-    execute_pipeline(&pipeline2, &env, tx).await.unwrap();
+    execute_pipeline(&pipeline2, &env, tx.into()).await.unwrap();
 
     let mut results = Vec::new();
     let mut diagnostics: Vec<fshell_engine::ControlPayload> = Vec::new();
@@ -586,7 +586,7 @@ async fn test_integration_command_binaries_override() {
         output
     });
 
-    fshell_engine::execute_pipeline(&pipeline, &env, tx)
+    fshell_engine::execute_pipeline(&pipeline, &env, tx.into())
         .await
         .unwrap();
     let output = handle.await.unwrap();
@@ -610,7 +610,7 @@ async fn test_external_completion_drains_all_output() {
         ],
         None,
         &env,
-        tx,
+        tx.into(),
         false,
         None,
     )
@@ -678,7 +678,7 @@ async fn test_mock_installer_pipeline() {
         (count, saw_banner, saw_prompt)
     });
 
-    fshell_engine::execute_pipeline(&pipeline, &env, tx)
+    fshell_engine::execute_pipeline(&pipeline, &env, tx.into())
         .await
         .unwrap();
 
@@ -1107,11 +1107,11 @@ async fn test_native_cli_integrations() {
     let (tx, _rx) = tokio::sync::mpsc::channel(100);
 
     // Zoxide init
-    fshell_builtins::zoxide_init_builtin(None, vec![], &env, tx.clone(), None).unwrap();
+    fshell_builtins::zoxide_init_builtin(None, vec![], &env, tx.clone().into(), None).unwrap();
     assert!(fshell_engine::get_hooks("chpwd", &env).contains(&"zoxide_hook".to_string()));
 
     // Starship init
-    fshell_builtins::starship_init_builtin(None, vec![], &env, tx.clone(), None).unwrap();
+    fshell_builtins::starship_init_builtin(None, vec![], &env, tx.clone().into(), None).unwrap();
     assert!(fshell_engine::get_hooks("precmd", &env).contains(&"starship_precmd".to_string()));
     assert!(fshell_engine::get_hooks("preexec", &env).contains(&"starship_preexec".to_string()));
 }

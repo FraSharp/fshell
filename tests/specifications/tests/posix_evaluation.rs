@@ -223,6 +223,27 @@ async fn explicit_stream_arguments_restore_absence_when_the_caller_had_no_parame
     assert_eq!(argument_state(&env), before);
 }
 
+/// A required expansion that fails inside a command substitution fails the
+/// command that uses it, so the script stops there; its message is a word,
+/// expanded like any other.
+#[tokio::test]
+async fn a_required_expansion_failing_inside_a_substitution_stops_the_script() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("reason".into(), Val::String("nested required".into()));
+    let parsed = parse_posix_script(r#"printf '%s\n' "$(echo ${missing:?$reason})"; after=ran"#)
+        .expect("valid POSIX fixture");
+    let error = bounded(eval_source(&parsed, &env, &EvalConfig::default()))
+        .await
+        .expect_err("the required parameter is unset");
+    assert!(
+        matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, .. } if parameter == "missing" && message == "nested required"),
+        "{error:?}"
+    );
+    assert!(!env.vars.read().contains_key("after"));
+}
+
 #[tokio::test]
 async fn hard_expansion_error_restores_arguments_and_stops_later_effects() {
     let env = environment();
@@ -236,7 +257,7 @@ async fn hard_expansion_error_restores_arguments_and_stops_later_effects() {
     .await
     .expect_err("required parameter");
     assert!(
-        matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "${required}" && message == "must be supplied"),
+        matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "required" && message == "must be supplied"),
         "{error:?}"
     );
     assert_eq!(argument_state(&env), before);

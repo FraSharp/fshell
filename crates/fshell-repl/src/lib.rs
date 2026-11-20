@@ -1584,7 +1584,7 @@ async fn handle_line_generic_inner(
 
     {
         let (nav_tx, _nav_rx) = tokio::sync::mpsc::channel(1);
-        if try_bare_dir_cd(line_trimmed, env, nav_tx) {
+        if try_bare_dir_cd(line_trimmed, env, nav_tx.into()) {
             // A bare directory name runs `cd`, so it is recorded like any other
             // command — but it is already over by the time it is recorded.
             if let Some(store) = history::shared_store()

@@ -54,6 +54,7 @@ fn compare(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
         op,
         lhs: Box::new(lhs),
         rhs: Box::new(rhs),
+        span: fshell_core::span::Span::detached(),
     }
 }
 

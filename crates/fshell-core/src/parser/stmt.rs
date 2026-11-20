@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+use super::Closer;
 use crate::ast::*;
 use crate::expand_braces;
-use crate::span::SpanRange;
+use crate::span::{Span, SpanRange};
 use crate::{ParseError, Parser};
 
 use super::PendingHeredoc;
@@ -394,7 +395,7 @@ impl Parser {
     pub fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
         let span = self.error_span();
         let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_statement_inner())
+        crate::stack::guarded(|| self.parse_statement_inner())
     }
 
     fn parse_statement_inner(&mut self) -> Result<Stmt, ParseError> {
@@ -509,7 +510,7 @@ impl Parser {
     pub(crate) fn parse_statement_body(&mut self) -> Result<Stmt, ParseError> {
         let span = self.error_span();
         let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
-        stacker::maybe_grow(32 * 1024, 1024 * 1024, || self.parse_statement_body_inner())
+        crate::stack::guarded(|| self.parse_statement_body_inner())
     }
 
     fn parse_statement_body_inner(&mut self) -> Result<Stmt, ParseError> {
@@ -818,8 +819,8 @@ impl Parser {
             };
             if catch.is_none() && finally_body.is_none() {
                 return Err(ParseError::ExpectedToken {
-                    expected: "catch or finally".to_string(),
-                    found: "end of try".to_string(),
+                    expected: "`catch` or `finally`".to_string(),
+                    found: "the end of the `try`".to_string(),
                     span: self.ast_span(self.current_span()),
                 });
             }
@@ -1378,8 +1379,9 @@ impl Parser {
         if depth != 0 {
             return Err(ParseError::Incomplete {
                 construct: "posix",
-                message: "Unclosed POSIX block — missing '}'".to_string(),
+                message: "expected `}`, found the end of the input".to_string(),
                 span: self.error_span(),
+                closer: Closer::new("}".into(), None),
             });
         }
 
@@ -1435,13 +1437,28 @@ impl Parser {
     ) -> Result<Vec<Stmt>, ParseError> {
         let span = self.error_span();
         let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
+        let opener = self.opener_before(terminator);
         let saved = self.statement_terminator;
         self.statement_terminator = terminator;
-        let res = stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
-            self.parse_block_statements_inner()
-        });
+        let res = crate::stack::guarded(|| self.parse_block_statements_inner());
         self.statement_terminator = saved;
-        res
+        res.map_err(|error| error.opened_at(opener, terminator))
+    }
+
+    /// The delimiter `terminator` closes, when it is the last thing parsed.
+    fn opener_before(&self, terminator: char) -> Option<Span> {
+        let opener = match terminator {
+            '}' => '{',
+            ')' => '(',
+            ']' => '[',
+            _ => return None,
+        };
+        let at = self.input[..self.pos.min(self.input.len())]
+            .iter()
+            .rposition(|c| !c.is_whitespace())?;
+        (self.input[at] == opener)
+            .then(|| self.mark(at, 1))
+            .flatten()
     }
 
     fn parse_block_statements_inner(&mut self) -> Result<Vec<Stmt>, ParseError> {

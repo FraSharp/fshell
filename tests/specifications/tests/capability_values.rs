@@ -80,7 +80,11 @@ async fn with_caps_grants_for_its_block_only_and_audits_each_decision() {
     let denied = run("export SPEC_SCOPED=outside", &env)
         .await
         .expect_err("the grant must not outlive its block");
-    assert!(denied.message().contains("Capability denied"), "{denied:?}");
+    assert_eq!(
+        denied.code(),
+        fshell_core::diagnostic::ErrorCode::CapabilityDenied,
+        "{denied:?}"
+    );
     assert_eq!(
         exported(&env, "SPEC_SCOPED"),
         Some(Val::String("inside".into()))
@@ -244,12 +248,18 @@ async fn a_sealed_session_grants_nothing_beyond_its_manifest() {
     assert_eq!(exported(&env, "OTHER"), None);
 }
 
+#[cfg(feature = "sandbox")]
 #[tokio::test]
 async fn a_sealed_session_cannot_leave_strict_mode() {
     let env = sealed_environment(Vec::new());
-    run("strict off", &env)
+    let error = run("strict off", &env)
         .await
         .expect_err("strict mode is fixed under a manifest");
+    assert_eq!(
+        error.code(),
+        fshell_core::diagnostic::ErrorCode::CapabilityDenied,
+        "{error:?}"
+    );
     let caps = env.caps.caps.read();
     assert!(caps.strict_mode && caps.sealed);
 }

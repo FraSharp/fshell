@@ -89,7 +89,7 @@ fn a_missing_file_is_an_error() -> io::Result<()> {
     assert_eq!(output.capture.stdout, b"", "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.capture.stderr),
-        "error[FSH-GEN-001]: replace: failed to read \"missing.txt\": No such file or directory (os error 2)\n",
+        "<command-line>:1:1: error[FSH-IO-001]: replace: missing.txt: No such file or directory\n",
         "{output:?}"
     );
     fixture.close()

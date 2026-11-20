@@ -195,8 +195,9 @@ async fn process_file(
     env.track_read(file_path.clone());
 
     // Read the file
-    let content = std::fs::read_to_string(&file_path)
-        .map_err(|e| format!("replace: failed to read {:?}: {}", path, e))?;
+    let content = std::fs::read_to_string(&file_path).map_err(|e| {
+        fshell_core::diagnostic::Diagnostic::from_io(format!("replace: {path}"), &e)
+    })?;
 
     let count = content.matches(old_text).count();
     if count == 0 {
@@ -220,8 +221,12 @@ async fn process_file(
     // Write back (unless dry run)
     if !dry_run {
         env.enforce_capability("replace", CapAction::WriteFile(file_path.clone()))?;
-        std::fs::write(file_path, &new_content)
-            .map_err(|e| format!("replace: failed to write {:?}: {}", path, e))?;
+        std::fs::write(file_path, &new_content).map_err(|e| {
+            fshell_core::diagnostic::Diagnostic::from_io(
+                format!("replace: cannot write {path}"),
+                &e,
+            )
+        })?;
     }
 
     Ok(())

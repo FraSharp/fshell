@@ -40,7 +40,7 @@ fn a_caught_engine_error_keeps_its_code_labels_and_record() -> io::Result<()> {
         &output,
         0,
         "FSH-MATH-001\n\
-         [{\"column\":14,\"column_utf16\":14,\"length\":6,\"line\":1,\"offset\":13,\
+         [{\"column\":15,\"column_utf16\":15,\"length\":5,\"line\":1,\"offset\":14,\
          \"source\":\"<command-line>\",\"style\":\"primary\",\"text\":null}]\n\
          FSH-MATH-001 DivisionByZero engine\n\
          sev=error\n\
@@ -66,7 +66,7 @@ fn a_sourced_file_names_itself_in_the_label() -> io::Result<()> {
         .expect("failure in a sourced file");
     let expected = format!(
         "FSH-MATH-001\n\
-         [{{\"column\":8,\"column_utf16\":8,\"length\":6,\"line\":1,\"offset\":7,\
+         [{{\"column\":9,\"column_utf16\":9,\"length\":5,\"line\":1,\"offset\":8,\
          \"source\":\"{}\",\"style\":\"primary\",\"text\":null}}]\n",
         path.display()
     );
@@ -95,19 +95,21 @@ fn stray_control_flow_is_one_engine_diagnostic_wherever_it_surfaces() -> io::Res
     for (script, stderr) in [
         (
             "break",
-            "<command-line>:1:1: error[FSH-RT-005]: stray `break` at top level\n",
+            "<command-line>:1:1: error[FSH-RT-005]: stray `break` at top level\n  help: `break` and `continue` only work inside a `for` or `while` loop\n",
         ),
         (
             "echo -n\nreturn 3",
-            "<command-line>:2:1: error[FSH-RT-005]: stray `return` at top level\n",
+            "<command-line>:2:1: error[FSH-RT-005]: stray `return` at top level\n  help: `return` ends a function; to end a script, use `exit`\n",
         ),
         (
             "echo -n\nif true { break }",
-            "<command-line>:2:11: error[FSH-RT-005]: stray `break` at top level\n",
+            "<command-line>:2:11: error[FSH-RT-005]: stray `break` at top level\n  help: `break` and `continue` only work inside a `for` or `while` loop\n",
         ),
         (
             "fn f() { continue }\nf",
-            "<command-line>:1:10: error[FSH-RT-005]: stray `continue` in function\n",
+            "<command-line>:1:10: error[FSH-RT-005]: stray `continue` in function\n  \
+             <command-line>:2:1: in this call to `f`\n  \
+             help: `break` and `continue` only work inside a `for` or `while` loop\n",
         ),
     ] {
         let output = command(&fixture)?
@@ -130,7 +132,7 @@ fn a_stage_that_reads_text_passes_upstream_diagnostics_through() -> io::Result<(
         &output,
         0,
         "\n",
-        "error[FSH-IO-001]: cat: missing.txt: No such file or directory\n",
+        "<command-line>:1:1: error[FSH-IO-001]: cat: missing.txt: No such file or directory\n",
     );
     fixture.close()
 }
@@ -152,7 +154,7 @@ fn a_planner_error_is_caught_with_its_field_label() -> io::Result<()> {
         "FSH-PIPE-004 UnknownField\n\
          [{\"column\":17,\"column_utf16\":17,\"length\":4,\"line\":1,\"offset\":16,\
          \"source\":\"<command-line>\",\"style\":\"primary\",\
-         \"text\":\"not a field of these records\"}]\n",
+         \"text\":null}]\n",
         "",
     );
     fixture.close()
@@ -168,8 +170,7 @@ fn a_diagnostic_merged_into_stdout_is_compact_data() -> io::Result<()> {
     assert_output(
         &output,
         127,
-        "<command-line>:1:1: error[FSH-EXEC-001]: Command not found: definitely_not_a_command\n  \
-         help: Check the command name, PATH variable, or type `help` for available builtins.\n",
+        "<command-line>:1:1: error[FSH-EXEC-001]: definitely_not_a_command: command not found\n",
         "",
     );
     fixture.close()
@@ -192,7 +193,7 @@ fn stderr_text_and_a_stage_diagnostic_share_one_destination() -> io::Result<()> 
     assert!(stderr.ends_with("before"), "{stderr}");
     assert_eq!(
         stderr
-            .matches("Command not found: definitely_not_a_command")
+            .matches("definitely_not_a_command: command not found")
             .count(),
         1,
         "{stderr}"
@@ -218,7 +219,7 @@ fn try_status_hands_the_exact_command_diagnostic_to_catch() -> io::Result<()> {
         &output,
         0,
         "FSH-EXEC-001 CommandNotFound command 127\n\
-         [{\"column\":16,\"column_utf16\":16,\"length\":19,\"line\":1,\"offset\":15,\
+         [{\"column\":16,\"column_utf16\":16,\"length\":18,\"line\":1,\"offset\":15,\
          \"source\":\"<command-line>\",\"style\":\"primary\",\"text\":null}]\n\
          FSH-EXEC-001 127\n",
         "",

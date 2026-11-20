@@ -15,7 +15,7 @@ fn run(env: &Env, name: &str) -> Result<(), String> {
         .get_builtin(name)
         .ok_or_else(|| format!("{name} is not registered"))?;
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    builtin(None, Vec::new(), env, tx, None).map_err(|error| error.to_string())
+    builtin(None, Vec::new(), env, tx.into(), None).map_err(|error| error.to_string())
 }
 
 #[tokio::test]

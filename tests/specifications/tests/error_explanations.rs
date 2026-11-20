@@ -51,8 +51,8 @@ fn the_last_error_is_explained_with_its_source() -> io::Result<()> {
     let output = run(&fixture, "try { let r = 1 / 0 } catch |e| { }; explain")?;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let text = stdout(&output);
-    assert!(text.contains("this: Division by zero"), "{text}");
-    assert!(text.contains("at: <command-line>:1:14"), "{text}");
+    assert!(text.contains("this: division by zero\n"), "{text}");
+    assert!(text.contains("at: <command-line>:1:15\n"), "{text}");
     fixture.close()
 }
 

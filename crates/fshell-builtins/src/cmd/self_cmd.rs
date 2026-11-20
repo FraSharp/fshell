@@ -252,7 +252,7 @@ mod tests {
     async fn test_self_default_is_exe() {
         let env = test_env();
         let (tx, mut rx) = mpsc::channel(10);
-        self_builtin(None, vec![], &env, tx, None).unwrap();
+        self_builtin(None, vec![], &env, tx.into(), None).unwrap();
         let payload = rx.recv().await.unwrap();
         match payload {
             PipelinePayload::Data(v) => match v.as_ref() {
@@ -267,7 +267,14 @@ mod tests {
     async fn test_self_pid() {
         let env = test_env();
         let (tx, mut rx) = mpsc::channel(10);
-        self_builtin(None, vec![Val::String("--pid".into())], &env, tx, None).unwrap();
+        self_builtin(
+            None,
+            vec![Val::String("--pid".into())],
+            &env,
+            tx.into(),
+            None,
+        )
+        .unwrap();
         let payload = rx.recv().await.unwrap();
         match payload {
             PipelinePayload::Data(v) => match v.as_ref() {
@@ -282,7 +289,14 @@ mod tests {
     async fn test_self_version() {
         let env = test_env();
         let (tx, mut rx) = mpsc::channel(10);
-        self_builtin(None, vec![Val::String("--version".into())], &env, tx, None).unwrap();
+        self_builtin(
+            None,
+            vec![Val::String("--version".into())],
+            &env,
+            tx.into(),
+            None,
+        )
+        .unwrap();
         let payload = rx.recv().await.unwrap();
         match payload {
             PipelinePayload::Data(v) => match v.as_ref() {
@@ -301,7 +315,7 @@ mod tests {
             None,
             vec![Val::String("--structured".into())],
             &env,
-            tx,
+            tx.into(),
             None,
         )
         .unwrap();
@@ -323,7 +337,14 @@ mod tests {
     async fn test_self_help() {
         let env = test_env();
         let (tx, mut rx) = mpsc::channel(10);
-        self_builtin(None, vec![Val::String("--help".into())], &env, tx, None).unwrap();
+        self_builtin(
+            None,
+            vec![Val::String("--help".into())],
+            &env,
+            tx.into(),
+            None,
+        )
+        .unwrap();
         let payload = rx.recv().await.unwrap();
         match payload {
             PipelinePayload::Data(v) => match v.as_ref() {
@@ -338,8 +359,14 @@ mod tests {
     async fn test_self_unknown_flag_errors() {
         let env = test_env();
         let (tx, _rx) = mpsc::channel(10);
-        let err =
-            self_builtin(None, vec![Val::String("--bogus".into())], &env, tx, None).unwrap_err();
+        let err = self_builtin(
+            None,
+            vec![Val::String("--bogus".into())],
+            &env,
+            tx.into(),
+            None,
+        )
+        .unwrap_err();
         assert!(err.message().contains("invalid argument") || err.message().contains("--bogus"));
     }
 }

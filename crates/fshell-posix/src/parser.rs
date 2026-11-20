@@ -133,12 +133,14 @@ pub fn parse_posix_source(
             brush_parser::ParseError::ParsingNear(position) => {
                 (byte_offset(script, position.index), None)
             }
-            brush_parser::ParseError::Tokenizing { inner, position } => (
-                position
-                    .as_ref()
-                    .map_or(script.len(), |position| byte_offset(script, position.index)),
-                Some(format!("syntax error: {inner}")),
-            ),
+            brush_parser::ParseError::Tokenizing { inner, position } => {
+                let (message, opened) = tokenizer_message(inner);
+                let at = opened.or(position.as_ref());
+                (
+                    at.map_or(script.len(), |position| byte_offset(script, position.index)),
+                    Some(message),
+                )
+            }
             brush_parser::ParseError::ParsingAtEndOfInput => (
                 script.len(),
                 Some("syntax error: unexpected end of file".to_string()),
@@ -162,6 +164,30 @@ pub fn parse_posix_source(
         program,
         source: script.to_string(),
     })
+}
+
+/// What a tokenizer error says, in a POSIX shell's words, and where the
+/// unfinished construct was opened. The tokenizer's own text carries a
+/// position, which the label already gives.
+fn tokenizer_message(
+    error: &brush_parser::TokenizerError,
+) -> (String, Option<&brush_parser::SourcePosition>) {
+    use brush_parser::TokenizerError as T;
+    let unmatched =
+        |quote: &str| format!("unexpected end of file while looking for matching `{quote}'");
+    match error {
+        T::UnterminatedSingleQuote(at) | T::UnterminatedAnsiCQuote(at) => {
+            (unmatched("'"), Some(at))
+        }
+        T::UnterminatedDoubleQuote(at) => (unmatched("\""), Some(at)),
+        T::UnterminatedBackquote(at) => (unmatched("`"), Some(at)),
+        T::UnterminatedExtendedGlob(at) => (unmatched(")"), Some(at)),
+        T::UnterminatedHereDocuments(tags, _) => (
+            format!("here-document delimited by end of file (wanted `{tags}')"),
+            None,
+        ),
+        other => (format!("syntax error: {other}"), None),
+    }
 }
 
 /// The token the parser stopped at, which a syntax error's label covers: an

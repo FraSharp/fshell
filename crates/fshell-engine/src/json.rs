@@ -11,8 +11,6 @@
 
 use std::sync::Arc;
 
-use tokio::sync::mpsc::Sender;
-
 use crate::{PipelinePayload, Val};
 
 /// A JSON decoder over text pushed in arbitrary chunks.
@@ -89,7 +87,7 @@ impl StreamDecoder {
 /// Send one decoded value to a pipeline. A top-level array becomes one item
 /// per element, matching how the shell's builtins stream records. Returns
 /// false when the receiving stage is gone.
-pub async fn send_value(value: serde_json::Value, tx: &Sender<PipelinePayload>) -> bool {
+pub async fn send_value(value: serde_json::Value, tx: &crate::PipeSender) -> bool {
     match Val::from(value) {
         Val::List(items) => {
             for item in items {

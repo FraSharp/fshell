@@ -420,14 +420,17 @@ async fn test_integration_extract_builtin_capabilities() {
         None,
         vec![Val::String(archive.to_string_lossy().to_string())],
         &env,
-        tx,
+        tx.into(),
         None,
     );
     assert!(
         res.is_err(),
         "should fail due to missing read file capability"
     );
-    assert!(res.unwrap_err().message().contains("Capability denied"));
+    assert_eq!(
+        res.unwrap_err().code(),
+        fshell_core::diagnostic::ErrorCode::CapabilityDenied
+    );
 
     // Grant read capability to the archive path but NOT write capability to destination
     {
@@ -439,14 +442,17 @@ async fn test_integration_extract_builtin_capabilities() {
         None,
         vec![Val::String(archive.to_string_lossy().to_string())],
         &env,
-        tx,
+        tx.into(),
         None,
     );
     assert!(
         res.is_err(),
         "should fail due to missing write capability to destination PWD"
     );
-    assert!(res.unwrap_err().message().contains("Capability denied"));
+    assert_eq!(
+        res.unwrap_err().code(),
+        fshell_core::diagnostic::ErrorCode::CapabilityDenied
+    );
 
     // A grant for PWD does not authorize an explicit -C elsewhere.
     env.caps
@@ -465,11 +471,14 @@ async fn test_integration_extract_builtin_capabilities() {
             Val::String(archive.to_string_lossy().to_string()),
         ],
         &env,
-        tx,
+        tx.into(),
         None,
     );
     assert!(denied.is_err());
-    assert!(denied.unwrap_err().message().contains("Capability denied"));
+    assert_eq!(
+        denied.unwrap_err().code(),
+        fshell_core::diagnostic::ErrorCode::CapabilityDenied
+    );
     assert!(!other.join("sub/hello.txt").exists());
 
     // Native extraction needs only read/write capabilities, not process-spawn.
@@ -481,7 +490,7 @@ async fn test_integration_extract_builtin_capabilities() {
             None,
             vec![Val::String(archive.to_string_lossy().to_string())],
             &worker_env,
-            tx,
+            tx.into(),
             None,
         )
         .map_err(|error| error.message().to_string())
@@ -576,7 +585,7 @@ async fn test_integration_which_builtin() {
         let env_clone = env.clone();
         let pipeline_clone = pipeline.clone();
         tokio::spawn(async move {
-            fshell_engine::execute_pipeline(&pipeline_clone, &env_clone, tx)
+            fshell_engine::execute_pipeline(&pipeline_clone, &env_clone, tx.into())
                 .await
                 .unwrap();
         });
@@ -668,7 +677,7 @@ async fn test_integration_read_builtin_timeout() {
             Val::String("TEST_VAR".to_string()),
         ],
         &env,
-        tx,
+        tx.into(),
         None,
     )
     .unwrap();
@@ -716,7 +725,7 @@ async fn test_integration_cat_short_circuit() {
     };
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-    execute_pipeline(&pipeline, &env, tx).await.unwrap();
+    execute_pipeline(&pipeline, &env, tx.into()).await.unwrap();
 
     let mut results = Vec::new();
     while let Some(payload) = rx.recv().await {
@@ -756,7 +765,7 @@ async fn test_integration_ls_drain() {
     let pipeline_clone = pipeline.clone();
 
     tokio::spawn(async move {
-        if let Err(e) = execute_pipeline(&pipeline_clone, &env_clone, tx).await {
+        if let Err(e) = execute_pipeline(&pipeline_clone, &env_clone, tx.into()).await {
             let _ = tx_err.send(PipelinePayload::diagnostic(e)).await;
         }
     });
@@ -1101,7 +1110,7 @@ async fn test_bind_and_keybindings_architecture() {
         None,
         vec![Val::String("-v".to_string())],
         &env,
-        tx.clone(),
+        tx.clone().into(),
         None,
     )
     .unwrap();
@@ -1114,7 +1123,7 @@ async fn test_bind_and_keybindings_architecture() {
         None,
         vec![Val::String("-e".to_string())],
         &env,
-        tx.clone(),
+        tx.clone().into(),
         None,
     )
     .unwrap();
@@ -1131,7 +1140,7 @@ async fn test_bind_and_keybindings_architecture() {
             Val::String("kill-buffer".to_string()),
         ],
         &env,
-        tx.clone(),
+        tx.clone().into(),
         None,
     )
     .unwrap();
@@ -1155,7 +1164,7 @@ async fn test_bind_and_keybindings_architecture() {
             Val::String("git status\n".to_string()),
         ],
         &env,
-        tx.clone(),
+        tx.clone().into(),
         None,
     )
     .unwrap();
@@ -1178,7 +1187,7 @@ async fn test_bind_and_keybindings_architecture() {
             Val::String("ctrl-o".to_string()),
         ],
         &env,
-        tx.clone(),
+        tx.clone().into(),
         None,
     )
     .unwrap();
@@ -1195,11 +1204,11 @@ async fn test_bind_and_keybindings_architecture() {
         None,
         vec![Val::String("-l".to_string())],
         &env,
-        tx.clone(),
+        tx.clone().into(),
         None,
     )
     .unwrap();
-    fshell_builtins::builtin_bind(None, vec![], &env, tx.clone(), None).unwrap();
+    fshell_builtins::builtin_bind(None, vec![], &env, tx.clone().into(), None).unwrap();
 }
 
 #[tokio::test]
@@ -1216,7 +1225,7 @@ async fn test_compgen_builtin() {
             Val::String("al".to_string()),
         ],
         &env,
-        tx,
+        tx.into(),
         None,
     )
     .unwrap();
@@ -1235,7 +1244,7 @@ async fn test_compgen_builtin() {
         None,
         vec![Val::String("-b".to_string()), Val::String("wh".to_string())],
         &env,
-        tx2,
+        tx2.into(),
         None,
     )
     .unwrap();

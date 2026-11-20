@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+use super::Closer;
 use crate::span::{SourceFile, Span, SpanRange};
 use crate::{ParseError, Parser};
 use std::sync::Arc;
@@ -50,6 +51,13 @@ impl Parser {
                 range,
             },
         }
+    }
+
+    /// The `chars` characters at `at`: where a quote or delimiter was opened.
+    pub(crate) fn mark(&self, at: usize, chars: usize) -> Option<Span> {
+        let from = self.byte_offset(at.min(self.input.len()));
+        let to = self.byte_offset((at + chars).min(self.input.len()));
+        Some(self.ast_span(SpanRange::new(from, to.saturating_sub(from))))
     }
 
     pub(crate) fn ast_span_from(&self, start: usize) -> Span {
@@ -206,9 +214,20 @@ impl Parser {
         SpanRange::new(start, end.saturating_sub(start))
     }
 
+    /// The text from `start` to the cursor, without the whitespace the parser
+    /// skipped on either side of it.
     pub(crate) fn span_from(&self, start: usize) -> SpanRange {
-        let from = self.byte_offset(start);
-        let to = self.byte_offset(self.pos);
+        let end = self.pos.min(self.input.len());
+        let mut first = start.min(end);
+        while first < end && self.input[first].is_whitespace() {
+            first += 1;
+        }
+        let mut last = end;
+        while last > first && self.input[last - 1].is_whitespace() {
+            last -= 1;
+        }
+        let from = self.byte_offset(first);
+        let to = self.byte_offset(last);
         SpanRange::new(from, to.saturating_sub(from))
     }
 
@@ -272,8 +291,9 @@ impl Parser {
             }),
             None => Err(ParseError::Incomplete {
                 construct: crate::validator::char_hint(expected),
-                message: format!("Missing `{expected}` before the end of the input"),
+                message: format!("expected `{expected}`, found the end of the input"),
                 span: self.ast_span(self.end_span()),
+                closer: Closer::new(expected.to_string(), None),
             }),
         }
     }
@@ -286,8 +306,8 @@ impl Parser {
                 Some(c) if c == expected_c => {}
                 Some(c) => {
                     return Err(ParseError::ExpectedToken {
-                        expected: s.to_string(),
-                        found: c.to_string(),
+                        expected: format!("`{s}`"),
+                        found: format!("`{c}`"),
                         span: self.error_span_from(start),
                     });
                 }
@@ -406,10 +426,10 @@ impl Parser {
         if name.is_empty() {
             let found = self
                 .peek()
-                .map(|c| format!("'{}'", c))
-                .unwrap_or_else(|| "end of input".to_string());
+                .map(|c| format!("`{c}`"))
+                .unwrap_or_else(|| "the end of the input".to_string());
             return Err(ParseError::ExpectedToken {
-                expected: "identifier".to_string(),
+                expected: "a name".to_string(),
                 found,
                 span: self.error_span(),
             });

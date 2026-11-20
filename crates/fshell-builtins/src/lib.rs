@@ -348,7 +348,7 @@ mod tests {
             &env,
             "ls",
             vec![Val::String("-v".into()), Val::String(".".into())],
-            tx,
+            tx.into(),
         )
         .unwrap();
 
@@ -382,7 +382,7 @@ mod tests {
             &env,
             "ls",
             vec![Val::String("/fshell_test_nonexistent_dir_abc".into())],
-            tx,
+            tx.into(),
         )
         .unwrap_err();
         assert!(err.message().contains("No such file"), "got: {err}");
@@ -394,7 +394,7 @@ mod tests {
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = call(&env, "ls", vec![Val::List(vec![])], tx).unwrap_err();
+        let err = call(&env, "ls", vec![Val::List(vec![])], tx.into()).unwrap_err();
         assert!(err.message().contains("for DIRECTORY"), "got: {err}");
     }
 
@@ -415,10 +415,10 @@ mod tests {
         }
 
         let (tx, _rx) = mpsc::channel(100);
-        let err = call(&env, "ls", vec![Val::String(".".into())], tx).unwrap_err();
-        assert!(
-            err.message().contains("Permission denied")
-                || err.message().contains("Capability denied"),
+        let err = call(&env, "ls", vec![Val::String(".".into())], tx.into()).unwrap_err();
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::CapabilityDenied,
             "got: {err}"
         );
     }
@@ -429,7 +429,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![], tx).unwrap();
+        call(&env, "ls", vec![], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries from default cwd");
@@ -447,7 +447,7 @@ mod tests {
             .grant(ResourceHandle::ReadDir(PathBuf::from(&home)));
 
         let (tx, mut rx) = mpsc::channel(100);
-        call(&env, "ls", vec![Val::String("~".into())], tx).unwrap();
+        call(&env, "ls", vec![Val::String("~".into())], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries from ~");
@@ -464,7 +464,7 @@ mod tests {
             .grant(ResourceHandle::ReadDir(PathBuf::from(&home)));
 
         let (tx, mut rx) = mpsc::channel(100);
-        call(&env, "ls", vec![Val::String("~/".into())], tx).unwrap();
+        call(&env, "ls", vec![Val::String("~/".into())], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries from ~/");
@@ -476,7 +476,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![Val::String("-v".into())], tx).unwrap();
+        call(&env, "ls", vec![Val::String("-v".into())], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries with -v flag");
@@ -492,7 +492,7 @@ mod tests {
             &env,
             "ls",
             vec![Val::String("-v".into()), Val::String(".".into())],
-            tx,
+            tx.into(),
         )
         .unwrap();
 
@@ -521,7 +521,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![Val::String("-a".into())], tx).unwrap();
+        call(&env, "ls", vec![Val::String("-a".into())], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries with -a flag");
@@ -533,7 +533,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![Val::String("-va".into())], tx).unwrap();
+        call(&env, "ls", vec![Val::String("-va".into())], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some(), "expected entries with -va flags");
@@ -550,7 +550,7 @@ mod tests {
             &env,
             "ls",
             vec![Val::String("--".into()), Val::String(".".into())],
-            tx,
+            tx.into(),
         )
         .unwrap();
 
@@ -569,7 +569,7 @@ mod tests {
             &env,
             "ls",
             vec![Val::String("-v".into()), Val::String(".".into())],
-            tx,
+            tx.into(),
         )
         .unwrap();
 
@@ -600,7 +600,7 @@ mod tests {
                 Val::String("--ignore=*.tmp".into()),
                 Val::String(temp_dir.to_str().unwrap().into()),
             ],
-            tx1,
+            tx1.into(),
         )
         .unwrap();
 
@@ -625,7 +625,7 @@ mod tests {
                 Val::String("*.tmp".into()),
                 Val::String(temp_dir.to_str().unwrap().into()),
             ],
-            tx2,
+            tx2.into(),
         )
         .unwrap();
 
@@ -650,7 +650,7 @@ mod tests {
                 Val::String("--ignore=.git".into()),
                 Val::String(temp_dir.to_str().unwrap().into()),
             ],
-            tx3,
+            tx3.into(),
         )
         .unwrap();
 
@@ -689,7 +689,7 @@ mod tests {
             &env,
             "cd",
             vec![Val::String(tmp.to_string_lossy().to_string())],
-            tx,
+            tx.into(),
         );
         assert!(result.is_ok(), "cd to valid dir failed: {:?}", result.err());
         assert_eq!(env.cwd(), tmp);
@@ -706,7 +706,7 @@ mod tests {
             &env,
             "cd",
             vec![Val::String("/fshell_test_nonexistent_xyz".into())],
-            tx,
+            tx.into(),
         )
         .unwrap_err();
         assert!(
@@ -721,7 +721,7 @@ mod tests {
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = call(&env, "cd", vec![Val::List(vec![])], tx).unwrap_err();
+        let err = call(&env, "cd", vec![Val::List(vec![])], tx.into()).unwrap_err();
         assert_eq!(
             err.code(),
             fshell_core::diagnostic::ErrorCode::InvalidArgument
@@ -744,7 +744,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(100);
 
-        let result = call(&env, "cd", vec![], tx);
+        let result = call(&env, "cd", vec![], tx.into());
         assert!(result.is_ok(), "cd with no args failed: {:?}", result.err());
         assert_eq!(env.cwd(), home_canonical, "expected to land in HOME");
     }
@@ -767,10 +767,10 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(100);
 
-        let err = call(&env, "cd", vec![Val::String(".".into())], tx).unwrap_err();
-        assert!(
-            err.message().contains("Permission denied")
-                || err.message().contains("Capability denied"),
+        let err = call(&env, "cd", vec![Val::String(".".into())], tx.into()).unwrap_err();
+        assert_eq!(
+            err.code(),
+            fshell_core::diagnostic::ErrorCode::CapabilityDenied,
             "got: {err}"
         );
     }
@@ -789,7 +789,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(100);
 
-        let result = call(&env, "cd", vec![Val::String("~".into())], tx);
+        let result = call(&env, "cd", vec![Val::String("~".into())], tx.into());
         assert!(result.is_ok(), "cd ~ failed: {:?}", result.err());
         assert_eq!(env.cwd(), home_canonical, "expected ~ to expand to HOME");
     }
@@ -815,7 +815,7 @@ mod tests {
             &env,
             "cd",
             vec![Val::String(tmp.to_string_lossy().to_string())],
-            tx,
+            tx.into(),
         )
         .unwrap();
 
@@ -838,7 +838,7 @@ mod tests {
         let ls = env.get_builtin("ls").unwrap();
         let (tx, mut rx) = mpsc::channel(100);
 
-        ls(None, vec![Val::String(".".into())], &env, tx, None).unwrap();
+        ls(None, vec![Val::String(".".into())], &env, tx.into(), None).unwrap();
 
         let mut count = 0;
         while let Some(_) = rx.recv().await {
@@ -867,7 +867,7 @@ mod tests {
             None,
             vec![Val::String(tmp.to_string_lossy().to_string())],
             &env,
-            tx,
+            tx.into(),
             None,
         )
         .unwrap();
@@ -948,7 +948,7 @@ mod tests {
             &env,
             "cd",
             vec![Val::String(target_dir.to_string_lossy().to_string())],
-            tx,
+            tx.into(),
         )
         .unwrap();
 
@@ -968,7 +968,7 @@ mod tests {
 
         // Check CD - back
         let (tx2, _rx2) = mpsc::channel(100);
-        call(&env, "cd", vec![Val::String("-".to_string())], tx2).unwrap();
+        call(&env, "cd", vec![Val::String("-".to_string())], tx2.into()).unwrap();
         assert_eq!(env.cwd(), old_dir);
 
         // Test Smart CD Fallback
@@ -986,7 +986,13 @@ mod tests {
 
         // Try CD with a fuzzy argument that doesn't exist on disk
         let (tx3, _rx3) = mpsc::channel(100);
-        call(&env, "z", vec![Val::String("target_dir".to_string())], tx3).unwrap();
+        call(
+            &env,
+            "z",
+            vec![Val::String("target_dir".to_string())],
+            tx3.into(),
+        )
+        .unwrap();
 
         assert_eq!(env.cwd(), target_dir);
 
@@ -1032,7 +1038,7 @@ mod tests {
             &env,
             "z",
             vec![Val::String(target_dir.to_string_lossy().to_string())],
-            tx,
+            tx.into(),
         )
         .unwrap();
         assert_eq!(env.cwd(), target_dir);
@@ -1051,7 +1057,13 @@ mod tests {
 
         // Verify z_builtin fuzzy matching works
         let (tx2, _rx2) = mpsc::channel(100);
-        call(&env, "z", vec![Val::String("z_target".to_string())], tx2).unwrap();
+        call(
+            &env,
+            "z",
+            vec![Val::String("z_target".to_string())],
+            tx2.into(),
+        )
+        .unwrap();
         assert_eq!(env.cwd(), target_dir);
 
         // Change back to dummy_home to test subdirectory matching
@@ -1090,7 +1102,7 @@ mod tests {
             &env,
             "z",
             vec![Val::String("foo".to_string()), Val::String("/".to_string())],
-            tx3,
+            tx3.into(),
         )
         .unwrap();
         assert_eq!(env.cwd(), subdir);
@@ -1109,7 +1121,7 @@ mod tests {
         let mut env = Env::new();
         env.is_last_stage = true;
         let (tx, mut rx) = mpsc::channel(100);
-        let res = help::help_builtin(None, vec![], &env, tx.clone(), None);
+        let res = help::help_builtin(None, vec![], &env, tx.clone().into(), None);
         assert!(res.is_ok());
         if let Some(PipelinePayload::Data(val_arc)) = rx.recv().await {
             match val_arc.as_ref() {
@@ -1128,7 +1140,7 @@ mod tests {
             None,
             vec![Val::String("ls".to_string())],
             &env,
-            tx.clone(),
+            tx.clone().into(),
             None,
         );
         assert!(res.is_ok());
@@ -1148,7 +1160,7 @@ mod tests {
         // 1. Pipe help without args -> auto structured list
         {
             let (tx, mut rx) = mpsc::channel(100);
-            let res = help::help_builtin(None, vec![], &env, tx.clone(), None);
+            let res = help::help_builtin(None, vec![], &env, tx.clone().into(), None);
             assert!(res.is_ok());
             let payload = rx.recv().await.expect("Should receive payload");
             match payload {
@@ -1174,7 +1186,7 @@ mod tests {
                 None,
                 vec![Val::String("ls".to_string())],
                 &env,
-                tx.clone(),
+                tx.clone().into(),
                 None,
             );
             assert!(res.is_ok());
@@ -1205,7 +1217,7 @@ mod tests {
                 None,
                 vec![Val::String("--structured".to_string())],
                 &env,
-                tx.clone(),
+                tx.clone().into(),
                 None,
             );
             assert!(res.is_ok());
@@ -1247,7 +1259,7 @@ mod tests {
                     Val::String("--json".to_string()),
                 ],
                 &env,
-                tx.clone(),
+                tx.clone().into(),
                 None,
             );
             assert!(res.is_ok());
@@ -1282,7 +1294,7 @@ mod tests {
                     Val::String("--structured".to_string()),
                 ],
                 &env,
-                tx.clone(),
+                tx.clone().into(),
                 None,
             );
             assert!(res.is_ok());
@@ -1321,7 +1333,7 @@ mod tests {
                     Val::String("--structured".to_string()),
                 ],
                 &env,
-                tx.clone(),
+                tx.clone().into(),
                 None,
             );
             assert!(res.is_ok());
@@ -1418,7 +1430,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        let result = call(&env, "clear", vec![], tx);
+        let result = call(&env, "clear", vec![], tx.into());
         assert!(result.is_ok(), "clear should succeed");
 
         let payload = rx.recv().await;
@@ -1430,7 +1442,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        let result = call(&env, "wrap", vec![], tx);
+        let result = call(&env, "wrap", vec![], tx.into());
         assert!(result.is_ok(), "wrap should succeed");
 
         let payload = rx.recv().await;
@@ -1441,7 +1453,7 @@ mod tests {
     async fn test_type_builtin_no_args_errors() {
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
-        let result = call(&env, "type", vec![], tx);
+        let result = call(&env, "type", vec![], tx.into());
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("missing operand"));
     }
@@ -1451,7 +1463,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "type", vec![Val::String("ls".to_string())], tx).unwrap();
+        call(&env, "type", vec![Val::String("ls".to_string())], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some());
@@ -1483,7 +1495,7 @@ mod tests {
             &env,
             "type",
             vec![Val::String("nonexistent_command_xyzzy".to_string())],
-            tx,
+            tx.into(),
         )
         .unwrap();
 
@@ -1510,7 +1522,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(100);
 
         // "wc" is a standard system binary, not an fshell builtin
-        call(&env, "type", vec![Val::String("wc".to_string())], tx).unwrap();
+        call(&env, "type", vec![Val::String("wc".to_string())], tx.into()).unwrap();
 
         let payload = rx.recv().await;
         assert!(payload.is_some());
@@ -1535,7 +1547,7 @@ mod tests {
         let env = init_test_env();
         let (tx, mut rx) = tokio::sync::mpsc::channel(100);
 
-        call(&env, "setopt", vec![], tx).unwrap();
+        call(&env, "setopt", vec![], tx.into()).unwrap();
         let payload = rx.try_recv().unwrap();
         let output_str = if let PipelinePayload::Data(val) = payload {
             match val.as_ref() {
@@ -1564,7 +1576,13 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(100);
 
         // Disable autocd
-        call(&env, "unsetopt", vec![Val::String("autocd".into())], tx).unwrap();
+        call(
+            &env,
+            "unsetopt",
+            vec![Val::String("autocd".into())],
+            tx.into(),
+        )
+        .unwrap();
         {
             let opts = env.options.read();
             assert!(!opts.autocd, "autocd should be off after unsetopt");
@@ -1572,7 +1590,13 @@ mod tests {
 
         // Re-enable it
         let (tx2, _rx2) = tokio::sync::mpsc::channel(100);
-        call(&env, "setopt", vec![Val::String("autocd".into())], tx2).unwrap();
+        call(
+            &env,
+            "setopt",
+            vec![Val::String("autocd".into())],
+            tx2.into(),
+        )
+        .unwrap();
         {
             let opts = env.options.read();
             assert!(opts.autocd, "autocd should be on after setopt");
@@ -1584,7 +1608,7 @@ mod tests {
             &env,
             "unsetopt",
             vec![Val::String("json_auto_parse".into())],
-            tx3,
+            tx3.into(),
         )
         .unwrap();
         {
@@ -1601,7 +1625,7 @@ mod tests {
             &env,
             "setopt",
             vec![Val::String("json_auto_parse".into())],
-            tx4,
+            tx4.into(),
         )
         .unwrap();
         {
@@ -1639,7 +1663,7 @@ mod tests {
             caps.grant(ResourceHandle::ReadFile(tmp.path().join(".env")));
         }
 
-        call(&env, "load_env_file", vec![], tx).unwrap();
+        call(&env, "load_env_file", vec![], tx.into()).unwrap();
 
         {
             let vars = env.vars.read();
@@ -1670,7 +1694,7 @@ mod tests {
             drop(in_tx);
 
             let uniq = env.get_builtin("uniq").unwrap();
-            uniq(Some(in_rx), args, env, out_tx, None).unwrap();
+            uniq(Some(in_rx), args, env, out_tx.into(), None).unwrap();
 
             let mut results = Vec::new();
             while let Some(payload) = out_rx.recv().await {

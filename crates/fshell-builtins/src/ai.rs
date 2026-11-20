@@ -515,7 +515,13 @@ mod tests {
     fn test_ai_help_via_main() {
         let env = fshell_engine::Env::new();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let result = ai_main(None, vec![Val::String("--help".into())], &env, tx, None);
+        let result = ai_main(
+            None,
+            vec![Val::String("--help".into())],
+            &env,
+            tx.into(),
+            None,
+        );
         assert!(result.is_ok());
     }
 
@@ -527,7 +533,7 @@ mod tests {
             None,
             vec![Val::String("--list-providers".into())],
             &env,
-            tx.clone(),
+            tx.clone().into(),
             None,
         );
         assert!(result.is_ok());
@@ -549,7 +555,13 @@ mod tests {
     fn test_ai_chat_sets_env_flag() {
         let env = fshell_engine::Env::new();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let result = ai_main(None, vec![Val::String("--chat".into())], &env, tx, None);
+        let result = ai_main(
+            None,
+            vec![Val::String("--chat".into())],
+            &env,
+            tx.into(),
+            None,
+        );
         assert!(result.is_ok());
         let chat_mode = env.chat_mode.lock();
         assert!(chat_mode.is_some());
@@ -559,7 +571,7 @@ mod tests {
     fn test_ai_empty_prompt_sets_env_flag() {
         let env = fshell_engine::Env::new();
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let result = ai_main(None, vec![], &env, tx, None);
+        let result = ai_main(None, vec![], &env, tx.into(), None);
         assert!(result.is_ok());
         let chat_mode = env.chat_mode.lock();
         assert!(chat_mode.is_some());
@@ -579,7 +591,7 @@ mod tests {
                 Val::String("llama3.2".into()),
             ],
             &env,
-            tx,
+            tx.into(),
             None,
         );
         assert!(result.is_ok());

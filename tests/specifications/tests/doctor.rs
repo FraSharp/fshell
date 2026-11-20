@@ -227,7 +227,7 @@ fn an_unknown_argument_is_a_usage_error() -> io::Result<()> {
     let output = run(&fixture, "doctor --fix")?;
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(
-        stderr(&output).contains("doctor: unknown option '--fix'"),
+        stderr(&output).contains("doctor: unknown option `--fix`"),
         "{}",
         stderr(&output)
     );

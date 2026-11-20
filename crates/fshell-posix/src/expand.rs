@@ -432,8 +432,8 @@ fn resolve_parameter_checked(
         )
     {
         return Err(fshell_engine::EngineError::ParameterExpansion {
-            parameter: param.to_string(),
-            message: format!("parameter {} is unset", param),
+            parameter: shown_parameter(param),
+            message: "unbound variable".to_string(),
             span: None,
         });
     }
@@ -866,8 +866,8 @@ impl Expander<'_> {
                 (_, false) => {
                     let Parameter::Named(name) = parameter else {
                         return Err(fshell_engine::EngineError::ParameterExpansion {
-                            parameter: parameter.to_string(),
-                            message: format!("{parameter}: cannot assign in this way"),
+                            parameter: shown_parameter(parameter),
+                            message: "cannot assign in this way".to_string(),
                             span: None,
                         });
                     };
@@ -904,11 +904,9 @@ impl Expander<'_> {
                 (_, false) => {
                     let standard_message = || match test_type {
                         word::ParameterTestType::UnsetOrNull => {
-                            format!("parameter {parameter} is unset or null")
+                            "parameter null or not set".to_string()
                         }
-                        word::ParameterTestType::Unset => {
-                            format!("parameter {parameter} is unset")
-                        }
+                        word::ParameterTestType::Unset => "parameter not set".to_string(),
                     };
                     let message = match error_message {
                         Some(word) => {
@@ -922,7 +920,7 @@ impl Expander<'_> {
                         None => standard_message(),
                     };
                     Err(fshell_engine::EngineError::ParameterExpansion {
-                        parameter: parameter.to_string(),
+                        parameter: shown_parameter(parameter),
                         message,
                         span: None,
                     })
@@ -1335,6 +1333,24 @@ pub(crate) fn eval_arithmetic(
     crate::arithmetic::eval_arithmetic_expr(expr, env)
         .map(|value| value.to_string())
         .map_err(crate::arithmetic::to_engine_error)
+}
+
+/// A parameter the way a POSIX shell names it in an error: a variable by its
+/// name, anything else by its `$` form.
+fn shown_parameter(parameter: &Parameter) -> String {
+    match parameter {
+        Parameter::Named(name) => name.clone(),
+        other => {
+            let text = other.to_string();
+            match text
+                .strip_prefix("${")
+                .and_then(|rest| rest.strip_suffix('}'))
+            {
+                Some(inner) => format!("${inner}"),
+                None => text,
+            }
+        }
+    }
 }
 
 #[cfg(test)]

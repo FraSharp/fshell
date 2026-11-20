@@ -148,8 +148,12 @@ pub fn caps_audit_builtin(
         let target_handle = sorted_handles[target_idx - 1].clone();
         caps.revoke(&target_handle);
         drop(caps);
-        fshell_capabilities::persisted::remove(&target_handle)
-            .map_err(|error| format!("caps-audit: could not update saved grants: {error}"))?;
+        fshell_capabilities::persisted::remove(&target_handle).map_err(|error| {
+            fshell_core::diagnostic::Diagnostic::from_io(
+                "caps-audit: could not update saved grants",
+                &error,
+            )
+        })?;
 
         tokio::spawn(async move {
             let _ = tx
@@ -178,8 +182,12 @@ pub fn caps_audit_builtin(
         caps.grant(ResourceHandle::WriteFile(pwd));
         caps.grant(ResourceHandle::ProcessSpawn);
         drop(caps);
-        fshell_capabilities::persisted::clear()
-            .map_err(|error| format!("caps-audit: could not clear saved grants: {error}"))?;
+        fshell_capabilities::persisted::clear().map_err(|error| {
+            fshell_core::diagnostic::Diagnostic::from_io(
+                "caps-audit: could not clear saved grants",
+                &error,
+            )
+        })?;
 
         tokio::spawn(async move {
             let _ = tx

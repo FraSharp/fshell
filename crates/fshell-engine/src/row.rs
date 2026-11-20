@@ -69,7 +69,7 @@ impl RowExpr {
             },
             Expr::Not(inner) => RowExpr::Not(Box::new(Self::compile(inner)?)),
             Expr::Neg(inner) => RowExpr::Neg(Box::new(Self::compile(inner)?)),
-            Expr::BinaryOp { op, lhs, rhs } => {
+            Expr::BinaryOp { op, lhs, rhs, .. } => {
                 let lhs = Box::new(Self::compile(lhs)?);
                 let rhs = Self::compile(rhs)?;
                 // An invalid literal pattern stays an operator, so it fails

@@ -154,7 +154,7 @@ async fn grep(payloads: Vec<PipelinePayload>, args: &[&str]) -> Vec<Val> {
         }
     });
     let search = tokio::task::spawn_blocking(move || {
-        grep(Some(input_rx), arguments, &env, output_tx, None).map_err(Box::new)
+        grep(Some(input_rx), arguments, &env, output_tx.into(), None).map_err(Box::new)
     });
     let mut output = vec![];
     while let Some(payload) = output_rx.recv().await {

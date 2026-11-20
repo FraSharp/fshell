@@ -625,7 +625,14 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         crate::init(&env);
         let disown = env.get_builtin("disown").unwrap();
-        disown(None, vec![Val::String("%1".to_string())], &env, tx, None).unwrap();
+        disown(
+            None,
+            vec![Val::String("%1".to_string())],
+            &env,
+            tx.into(),
+            None,
+        )
+        .unwrap();
         let jobs = env.job_control.jobs.read();
         assert_eq!(jobs.count(), 0, "a disowned job is no longer the user's");
         assert!(jobs.get(1).is_some_and(|job| job.disowned));

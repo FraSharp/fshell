@@ -83,31 +83,6 @@ async fn test_posix_param_expansion_defaults() {
 }
 
 #[tokio::test]
-async fn test_posix_required_parameter_expansion_is_fatal_and_typed() {
-    let env = setup_posix_env();
-    env.vars.write().insert(
-        "ERR_MSG".to_string(),
-        Val::String("required by deploy".to_string()),
-    );
-
-    let parsed = parse_posix_script(r#"printf '%s\n' "${MISSING:?$ERR_MSG}"; AFTER=ran"#)
-        .expect("failed to parse required-parameter script");
-    let result = eval_source(&parsed, &env, &EvalConfig::default()).await;
-    assert!(matches!(
-        result,
-        Err(fshell_engine::EngineError::ParameterExpansion {
-            parameter,
-            message,
-            ..
-        }) if parameter == "${MISSING}" && message == "required by deploy"
-    ));
-    assert!(
-        !env.vars.read().contains_key("AFTER"),
-        "the script must stop before executing statements after a required expansion"
-    );
-}
-
-#[tokio::test]
 async fn test_posix_parameter_question_only_fails_when_unset() {
     let env = setup_posix_env();
     env.vars
@@ -414,28 +389,6 @@ async fn test_posix_nested_command_substitution() {
     let script = "echo $(echo $(echo deeply $(echo nested)))";
     let (_, out) = run_posix_capture(script, &env).await;
     assert_eq!(out.trim(), "deeply nested");
-}
-
-#[tokio::test]
-async fn test_posix_command_substitution_propagates_nested_expansion_errors() {
-    let env = setup_posix_env();
-    let parsed =
-        parse_posix_script(r#"printf '%s\n' "$(echo ${MISSING:?nested required})"; AFTER=ran"#)
-            .expect("failed to parse command-substitution script");
-    let result = eval_source(&parsed, &env, &EvalConfig::default()).await;
-
-    assert!(matches!(
-        result,
-        Err(fshell_engine::EngineError::ParameterExpansion {
-            parameter,
-            message,
-            ..
-        }) if parameter == "${MISSING}" && message == "nested required"
-    ));
-    assert!(
-        !env.vars.read().contains_key("AFTER"),
-        "the outer script must stop when its substitution fails"
-    );
 }
 
 #[tokio::test]

@@ -183,21 +183,19 @@ fn unknown_field(
     in_filter: bool,
 ) -> Diagnostic {
     let suggestion = crate::suggestions::closest(name, fields.iter().map(String::as_str));
-    let mut help = String::new();
-    if let Some(field) = &suggestion {
-        help.push_str(&format!("Did you mean `{field}`? "));
-    } else if in_filter {
-        help.push_str(&format!(
-            "To compare with the text itself, quote it: \"{name}\". "
-        ));
-    }
-    help.push_str(&format!("The records carry: {}.", fields.join(", ")));
+    let help = match &suggestion {
+        Some(_) => String::new(),
+        None if in_filter => format!("to compare with the text itself, quote it: `\"{name}\"`"),
+        None => String::new(),
+    };
+    let listed: Vec<String> = fields.iter().map(|field| format!("`{field}`")).collect();
     let mut diagnostic: Diagnostic = EngineError::UnknownField {
         field: name.to_string(),
         help,
         span: span.clone(),
     }
     .into();
+    diagnostic = diagnostic.with_note(format!("the records carry {}", listed.join(", ")));
     // The field name is exactly what the span covers, so replacing it with the
     // suggested field is an edit the line editor can apply without guessing.
     if let Some(field) = &suggestion
@@ -206,8 +204,8 @@ fn unknown_field(
     {
         let range = SpanRange::new(span.offset(), span.len());
         if source.slice(range) == Some(name) {
-            diagnostic = diagnostic.with_fix(Fix::new(
-                format!("replace `{name}` with `{field}`"),
+            return diagnostic.with_fix(Fix::new(
+                format!("did you mean `{field}`?"),
                 Applicability::MachineApplicable,
                 vec![Edit {
                     source: Arc::clone(source),
@@ -217,5 +215,8 @@ fn unknown_field(
             ));
         }
     }
-    diagnostic
+    match suggestion {
+        Some(field) => diagnostic.with_suggestion(format!("`{field}`")),
+        None => diagnostic,
+    }
 }

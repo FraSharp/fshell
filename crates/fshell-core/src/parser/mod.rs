@@ -3,6 +3,7 @@
 
 use crate::ast::*;
 use crate::span::Span;
+use std::sync::Arc;
 use thiserror::Error;
 
 pub mod expr;
@@ -12,7 +13,7 @@ pub mod stmt;
 /// Parse error with detailed line/column information.
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum ParseError {
-    #[error("Unexpected end of input")]
+    #[error("unexpected end of input")]
     UnexpectedEof { span: Span },
 
     /// The input ended inside a construct that a continuation can complete.
@@ -26,70 +27,156 @@ pub enum ParseError {
         construct: &'static str,
         message: String,
         span: Span,
+        /// What would complete the construct, when the parser knows. Boxed:
+        /// a parse error is returned through every level of the parser, so
+        /// its size is paid on each.
+        closer: Option<Box<Closer>>,
     },
 
-    #[error("Expected character '{expected}', found '{found}'")]
+    #[error("expected `{expected}`, found `{found}`")]
     ExpectedChar {
         expected: char,
         found: char,
         span: Span,
     },
 
-    #[error("Expected {expected}, found {found}")]
+    #[error("expected {expected}, found {found}")]
     ExpectedToken {
         expected: String,
         found: String,
         span: Span,
     },
 
+    /// `f()`: a call written with parentheses, which hold an expression.
+    #[error("expected an expression, found `)`")]
+    EmptyParentheses { span: Span },
+
+    /// `[1, 2,, 3]`: a comma with no element before it.
+    #[error("expected an expression, found `,`")]
+    ExtraComma { span: Span },
+
     #[error("{message}")]
     SyntaxError { message: String, span: Span },
+
+    /// A `{` inside a double-quoted string that does not hold an expression
+    /// closed by `}`.
+    #[error("unclosed `{{` in a string")]
+    UnclosedInterpolation { span: Span },
+}
+
+/// The text that finishes an unfinished construct at the end of the input,
+/// and where the construct was opened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Closer {
+    pub text: String,
+    pub opened: Option<Span>,
+}
+
+impl Closer {
+    pub(crate) fn new(text: String, opened: Option<Span>) -> Option<Box<Self>> {
+        Some(Box::new(Self { text, opened }))
+    }
 }
 
 impl ParseError {
-    /// Convert to the user-visible diagnostic. The label takes its source from
-    /// the span; a detached span produces no label.
+    /// Convert to the user-visible diagnostic.
+    ///
+    /// An unfinished construct points at where it was opened and offers the
+    /// text that closes it, inserted at the end of the input. A detached span
+    /// produces no label.
     pub fn diagnostic(&self) -> crate::diagnostic::Diagnostic {
-        use crate::diagnostic::{Code, Diagnostic, Label};
+        use crate::diagnostic::{Applicability, Code, Diagnostic, Edit, Fix, Label};
         use crate::span::SpanRange;
-        let (code, help, label) = match self {
-            ParseError::UnexpectedEof { .. } => (
-                Code::UnexpectedEof,
-                "This expression is incomplete. Try adding a value after the operator or closing the bracket.",
-                "input ended here",
-            ),
-            ParseError::Incomplete { .. } => (
-                Code::UnexpectedEof,
-                "The input ends inside an open construct. Add the missing closing text.",
-                "input ended here",
-            ),
-            ParseError::ExpectedChar { .. } => (
-                Code::ExpectedChar,
-                "Check the syntax around this position for missing or incorrect characters.",
-                "here",
-            ),
-            ParseError::ExpectedToken { .. } => (
-                Code::ExpectedToken,
-                "Check the syntax around this position. Did you miss an operator or a value?",
-                "here",
-            ),
-            ParseError::SyntaxError { .. } => (
-                Code::SyntaxError,
-                "Review the syntax at the marked location. This might be a misplaced character or missing operator.",
-                "error here",
-            ),
+        let code = match self {
+            ParseError::UnexpectedEof { .. } | ParseError::Incomplete { .. } => Code::UnexpectedEof,
+            ParseError::ExpectedChar { .. } => Code::ExpectedChar,
+            ParseError::ExpectedToken { .. }
+            | ParseError::EmptyParentheses { .. }
+            | ParseError::ExtraComma { .. } => Code::ExpectedToken,
+            ParseError::SyntaxError { .. } | ParseError::UnclosedInterpolation { .. } => {
+                Code::SyntaxError
+            }
         };
-        let mut diagnostic = Diagnostic::engine(code, self.to_string()).with_help(help);
-        if let Some(source) = self.span().source() {
-            diagnostic = diagnostic.with_label(
-                Label::new(
-                    std::sync::Arc::clone(source),
-                    SpanRange::new(self.span().offset(), self.span().len()),
-                )
-                .with_text(label),
-            );
+        let mut diagnostic = Diagnostic::engine(code, self.to_string());
+        let span = self.span();
+        let Some(source) = span.source() else {
+            return diagnostic;
+        };
+        let at = |span: &Span| {
+            Label::new(
+                Arc::clone(source),
+                SpanRange::new(span.offset(), span.len()),
+            )
+        };
+        let help = match self {
+            ParseError::Incomplete { closer, .. } => {
+                let opened = closer.as_ref().and_then(|closer| closer.opened.as_ref());
+                match opened.filter(|opened| opened.source() == Some(source)) {
+                    Some(opened) => {
+                        let opener = source.slice(SpanRange::new(opened.offset(), opened.len()));
+                        let label = at(opened);
+                        diagnostic = diagnostic.with_label(match opener {
+                            Some(opener) => {
+                                label.with_text(format!("this `{opener}` is never closed"))
+                            }
+                            None => label,
+                        });
+                    }
+                    None => diagnostic = diagnostic.with_label(at(&span)),
+                }
+                if let Some(Closer { text: closing, .. }) = closer.as_deref() {
+                    let text = source.source_text();
+                    let end = source.text().first_offset() + text.trim_end().len();
+                    let shown = closing.trim_start_matches('\n');
+                    diagnostic = diagnostic.with_fix(Fix::new(
+                        format!("add `{shown}` to close it"),
+                        Applicability::MaybeIncorrect,
+                        vec![Edit {
+                            source: Arc::clone(source),
+                            range: SpanRange::new(end, 0),
+                            replacement: closing.clone(),
+                        }],
+                    ));
+                }
+                return diagnostic;
+            }
+            ParseError::UnclosedInterpolation { .. } => {
+                return diagnostic
+                    .with_label(at(&span).with_text("this starts an interpolation"))
+                    .with_help("for a literal brace, write `{{` or use single quotes");
+            }
+            ParseError::UnexpectedEof { .. } => Some(
+                "the input ends in the middle of an expression: finish it, or remove the dangling operator",
+            ),
+            ParseError::EmptyParentheses { .. } => {
+                Some("a function is called by name, with its arguments after it: `f` or `f arg`")
+            }
+            ParseError::ExtraComma { .. } => Some("remove the extra `,`"),
+            ParseError::ExpectedChar { .. }
+            | ParseError::ExpectedToken { .. }
+            | ParseError::SyntaxError { .. } => None,
+        };
+        diagnostic = diagnostic.with_label(at(&span));
+        match help {
+            Some(help) => diagnostic.with_help(help),
+            None => diagnostic,
         }
-        diagnostic
+    }
+
+    /// Record where the construct `closing` would finish was opened, unless a
+    /// nested construct already said where it was.
+    pub(crate) fn opened_at(mut self, at: Option<Span>, closing: char) -> Self {
+        if let ParseError::Incomplete {
+            closer: Some(closer),
+            ..
+        } = &mut self
+            && closer.opened.is_none()
+            && closer.text.len() == closing.len_utf8()
+            && closer.text.starts_with(closing)
+        {
+            closer.opened = at;
+        }
+        self
     }
 
     pub fn span(&self) -> crate::span::Span {
@@ -98,7 +185,10 @@ impl ParseError {
             | ParseError::Incomplete { span, .. }
             | ParseError::ExpectedChar { span, .. }
             | ParseError::ExpectedToken { span, .. }
-            | ParseError::SyntaxError { span, .. } => span.clone(),
+            | ParseError::EmptyParentheses { span }
+            | ParseError::ExtraComma { span }
+            | ParseError::SyntaxError { span, .. }
+            | ParseError::UnclosedInterpolation { span } => span.clone(),
         }
     }
 }
@@ -3488,6 +3578,7 @@ mod tests {
                 op: BinOp::Or,
                 lhs,
                 rhs,
+                ..
             } => {
                 assert_eq!(lhs.unpack(), &Expr::Ident("a".to_string()));
                 assert!(
@@ -3513,6 +3604,7 @@ mod tests {
                 op: BinOp::And,
                 lhs,
                 rhs,
+                ..
             } => {
                 assert!(matches!(lhs.unpack(), Expr::BinaryOp { op: BinOp::Eq, .. }));
                 assert!(matches!(rhs.unpack(), Expr::BinaryOp { op: BinOp::Eq, .. }));
@@ -4388,21 +4480,40 @@ mod diagnostic_conversion_tests {
     use std::sync::Arc;
 
     #[test]
-    fn every_parse_error_keeps_its_code_help_and_label() {
+    fn every_parse_error_keeps_its_code_label_and_only_specific_help() {
         let source = Arc::new(SourceFile::new("build.fsh", "echo 'open"));
         let span = Span::new(Arc::clone(&source), SpanRange::new(5, 5));
+        let at = |offset, len| Span::new(Arc::clone(&source), SpanRange::new(offset, len));
         let cases = [
             (
                 ParseError::UnexpectedEof { span: span.clone() },
                 Code::UnexpectedEof,
+                Some(
+                    "the input ends in the middle of an expression: finish it, or remove the dangling operator",
+                ),
+                (5, None),
             ),
             (
                 ParseError::Incomplete {
                     construct: "quote",
                     message: "unterminated quote".into(),
                     span: span.clone(),
+                    closer: None,
                 },
                 Code::UnexpectedEof,
+                None,
+                (5, None),
+            ),
+            (
+                ParseError::Incomplete {
+                    construct: "squote",
+                    message: "unterminated string".into(),
+                    span: at(10, 0),
+                    closer: Closer::new("'".into(), Some(at(5, 1))),
+                },
+                Code::UnexpectedEof,
+                None,
+                (5, Some("this `'` is never closed")),
             ),
             (
                 ParseError::ExpectedChar {
@@ -4411,6 +4522,8 @@ mod diagnostic_conversion_tests {
                     span: span.clone(),
                 },
                 Code::ExpectedChar,
+                None,
+                (5, None),
             ),
             (
                 ParseError::ExpectedToken {
@@ -4419,6 +4532,14 @@ mod diagnostic_conversion_tests {
                     span: span.clone(),
                 },
                 Code::ExpectedToken,
+                None,
+                (5, None),
+            ),
+            (
+                ParseError::ExtraComma { span: span.clone() },
+                Code::ExpectedToken,
+                Some("remove the extra `,`"),
+                (5, None),
             ),
             (
                 ParseError::SyntaxError {
@@ -4426,15 +4547,46 @@ mod diagnostic_conversion_tests {
                     span: span.clone(),
                 },
                 Code::SyntaxError,
+                None,
+                (5, None),
+            ),
+            (
+                ParseError::UnclosedInterpolation { span: at(5, 1) },
+                Code::SyntaxError,
+                Some("for a literal brace, write `{{` or use single quotes"),
+                (5, Some("this starts an interpolation")),
             ),
         ];
-        for (error, expected) in cases {
+        for (error, code, help, (offset, label)) in cases {
             let diagnostic = error.diagnostic();
-            assert_eq!(diagnostic.code(), expected, "{error:?}");
-            assert!(diagnostic.help().is_some(), "{error:?}");
+            assert_eq!(diagnostic.code(), code, "{error:?}");
+            assert_eq!(diagnostic.help(), help, "{error:?}");
             assert_eq!(diagnostic.labels().len(), 1, "{error:?}");
             assert_eq!(diagnostic.labels()[0].source.name(), "build.fsh");
-            assert_eq!(diagnostic.labels()[0].range, SpanRange::new(5, 5));
+            assert_eq!(diagnostic.labels()[0].range.offset(), offset, "{error:?}");
+            assert_eq!(diagnostic.labels()[0].text.as_deref(), label, "{error:?}");
         }
+    }
+
+    #[test]
+    fn an_unfinished_construct_offers_its_closer_at_the_end_of_the_input() {
+        let source = Arc::new(SourceFile::new("build.fsh", "echo 'open\n"));
+        let at = |offset, len| Span::new(Arc::clone(&source), SpanRange::new(offset, len));
+        let diagnostic = ParseError::Incomplete {
+            construct: "squote",
+            message: "unterminated string".into(),
+            span: at(11, 0),
+            closer: Closer::new("'".into(), Some(at(5, 1))),
+        }
+        .diagnostic();
+        assert_eq!(diagnostic.fixes().len(), 1, "{diagnostic:?}");
+        let fix = &diagnostic.fixes()[0];
+        assert_eq!(fix.description, "add `'` to close it");
+        assert_eq!(fix.edits.len(), 1, "{fix:?}");
+        let edit = &fix.edits[0];
+        // Before the trailing newline, so the closer lands on the open line.
+        assert_eq!(edit.range, SpanRange::new(10, 0));
+        assert_eq!(edit.replacement, "'");
+        assert_eq!(fix.apply_to(&source).as_deref(), Some("echo 'open'\n"));
     }
 }

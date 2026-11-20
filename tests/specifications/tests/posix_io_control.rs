@@ -187,7 +187,7 @@ async fn hard_error_runs_the_exit_handler_once_with_failure_status_and_retains_i
     .await
     .expect_err("hard expansion error");
     assert!(
-        matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "${required}" && message == "supply value"),
+        matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "required" && message == "supply value"),
         "{error:?}"
     );
     assert_eq!(fixture.read_file("trace")?, b"1");
@@ -392,7 +392,7 @@ async fn redirection_target_expansion_error_leaves_previous_file_effects_and_res
     .await
     .expect_err("target expansion failure");
     assert!(
-        matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "${target}" && message == "target required"),
+        matches!(error, EngineError::ParameterExpansion { ref parameter, ref message, span: None } if parameter == "target" && message == "target required"),
         "{error:?}"
     );
     assert_eq!(fixture.read_file("early")?, b"");

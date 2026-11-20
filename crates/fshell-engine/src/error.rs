@@ -8,10 +8,10 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum EngineError {
-    #[error("Variable '{name}' is not defined. Use `let` to declare variables before assignment.")]
+    #[error("variable `{name}` is not defined")]
     VariableNotFound { name: String, span: Option<Span> },
 
-    #[error("Type mismatch: expected {expected}, found {found}")]
+    #[error("mismatched types: expected {expected}, found {found}")]
     TypeMismatch {
         expected: String,
         found: String,
@@ -21,14 +21,17 @@ pub enum EngineError {
     #[error("{message}")]
     TypeConstraint { message: String, span: Option<Span> },
 
-    #[error("Capability denied: {cmd_name} requested {action}")]
+    #[error("capability denied: {cmd_name} {action}")]
     CapabilityDenied {
         cmd_name: String,
+        /// What was refused, as a predicate of the command: `may not read …`.
         action: String,
+        /// The `with caps(...)` argument that would grant it, when one would.
+        grant: Option<String>,
         span: Option<Span>,
     },
 
-    #[error("Division by zero")]
+    #[error("division by zero")]
     DivisionByZero { span: Option<Span> },
 
     #[error("{message}")]
@@ -48,10 +51,10 @@ pub enum EngineError {
         span: Option<Span>,
     },
 
-    #[error("Mutation not allowed: {message}")]
+    #[error("mutation not allowed: {message}")]
     MutationNotAllowed { message: String, span: Option<Span> },
 
-    #[error("Parameter expansion failed for {parameter}: {message}")]
+    #[error("{parameter}: {message}")]
     ParameterExpansion {
         parameter: String,
         message: String,
@@ -73,13 +76,13 @@ pub enum EngineError {
     PosixSyntax { message: String, span: Option<Span> },
 
     /// A cycle was detected in the reactive cell dependency graph.
-    #[error("Cycle detected in reactive cell dependencies")]
+    #[error("reactive cells depend on each other in a cycle")]
     CycleDetected { span: Option<Span> },
 
-    #[error("Match expression is non-exhaustive: no pattern matched the value")]
+    #[error("no `match` arm matched the value")]
     MatchNonExhaustive { span: Option<Span> },
 
-    #[error("Interrupted by signal")]
+    #[error("interrupted")]
     Interrupted { span: Option<Span> },
 }
 
@@ -167,117 +170,71 @@ impl EngineError {
     /// error's own span; without one, or with a detached span, the diagnostic
     /// keeps its code, message and help and simply has no label.
     pub fn diagnostic(&self) -> Diagnostic {
-        let (code, label) = match self {
-            EngineError::VariableNotFound { .. } => {
-                (Code::VariableNotFound, "variable not found here")
-            }
-            EngineError::TypeMismatch { .. } => (Code::TypeError, "type mismatch here"),
-            EngineError::TypeConstraint { .. } => (
-                Code::TypeConstraintError,
-                "value does not match the declared type",
-            ),
-            EngineError::CapabilityDenied { .. } => {
-                (Code::CapabilityDenied, "permission denied here")
-            }
-            EngineError::DivisionByZero { .. } => (Code::DivisionByZero, "division by zero here"),
-            EngineError::PipelineError { .. } => (Code::PipelineError, "error in pipeline stage"),
-            EngineError::PipelinePlan { .. } => {
-                (Code::PipelinePlan, "pipeline cannot be planned here")
-            }
-            EngineError::NumericOverflow { .. } => {
-                (Code::NumericOverflow, "arithmetic overflow here")
-            }
-            EngineError::UnknownField { .. } => {
-                (Code::UnknownField, "not a field of these records")
-            }
-            EngineError::MutationNotAllowed { .. } => {
-                (Code::ImmutableVariable, "unauthorized mutation here")
-            }
-            EngineError::ParameterExpansion { .. } => (
-                Code::ParameterExpansion,
-                "required parameter is unset or empty",
-            ),
-            EngineError::IoError { .. } => (Code::IoError, "io error here"),
-            EngineError::Generic { .. } => (Code::EngineFailure, "engine failure here"),
+        let code = match self {
+            EngineError::VariableNotFound { .. } => Code::VariableNotFound,
+            EngineError::TypeMismatch { .. } => Code::TypeError,
+            EngineError::TypeConstraint { .. } => Code::TypeConstraintError,
+            EngineError::CapabilityDenied { .. } => Code::CapabilityDenied,
+            EngineError::DivisionByZero { .. } => Code::DivisionByZero,
+            EngineError::PipelineError { .. } => Code::PipelineError,
+            EngineError::PipelinePlan { .. } => Code::PipelinePlan,
+            EngineError::NumericOverflow { .. } => Code::NumericOverflow,
+            EngineError::UnknownField { .. } => Code::UnknownField,
+            EngineError::MutationNotAllowed { .. } => Code::ImmutableVariable,
+            EngineError::ParameterExpansion { .. } => Code::ParameterExpansion,
+            EngineError::IoError { .. } => Code::IoError,
+            EngineError::Generic { .. } => Code::EngineFailure,
             EngineError::Parse(error) => return error.diagnostic(),
-            EngineError::PosixSyntax { .. } => (Code::PosixSyntaxError, "syntax error here"),
-            EngineError::CycleDetected { .. } => (Code::CycleDetected, "cycle detected here"),
-            EngineError::MatchNonExhaustive { .. } => {
-                (Code::RuntimeError, "non-exhaustive match here")
-            }
-            EngineError::Interrupted { .. } => (Code::Cancelled, "interrupted here"),
+            EngineError::PosixSyntax { .. } => Code::PosixSyntaxError,
+            EngineError::CycleDetected { .. } => Code::CycleDetected,
+            EngineError::MatchNonExhaustive { .. } => Code::RuntimeError,
+            EngineError::Interrupted { .. } => Code::Cancelled,
         };
+        // Help says what to do next; a variant whose message already says
+        // everything has none.
         let help = match self {
-            EngineError::VariableNotFound { name, .. } => format!(
-                "Declare with `let {name} = <value>` or check the spelling."
+            EngineError::VariableNotFound { name, .. } => {
+                Some(format!("declare it first: `let {name} = <value>`"))
+            }
+            EngineError::CapabilityDenied {
+                grant: Some(grant), ..
+            } => Some(format!(
+                "grant it for a block with `with caps({grant}) {{ ... }}`, or run without `--strict`"
+            )),
+            EngineError::PipelinePlan { .. } => Some(
+                "a pipeline needs one command per segment, and a redirection needs a command to attach to"
+                    .to_string(),
             ),
-            EngineError::TypeMismatch { .. } => {
-                "Check the types of the values involved; an operator only combines the types it names."
-                    .to_string()
-            }
-            EngineError::TypeConstraint { .. } => {
-                "Convert the value to the declared type, or change the annotation.".to_string()
-            }
-            EngineError::CapabilityDenied { action, .. } => format!(
-                "Grant the capability with `with caps({action}) {{ ... }}` or run without --strict."
+            EngineError::NumericOverflow { .. } => Some(
+                "the result does not fit in a 64-bit integer: use floats, or restructure the arithmetic"
+                    .to_string(),
             ),
-            EngineError::DivisionByZero { .. } => {
-                "Ensure the divisor is not zero before dividing.".to_string()
-            }
-            EngineError::PipelineError { .. } => {
-                "Check the pipeline arguments and structure.".to_string()
-            }
-            EngineError::PipelinePlan { .. } => {
-                "A pipeline needs one command per segment, and a redirection needs a command to attach to."
-                    .to_string()
-            }
-            EngineError::NumericOverflow { .. } => {
-                "The result does not fit in a 64-bit integer; use floats or restructure the arithmetic."
-                    .to_string()
-            }
-            EngineError::UnknownField { help, .. } => help.clone(),
+            EngineError::UnknownField { help, .. } if !help.is_empty() => Some(help.clone()),
             EngineError::MutationNotAllowed { .. } => {
-                "Reactive cells are read-only. Use an `unsafe` block to mutate them.".to_string()
+                Some("reactive cells are read-only; mutate them inside an `unsafe` block".to_string())
             }
-            EngineError::ParameterExpansion { .. } => {
-                "Set the parameter before expanding it, or use a default expansion such as `${parameter:-value}`."
-                    .to_string()
-            }
-            EngineError::IoError { .. } => {
-                "Check that the file path exists and is accessible.".to_string()
-            }
-            EngineError::Generic { .. } => {
-                "Review the command syntax and parameters.".to_string()
-            }
-            EngineError::Parse(_) => String::new(),
-            EngineError::PosixSyntax { .. } => {
-                "Check the POSIX shell syntax at this position.".to_string()
-            }
+            EngineError::ParameterExpansion { .. } => Some(
+                "set the parameter first, or give a default: `${parameter:-value}`".to_string(),
+            ),
             EngineError::CycleDetected { .. } => {
-                "Remove the circular dependency between reactive cells.".to_string()
+                Some("remove one of the dependencies that close the cycle".to_string())
             }
             EngineError::MatchNonExhaustive { .. } => {
-                "Add a catch-all arm (`_ =>`) to handle unmatched values.".to_string()
+                Some("add a catch-all arm: `_ => ...`".to_string())
             }
-            EngineError::Interrupted { .. } => {
-                "The command was interrupted by Ctrl+C.".to_string()
-            }
+            _ => None,
         };
-        let parsed = matches!(self, EngineError::Parse(_));
         let mut diagnostic = Diagnostic::engine(code, self.to_string());
-        if !parsed {
+        if let Some(help) = help {
             diagnostic = diagnostic.with_help(help);
         }
         if let Some(span) = self.span()
             && let Some(source) = span.source()
         {
-            diagnostic = diagnostic.with_label(
-                Label::new(
-                    Arc::clone(source),
-                    SpanRange::new(span.offset(), span.len()),
-                )
-                .with_text(label),
-            );
+            diagnostic = diagnostic.with_label(Label::new(
+                Arc::clone(source),
+                SpanRange::new(span.offset(), span.len()),
+            ));
         }
         diagnostic
     }
@@ -301,7 +258,7 @@ mod tests {
     use fshell_core::diagnostic::FailureClass;
 
     #[test]
-    fn every_variant_keeps_its_code_help_and_label() {
+    fn every_variant_keeps_its_code_and_an_unworded_label() {
         let source = Arc::new(fshell_core::span::SourceFile::eval("echo hi"));
         let span = Some(Span::new(Arc::clone(&source), SpanRange::new(0, 4)));
         let cases = [
@@ -330,7 +287,8 @@ mod tests {
             (
                 EngineError::CapabilityDenied {
                     cmd_name: "cat".into(),
-                    action: "read".into(),
+                    action: "may not read `x`".into(),
+                    grant: None,
                     span: span.clone(),
                 },
                 Code::CapabilityDenied,
@@ -414,12 +372,45 @@ mod tests {
             let diagnostic = error.diagnostic();
             assert_eq!(diagnostic.code(), expected, "{error:?}");
             assert_eq!(diagnostic.class(), FailureClass::Engine, "{error:?}");
-            assert!(diagnostic.help().is_some(), "{error:?}");
             assert_eq!(diagnostic.labels().len(), 1, "{error:?}");
+            // The message says what failed; a label repeating it is noise.
+            assert_eq!(diagnostic.labels()[0].text, None, "{error:?}");
             assert_eq!(diagnostic.labels()[0].source.name(), "<eval>");
             assert_eq!(diagnostic.labels()[0].range, SpanRange::new(0, 4));
             assert!(!diagnostic.message().contains('\u{2014}'), "{error:?}");
         }
+    }
+
+    #[test]
+    fn help_says_what_to_do_and_only_when_the_message_does_not() {
+        let help = |error: EngineError| error.diagnostic().help().map(str::to_string);
+        assert_eq!(
+            help(EngineError::VariableNotFound {
+                name: "port".into(),
+                span: None,
+            }),
+            Some("declare it first: `let port = <value>`".into())
+        );
+        assert_eq!(
+            help(EngineError::CapabilityDenied {
+                cmd_name: "cat".into(),
+                action: "may not read `/etc/hosts`".into(),
+                grant: Some("\"fs.read:/etc/hosts\"".into()),
+                span: None,
+            }),
+            Some(
+                "grant it for a block with `with caps(\"fs.read:/etc/hosts\") { ... }`, or run without `--strict`"
+                    .into()
+            )
+        );
+        assert_eq!(help(EngineError::DivisionByZero { span: None }), None);
+        assert_eq!(
+            help(EngineError::Generic {
+                message: "failed".into(),
+                span: None,
+            }),
+            None
+        );
     }
 
     #[test]

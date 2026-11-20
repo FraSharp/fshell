@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use fshell_core::Val;
+use fshell_engine::Flow;
 use fshell_engine::command::Invocation;
 use fshell_engine::profiler::{ProfilerCategory, ProfilerState};
 use fshell_engine::trace::{SpanOutcome, TraceMode, TraceSink};
-use fshell_engine::{Flow, PipelinePayload};
 use std::sync::Arc;
 
 mod cli;
@@ -799,7 +799,7 @@ async fn run_ls_utility(args: &[String], trace: Arc<TraceSink>) -> i32 {
     // The final, uncaptured stage renders directly to stdout in `ls_builtin`.
     // Keep the required sender alive for the duration of the call; this path
     // does not emit pipeline payloads.
-    let (tx, _rx) = tokio::sync::mpsc::channel::<PipelinePayload>(1);
+    let (tx, _rx) = fshell_engine::pipe_channel(1);
     let converted: Vec<Val> = args.iter().map(|s| Val::String(s.clone())).collect();
 
     match fshell_builtins::cmd::fs::LS.parse(&converted) {

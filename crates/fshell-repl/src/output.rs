@@ -20,7 +20,7 @@ pub(crate) struct OutputSummary {
 }
 
 pub(crate) async fn run(pipeline: &Pipeline, env: &Env) -> OutputSummary {
-    let (tx, mut rx) = mpsc::channel(fshell_engine::pipeline_channel_size(env));
+    let (tx, mut rx) = fshell_engine::pipe_channel(fshell_engine::pipeline_channel_size(env));
     let producer_env = env.clone();
     let pipeline = pipeline.clone();
     let producer = tokio::spawn(async move {

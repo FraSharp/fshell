@@ -31,8 +31,7 @@ fn a_pipe_gets_the_compact_form() -> io::Result<()> {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
         stderr(&output),
-        "<command-line>:1:8: error[FSH-MATH-001]: Division by zero\n  \
-         help: Ensure the divisor is not zero before dividing.\n",
+        "<command-line>:1:9: error[FSH-MATH-001]: division by zero\n",
         "{output:?}"
     );
     fixture.close()
@@ -55,13 +54,11 @@ fn an_explicit_human_format_draws_the_frame() -> io::Result<()> {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
         stderr(&output),
-        "FSH-MATH-001\n\n  \
-         × Division by zero\n   \
-         ╭─[<command-line>:1:8]\n \
-         1 │ let r = 1 / 0\n   \
-         ·        ──────\n   \
-         ╰────\n  \
-         help: Ensure the divisor is not zero before dividing.\n",
+        "error[FSH-MATH-001]: division by zero\n  \
+         ╭▸ <command-line>:1:9\n  \
+         │\n\
+         1 │ let r = 1 / 0\n  \
+         ╰╴        ━━━━━\n",
         "{output:?}"
     );
     fixture.close()
@@ -86,9 +83,8 @@ fn explain_names_the_code_and_this_occurrence() -> io::Result<()> {
         "DivisionByZero: FSH-MATH-001\n  \
          arithmetic, error, engine\n\n  \
          Attempted to divide or modulo by zero.\n\n  \
-         this: Division by zero\n  \
-         at: <command-line>:1:8\n  \
-         help: Ensure the divisor is not zero before dividing.\n  \
+         this: division by zero\n  \
+         at: <command-line>:1:9\n  \
          docs: https://github.com/FraSharp/fshell/blob/HEAD/docs/ERRORS.md#fsh-math-001\n",
         "{output:?}"
     );
@@ -119,9 +115,12 @@ fn json_is_one_ndjson_line_with_the_same_record_the_catch_binding_gets() -> io::
     assert_eq!(record["code"], "FSH-MATH-001");
     assert_eq!(record["class"], "engine");
     assert_eq!(record["labels"][0]["line"], 1);
-    assert_eq!(record["labels"][0]["column"], 8);
+    assert_eq!(record["labels"][0]["column"], 9);
     let rendered = record["rendered"].as_str().expect("rendered text");
-    assert!(rendered.contains("× Division by zero"), "{rendered}");
+    assert!(
+        rendered.starts_with("error[FSH-MATH-001]: division by zero\n"),
+        "{rendered}"
+    );
     assert!(rendered.contains('╭'), "{rendered}");
     assert!(!rendered.contains('\u{1b}'), "{rendered}");
     fixture.close()
@@ -158,43 +157,39 @@ fn the_records_rendered_text_does_not_follow_the_terminal_width() -> io::Result<
     fixture.close()
 }
 
+/// A source line wider than the terminal is trimmed around its label rather
+/// than wrapped, so the marker stays under the text it points at.
 #[test]
-fn the_human_report_wraps_at_columns() -> io::Result<()> {
+fn a_narrow_terminal_trims_the_source_line_around_the_label() -> io::Result<()> {
+    const LONG: &str = "let some_long_variable_name = \"padding padding padding\" + 1 / 0";
     let fixture = ShellFixture::new()?;
-    let narrow = command(&fixture)?
-        .env("COLUMNS", "40")
-        .args([
-            "--no-color",
-            "--native",
-            "--error-format",
-            "human",
-            "-c",
-            DIVISION,
-        ])
-        .run()
-        .map_err(io::Error::other)?;
-    let wide = command(&fixture)?
-        .env("COLUMNS", "200")
-        .args([
-            "--no-color",
-            "--native",
-            "--error-format",
-            "human",
-            "-c",
-            DIVISION,
-        ])
-        .run()
-        .map_err(io::Error::other)?;
-    let narrow = stderr(&narrow);
-    let wide = stderr(&wide);
-    assert!(
-        narrow.contains("Ensure the divisor is not zero\n        before dividing."),
+    let report = |columns: &str| -> io::Result<String> {
+        let output = command(&fixture)?
+            .env("COLUMNS", columns)
+            .args([
+                "--no-color",
+                "--native",
+                "--error-format",
+                "human",
+                "-c",
+                LONG,
+            ])
+            .run()
+            .map_err(io::Error::other)?;
+        Ok(stderr(&output))
+    };
+    let narrow = report("40")?;
+    let wide = report("200")?;
+    assert_eq!(
+        narrow,
+        "error[FSH-MATH-001]: division by zero\n  \
+         ╭▸ <command-line>:1:59\n  \
+         │\n\
+         1 │ …ng padding\" + 1 / 0\n  \
+         ╰╴               ━━━━━\n",
         "{narrow}"
     );
-    assert!(
-        wide.contains("help: Ensure the divisor is not zero before dividing."),
-        "{wide}"
-    );
+    assert!(wide.contains(&format!("1 │ {LONG}\n")), "{wide}");
     fixture.close()
 }
 
@@ -249,9 +244,15 @@ fn a_dumb_terminal_draws_ascii() -> io::Result<()> {
         .args(["--native", "--error-format", "human", "-c", DIVISION])
         .run()
         .map_err(io::Error::other)?;
-    let text = stderr(&output);
-    assert!(!text.contains('\u{256d}'), "{text}");
-    assert!(text.contains(",-["), "{text}");
+    assert_eq!(
+        stderr(&output),
+        "error[FSH-MATH-001]: division by zero\n \
+         --> <command-line>:1:9\n  \
+         |\n\
+         1 | let r = 1 / 0\n  \
+         |         ^^^^^\n",
+        "{output:?}"
+    );
     fixture.close()
 }
 
@@ -271,8 +272,7 @@ fn a_redirected_file_gets_the_compact_form_and_dev_null_gets_nothing() -> io::Re
     assert_eq!(stderr(&output), "", "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&fixture.read_file("errors.txt")?),
-        "<command-line>:1:1: error[FSH-EXEC-001]: Command not found: definitely_missing\n  \
-         help: Check the command name, PATH variable, or type `help` for available builtins.\n"
+        "<command-line>:1:1: error[FSH-EXEC-001]: definitely_missing: command not found\n"
     );
 
     let output = run(
@@ -341,8 +341,14 @@ fn the_ascii_option_draws_ascii() -> io::Result<()> {
             DIVISION,
         ],
     )?;
-    let text = stderr(&output);
-    assert!(!text.contains('\u{256d}'), "{text}");
-    assert!(text.contains(",-["), "{text}");
+    assert_eq!(
+        stderr(&output),
+        "error[FSH-MATH-001]: division by zero\n \
+         --> <command-line>:1:9\n  \
+         |\n\
+         1 | let r = 1 / 0\n  \
+         |         ^^^^^\n",
+        "{output:?}"
+    );
     fixture.close()
 }

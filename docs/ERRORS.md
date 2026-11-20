@@ -466,6 +466,17 @@ A circular dependency cycle was detected in reactive cells.
 
 A `break`, `continue` or `return` reached a context with no loop or function to end.
 
+## FSH-RT-006
+
+- name: `NoSuchField`
+- category: `runtime`
+- default severity: `error`
+- default class: `engine`
+- aliases: none
+- related: `FSH-PIPE-004`
+
+A value was asked for a field or property it does not have.
+
 ## FSH-CFG-001
 
 - name: `ConfigurationError`

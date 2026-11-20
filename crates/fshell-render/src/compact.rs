@@ -62,10 +62,15 @@ impl Writer<'_> {
         }
 
         let inner = format!("{indent}  ");
+        let header = location(diag);
         for label in diag.labels() {
             if let Some(text) = &label.text {
                 let at = label_location(label);
-                self.output.push_str(&format!("{inner}{at}: {text}\n"));
+                if header.as_deref() == Some(at.as_str()) {
+                    self.output.push_str(&format!("{inner}{text}\n"));
+                } else {
+                    self.output.push_str(&format!("{inner}{at}: {text}\n"));
+                }
             }
         }
         let mut shown: Vec<String> = diag.help().map(str::to_string).into_iter().collect();
@@ -83,12 +88,12 @@ impl Writer<'_> {
             self.output
                 .push_str(&format!("{inner}{c_dim}help:{c_reset} {help}\n"));
         }
-        if let Some(fix) = diag.fix() {
-            push_detail(&mut self.output, "fix", fix);
+        for fix in diag.fixes() {
+            push_detail(&mut self.output, "help", fix.description.as_str());
         }
         if !diag.suggestions().is_empty() {
-            let text = diag.suggestions().join(", ");
-            push_detail(&mut self.output, "did you mean", text.as_str());
+            let text = format!("did you mean {}?", diag.suggestions().join(", "));
+            push_detail(&mut self.output, "help", text.as_str());
         }
         if depth >= MAX_DEPTH {
             return;

@@ -122,7 +122,7 @@ async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), 
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("ps: failed to spawn: {}", e))?;
+        .map_err(|e| fshell_core::diagnostic::Diagnostic::from_io("ps: failed to spawn", &e))?;
     let stdout = child.stdout.take().ok_or("ps: failed to capture stdout")?;
     let mut lines = tokio::io::BufReader::new(stdout).lines();
 
@@ -131,7 +131,7 @@ async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), 
     while let Some(line) = lines
         .next_line()
         .await
-        .map_err(|e| format!("ps: read error: {}", e))?
+        .map_err(|e| fshell_core::diagnostic::Diagnostic::from_io("ps: read error", &e))?
     {
         let trimmed = line.trim().to_string();
         if trimmed.is_empty() {
@@ -211,7 +211,7 @@ async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), 
     let status = child
         .wait()
         .await
-        .map_err(|e| format!("ps: wait error: {}", e))?;
+        .map_err(|e| fshell_core::diagnostic::Diagnostic::from_io("ps: wait error", &e))?;
     if !status.success() {
         return Err(BuiltinError::CommandFailed {
             cmd: "ps".into(),

@@ -161,13 +161,13 @@ impl fmt::Display for ArgumentError {
         let command = &self.command;
         match &self.kind {
             ArgumentErrorKind::UnknownOption { option, .. } => {
-                write!(f, "{command}: unknown option '{option}'")
+                write!(f, "{command}: unknown option `{option}`")
             }
             ArgumentErrorKind::UnexpectedValue { option } => {
-                write!(f, "{command}: option '{option}' takes no value")
+                write!(f, "{command}: option `{option}` takes no value")
             }
             ArgumentErrorKind::MissingValue { option, value } => {
-                write!(f, "{command}: option '{option}' requires a value ({value})")
+                write!(f, "{command}: option `{option}` requires a value ({value})")
             }
             ArgumentErrorKind::InvalidValue {
                 argument,
@@ -175,17 +175,17 @@ impl fmt::Display for ArgumentError {
                 expected,
             } => write!(
                 f,
-                "{command}: invalid value '{value}' for {argument}: expected {expected}"
+                "{command}: invalid value `{value}` for {argument}: expected {expected}"
             ),
             ArgumentErrorKind::UnknownSubcommand { name, .. } => {
-                write!(f, "{command}: unknown subcommand '{name}'")
+                write!(f, "{command}: unknown subcommand `{name}`")
             }
             ArgumentErrorKind::MissingSubcommand => write!(f, "{command}: missing subcommand"),
             ArgumentErrorKind::MissingOperand { name } => {
                 write!(f, "{command}: missing operand {name}")
             }
             ArgumentErrorKind::UnexpectedOperand { value } => {
-                write!(f, "{command}: unexpected operand '{value}'")
+                write!(f, "{command}: unexpected operand `{value}`")
             }
         }
     }
@@ -547,7 +547,7 @@ impl ValueKind {
             ValueKind::Count => "a non-negative integer".to_string(),
             ValueKind::Number => "a number".to_string(),
             ValueKind::Choice(choices) => {
-                let words: Vec<_> = choices.iter().map(|c| format!("'{}'", c.value)).collect();
+                let words: Vec<_> = choices.iter().map(|c| format!("`{}`", c.value)).collect();
                 format!("one of {}", words.join(", "))
             }
             ValueKind::Custom { expected, .. } => (*expected).to_string(),

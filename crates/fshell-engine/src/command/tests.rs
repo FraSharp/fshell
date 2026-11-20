@@ -310,7 +310,7 @@ fn spellings_of_one_setting_share_its_id_and_the_last_wins() -> Result<(), Argum
         Some(ArgumentErrorKind::InvalidValue {
             argument: "--sort".into(),
             value: "name".into(),
-            expected: "one of 'size', 'time'".into(),
+            expected: "one of `size`, `time`".into(),
         })
     );
     Ok(())
@@ -494,7 +494,7 @@ fn an_argument_error_is_a_shell_error_with_usage_and_suggestion() -> Result<(), 
     assert_eq!(shell_error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
         shell_error.message(),
-        "git log: unknown option '--max-cuont'"
+        "git log: unknown option `--max-cuont`"
     );
     assert_eq!(shell_error.help(), Some("usage: git log [OPTION]..."));
     assert_eq!(shell_error.suggestions(), ["--max-count"]);
@@ -661,11 +661,11 @@ fn registration_parses_before_the_handler_and_owns_the_contract() -> Result<(), 
     assert!(!env.builtin_contract("head").word_arguments);
     let handler = env.get_builtin("head").ok_or("head is not registered")?;
     let (output, _input) = tokio::sync::mpsc::channel(1);
-    assert!(handler(None, words(&["-3"]), &env, output.clone(), None).is_ok());
+    assert!(handler(None, words(&["-3"]), &env, output.clone().into(), None).is_ok());
 
     let file = std::sync::Arc::new(fshell_core::SourceFile::command_line("head -x"));
     let span = fshell_core::Span::new(file.clone(), fshell_core::SpanRange::new(4, 2));
-    let error = handler(None, words(&["-x"]), &env, output, Some(span)).err();
+    let error = handler(None, words(&["-x"]), &env, output.into(), Some(span)).err();
     assert_eq!(
         error.as_ref().map(|e| e.code()),
         Some(ErrorCode::InvalidArgument)
@@ -754,12 +754,19 @@ async fn async_registration_parses_before_the_future_runs() -> Result<(), &'stat
         .get_async_builtin("head")
         .ok_or("head is not registered")?;
     let (output, _input) = tokio::sync::mpsc::channel(1);
-    let ran = handler(None, words(&["-3"]), env.clone(), output.clone(), None).await;
+    let ran = handler(
+        None,
+        words(&["-3"]),
+        env.clone(),
+        output.clone().into(),
+        None,
+    )
+    .await;
     assert!(ran.is_ok());
 
     let file = std::sync::Arc::new(fshell_core::SourceFile::command_line("head -x"));
     let span = fshell_core::Span::new(file.clone(), fshell_core::SpanRange::new(4, 2));
-    let error = handler(None, words(&["-x"]), env.clone(), output, Some(span))
+    let error = handler(None, words(&["-x"]), env.clone(), output.into(), Some(span))
         .await
         .err();
     assert_eq!(

@@ -95,8 +95,14 @@ try { let r = 1 / 0 } catch |e| { report = e.rendered }"#,
     .await
     .expect("the catch handles the failure");
     let report = string(&env, "report");
-    assert!(report.contains("Division by zero"), "{report}");
-    assert!(report.contains("FSH-MATH-001"), "{report}");
+    assert_eq!(
+        report,
+        "error[FSH-MATH-001]: division by zero\n  \
+         ╭▸ <eval>:2:15\n  \
+         │\n\
+         2 │ try { let r = 1 / 0 } catch |e| { report = e.rendered }\n  \
+         ╰╴              ━━━━━"
+    );
 }
 
 #[tokio::test]
@@ -356,7 +362,7 @@ async fn handoff_keeps_the_last_diagnostic_and_its_label() {
     assert_eq!(diagnostic.code(), ErrorCode::DivisionByZero);
     let label = diagnostic.labels().first().expect("label survives");
     assert_eq!(label.source.name(), "<eval>");
-    assert_eq!(label.range, fshell_core::span::SpanRange::new(7, 6));
+    assert_eq!(label.range, fshell_core::span::SpanRange::new(8, 5));
 }
 
 #[tokio::test]
@@ -390,6 +396,9 @@ async fn last_error_is_reserved_read_only_and_aliased_by_err() {
         }
     };
     let last = rendered("last_error").expect("the record carries its report");
-    assert!(last.contains("Division by zero"), "{last}");
+    assert!(
+        last.starts_with("error[FSH-MATH-001]: division by zero\n"),
+        "{last}"
+    );
     assert_eq!(rendered("err"), Some(last));
 }

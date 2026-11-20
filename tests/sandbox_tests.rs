@@ -13,7 +13,7 @@ async fn test_destructive_rm_root_blocked_in_non_interactive() {
         vec![Val::String("-rf".into()), Val::String("/".into())],
         None,
         &env,
-        tx,
+        tx.into(),
         false,
         None,
     )
@@ -47,7 +47,7 @@ async fn test_safe_rm_target_allowed() {
         vec![Val::String(temp_file.to_string_lossy().to_string())],
         None,
         &env,
-        tx,
+        tx.into(),
         false,
         None,
     )
@@ -81,7 +81,7 @@ async fn test_unsetopt_confirm_destructive_allows_rm() {
         ],
         None,
         &env,
-        tx,
+        tx.into(),
         false,
         None,
     )

@@ -69,7 +69,7 @@ fn unresolved_external_command_is_a_typed_shell_failure() -> io::Result<()> {
     assert_eq!(error["name"], "CommandNotFound");
     assert_eq!(
         error["message"],
-        "Command not found: definitely-not-a-bridge-spec-command"
+        "definitely-not-a-bridge-spec-command: command not found"
     );
     fixture.close()
 }

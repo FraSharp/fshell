@@ -681,7 +681,7 @@ impl Writer {
     fn operand(&mut self, expr: &Expr, precedence: u8, right: bool) {
         let expr = expr.unpack();
         match expr {
-            Expr::BinaryOp { op, lhs, rhs } => {
+            Expr::BinaryOp { op, lhs, rhs, .. } => {
                 let own = binop_precedence(*op);
                 if own < precedence || (right && own == precedence) {
                     self.parenthesized(|w| w.operand(expr, 0, false));

@@ -29,7 +29,15 @@ use ustr::ustr;
 
 /// Expand a command's argument words into its argument values: each word is
 /// evaluated, then globs and brace expansions apply where its quoting allows.
+/// Expand a command's words into its arguments. A word that fails to expand
+/// is reported at the command it belongs to.
 pub(crate) async fn expand_command_args(args: &[Expr], env: &Env) -> Result<Vec<Val>, Diagnostic> {
+    expand_words(args, env)
+        .await
+        .map_err(|diag| crate::eval::with_diagnostic_span(diag, env.stage_span.clone()))
+}
+
+async fn expand_words(args: &[Expr], env: &Env) -> Result<Vec<Val>, Diagnostic> {
     let mut evaluated_args = Vec::with_capacity(args.len());
     // Source quoting per argument, kept beside the values rather than inside
     // them: quoting describes the word, not the value, so it has no place on
@@ -175,7 +183,7 @@ async fn capture_pipeline_output(
     pipeline: &Pipeline,
     env: &Env,
 ) -> Result<Vec<CapturedOutput>, Diagnostic> {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
+    let (tx, mut rx) = crate::pipe_channel(pipeline_channel_size(env));
     let mut env_clone = env.clone();
     env_clone.is_captured = true;
     // The nested pipeline gets its own ledger, installed on the clone it runs
@@ -258,7 +266,7 @@ pub async fn collect_pipeline_bytes(pipeline: &Pipeline, env: &Env) -> Result<Ve
 
 /// Spawn a pipeline and return a receiver that streams results as they arrive.
 pub fn spawn_pipeline_stream(pipeline: &Pipeline, env: &Env) -> PipeStream {
-    let (tx, rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
+    let (tx, rx) = crate::pipe_channel(pipeline_channel_size(env));
     let env_clone = env.clone();
     let pipeline_clone = pipeline.clone();
     let tx_err = tx.clone();
@@ -291,7 +299,7 @@ pub(crate) fn check_type_constraint(
                 Ok(())
             } else {
                 Err(mismatch(format!(
-                    "expected {name}, got {}",
+                    "expected `{name}`, found `{}`",
                     val.type_name()
                 )))
             }
@@ -316,7 +324,7 @@ pub(crate) fn check_type_constraint(
             Ok(())
         }
         _ => Err(mismatch(format!(
-            "expected a Map with the declared fields, got {}",
+            "expected a `Map` with the declared fields, found `{}`",
             val.type_name()
         ))),
     }
@@ -534,6 +542,10 @@ enum PlannedStage {
         /// into that command's slot: a redirection that cannot be performed
         /// fails the command, so the command's status is the failure's.
         is_input: bool,
+        /// Where the command this stage serves was written. A failure without
+        /// a location of its own, the stage's or its redirection's, is located
+        /// there.
+        command_span: Option<fshell_core::span::Span>,
     },
     OutputRoute {
         routes: OutputRoutes,
@@ -544,6 +556,7 @@ enum PlannedStage {
     /// status stays its last command's.
     Failure {
         message: String,
+        command_span: Option<fshell_core::span::Span>,
     },
 }
 
@@ -645,11 +658,11 @@ async fn open_output_redirect(
         .map_err(|e| PlanError::Redirection(undo_failure(&path_val, &e)))?;
     let file = options.open(&path_buf).await.map_err(|e| {
         if noclobber && !append && !is_dev_null && path_buf.exists() {
-            PlanError::Redirection(format!("noclobber: file '{}' already exists", path_val))
+            PlanError::Redirection(format!("{path_val}: cannot overwrite existing file"))
         } else {
             PlanError::Redirection(format!(
-                "failed to open redirect target '{}': {e}",
-                path_val
+                "{path_val}: {}",
+                fshell_core::diagnostic::os_message(&e)
             ))
         }
     })?;
@@ -740,6 +753,12 @@ async fn build_pipeline_plan(
             operations.push(inputs.pop().expect("checked above"));
         }
 
+        let command_span = operations.iter().find_map(|stage| match stage {
+            PipelineStage::CommandCall { span, .. } if span.source().is_some() => {
+                Some(span.clone())
+            }
+            _ => None,
+        });
         if operations.is_empty() {
             if inputs.is_empty() && outputs.is_empty() {
                 continue;
@@ -765,6 +784,7 @@ async fn build_pipeline_plan(
                 is_last: false,
                 stdio: None,
                 is_input: true,
+                command_span: command_span.clone(),
             });
         }
 
@@ -827,12 +847,16 @@ async fn build_pipeline_plan(
 
         let is_last = is_last_segment && !has_output_route;
         match redirection_failure {
-            Some(message) => planned.push(PlannedStage::Failure { message }),
+            Some(message) => planned.push(PlannedStage::Failure {
+                message,
+                command_span,
+            }),
             None => planned.push(PlannedStage::Ast {
                 stage: operations.into_iter().next().expect("checked above"),
                 is_last,
                 stdio: has_output_route.then(|| stdio_plan(&routes)),
                 is_input: false,
+                command_span,
             }),
         }
         if has_output_route {
@@ -1413,7 +1437,7 @@ async fn execute_pipeline_inner(
         stage_span = env
             .trace
             .span(env.trace_context, "pipeline.stage", env.trace_mode, attrs);
-        let (stage_tx, mut stage_rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
+        let (stage_tx, mut stage_rx) = crate::pipe_channel(pipeline_channel_size(env));
         let mut env_clone = env.clone();
         env_clone.pipeline_job = stage_pipeline_job.clone();
         // Every command records into its own slot. A redirection route belongs
@@ -1451,18 +1475,24 @@ async fn execute_pipeline_inner(
                 is_last,
                 stdio,
                 is_input: _,
+                command_span,
             } => {
                 env_clone.stdio_plan = stdio;
+                env_clone.stage_span = command_span;
                 (Some(stage), is_last)
             }
-            PlannedStage::Failure { message } => {
+            PlannedStage::Failure {
+                message,
+                command_span,
+            } => {
                 // The command never starts. Its diagnostic still travels through
                 // the following route stage, so redirection decides where it is
                 // shown without deciding whether the command failed.
                 let diag = fshell_core::Diagnostic::for_code(
                     fshell_core::diagnostic::ErrorCode::RedirectionFailed,
                     message,
-                );
+                )
+                .maybe_with_span(command_span);
                 let env_for_failure = env_clone.clone();
                 spawn_stage!(async move {
                     env_for_failure.record_stage_failure(diag.clone());
@@ -1496,6 +1526,10 @@ async fn execute_pipeline_inner(
         }
         env_clone.is_last_stage = is_last;
         let out_tx = if is_last { tx.clone() } else { stage_tx };
+        let out_tx = match &env_clone.stage_span {
+            Some(span) => out_tx.at(span),
+            None => out_tx,
+        };
 
         match stage_clone {
             PipelineStage::CommandCall {
@@ -1903,7 +1937,7 @@ async fn execute_pipeline_inner(
                                 match suggestion_mode {
                                     SuggestionMode::Blocking => {
                                         eprintln!(
-                                            "\x1b[1;33mCommand not found: {}. Did you mean '{}'? [y/N]\x1b[0m",
+                                            "{}: command not found\n\x1b[1;36mhelp\x1b[0m: did you mean `{}`? [y/N]",
                                             name, corr
                                         );
                                         eprint!("> ");
@@ -1983,7 +2017,7 @@ async fn execute_pipeline_inner(
                                             format!("{} {}", corr, quoted.join(" "))
                                         };
                                         eprintln!(
-                                            "\x1b[1;33mCommand not found: {}. Did you mean '{}'? Enter 'd' to run it, or 'e' to edit it.\x1b[0m",
+                                            "{}: command not found\n\x1b[1;36mhelp\x1b[0m: did you mean `{}`? press `d` to run it, `e` to edit it",
                                             name, full_suggestion
                                         );
                                         env_clone.report_stage_error_code(127);
@@ -2278,11 +2312,7 @@ async fn execute_pipeline_inner(
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
                             });
                         } else {
-                            return Err(EngineError::PipelineError {
-                                message: format!("Command not found: {name}"),
-                                span: None,
-                            }
-                            .into());
+                            return Err(Diagnostic::command_not_found(&name, Some(span.clone())));
                         }
                     }
                 }
@@ -3311,7 +3341,7 @@ async fn execute_pipeline_inner(
                             // status 1 rather than unwinding.
                             let diag = Diagnostic::for_code(
                                 fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                                format!("failed to open redirect target '{path_val}': {e}"),
+                                format!("{path_val}: {}", fshell_core::diagnostic::os_message(&e)),
                             );
                             env_clone.record_stage_failure(diag.clone());
                             let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
@@ -3528,7 +3558,7 @@ async fn execute_pipeline_inner(
                             // error: the statement carries on with that status.
                             let diag = Diagnostic::for_code(
                                 fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                                format!("< {path_str}: {e}"),
+                                format!("{path_str}: {}", fshell_core::diagnostic::os_message(&e)),
                             );
                             env_clone.record_stage_failure(diag.clone());
                             let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
@@ -3951,8 +3981,8 @@ pub(crate) async fn run_pipeline_statement(
     // during this pipeline still reads the previously completed command.
     let outcomes = crate::execution::PipelineOutcomes::new();
     let mut failures: Vec<crate::PipelineFailure> = Vec::new();
-    if let Some((name, args, def)) = crate::function::called_function(pipeline, env) {
-        call_function_statement(name, args, &def, env, &outcomes, &mut failures).await;
+    if let Some((name, args, span, def)) = crate::function::called_function(pipeline, env) {
+        call_function_statement(name, args, span, &def, env, &outcomes, &mut failures).await;
         return finish_pipeline_statement(env, &outcomes, failures);
     }
     let mut pipeline_env = env.clone();
@@ -4024,6 +4054,7 @@ fn finish_pipeline_statement(
 async fn call_function_statement(
     name: &str,
     args: &[Expr],
+    span: &fshell_core::span::Span,
     def: &Arc<crate::FnDef>,
     env: &Env,
     outcomes: &Arc<crate::execution::PipelineOutcomes>,
@@ -4032,6 +4063,7 @@ async fn call_function_statement(
     outcomes.set_stages(1);
     let mut stage_env = env.clone();
     stage_env.attach_stage(outcomes.clone(), crate::execution::Slot::Stage(0));
+    stage_env.stage_span = Some(span.clone());
     let call = match expand_command_args(args, &stage_env).await {
         Ok(args) => crate::function::call(name, def, args, &stage_env).await,
         Err(error) => Err(error),
@@ -4053,6 +4085,8 @@ async fn call_function_statement(
         // A bare call's value is not output.
         Ok(crate::function::Call { status, .. }) => stage_env.record_stage_status(status),
         Err(diag) => {
+            let diag = crate::eval::with_diagnostic_span(diag, stage_env.stage_span.clone());
+            let diag = crate::function::through_call(diag, name, span);
             stage_env.record_stage_failure(diag.clone());
             match &env.output {
                 Some(sink) => {
@@ -4242,7 +4276,7 @@ mod expression_diagnostics {
     #[tokio::test]
     async fn stream_and_finalizer_keep_the_same_error_type_and_span() {
         let (env, outcomes) = context();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (tx, mut rx) = crate::pipe_channel(1);
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
             report_stage_diagnostic(&env, &tx, error().diagnostic()),
@@ -4268,7 +4302,7 @@ mod expression_diagnostics {
     #[tokio::test]
     async fn closed_output_does_not_erase_the_recorded_typed_failure() {
         let (env, outcomes) = context();
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let (tx, rx) = crate::pipe_channel(1);
         drop(rx);
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
