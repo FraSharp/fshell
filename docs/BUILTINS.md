@@ -361,16 +361,21 @@ serve --bind 0.0.0.0 8080   # reachable from other machines
 it listens on the loopback interface unless `--bind` names another address, answers `GET` and `HEAD`, serves a directory's `index.html`, and never serves a dotfile or a path that resolves outside the directory.
 
 ### `string`
-comprehensive string transformations:
+text operations in fish's order: the operation's own operand first, then the
+strings, each element of a list being one. without strings it operates on each
+record of the input, and on each line an external command writes. it emits one
+result per string:
 
 ```fsh
-string upper "hello"                  # HELLO
-string lower "HELLO"                  # hello
+string upper hello                    # HELLO
+string lower HELLO                    # hello
 string trim "  data  "                # data
-string split "a,b,c" ","              # ["a", "b", "c"]
-string length "antigravity"           # 11
-string contains "hello world" "world" # true
-echo "a,b" | string split ","         # text from the input: the operand is the delimiter
+string split , "a,b,c"                # ["a", "b", "c"]
+string length antigravity             # 11
+string contains world "hello world"   # true
+string starts-with he hello           # true
+string sub -s 2 -l 3 abcdef           # bcd (1 is the first character, -1 the last)
+echo "a,b" | string split ,           # the input's records are the strings
 ```
 
 ---

@@ -2032,45 +2032,40 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
     HelpTopic {
         name: "string",
         category: HelpCategory::Builtin,
-        summary: "String manipulation operations",
-        description: "Perform common string operations via subcommands. Each subcommand processes input from the pipeline (if present) or from positional arguments. Results are emitted into the pipeline for further processing.
+        summary: "Transform and test text",
+        description: "Each operation takes its own operand first, then the strings to operate on, each element of a list being one; with no strings it operates on each record of the input, and on each line of the bytes an external command writes. It emits one result per string.
 
-Subcommands:
-  split <text> <delimiter>    — Split a string into a list of parts by delimiter.
-  trim <text>                 — Remove leading/trailing whitespace.
-  upper <text>                — Convert text to uppercase.
-  lower <text>                — Convert text to lowercase.
-  contains <text> <needle>    — Check if text contains a substring (returns bool).
-  starts-with <text> <prefix> — Check if text starts with a prefix (returns bool).
-  ends-with <text> <suffix>   — Check if text ends with a suffix (returns bool).
-  substring <text> <start> [length] — Extract characters from start position, optionally limited to length.
-
-When piped, the text argument is replaced by each line from stdin. The delimiter/needle/prefix/suffix is always taken from the second positional argument.",
-        syntax: "string <subcommand> [args...]",
+Operations:
+  split SEPARATOR [STRING]...     — Split each string into a list.
+  trim [STRING]...                — Remove surrounding whitespace.
+  upper [STRING]...               — Uppercase.
+  lower [STRING]...               — Lowercase.
+  length [STRING]...              — The number of characters.
+  contains NEEDLE [STRING]...     — Whether each string contains NEEDLE.
+  starts-with PREFIX [STRING]...  — Whether each string starts with PREFIX.
+  ends-with SUFFIX [STRING]...    — Whether each string ends with SUFFIX.
+  sub [-s N] [-l N] [STRING]...   — The characters from N (1 is the first, -1 the last).",
+        syntax: "string OPERATION [OPERAND] [STRING]...",
         examples: &[
             HelpExample {
-                input: "string split \"a,b,c\" \",\"",
-                explanation: "Split the string 'a,b,c' into a list by comma.",
+                input: "string split , 'a,b,c'",
+                explanation: "The list [\"a\", \"b\", \"c\"].",
             },
             HelpExample {
                 input: "string upper hello",
-                explanation: "Convert 'hello' to uppercase (HELLO).",
+                explanation: "HELLO.",
             },
             HelpExample {
-                input: "string contains \"hello world\" \"world\"",
-                explanation: "Check if 'hello world' contains 'world' (returns true).",
+                input: "string contains world 'hello world'",
+                explanation: "true.",
             },
             HelpExample {
-                input: "string substring \"hello\" 1 3",
-                explanation: "Extract 3 characters starting at index 1 (returns 'ell').",
+                input: "string sub -s 2 -l 3 hello",
+                explanation: "ell.",
             },
             HelpExample {
-                input: "echo \"  hello  \" | string trim",
-                explanation: "Trim whitespace from piped input.",
-            },
-            HelpExample {
-                input: "echo \"hello world\" | string upper",
-                explanation: "Convert piped input to uppercase.",
+                input: "cat names.txt | string trim",
+                explanation: "Each line without surrounding whitespace.",
             },
         ],
         flags: &[],

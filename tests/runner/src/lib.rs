@@ -56,6 +56,7 @@ impl Suite {
                 "fshell-engine",
                 "fshell-history",
                 "fshell-repl",
+                "fshell-builtins",
                 "fshell-tty",
                 "fshell-terminal",
             ],
@@ -67,6 +68,7 @@ impl Suite {
                 "fshell-engine",
                 "fshell-history",
                 "fshell-repl",
+                "fshell-builtins",
                 "fshell-tty",
                 "fshell-terminal",
             ],
@@ -194,6 +196,9 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "tui::components::scrollable_pane::tests::",
 ];
 
+/// Text operations' character counting and line framing.
+const BUILTINS_LIBRARY_FAMILIES: &[&str] = &["string_ops::tests::"];
+
 /// The ledger's schema, migration, connection settings and queries.
 const HISTORY_LIBRARY_FAMILIES: &[&str] = &["store::tests::"];
 
@@ -212,6 +217,7 @@ pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static
         ("fshell-engine", ENGINE_LIBRARY_FAMILIES),
         ("fshell-history", HISTORY_LIBRARY_FAMILIES),
         ("fshell-repl", REPL_LIBRARY_FAMILIES),
+        ("fshell-builtins", BUILTINS_LIBRARY_FAMILIES),
         ("fshell-tty", TTY_LIBRARY_FAMILIES),
         ("fshell-terminal", TERMINAL_LIBRARY_FAMILIES),
     ]

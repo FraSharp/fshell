@@ -13,6 +13,37 @@ use fshell_specifications::compatibility::{Case, Engine};
 use fshell_specifications::compatibility_cases;
 
 compatibility_cases! {
+    // `string` takes its operation's operand first and the strings after
+    // it, emitting one result per string; without strings, each record or
+    // line of the input is one.
+    string_operates_on_each_string_operand: Case::native(
+        "string upper hello world; string length héllo ab; string contains wor 'hello world' 'bye'",
+        "HELLO\nWORLD\n5\n2\ntrue\nfalse\n",
+        0,
+    );
+    string_split_takes_the_separator_first: Case::native(
+        "string split , 'a,b' | @json; echo 'x:y:z' | string split : | @json",
+        "[\"a\",\"b\"]\n[\"x\",\"y\",\"z\"]\n",
+        0,
+    );
+    string_reads_an_external_commands_lines: Case::native(
+        "printf ' a \\n b' | string trim; printf 'ab\\ncd\\n' | string starts-with c",
+        "a\nb\nfalse\ntrue\n",
+        0,
+    );
+    // `sub` counts from 1, or from -1 at the end, as fish does.
+    string_sub_counts_characters_from_either_end: Case::native(
+        "string sub -s 2 -l 3 abcdef; string sub --start -2 abcdef; string substring -l 2 héllo",
+        "bcd\nef\nhé\n",
+        0,
+    );
+    string_takes_each_element_of_a_list_as_a_string: Case::native(
+        "let words = [\"ab\", \"cde\"]; string length $words; let t = (string trim ' x '); string upper $t",
+        "2\n3\nX\n",
+        0,
+    );
+    string_sub_refuses_a_zero_start: Case::native("string sub -s 0 abc", "", 2).expect_diagnostic();
+    string_needs_an_operation: Case::native("string", "", 2).expect_diagnostic();
     // A pretty-printed document spans process lines; `@json` buffers it into
     // one document instead of failing on its first line.
     json_document_spanning_process_lines_decodes_as_one_value: Case::native(

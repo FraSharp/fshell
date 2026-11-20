@@ -1,327 +1,336 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::Diagnostic;
+//! `string`: text operations in fish's grammar. The operation's own operand
+//! comes first and the strings after it; without strings, each record of the
+//! input is one, and bytes from an external command are read as lines.
+
 use fshell_core::Val;
-use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
-use fshell_engine::{PipeSender, PipeStream, PipelinePayload};
+use fshell_core::{Diagnostic, diagnostic::ErrorCode};
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
+    ValueKind,
+};
+use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use std::sync::Arc;
 
+const STRINGS: Positional = Positional {
+    name: "STRING",
+    kind: ValueKind::Any,
+    description: "A string, or a list of them, to operate on; without any, each record of the input",
+    required: false,
+};
+
+const fn operation(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    summary: &'static str,
+    operand: &'static [Positional],
+    examples: &'static [Example],
+) -> CommandSpec {
+    CommandSpec {
+        name,
+        aliases,
+        summary,
+        description: summary,
+        signature: Signature {
+            positionals: operand,
+            rest: Some(STRINGS),
+            ..Signature::NONE
+        },
+        examples,
+        related: &[],
+        contract: Contract::NONE,
+    }
+}
+
+const fn operand(name: &'static str, description: &'static str) -> [Positional; 1] {
+    [Positional {
+        name,
+        kind: ValueKind::Text,
+        description,
+        required: true,
+    }]
+}
+
+const SEPARATOR: [Positional; 1] = operand("SEPARATOR", "Where to split");
+const NEEDLE: [Positional; 1] = operand("NEEDLE", "The text to look for");
+const PREFIX: [Positional; 1] = operand("PREFIX", "The text each string should start with");
+const SUFFIX: [Positional; 1] = operand("SUFFIX", "The text each string should end with");
+
+const NUMBER: Value = Value {
+    name: "N",
+    kind: ValueKind::Int,
+};
+
+pub static STRING: CommandSpec = CommandSpec {
+    name: "string",
+    aliases: &[],
+    summary: "Transform and test text",
+    description: "Each operation takes its own operand first, then the strings to operate on, \
+        each element of a list being one; with no strings it operates on each record of the \
+        input, and on each line of the bytes an external command writes. It emits one result \
+        per string.",
+    signature: Signature {
+        subcommands: &[
+            operation(
+                "split",
+                &[],
+                "Split each string at SEPARATOR into a list",
+                &SEPARATOR,
+                &[Example {
+                    input: "string split , 'a,b,c'",
+                    explanation: "The list `[\"a\", \"b\", \"c\"]`.",
+                }],
+            ),
+            operation("trim", &[], "Remove surrounding whitespace", &[], &[]),
+            operation("upper", &[], "Uppercase each string", &[], &[]),
+            operation("lower", &[], "Lowercase each string", &[], &[]),
+            operation(
+                "length",
+                &["len"],
+                "The number of characters in each string",
+                &[],
+                &[],
+            ),
+            operation(
+                "contains",
+                &[],
+                "Whether each string contains NEEDLE",
+                &NEEDLE,
+                &[],
+            ),
+            operation(
+                "starts-with",
+                &[],
+                "Whether each string starts with PREFIX",
+                &PREFIX,
+                &[],
+            ),
+            operation(
+                "ends-with",
+                &[],
+                "Whether each string ends with SUFFIX",
+                &SUFFIX,
+                &[],
+            ),
+            CommandSpec {
+                name: "sub",
+                aliases: &["substring"],
+                summary: "Part of each string",
+                description: "The characters from `--start` (1 is the first, -1 the last) for \
+                    `--length` characters, or to the end.",
+                signature: Signature {
+                    flags: &[
+                        Flag {
+                            id: "start",
+                            short: Some('s'),
+                            long: Some("start"),
+                            aliases: &[],
+                            value: FlagValue::Required(NUMBER),
+                            description: "The first character, from 1, or from -1 at the end",
+                        },
+                        Flag {
+                            id: "length",
+                            short: Some('l'),
+                            long: Some("length"),
+                            aliases: &[],
+                            value: FlagValue::Required(Value {
+                                name: "N",
+                                kind: ValueKind::Count,
+                            }),
+                            description: "How many characters; to the end unless given",
+                        },
+                    ],
+                    rest: Some(STRINGS),
+                    ..Signature::NONE
+                },
+                examples: &[Example {
+                    input: "string sub -s 2 -l 3 abcdef",
+                    explanation: "`bcd`.",
+                }],
+                related: &[],
+                contract: Contract::NONE,
+            },
+        ],
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "string upper hello",
+            explanation: "`HELLO`.",
+        },
+        Example {
+            input: "ls | map name | string ends-with .rs",
+            explanation: "Whether each name ends in `.rs`.",
+        },
+        Example {
+            input: "cat names.txt | string trim",
+            explanation: "Each line without surrounding whitespace.",
+        },
+    ],
+    related: &["replace"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub async fn string_builtin(
-    in_rx: Option<PipeStream>,
-    args: Vec<Val>,
-    _env: fshell_engine::Env,
+    input: Option<PipeStream>,
+    args: Arguments,
+    _env: Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut raw_args: Vec<String> = Vec::new();
-    for arg in &args {
-        raw_args.push(arg.to_text());
-    }
-
-    if raw_args.is_empty() {
+    let Some(operation) = args.subcommand() else {
         return Err(Diagnostic::for_code(
-            ErrorCode::InvalidArgument,
-            "string: expected a subcommand (split, trim, upper, lower, contains, starts-with, ends-with, substring)",
-        ).maybe_with_span(span));
-    }
-
-    let subcommand = raw_args.remove(0);
-    // Run in the caller's task so validation and runtime errors propagate as the
-    // stage's exit status instead of being printed while the stage reports success.
-    run_string_op(&subcommand, &raw_args, in_rx, &tx).await
-}
-
-async fn run_string_op(
-    subcommand: &str,
-    sub_args: &[String],
-    in_rx: Option<PipeStream>,
-    tx: &PipeSender,
-) -> Result<(), Diagnostic> {
-    match subcommand {
-        "split" => {
-            let (text, delimiter) = parse_split_args(sub_args)?;
-            let lines = process_input_text(in_rx, tx, &text).await;
-            for line in &lines {
-                let parts: Vec<Val> = line
-                    .split(&delimiter)
-                    .map(|s| Val::String(s.to_string()))
-                    .collect();
-                let result = Val::List(parts);
-                if tx.send(PipelinePayload::Data(Arc::new(result))).await.is_err() {
-                    return Ok(());
-                }
-            }
-            Ok(())
-        }
-        "trim" => {
-            let lines = process_input_text(in_rx, tx, &sub_args.first().cloned().unwrap_or_default()).await;
-            for line in &lines {
-                let trimmed = line.trim();
-                if tx.send(PipelinePayload::Data(Arc::new(Val::String(trimmed.to_string())))).await.is_err() {
-                    return Ok(());
-                }
-            }
-            Ok(())
-        }
-        "upper" => {
-            let lines = process_input_text(in_rx, tx, &sub_args.first().cloned().unwrap_or_default()).await;
-            for line in &lines {
-                let upper = line.to_uppercase();
-                if tx.send(PipelinePayload::Data(Arc::new(Val::String(upper)))).await.is_err() {
-                    return Ok(());
-                }
-            }
-            Ok(())
-        }
-        "lower" => {
-            let lines = process_input_text(in_rx, tx, &sub_args.first().cloned().unwrap_or_default()).await;
-            for line in &lines {
-                let lower = line.to_lowercase();
-                if tx.send(PipelinePayload::Data(Arc::new(Val::String(lower)))).await.is_err() {
-                    return Ok(());
-                }
-            }
-            Ok(())
-        }
-        "contains" => {
-            let (text, needle) = parse_two_args(sub_args, "contains")?;
-            let lines = process_input_text(in_rx, tx, &text).await;
-            for line in &lines {
-                let result = line.contains(&needle);
-                if tx.send(PipelinePayload::Data(Arc::new(Val::Bool(result)))).await.is_err() {
-                    return Ok(());
-                }
-            }
-            Ok(())
-        }
-        "starts-with" => {
-            let (text, prefix) = parse_two_args(sub_args, "starts-with")?;
-            let lines = process_input_text(in_rx, tx, &text).await;
-            for line in &lines {
-                let result = line.starts_with(&prefix);
-                if tx.send(PipelinePayload::Data(Arc::new(Val::Bool(result)))).await.is_err() {
-                    return Ok(());
-                }
-            }
-            Ok(())
-        }
-        "ends-with" => {
-            let (text, suffix) = parse_two_args(sub_args, "ends-with")?;
-            let lines = process_input_text(in_rx, tx, &text).await;
-            for line in &lines {
-                let result = line.ends_with(&suffix);
-                if tx.send(PipelinePayload::Data(Arc::new(Val::Bool(result)))).await.is_err() {
-                    return Ok(());
-                }
-            }
-            Ok(())
-        }
-        "substring" => {
-            let (text, start, length) = parse_substring_args(sub_args)?;
-            let lines = process_input_text(in_rx, tx, &text).await;
-            for line in &lines {
-                let chars: Vec<char> = line.chars().collect();
-                let start_idx = start.max(0) as usize;
-                let end_idx = if let Some(len) = length {
-                    (start_idx + len as usize).min(chars.len())
-                } else {
-                    chars.len()
-                };
-                if start_idx > chars.len() {
-                    if tx.send(PipelinePayload::Data(Arc::new(Val::String(String::new())))).await.is_err() {
-                        return Ok(());
-                    }
-                } else {
-                    let substr: String = chars[start_idx..end_idx].iter().collect();
-                    if tx.send(PipelinePayload::Data(Arc::new(Val::String(substr)))).await.is_err() {
-                        return Ok(());
-                    }
-                }
-            }
-            Ok(())
-        }
-        "length" | "len" => {
-            let text = if !sub_args.is_empty() {
-                sub_args.join(" ")
-            } else {
-                let lines = process_input_text(in_rx, tx, "").await;
-                lines.join("\n")
-            };
-            let count = text.chars().count();
-            let _ = tx
-                .send(PipelinePayload::Data(Arc::new(Val::Int(count as i64))))
-                .await;
-            Ok(())
-        }
-        _ => Err(format!(
-            "string: unknown subcommand '{}'. Expected: split, trim, upper, lower, contains, starts-with, ends-with, substring, length",
-            subcommand
-        ).into()),
-    }
-}
-
-/// The text records `string` operates on. Upstream stderr and diagnostics are
-/// not input: they pass through to this stage's output unchanged.
-async fn process_input_text(
-    in_rx: Option<PipeStream>,
-    tx: &PipeSender,
-    fallback: &str,
-) -> Vec<String> {
-    if let Some(mut rx) = in_rx {
-        let mut texts = Vec::new();
-        while let Some(payload) = rx.recv().await {
-            match payload {
-                PipelinePayload::Data(data) => {
-                    texts.push(data.to_text());
-                }
-                PipelinePayload::Bytes(_) => {
-                    // Bytes payloads are dropped by this stage.
-                    continue;
-                }
-                control @ PipelinePayload::Control(_) => {
-                    let _ = tx.send(control).await;
-                }
-            }
-        }
-        if texts.is_empty() {
-            texts.push(fallback.to_string());
-        }
-        texts
-    } else if !fallback.is_empty() {
-        vec![fallback.to_string()]
+            ErrorCode::MissingArgument,
+            "string: name an operation: split, trim, upper, lower, length, contains, starts-with, ends-with or sub",
+        )
+        .maybe_with_span(span));
+    };
+    let takes_operand = !operation.spec().signature.positionals.is_empty();
+    let operand = if takes_operand {
+        operation
+            .operands()
+            .first()
+            .map(Val::to_text)
+            .unwrap_or_default()
     } else {
-        vec![]
-    }
-}
-
-fn parse_split_args(args: &[String]) -> Result<(String, String), Diagnostic> {
-    match args.len() {
-        0 => Err("string split: expected <delimiter> or <text> <delimiter>"
-            .to_string()
-            .into()),
-        // 1 arg: delimiter only (text comes from pipe)
-        1 => Ok((String::new(), args[0].clone())),
-        // 2+ args: text and delimiter
-        _ => Ok((args[0].clone(), args[1].clone())),
-    }
-}
-
-fn parse_two_args(args: &[String], subcmd: &str) -> Result<(String, String), Diagnostic> {
-    match args.len() {
-        0 => Err(
-            Diagnostic::missing_argument("string", subcmd, None).with_help(format!(
-                "Usage: string {subcmd} <text> <needle> or pipe text | string {subcmd} <needle>"
-            )),
-        ),
-        // 1 arg: needle only (text comes from pipe)
-        1 => Ok((String::new(), args[0].clone())),
-        // 2+ args: text and needle
-        _ => Ok((args[0].clone(), args[1].clone())),
-    }
-}
-
-fn parse_substring_args(args: &[String]) -> Result<(String, i64, Option<i64>), Diagnostic> {
-    match args.len() {
-        0 => Err(
-            "string substring: expected <start> [length] or <text> <start> [length]"
-                .to_string()
-                .into(),
-        ),
-        // 1 arg: start only (text comes from pipe)
-        1 => {
-            let start = args[0]
-                .parse::<i64>()
-                .map_err(|e| format!("string substring: invalid start: {}", e))?;
-            Ok((String::new(), start, None))
+        String::new()
+    };
+    let transform: Box<dyn Fn(&str) -> Val + Send> = match operation.spec().name {
+        "split" => Box::new(move |text| {
+            Val::List(
+                text.split(operand.as_str())
+                    .map(|part| Val::String(part.to_string()))
+                    .collect(),
+            )
+        }),
+        "trim" => Box::new(|text| Val::String(text.trim().to_string())),
+        "upper" => Box::new(|text| Val::String(text.to_uppercase())),
+        "lower" => Box::new(|text| Val::String(text.to_lowercase())),
+        "length" => {
+            Box::new(|text| Val::Int(i64::try_from(text.chars().count()).unwrap_or(i64::MAX)))
         }
-        // 2 args: could be (text, start) or (start, length) depending on context
-        2 => {
-            // Try to parse first as start index; if it fails, assume it's text
-            if let Ok(start) = args[0].parse::<i64>() {
-                let length = args[1]
-                    .parse::<i64>()
-                    .map_err(|e| format!("string substring: invalid length: {}", e))?;
-                Ok((String::new(), start, Some(length)))
-            } else {
-                // (text, start) - non-piped mode
-                let start = args[1]
-                    .parse::<i64>()
-                    .map_err(|e| format!("string substring: invalid start: {}", e))?;
-                Ok((args[0].clone(), start, None))
+        "contains" => Box::new(move |text| Val::Bool(text.contains(operand.as_str()))),
+        "starts-with" => Box::new(move |text| Val::Bool(text.starts_with(operand.as_str()))),
+        "ends-with" => Box::new(move |text| Val::Bool(text.ends_with(operand.as_str()))),
+        _ => {
+            let start = operation.int("start").unwrap_or(1);
+            if start == 0 {
+                return Err(Diagnostic::for_code(
+                    ErrorCode::InvalidArgument,
+                    "string sub: `--start` counts from 1, or from -1 at the end",
+                )
+                .maybe_with_span(span));
+            }
+            let length = operation
+                .int("length")
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+            Box::new(move |text| Val::String(substring(text, start, length)))
+        }
+    };
+
+    let strings: Vec<String> = operation
+        .rest()
+        .iter()
+        .flat_map(|value| match value {
+            Val::List(items) => items.iter().map(Val::to_text).collect(),
+            value => vec![value.to_text()],
+        })
+        .collect();
+    let send = |value: Val| tx.send(PipelinePayload::Data(Arc::new(value)));
+    if !strings.is_empty() {
+        for text in &strings {
+            if send(transform(text)).await.is_err() {
+                break;
             }
         }
-        // 3+ args: text start [length]
-        _ => {
-            let start = args[1]
-                .parse::<i64>()
-                .map_err(|e| format!("string substring: invalid start: {}", e))?;
-            let length = args[2]
-                .parse::<i64>()
-                .map_err(|e| format!("string substring: invalid length: {}", e))?;
-            Ok((args[0].clone(), start, Some(length)))
+        return Ok(());
+    }
+    let Some(mut input) = input else {
+        return Ok(());
+    };
+    let mut pending: Vec<u8> = Vec::new();
+    while let Some(payload) = input.recv().await {
+        let texts = match payload {
+            PipelinePayload::Data(value) => vec![value.to_text()],
+            PipelinePayload::Bytes(bytes) => {
+                pending.extend_from_slice(&bytes);
+                complete_lines(&mut pending)
+            }
+            control @ PipelinePayload::Control(_) => {
+                let _ = tx.send(control).await;
+                continue;
+            }
+        };
+        for text in texts {
+            if send(transform(&text)).await.is_err() {
+                return Ok(());
+            }
         }
     }
+    if !pending.is_empty() {
+        let last = String::from_utf8_lossy(&pending).into_owned();
+        let _ = send(transform(&last)).await;
+    }
+    Ok(())
+}
+
+/// The lines `pending` completes, removed from it; a partial line stays.
+fn complete_lines(pending: &mut Vec<u8>) -> Vec<String> {
+    let Some(end) = pending.iter().rposition(|&byte| byte == b'\n') else {
+        return Vec::new();
+    };
+    let complete: Vec<u8> = pending.drain(..=end).collect();
+    complete[..complete.len() - 1]
+        .split(|&byte| byte == b'\n')
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .collect()
+}
+
+/// The characters of `text` from `start` (1-based, negative from the end)
+/// for `length` characters, or to the end.
+fn substring(text: &str, start: i64, length: Option<usize>) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let count = i64::try_from(chars.len()).unwrap_or(i64::MAX);
+    let first = if start > 0 {
+        start - 1
+    } else {
+        (count + start).max(0)
+    };
+    let first = usize::try_from(first)
+        .unwrap_or(usize::MAX)
+        .min(chars.len());
+    let last = length.map_or(chars.len(), |length| {
+        first.saturating_add(length).min(chars.len())
+    });
+    chars[first..last].iter().collect()
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    reason = "Test fixture preconditions are assertions"
-)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_split_args() {
-        let args = vec!["hello world".to_string(), " ".to_string()];
-        let (text, delimiter) = parse_split_args(&args).unwrap();
-        assert_eq!(text, "hello world");
-        assert_eq!(delimiter, " ");
+    fn substring_counts_from_one_or_from_the_end() {
+        assert_eq!(substring("abcdef", 2, Some(3)), "bcd");
+        assert_eq!(substring("abcdef", 1, None), "abcdef");
+        assert_eq!(substring("abcdef", -2, None), "ef");
+        assert_eq!(substring("abcdef", -10, Some(2)), "ab");
+        assert_eq!(substring("abcdef", 9, None), "");
+        assert_eq!(substring("héllo", 2, Some(2)), "él");
     }
 
     #[test]
-    fn test_split_args_too_few() {
-        let args = vec![];
-        assert!(parse_split_args(&args).is_err());
-    }
-
-    #[test]
-    fn test_two_args() {
-        let args = vec!["hello world".to_string(), "world".to_string()];
-        let (text, needle) = parse_two_args(&args, "contains").unwrap();
-        assert_eq!(text, "hello world");
-        assert_eq!(needle, "world");
-    }
-
-    #[test]
-    fn test_two_args_too_few() {
-        let args = vec![];
-        assert!(parse_two_args(&args, "contains").is_err());
-    }
-
-    #[test]
-    fn test_substring_args() {
-        let args = vec!["hello".to_string(), "1".to_string(), "3".to_string()];
-        let (text, start, length) = parse_substring_args(&args).unwrap();
-        assert_eq!(text, "hello");
-        assert_eq!(start, 1);
-        assert_eq!(length, Some(3));
-    }
-
-    #[test]
-    fn test_substring_args_no_length() {
-        let args = vec!["hello".to_string(), "2".to_string()];
-        let (text, start, length) = parse_substring_args(&args).unwrap();
-        assert_eq!(text, "hello");
-        assert_eq!(start, 2);
-        assert_eq!(length, None);
-    }
-
-    #[test]
-    fn test_substring_args_invalid() {
-        let args = vec!["hello".to_string(), "abc".to_string()];
-        assert!(parse_substring_args(&args).is_err());
+    fn bytes_become_lines_as_they_complete() {
+        let mut pending = b"one\ntw".to_vec();
+        assert_eq!(complete_lines(&mut pending), vec!["one"]);
+        pending.extend_from_slice(b"o\nthree\n");
+        assert_eq!(complete_lines(&mut pending), vec!["two", "three"]);
+        assert!(pending.is_empty());
     }
 }

@@ -283,25 +283,3 @@ async fn test_val_type_conversions() {
     assert_eq!(Val::List(vec![]).type_name(), "List");
     assert_eq!(Val::Null.type_name(), "Null");
 }
-
-#[tokio::test]
-async fn test_string_builtin_operations() {
-    let env = setup_test_env();
-
-    let script = r#"let text = "apple,banana,orange"; let parts = $text | string split ",""#;
-    let mut parser = Parser::new(script);
-    let stmts = parser.parse_statements().unwrap();
-    for s in &stmts {
-        eval_stmt(s, &env, false).await.unwrap();
-    }
-
-    let vars = env.vars.read();
-    assert_eq!(
-        vars.get("parts"),
-        Some(&Val::List(vec![Val::List(vec![
-            Val::String("apple".to_string()),
-            Val::String("banana".to_string()),
-            Val::String("orange".to_string())
-        ])]))
-    );
-}

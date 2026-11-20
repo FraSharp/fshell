@@ -182,9 +182,7 @@ pub fn init(env: &Env) {
         env.register_async_command(&sandbox::SANDBOX, sandbox::sandbox_builtin);
         env.register_async_command(&sandbox::UNSAFE, sandbox::unsafe_builtin);
     }
-    // `string` and `replace` are async so their validation and runtime errors
-    // propagate as the stage exit status instead of being swallowed.
-    env.register_async_builtin("string", string_ops::string_builtin);
+    env.register_async_command(&string_ops::STRING, string_ops::string_builtin);
     #[cfg(feature = "replace")]
     env.register_async_command(&replace::REPLACE, replace::replace_builtin);
 }
