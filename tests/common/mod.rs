@@ -7,7 +7,6 @@
 
 pub mod assertions;
 pub mod context;
-pub mod fixture_runner;
 pub mod fixtures;
 pub mod guard;
 pub mod semantic_fixtures;
@@ -17,7 +16,6 @@ pub mod syntax;
 // Re-export everything test files need.
 pub use assertions::*;
 pub use context::TestContext;
-pub use fixture_runner::{FixtureSpec, FixtureSuite};
 pub use fixtures::*;
 pub use guard::{CwdGuard, EnvVarGuard, ProcessLockGuard};
 pub use semantic_fixtures::SemanticCase;

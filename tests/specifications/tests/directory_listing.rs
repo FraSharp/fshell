@@ -105,6 +105,41 @@ fn ff_reads_predicates_and_paths_from_its_operands() -> io::Result<()> {
     fixture.close()
 }
 
+#[test]
+fn ff_compares_sizes_matches_classes_and_honours_ignore_files() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("empty.rs", b"")?;
+    fixture.create_file("full.rs", b"data")?;
+    fixture.create_file("ignored.rs", b"")?;
+    fixture.create_file(".hidden/leak.rs", b"")?;
+    fixture.create_file(".gitignore", b"ignored.rs\n")?;
+    for (script, stdout) in [
+        ("ff name = '[ef]*.rs' and size > 0 --count", "1\n"),
+        ("ff size < 0 --count", "0\n"),
+        ("ff name = '*.rs' --count", "2\n"),
+        ("ff name = '*.rs' --hidden --no-ignore --count", "4\n"),
+        (
+            "ff name = full.rs | map name size type | @json",
+            "{\"name\":\"full.rs\",\"size\":4,\"type\":\"file\"}\n",
+        ),
+    ] {
+        assert_stdout(&run(&fixture, script)?, stdout);
+    }
+    fixture.close()
+}
+
+#[test]
+fn ff_finds_every_match_unless_limited() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for index in 0..1100 {
+        fixture.create_file(format!("many/{index}.rs"), b"")?;
+    }
+    for (flags, stdout) in [("", "1100\n"), ("-n 0", "0\n"), ("-n 17", "17\n")] {
+        assert_stdout(&run(&fixture, &format!("ff many {flags} --count"))?, stdout);
+    }
+    fixture.close()
+}
+
 /// `ls` colours a name by the user's `LS_COLORS`: by file kind, and for a
 /// plain file by its name's suffix in any case; what `LS_COLORS` leaves out
 /// keeps the theme's colour, and `--color=never` draws no colour at all.

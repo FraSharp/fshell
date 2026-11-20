@@ -1650,9 +1650,12 @@ dependencies = [
  "fshell-semantic",
  "fshell-test-support",
  "fshell-tty",
+ "libc",
+ "proptest",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml_edit",
  "ustr",
 ]
 

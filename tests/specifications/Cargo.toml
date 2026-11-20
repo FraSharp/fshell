@@ -46,6 +46,9 @@ fshell-semantic.workspace = true
 fshell-tty.workspace = true
 ustr.workspace = true
 tokio.workspace = true
+toml_edit.workspace = true
+proptest.workspace = true
+libc.workspace = true
 tempfile.workspace = true
 
 [lints]

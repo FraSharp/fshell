@@ -11,6 +11,22 @@ use fshell_specifications::compatibility::{Case, Engine};
 use fshell_specifications::compatibility_cases;
 
 compatibility_cases! {
+    // Deep nesting evaluates, and text is counted in characters.
+    deeply_nested_expressions_evaluate: Case::native(
+        "let v = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((42)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); echo $v",
+        "42\n",
+        0,
+    );
+    deeply_nested_blocks_evaluate: Case::native(
+        "let r = 0\nif $r == 0 {\n r = (0 + 1)\nif $r == 1 {\n r = (1 + 1)\nif $r == 2 {\n r = (2 + 1)\nif $r == 3 {\n r = (3 + 1)\nif $r == 4 {\n r = (4 + 1)\nif $r == 5 {\n r = (5 + 1)\nif $r == 6 {\n r = (6 + 1)\nif $r == 7 {\n r = (7 + 1)\nif $r == 8 {\n r = (8 + 1)\nif $r == 9 {\n r = (9 + 1)\nif $r == 10 {\n r = (10 + 1)\nif $r == 11 {\n r = (11 + 1)\nif $r == 12 {\n r = (12 + 1)\nif $r == 13 {\n r = (13 + 1)\nif $r == 14 {\n r = (14 + 1)\nif $r == 15 {\n r = (15 + 1)\nif $r == 16 {\n r = (16 + 1)\nif $r == 17 {\n r = (17 + 1)\nif $r == 18 {\n r = (18 + 1)\nif $r == 19 {\n r = (19 + 1)\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\n}\necho $r",
+        "20\n",
+        0,
+    );
+    text_is_counted_in_characters: Case::native(
+        "let e = \"🦀🚀✨🎉\"; let j = \"こんにちは世界\"; string length $e $j; echo ($e + \" \" + $j)",
+        "4\n7\n🦀🚀✨🎉 こんにちは世界\n",
+        0,
+    );
     // `read` takes its line from the pipeline feeding it and splits it at
     // `$IFS`, the last name keeping the rest; it outputs nothing.
     read_assigns_fields_from_the_pipeline: Case::native(

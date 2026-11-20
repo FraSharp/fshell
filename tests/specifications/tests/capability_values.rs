@@ -336,3 +336,58 @@ fn a_sealed_session_keeps_the_destructive_command_guard() {
         fshell_core::diagnostic::ErrorCode::PermissionDenied
     );
 }
+
+/// Without a terminal to confirm at, the guard refuses a command that would
+/// destroy the system, and lets an ordinary one through. Nothing is run.
+#[test]
+fn the_destructive_command_guard_refuses_without_a_terminal() {
+    let env = Env::for_command();
+    assert!(env.options.read().confirm_destructive);
+    let words = |words: &[&str]| -> Vec<Val> {
+        words
+            .iter()
+            .map(|word| Val::String((*word).into()))
+            .collect()
+    };
+    for (command, args) in [
+        ("rm", &["-rf", "/"][..]),
+        ("rm", &["-rf", "/*"][..]),
+        ("chmod", &["-R", "777", "/"][..]),
+        ("chmod", &["-R", "000", "/System"][..]),
+    ] {
+        let refused = fshell_bridge::check_destructive_command(command, &words(args), &env, None)
+            .expect_err("a destructive command is refused");
+        assert_eq!(
+            refused.code(),
+            fshell_core::diagnostic::ErrorCode::PermissionDenied,
+            "{command} {args:?}"
+        );
+    }
+    assert!(
+        fshell_bridge::check_destructive_command("rm", &words(&["notes.txt"]), &env, None).is_ok()
+    );
+}
+
+/// A profile's network follows its mode: open everywhere but isolated, and
+/// the default profile is the default mode's.
+#[test]
+fn a_sandbox_profile_opens_the_network_unless_isolated() {
+    use fshell_core::sandbox::{SandboxMode, SandboxProfile};
+    assert!(SandboxProfile::default().allow_network);
+    assert_eq!(SandboxProfile::default().mode, SandboxMode::ReadOnlySystem);
+    assert!(SandboxProfile::new(SandboxMode::Monitor).allow_network);
+    assert!(!SandboxProfile::new(SandboxMode::Isolated).allow_network);
+    let custom = SandboxProfile::new(SandboxMode::ReadOnlySystem)
+        .allow_write("/tmp/build".into())
+        .deny_write("/tmp/build/secrets".into())
+        .with_network(false);
+    assert_eq!(
+        custom.allow_write_paths,
+        vec![std::path::PathBuf::from("/tmp/build")]
+    );
+    assert_eq!(
+        custom.deny_write_paths,
+        vec![std::path::PathBuf::from("/tmp/build/secrets")]
+    );
+    assert!(!custom.allow_network);
+}

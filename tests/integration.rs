@@ -11,37 +11,22 @@
 
 mod common;
 
-mod adversarial_and_deep_ast_tests;
-mod builtins_extended_matrix_tests;
 mod builtins_tests;
-mod capability_security_matrix_tests;
 mod config_and_multicall_tests;
 mod engine_robustness_tests;
-mod entrypoint_tests;
 mod extract_tests;
 mod fsh_script_execution_tests;
 mod happy_path_tests;
-mod harness_tests;
-mod history_and_frecency_tests;
 mod hybrid_and_posix_scripts_tests;
-mod job_control_tests;
 mod parameter_expansion_tests;
-mod posix_advanced_compliance_tests;
 mod posix_compliance_tests;
 mod posix_edge_cases_tests;
-mod posix_fixture_tests;
 mod posix_interop_tests;
-mod property_tests;
-mod publishing_tests;
 mod reactive_tests;
-mod sandbox_security_deep_tests;
 mod sandbox_tests;
 mod search_cli_tests;
-mod search_tests;
 mod semantic_tests;
 mod session_handoff_tests;
-mod signals_and_process_lifecycle_tests;
-mod source_tests;
 mod system_and_bridge_tests;
 mod terminal_pipeline_tests;
 

@@ -859,6 +859,32 @@ fn init_posix_handler() {
 mod tests {
     use super::*;
     use fshell_engine::Env;
+
+    /// Panics under the shell's hook when run as the child of
+    /// `the_panic_hook_names_the_panic_instead_of_a_backtrace`.
+    #[test]
+    fn panic_hook_child() {
+        if std::env::var_os("FSH_PANIC_HOOK_CHILD").is_some() {
+            setup_panic_hook();
+            std::panic::panic_any("panic-hook-sentinel");
+        }
+    }
+
+    #[test]
+    fn the_panic_hook_names_the_panic_instead_of_a_backtrace() -> std::io::Result<()> {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "tests::panic_hook_child", "--nocapture"])
+            .env("FSH_PANIC_HOOK_CHILD", "1")
+            .env_remove("RUST_BACKTRACE")
+            .output()?;
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("fshell encountered an internal panic:\n  panic-hook-sentinel"),
+            "{stderr}"
+        );
+        Ok(())
+    }
     use fshell_engine::handoff::HandoffState;
     use fshell_hash::FxHashMap;
     use std::collections::HashSet;

@@ -57,6 +57,7 @@ impl Suite {
                 "fshell-history",
                 "fshell-repl",
                 "fshell-builtins",
+                "fshell",
                 "fshell-tty",
                 "fshell-terminal",
             ],
@@ -69,6 +70,7 @@ impl Suite {
                 "fshell-history",
                 "fshell-repl",
                 "fshell-builtins",
+                "fshell",
                 "fshell-tty",
                 "fshell-terminal",
             ],
@@ -198,6 +200,9 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "tui::components::scrollable_pane::tests::",
 ];
 
+/// The binary's own command line, start-up state handoff and panic report.
+const SHELL_LIBRARY_FAMILIES: &[&str] = &["tests::", "cli::tests::"];
+
 /// Text operations' character counting and line framing.
 const BUILTINS_LIBRARY_FAMILIES: &[&str] = &["string_ops::tests::"];
 
@@ -220,6 +225,7 @@ pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static
         ("fshell-history", HISTORY_LIBRARY_FAMILIES),
         ("fshell-repl", REPL_LIBRARY_FAMILIES),
         ("fshell-builtins", BUILTINS_LIBRARY_FAMILIES),
+        ("fshell", SHELL_LIBRARY_FAMILIES),
         ("fshell-tty", TTY_LIBRARY_FAMILIES),
         ("fshell-terminal", TERMINAL_LIBRARY_FAMILIES),
     ]

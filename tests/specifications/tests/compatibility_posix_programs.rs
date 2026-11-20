@@ -145,4 +145,48 @@ value=baseline-*.glob
 printf '<%s>\n' "$value""##,
     )
     .exact_stderr();
+    // Length, prefix and suffix removal, and a default for an unset name.
+    parameter_patterns: Case::posix_only(
+        r##"path=hello_world.txt
+unset missing
+printf '%s|%s|%s|%s|%s|%s\n' "${#path}" "${path#*_}" "${path##*o}" "${path%_*}" "${path%%o*}" "${missing:-fallback}""##,
+    )
+    .exact_stderr();
+    // A subshell's assignments stay in it; a function sees its own
+    // positional parameters; `case` takes the first matching pattern.
+    scopes_and_dispatch: Case::posix_only(
+        r##"value=outer
+(value=inner; printf 'inside=%s\n' "$value")
+printf 'outside=%s\n' "$value"
+greet() { printf 'hello %s %s (%s)\n' "$1" "$2" "$#"; }
+greet posix world
+fruit=apple
+case $fruit in ap*) printf 'match=prefix\n' ;; apple) printf 'match=exact\n' ;; *) printf 'match=none\n' ;; esac
+total=0
+for i in 1 2 3; do total=$((total + i * 2)); done
+printf 'total=%s paren=%s\n' "$total" "$(((total + 0) * 2))""##,
+    )
+    .exact_stderr();
+    // `:=` assigns its default, `:+` substitutes only for a set name, and
+    // arithmetic takes hexadecimal, bitwise operators and the conditional.
+    defaults_and_arithmetic: Case::posix_only(
+        r##"unset fresh
+set_name=yes
+printf '%s|%s|%s|%s\n' "${fresh:=assigned}" "$fresh" "${set_name:+alternative}" "${unset_name:+never}"
+printf '%s %s %s\n' "$(( (10 + 20) * 3 / 2 ))" "$(( (0xFF & 0x0F) | (1 << 4) ))" "$(( 100 > 50 ? 42 : 0 ))""##,
+    )
+    .exact_stderr();
+    // A function's `case` output is what a command substitution captures.
+    case_inside_a_substituted_function: Case::posix_only(
+        r##"kind() { case $1 in *.rs) echo rust ;; *.py) echo python ;; *) echo unknown ;; esac; }
+printf '%s %s %s\n' "$(kind main.rs)" "$(kind tool.py)" "$(kind notes.pdf)""##,
+    )
+    .exact_stderr();
+    // `${name/pattern/text}` is bash's: the first match, or every one with
+    // `//`.
+    pattern_substitution: Case::posix_only(
+        r##"text=foo_bar_foo_baz
+printf '%s %s\n' "${text/foo/qux}" "${text//foo/qux}""##,
+    )
+    .bash_only();
 }

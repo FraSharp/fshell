@@ -9,12 +9,15 @@
 
 mod boundary_serialization;
 mod builtin_registry;
+mod capability_registry;
 mod capability_values;
 mod diagnostics_flow;
 mod digest_text;
 mod evaluation_effects;
+mod evaluation_properties;
 mod file_colors;
 mod invocation_state;
+mod job_table;
 mod kept_results;
 mod line_analysis;
 mod native_evaluation;
@@ -25,10 +28,12 @@ mod pipeline_values;
 mod posix_evaluation;
 mod posix_expansion;
 mod posix_io_control;
+mod release_metadata;
 mod search_streams;
 mod semantic_lowering;
 mod shell_integrations;
 mod shell_options;
+mod source_writing;
 mod terminal_output;
 
 /// `autotests = false` means Cargo no longer discovers `tests/*.rs` itself.

@@ -630,3 +630,19 @@ fn a_source_operand_is_a_command_word_so_a_dotted_name_is_a_path() {
         assert_eq!(parsed.unpack(), &path, "{source}");
     }
 }
+
+/// Input that stops inside a quote or a bracket is a parse error, not a
+/// program that guesses where it ends.
+#[test]
+fn input_that_stops_inside_a_quote_or_bracket_is_refused() {
+    for source in [
+        "let unclosed = \"hello world",
+        "let unclosed = 'unterminated",
+        "let unclosed = `unterminated cmd",
+        "let record = { key: 42",
+        "let list = [1, 2, 3",
+        "while true { let x = 1",
+    ] {
+        assert!(parser(source).parse_statements().is_err(), "{source}");
+    }
+}

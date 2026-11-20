@@ -48,6 +48,19 @@ compatibility_cases! {
     );
     untrapped_user_signal_ends_the_shell:
         Case::posix_only("kill -USR1 $$; emit --stdout after");
+    // A reader that stops early ends an endless writer, in either engine.
+    an_early_reader_ends_an_endless_writer: Case::posix("yes data | head -n 3")
+        .engines(&[Engine::Posix, Engine::Native, Engine::Auto]);
+    // `limit` takes the first records that reach it, after a filter too.
+    limit_takes_the_first_records_after_a_filter: Case::native(
+        "let d = [{id: 1, on: true}, {id: 2, on: false}, {id: 3, on: true}, {id: 4, on: true}]; $d | filter on == true | limit 2 | map id | @json",
+        "{\"id\":1}\n{\"id\":3}\n",
+        0,
+    );
+    // `&` runs a list in the background and `$!` names its process.
+    background_list_sets_its_process_id: Case::posix_only(
+        "emit --stdout bg > /dev/null & case $! in ''|*[!0-9]*) emit --stdout bad ;; *) emit --stdout pid ;; esac; wait"
+    );
     // A subshell's traps are its own.
     subshell_traps_leave_the_parents_alone: Case::posix_only(
         "trap 'emit --stdout top' INT; (trap 'emit --stdout sub' INT); trap"

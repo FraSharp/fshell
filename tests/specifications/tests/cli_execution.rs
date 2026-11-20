@@ -1222,3 +1222,84 @@ fn the_arguments_after_the_script_are_the_scripts() -> io::Result<()> {
     assert_output(&inline, 0, b"name|--strict -x\n", b"");
     fixture.close()
 }
+
+#[test]
+fn a_command_of_only_whitespace_does_nothing() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args(["--command", " \n\t "])
+        .run()
+        .expect("whitespace command");
+    assert_output(&output, 0, b"", b"");
+    fixture.close()
+}
+
+/// The binary decides what to be by the name it is run as: `fsh` or
+/// `fshell` is the shell, `ls` the standalone utility, and any other name
+/// is refused.
+#[test]
+fn the_name_it_runs_as_chooses_the_shell_or_a_utility() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let link = |name: &str| -> io::Result<std::path::PathBuf> {
+        let path = fixture.root().join(name);
+        std::os::unix::fs::symlink(shell_executable()?, &path)?;
+        Ok(path)
+    };
+    let output = fixture
+        .command(link("fshell")?)
+        .args(["--no-color", "-c", "echo through-fshell"])
+        .run()
+        .expect("fshell name");
+    assert_output(&output, 0, b"through-fshell\n", b"");
+
+    fixture.create_directory("listing/subdirectory")?;
+    let output = fixture
+        .command(link("ls")?)
+        .args(["--color=always", "listing"])
+        .run()
+        .expect("ls name");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    assert!(
+        stdout.contains("subdirectory") && stdout.contains("\x1b["),
+        "{stdout:?}"
+    );
+
+    let output = fixture
+        .command(link("frobnicate")?)
+        .run()
+        .expect("unknown name");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.capture.stderr)
+            .contains("not available as a standalone utility"),
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+/// `FSH_TRACE_FILE` records each start-up phase as a JSON line with how it
+/// finished.
+#[test]
+fn a_trace_records_the_start_up_phases_with_their_outcomes() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let trace = fixture.root().join("trace.jsonl");
+    let output = command(&fixture)?
+        .env("FSH_TRACE_FILE", &trace)
+        .args(["-c", "echo traced"])
+        .run()
+        .expect("traced command");
+    assert_output(&output, 0, b"traced\n", b"");
+    let records: Vec<serde_json::Value> = std::fs::read_to_string(&trace)?
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(io::Error::other))
+        .collect::<io::Result<_>>()?;
+    for name in ["cli.parse", "startup.core_init"] {
+        let record = records
+            .iter()
+            .find(|record| record["name"] == name)
+            .unwrap_or_else(|| unreachable!("no `{name}` span in {records:?}"));
+        assert_eq!(record["outcome"], "ok", "{name}");
+    }
+    fixture.close()
+}
