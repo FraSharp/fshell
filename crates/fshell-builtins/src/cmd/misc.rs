@@ -379,13 +379,41 @@ pub fn which_builtin(
     Ok(())
 }
 
+pub static CAPS_PROFILE: CommandSpec = CommandSpec {
+    name: "caps-profile",
+    aliases: &[],
+    summary: "Grant a capability profile from .fsh/caps.yaml",
+    description: "Reads the nearest `.fsh/caps.yaml` in this directory or above. Without \
+        PROFILE, lists the profiles it defines; with PROFILE, grants that profile's \
+        capabilities for the session, asking first in strict mode.",
+    signature: Signature {
+        positionals: &[Positional {
+            name: "PROFILE",
+            kind: ValueKind::Text,
+            description: "The profile to grant",
+            required: false,
+        }],
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "caps-profile build",
+        explanation: "Grant what the `build` profile lists.",
+    }],
+    related: &["caps-audit", "strict"],
+    contract: Contract {
+        word_arguments: true,
+        ..Contract::NONE
+    },
+};
+
 pub fn caps_profile_builtin(
     _in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: &Env,
     tx: PipeSender,
-    span: Option<Span>,
+    _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
+    let args = args.operands();
     let mut curr = env.cwd();
     let mut caps_yaml_path = None;
     let mut base_dir = None;
@@ -444,16 +472,7 @@ pub fn caps_profile_builtin(
         return Ok(());
     }
 
-    let target_profile = match &args[0] {
-        Val::String(s) => s,
-        _ => {
-            return Err(Diagnostic::for_code(
-                ErrorCode::InvalidArgument,
-                "caps: profile name must be a string",
-            )
-            .maybe_with_span(span));
-        }
-    };
+    let target_profile = &args[0].to_text();
 
     let profile_handles =
         fshell_capabilities::CapsRegistry::load_profile_from_yaml(&content, &base, target_profile)?;

@@ -112,6 +112,27 @@ fn sandbox_without_a_command_is_a_usage_error() -> io::Result<()> {
     fixture.close()
 }
 
+/// An explicit `sandbox` keeps the network open unless `--isolated` closes
+/// it, as the configured policy does.
+#[test]
+fn an_explicit_sandbox_leaves_the_network_open_unless_isolated() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg(r#"sandbox --monitor bash -c 'echo confined'"#)
+        .run()
+        .expect("monitored sandbox");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"confined\n", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&command_stderr(&output)),
+        format!(
+            "[fshell sandbox:monitor] cwd={} allow_write=[] deny_write=[] network=allow\n",
+            fixture.workspace().canonicalize()?.display()
+        )
+    );
+    fixture.close()
+}
+
 /// The POSIX engine launches through the same confinement as the native one,
 /// so a shell worker it runs is confined too.
 #[test]

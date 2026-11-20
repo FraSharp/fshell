@@ -70,6 +70,7 @@ const SELF_INFO: &[&str] = &[
     "profile",
     "argv0",
 ];
+const CAPS_HELD: &[&str] = &["index", "capability"];
 const BIND_WIDGETS: &[&str] = &["widget", "category", "emacs", "vi", "description"];
 const BIND_BINDINGS: &[&str] = &["chord", "kind", "action", "mode"];
 
@@ -132,6 +133,11 @@ pub(crate) fn self_schema(args: &[Val]) -> Option<&'static [&'static str]> {
     args.iter()
         .any(|arg| matches!(arg.to_text().as_str(), "--info" | "--structured" | "--json"))
         .then_some(SELF_INFO)
+}
+
+/// `caps-audit list` emits the capabilities held; the log is text.
+pub(crate) fn caps_audit_schema(args: &[Val]) -> Option<&'static [&'static str]> {
+    (args.first().map(Val::to_text).as_deref() == Some("list")).then_some(CAPS_HELD)
 }
 
 /// `bind --widgets` lists widgets; otherwise `bind` shows bindings.

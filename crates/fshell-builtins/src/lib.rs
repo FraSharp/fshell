@@ -65,38 +65,6 @@ pub fn init(env: &Env) {
     let mut entries: Vec<(String, fshell_engine::BuiltinHandler)> =
         vec![("trap".to_string(), Arc::new(trap::trap_builtin))];
 
-    #[cfg(feature = "sandbox")]
-    {
-        entries.push(("caps-profile".to_string(), Arc::new(caps_profile_builtin)));
-        entries.push((
-            "fs-read".to_string(),
-            Arc::new(make_path_cap_builtin("fs-read", ResourceHandle::ReadDir)),
-        ));
-        entries.push((
-            "fs-write".to_string(),
-            Arc::new(make_path_cap_builtin("fs-write", ResourceHandle::WriteDir)),
-        ));
-        entries.push(("fs-readwrite".to_string(), Arc::new(fs_readwrite_builtin)));
-        entries.push((
-            "net-connect".to_string(),
-            Arc::new(make_str_cap_builtin(
-                "net-connect",
-                ResourceHandle::NetworkSocket,
-            )),
-        ));
-        entries.push(("net-all".to_string(), Arc::new(net_all_builtin)));
-        entries.push((
-            "env-read".to_string(),
-            Arc::new(make_str_cap_builtin("env-read", ResourceHandle::ReadEnv)),
-        ));
-        entries.push((
-            "env-write".to_string(),
-            Arc::new(make_str_cap_builtin("env-write", ResourceHandle::WriteEnv)),
-        ));
-        entries.push(("process-spawn".to_string(), Arc::new(process_spawn_builtin)));
-        entries.push(("caps-audit".to_string(), Arc::new(caps_audit_builtin)));
-    }
-
     env.register_builtins(entries);
     env.register_command(&cmd::bind::BIND, cmd::bind::bind_builtin);
     env.register_command(&read::READ, read::read_builtin);
@@ -187,9 +155,32 @@ pub fn init(env: &Env) {
     env.register_async_command(&serve::SERVE, serve::serve_builtin);
     #[cfg(feature = "sandbox")]
     {
-        env.register_async_builtin("strict", strict_builtin);
-        env.register_async_builtin("sandbox", sandbox::sandbox_builtin);
-        env.register_async_builtin("unsafe", sandbox::unsafe_builtin);
+        use cmd::security::{self, path_capability, text_capability};
+        env.register_command(&cmd::misc::CAPS_PROFILE, caps_profile_builtin);
+        env.register_command(&security::FS_READ, path_capability(ResourceHandle::ReadDir));
+        env.register_command(
+            &security::FS_WRITE,
+            path_capability(ResourceHandle::WriteDir),
+        );
+        env.register_command(&security::FS_READWRITE, security::fs_readwrite_builtin);
+        env.register_command(
+            &security::NET_CONNECT,
+            text_capability(ResourceHandle::NetworkSocket),
+        );
+        env.register_command(&security::NET_ALL, security::net_all_builtin);
+        env.register_command(
+            &security::ENV_READ,
+            text_capability(ResourceHandle::ReadEnv),
+        );
+        env.register_command(
+            &security::ENV_WRITE,
+            text_capability(ResourceHandle::WriteEnv),
+        );
+        env.register_command(&security::PROCESS_SPAWN, security::process_spawn_builtin);
+        env.register_command(&security::CAPS_AUDIT, security::caps_audit_builtin);
+        env.register_async_command(&security::STRICT, security::strict_builtin);
+        env.register_async_command(&sandbox::SANDBOX, sandbox::sandbox_builtin);
+        env.register_async_command(&sandbox::UNSAFE, sandbox::unsafe_builtin);
     }
     // `string` and `replace` are async so their validation and runtime errors
     // propagate as the stage exit status instead of being swallowed.

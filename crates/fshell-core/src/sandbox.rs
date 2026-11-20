@@ -30,7 +30,7 @@ pub enum SandboxMode {
 }
 
 /// Confinement profile describing kernel sandbox parameters.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SandboxProfile {
     pub mode: SandboxMode,
     /// Paths where file creation / modification is explicitly permitted.
@@ -39,6 +39,12 @@ pub struct SandboxProfile {
     pub deny_write_paths: Vec<PathBuf>,
     /// Whether network connections are permitted.
     pub allow_network: bool,
+}
+
+impl Default for SandboxProfile {
+    fn default() -> Self {
+        Self::new(SandboxMode::default())
+    }
 }
 
 impl SandboxProfile {

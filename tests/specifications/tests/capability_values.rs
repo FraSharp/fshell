@@ -176,6 +176,55 @@ async fn a_constructed_grant_admits_a_strict_command_and_caps_audit_reports_it()
     );
 }
 
+/// `caps-audit list` numbers the capabilities held, sorted: the number
+/// `caps-audit revoke` takes.
+#[cfg(feature = "sandbox")]
+#[tokio::test]
+async fn caps_audit_lists_the_held_capabilities_by_index() {
+    let env = Env::for_command();
+    fshell_builtins::init(&env);
+    {
+        let mut caps = env.caps.caps.write();
+        caps.held.clear();
+        caps.grant(ResourceHandle::ProcessSpawn);
+        caps.grant(ResourceHandle::NetworkAll);
+    }
+    let listed = |env: &Env| {
+        let env = env.clone();
+        async move {
+            let Val::List(rows) = value("$| caps-audit list |", &env).await else {
+                unreachable!("caps-audit list emits records")
+            };
+            rows.iter()
+                .map(|row| {
+                    let Val::Map(map) = row else {
+                        unreachable!("a listed capability is a record: {row:?}")
+                    };
+                    (
+                        map.get(&ustr::ustr("index")).cloned(),
+                        map.get(&ustr::ustr("capability")).map(Val::to_text),
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    let sorted = {
+        let mut names = vec![
+            ResourceHandle::ProcessSpawn.to_string(),
+            ResourceHandle::NetworkAll.to_string(),
+        ];
+        names.sort();
+        names
+    };
+    assert_eq!(
+        listed(&env).await,
+        vec![
+            (Some(Val::Int(1)), Some(sorted[0].clone())),
+            (Some(Val::Int(2)), Some(sorted[1].clone())),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn with_caps_reads_a_text_argument_as_a_capability_tag() {
     let env = strict_environment();

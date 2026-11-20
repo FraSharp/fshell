@@ -1,138 +1,178 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::error::BuiltinError;
+//! `sandbox` and `unsafe`: run one external command with the confinement
+//! asked for, whatever the configured policy is.
+
 use fshell_core::Diagnostic;
 use fshell_core::Val;
-use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
+use fshell_engine::command::{
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Signature, Value, ValueKind,
+};
 use fshell_engine::{Env, PipeSender, PipeStream};
 use fshell_sandbox::{SandboxMode, SandboxProfile};
 use std::sync::Arc;
 
-/// `sandbox [options] command …`: run an external command under an explicit
-/// kernel confinement, whatever the configured policy is.
-pub async fn sandbox_builtin(
-    in_rx: Option<PipeStream>,
-    args: Vec<Val>,
-    env: Env,
-    tx: PipeSender,
-    span: Option<Span>,
-) -> Result<(), Diagnostic> {
-    if args.is_empty() {
-        return Err("usage: sandbox [options] <command> [args...]
+const COMMAND: Positional = Positional {
+    name: "COMMAND",
+    kind: ValueKind::Text,
+    description: "The external command to run",
+    required: true,
+};
 
-Options:
-  --read-only-system, --deny-all  Block write mutations to system directories (default)
-  --isolated, --no-net            Block write mutations AND isolate network access
-  --allow-path <PATH>             Explicitly grant write access to specified path
-  --deny-path <PATH>              Explicitly deny write access to specified path
-  --allow-all, --off              Run command without OS sandbox confinement"
-            .into());
+const ARG: Positional = Positional {
+    name: "ARG",
+    kind: ValueKind::Any,
+    description: "An argument for COMMAND",
+    required: false,
+};
+
+const fn mode(
+    value: &'static str,
+    long: &'static str,
+    aliases: &'static [&'static str],
+    description: &'static str,
+) -> Flag {
+    Flag {
+        id: "mode",
+        short: None,
+        long: Some(long),
+        aliases,
+        value: FlagValue::Set(value),
+        description,
     }
-
-    let mut profile = SandboxProfile::default();
-    let mut arg_idx = 0;
-
-    while arg_idx < args.len() {
-        match &args[arg_idx] {
-            Val::String(s) if s == "--allow-all" || s == "--off" => {
-                profile.mode = SandboxMode::Off;
-                arg_idx += 1;
-            }
-            Val::String(s) if s == "--deny-all" || s == "--read-only-system" => {
-                profile.mode = SandboxMode::ReadOnlySystem;
-                arg_idx += 1;
-            }
-            Val::String(s) if s == "--isolated" || s == "--no-net" => {
-                profile.mode = SandboxMode::Isolated;
-                profile.allow_network = false;
-                arg_idx += 1;
-            }
-            Val::String(s) if s == "--monitor" => {
-                profile.mode = SandboxMode::Monitor;
-                arg_idx += 1;
-            }
-            Val::String(s) if s == "--prompt" => {
-                profile.mode = SandboxMode::Prompt;
-                arg_idx += 1;
-            }
-            Val::String(s) if s == "--allow-path" => {
-                if arg_idx + 1 < args.len() {
-                    let path_val = &args[arg_idx + 1];
-                    let path_str = path_val.to_text();
-                    profile
-                        .allow_write_paths
-                        .push(crate::utils::resolve_user_path(&path_str, &env));
-                    arg_idx += 2;
-                } else {
-                    return Err("sandbox: --allow-path requires a path argument".into());
-                }
-            }
-            Val::String(s) if s == "--deny-path" => {
-                if arg_idx + 1 < args.len() {
-                    let path_val = &args[arg_idx + 1];
-                    let path_str = path_val.to_text();
-                    profile
-                        .deny_write_paths
-                        .push(crate::utils::resolve_user_path(&path_str, &env));
-                    arg_idx += 2;
-                } else {
-                    return Err("sandbox: --deny-path requires a path argument".into());
-                }
-            }
-            _ => break,
-        }
-    }
-
-    if arg_idx >= args.len() {
-        return Err(
-            Diagnostic::for_code(ErrorCode::MissingArgument, "sandbox: missing command")
-                .maybe_with_span(span),
-        );
-    }
-
-    let name = match &args[arg_idx] {
-        Val::String(s) => s.clone(),
-        other => {
-            return Err(BuiltinError::InvalidArgument {
-                cmd: "sandbox".into(),
-                arg: format!("expected command name, got {other:?}"),
-                span,
-            }
-            .into());
-        }
-    };
-    let cmd_args: Vec<Val> = args[arg_idx + 1..].to_vec();
-    confined(&name, cmd_args, profile, in_rx, env, tx, span).await
 }
 
-/// `unsafe command …`: run an external command with no kernel confinement.
-pub async fn unsafe_builtin(
+const fn path(id: &'static str, long: &'static str, description: &'static str) -> Flag {
+    Flag {
+        id,
+        short: None,
+        long: Some(long),
+        aliases: &[],
+        value: FlagValue::Required(Value {
+            name: "PATH",
+            kind: ValueKind::Path,
+        }),
+        description,
+    }
+}
+
+pub static SANDBOX: CommandSpec = CommandSpec {
+    name: "sandbox",
+    aliases: &[],
+    summary: "Run an external command confined by the kernel",
+    description: "Runs COMMAND under Landlock on Linux or a Seatbelt profile on macOS, with \
+        the confinement its options give, whatever `sandbox_mode` says. By default system \
+        directories and sensitive files are read-only and the network is open; `--isolated` \
+        closes the network too. Where the kernel offers no sandbox the command is refused.",
+    signature: Signature {
+        flags: &[
+            mode(
+                "read-only-system",
+                "read-only-system",
+                &["deny-all"],
+                "Writes outside the working directory and temporary paths are refused (the default)",
+            ),
+            mode(
+                "isolated",
+                "isolated",
+                &["no-net"],
+                "The same, and no network",
+            ),
+            mode(
+                "monitor",
+                "monitor",
+                &[],
+                "Print the profile, then run read-only-system",
+            ),
+            mode("prompt", "prompt", &[], "The same as read-only-system"),
+            mode("off", "allow-all", &["off"], "No confinement"),
+            path("allow", "allow-path", "Also allow writes under PATH"),
+            path("deny", "deny-path", "Refuse writes under PATH"),
+        ],
+        positionals: &[COMMAND],
+        rest: Some(ARG),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[
+        Example {
+            input: "sandbox ./install.sh",
+            explanation: "Run a script that cannot touch system directories.",
+        },
+        Example {
+            input: "sandbox --isolated --allow-path build make",
+            explanation: "Build with no network, writing only under `build` too.",
+        },
+    ],
+    related: &["unsafe", "strict"],
+    contract: Contract::NONE,
+};
+
+pub static UNSAFE: CommandSpec = CommandSpec {
+    name: "unsafe",
+    aliases: &[],
+    summary: "Run an external command unconfined",
+    description: "Runs COMMAND with no kernel confinement, even when `sandbox_mode` or \
+        `sandbox_all` would confine it. The destructive-command guard still applies.",
+    signature: Signature {
+        positionals: &[COMMAND],
+        rest: Some(ARG),
+        options: OptionSyntax::Leading,
+        ..Signature::NONE
+    },
+    examples: &[Example {
+        input: "unsafe ./setup.sh",
+        explanation: "Run a script outside the configured sandbox.",
+    }],
+    related: &["sandbox"],
+    contract: Contract::NONE,
+};
+
+pub async fn sandbox_builtin(
     in_rx: Option<PipeStream>,
-    args: Vec<Val>,
+    args: Arguments,
     env: Env,
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    if args.is_empty() {
-        return Err("usage: unsafe <command> [args...]".into());
-    }
-
-    let name = match &args[0] {
-        Val::String(s) => s.clone(),
-        other => {
-            return Err(BuiltinError::InvalidArgument {
-                cmd: "unsafe".into(),
-                arg: format!("expected command name, got {other:?}"),
-                span,
-            }
-            .into());
-        }
+    let mut profile = SandboxProfile::new(match args.text("mode") {
+        Some("isolated") => SandboxMode::Isolated,
+        Some("monitor") => SandboxMode::Monitor,
+        Some("prompt") => SandboxMode::Prompt,
+        Some("off") => SandboxMode::Off,
+        _ => SandboxMode::ReadOnlySystem,
+    });
+    let paths = |id: &str| {
+        args.values(id)
+            .iter()
+            .map(|path| crate::utils::resolve_user_path(&path.to_text(), &env))
+            .collect::<Vec<_>>()
     };
-    let cmd_args: Vec<Val> = args[1..].to_vec();
+    profile.allow_write_paths = paths("allow");
+    profile.deny_write_paths = paths("deny");
+    let name = args
+        .operand("COMMAND")
+        .map(Val::to_text)
+        .unwrap_or_default();
+    confined(&name, args.rest().to_vec(), profile, in_rx, env, tx, span).await
+}
+
+pub async fn unsafe_builtin(
+    in_rx: Option<PipeStream>,
+    args: Arguments,
+    env: Env,
+    tx: PipeSender,
+    span: Option<Span>,
+) -> Result<(), Diagnostic> {
+    let name = args
+        .operand("COMMAND")
+        .map(Val::to_text)
+        .unwrap_or_default();
     let profile = SandboxProfile::new(SandboxMode::Off);
-    confined(&name, cmd_args, profile, in_rx, env, tx, span).await
+    confined(&name, args.rest().to_vec(), profile, in_rx, env, tx, span).await
 }
 
 async fn confined(

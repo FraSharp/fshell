@@ -653,25 +653,26 @@ these builtins are compiled out unless their feature is enabled: the default bui
 
 ### sandbox & capabilities (`feature = "sandbox"`)
 
-builtins for managing the capability security subsystem:
-- `caps-profile`: loads or inspects YAML capability profiles (`caps.yaml`).
-- `caps-audit`: displays the audit log of all capability checks.
-- `strict`: toggles strict capability authorization.
-- `sandbox <profile> <command>`: executes a command inside a Landlock (Linux) or SBPL (macOS) sandbox.
-- `fs-read`, `fs-write`, `fs-readwrite`: path capability helpers.
-- `net-connect`, `net-all`: network capability helpers.
-- `env-read`, `env-write`: environment variable capability helpers.
-- `process-spawn`: process spawning capability helper.
-- `unsafe`: runs an operation bypassing reactive query safety checks.
+builtins for managing the capability security subsystem (see `SECURITY.md`):
+- `caps-profile [PROFILE]`: lists the profiles in the nearest `.fsh/caps.yaml`, or grants one.
+- `caps-audit`: the audit log of every capability decision; `caps-audit list` emits one record per capability held (`index`, `capability`), `caps-audit revoke N` revokes one, and `caps-audit clean` forgets the saved grants.
+- `strict on`, `strict off`, `strict COMMAND ARG...`: enforce capabilities for the session, stop, or enforce them for one command.
+- `sandbox [--isolated | --monitor | --allow-all] [--allow-path PATH] [--deny-path PATH] COMMAND ARG...`: runs an external command under Landlock (Linux) or Seatbelt (macOS); system directories are read-only and the network stays open unless `--isolated` closes it.
+- `unsafe COMMAND ARG...`: runs an external command with no kernel confinement; the destructive-command guard still applies.
+- `fs-read`, `fs-write`, `fs-readwrite PATH`, `net-connect HOST`, `net-all`, `env-read NAME`, `env-write NAME`, `process-spawn`: emit capability values for `with caps(...)`.
 
 ### secrets vault (`feature = "vault"`)
 
-local encrypted secrets management backed by system keychains or AES-256-GCM:
+credentials and TOTP secrets in `vault.enc` in the configuration directory,
+encrypted with keys derived from a master password; `vault unlock` holds them in
+memory for the session and `vault lock` drops them:
 
 ```fsh
-vault set API_KEY "secret_value"
-vault get API_KEY
-vault list
+vault init                                  # create it, asking for a master password
+vault add github -u octo --gen -t work      # an entry with a generated password
+vault list | map name username              # one record per entry, secrets masked
+vault totp github                           # the current TOTP code
+vault gen --passphrase -w 6                 # a passphrase, nothing stored
 ```
 
 ### ai assistant (`feature = "ai"`)
@@ -682,7 +683,7 @@ natural language translation and shell assistant:
 ai "find all files larger than 100mb modified in the last 2 days"
 ai --run "show disk usage by directory"     # execute without confirmation
 ai --explain "ls | filter size > 1000 | sort size desc"
-ai chat
+ai --chat                                   # or `ai` alone: a conversation
 ```
 
 ### replace

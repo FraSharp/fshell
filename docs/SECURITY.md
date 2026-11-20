@@ -242,7 +242,7 @@ profiles:
 `caps-profile build` lists a profile's capabilities from `.fsh/caps.yaml` and grants them once you confirm. the session's grants are managed with:
 
 ```fsh
-caps-audit list         # the capabilities the session holds, numbered
+caps-audit list         # one record per capability held: index, capability
 caps-audit revoke 2     # revoke one, and remove it from the saved grants
 caps-audit clean        # forget every saved grant
 caps-audit              # the audit log of granted and denied requests
