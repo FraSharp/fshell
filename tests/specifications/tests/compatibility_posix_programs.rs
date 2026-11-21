@@ -189,4 +189,206 @@ printf '%s %s %s\n' "$(kind main.rs)" "$(kind tool.py)" "$(kind notes.pdf)""##,
 printf '%s %s\n' "${text/foo/qux}" "${text//foo/qux}""##,
     )
     .bash_only();
+    // Parameter operators, loops of every kind, field splitting on a custom IFS and
+    // the `test` operators in one `set -e` program.
+    expansion_loops_and_field_splitting: Case::posix(
+        r##"set -e
+VAR="production_database_replica"
+printf '%s|%s|%s|%s|%s|%s\n' "${VAR#production_}" "${VAR##*_}" "${VAR%_replica}" "${VAR%%_*}" "${#VAR}" "${UNSET_VAR:-fallback}"
+X=15
+Y=30
+RESULT=$(( Z = (X * 2 == Y) ? Y + 10 : 0 ))
+printf '%s %s\n' "$RESULT" "$Z"
+ACC=0
+for i in 1 2 3 4 5; do
+    ACC=$((ACC + i))
+done
+COUNT=5
+WHILE_ACC=0
+while [ "$COUNT" -gt 0 ]; do
+    WHILE_ACC=$((WHILE_ACC + COUNT))
+    COUNT=$((COUNT - 1))
+done
+UNTIL_COUNT=0
+until [ "$UNTIL_COUNT" -ge 4 ]; do
+    UNTIL_COUNT=$((UNTIL_COUNT + 1))
+done
+printf '%s %s %s\n' "$ACC" "$WHILE_ACC" "$UNTIL_COUNT"
+IFS=":"
+DATA="alpha:beta:gamma:delta"
+set -- $DATA
+printf '<%s>' "$@"
+printf ' %s\n' "$#"
+unset IFS
+test -n "hello"
+test ! -z "world"
+test 10 -lt 20 -a 20 -gt 10
+test 5 -le 5 -a 5 -ge 5
+test "abc" != "def"
+printf 'tests-ok\n'"##,
+    )
+    .exact_stderr();
+    // Pipelines of standard utilities, a redirected group, here-documents with and
+    // without tab stripping, and a subshell's private state.
+    pipelines_and_redirects_program: Case::posix(
+        r##"res=$(printf "%s\n" 50 10 40 20 30 | sort -n | grep -E '^[1-4]0$' | head -n 3 | tr '\n' ',')
+printf '%s\n' "$res"
+{
+    echo "header_row"
+    echo "data_row_1"
+    echo "data_row_2"
+} > compound_out.txt
+printf 'lines=%s\n' "$(wc -l < compound_out.txt | tr -d ' ')"
+ITEM="widget"
+PRICE="99"
+cat << EOF > receipt.txt
+item: $ITEM
+price: \$$PRICE
+EOF
+cat receipt.txt
+cat <<- EOF > tab_test.txt
+	line_one
+	line_two
+EOF
+cat tab_test.txt
+PARENT_VAL="unchanged"
+(
+    PARENT_VAL="modified_in_subshell"
+    cd /
+    printf '%s %s\n' "$PARENT_VAL" "$(pwd)"
+)
+printf '%s\n' "$PARENT_VAL"
+producer() {
+    printf "msg_alpha\n"
+    printf "msg_beta\n"
+    printf "msg_gamma\n"
+}
+producer | grep beta"##,
+    )
+    .exact_stderr();
+    // `getopts` over explicit arguments, then files the program writes and runs.
+    option_parsing_and_file_tests: Case::posix(
+        r##"TARGET="release"
+VERBOSE=0
+PREFIX="/usr/local"
+VERSION="1.0.0"
+OPTIND=1
+while getopts "t:p:vV:" opt -t debug -p /opt/app -v -V 2.1.0; do
+    case "$opt" in
+        t) TARGET="$OPTARG" ;;
+        p) PREFIX="$OPTARG" ;;
+        v) VERBOSE=1 ;;
+        V) VERSION="$OPTARG" ;;
+        \?) exit 1 ;;
+    esac
+done
+printf '%s %s %s %s\n' "$TARGET" "$PREFIX" "$VERBOSE" "$VERSION"
+mkdir -p build/bin build/etc
+printf "app_name=%s\nversion=%s\ntarget=%s\nprefix=%s\n" "fshell" "$VERSION" "$TARGET" "$PREFIX" > build/manifest.ini
+test -f build/manifest.ini && grep 'version=' build/manifest.ini
+grep 'target=' build/manifest.ini
+printf "#!/bin/sh\necho 'running %s v%s'\n" "fshell" "$VERSION" > build/bin/stub
+chmod +x build/bin/stub
+test -x build/bin/stub && printf 'executable\n'
+build/bin/stub"##,
+    )
+    .exact_stderr();
+    // A `read` loop splits records on a custom IFS and feeds arithmetic.
+    csv_aggregation: Case::posix(
+        r##"cat << 'EOF' > servers.csv
+srv-web-01,us-east,running,128
+srv-web-02,us-west,stopped,64
+srv-db-01,us-east,running,512
+srv-db-02,eu-central,running,512
+srv-cache-01,us-east,running,256
+EOF
+TOTAL_RAM=0
+RUNNING_COUNT=0
+while IFS="," read -r name region status ram; do
+    if [ "$status" = "running" ]; then
+        RUNNING_COUNT=$((RUNNING_COUNT + 1))
+        TOTAL_RAM=$((TOTAL_RAM + ram))
+    fi
+done < servers.csv
+printf "SUMMARY_RUNNING=%04d\nSUMMARY_RAM=%d_GB\n" "$RUNNING_COUNT" "$TOTAL_RAM" > report.txt
+cat report.txt
+grep 'us-east' servers.csv | cut -d',' -f4 | sort -n | tail -n 1"##,
+    )
+    .exact_stderr();
+    // Recursive functions inside command substitutions, IFS-split rows and `case`
+    // patterns.
+    recursion_and_dispatch: Case::posix(
+        r##"factorial() {
+    n="$1"
+    if [ "$n" -le 1 ]; then
+        echo 1
+    else
+        sub=$((n - 1))
+        prev=$(factorial "$sub")
+        echo $((n * prev))
+    fi
+}
+fib() {
+    n="$1"
+    if [ "$n" -le 0 ]; then
+        echo 0
+    elif [ "$n" -eq 1 ]; then
+        echo 1
+    else
+        f1=$(fib $((n - 1)))
+        f2=$(fib $((n - 2)))
+        echo $((f1 + f2))
+    fi
+}
+printf '%s %s\n' "$(factorial 5)" "$(fib 6)"
+MATRIX="1:2:3|4:5:6|7:8:9"
+DIAG_SUM=0
+OLD_IFS="$IFS"
+IFS="|"
+for row in $MATRIX; do
+    IFS=":"
+    set -- $row
+    case "$1" in
+        1) DIAG_SUM=$((DIAG_SUM + $1)) ;;
+        4) DIAG_SUM=$((DIAG_SUM + $2)) ;;
+        7) DIAG_SUM=$((DIAG_SUM + $3)) ;;
+    esac
+    IFS="|"
+done
+IFS="$OLD_IFS"
+printf 'diag=%s\n' "$DIAG_SUM"
+classify_file() {
+    path="$1"
+    case "$path" in
+        *.tar.gz|*.tgz) echo "compressed_archive" ;;
+        *.rs|*.c|*.go)  echo "source_code" ;;
+        *.json|*.yaml)  echo "config_file" ;;
+        *)              echo "unknown" ;;
+    esac
+}
+for f in release.tar.gz main.rs settings.json README.md; do classify_file "$f"; done"##,
+    )
+    .exact_stderr();
+    // The comma operator and chained assignments are bash's: dash rejects them.
+    arithmetic_comma_sequences: Case::posix(
+        r##"X=15
+Y=30
+RESULT=$(( Z = (X * 2 == Y) ? Y + 10 : 0, Z * 2 ))
+printf '%s\n' "$RESULT"
+val=$((x = 10, y = 20, x > 5 ? y * 2 : 0))
+printf '%s\n' "$val""##,
+    )
+    .bash_posix_only()
+    .exact_stderr();
+    // A function recurses through its own positional parameters.
+    recursive_countdown: Case::posix(
+        r##"countdown() {
+    if [ $1 -gt 0 ]; then
+        echo $1
+        countdown $(( $1 - 1 ))
+    fi
+}
+countdown 3"##,
+    )
+    .exact_stderr();
 }

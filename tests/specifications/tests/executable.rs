@@ -18,6 +18,8 @@ mod compatibility_dispatch;
 mod compatibility_native_bindings;
 mod compatibility_native_control_flow;
 mod compatibility_native_words;
+mod compatibility_posix_builtins;
+mod compatibility_posix_islands;
 mod compatibility_posix_programs;
 mod compatibility_record_fields;
 mod compatibility_redirection;

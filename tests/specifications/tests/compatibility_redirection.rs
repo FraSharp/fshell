@@ -193,4 +193,41 @@ compatibility_cases! {
         Case::posix("diff <(printf 'a\\n') <(printf 'a\\n') && emit --stdout same")
             .bash_only()
             .expect_engine(Engine::Posix);
+    // `<<-` strips leading tabs from the body and from the delimiter line.
+    heredoc_dash_strips_leading_tabs: Case::posix(
+        r##"cat <<- EOF
+	one
+		two
+	EOF"##,
+    )
+    .exact_stderr();
+    redirection_forms_write_append_and_group: Case::posix(
+        r##"echo "hello world" > out.txt
+res=$(cat out.txt)
+printf '%s\n' "$res"
+echo line1 > app.txt
+echo line2 >> app.txt
+cat app.txt
+{ echo foo; echo bar; } > grp.txt
+cat grp.txt"##,
+    )
+    .exact_stderr();
+    // The references disagree on the failing status, so only that the command
+    // failed is observed.
+    a_missing_input_file_fails_the_command: Case::posix(
+        r##"cat < nonexistent_path_xyz
+[ $? -ne 0 ] && echo failed"##,
+    );
+    a_subshell_keeps_its_directory_and_variables_but_its_files_persist: Case::posix(
+        r##"start=$(pwd)
+(
+  X=inner
+  cd /
+  echo "inside subshell" > "$start/sub.out"
+)
+test -z "$X" && echo x-unset
+[ "$(pwd)" = "$start" ] && echo same-dir
+cat sub.out"##,
+    )
+    .exact_stderr();
 }

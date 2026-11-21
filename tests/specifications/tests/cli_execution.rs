@@ -378,6 +378,56 @@ fn posix_shebang_selects_the_file_frontend_without_a_mode_flag() -> io::Result<(
 }
 
 #[test]
+fn a_shebang_names_the_frontend_that_runs_the_file() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (name, body, stdout, routing) in [
+        (
+            "bash.sh",
+            &b"#!/bin/bash\nprintf 'bash-ok\\n'\n"[..],
+            &b"bash-ok\n"[..],
+            &b"engine=posix reason=posix-shebang\n"[..],
+        ),
+        (
+            "native.fsh",
+            &b"#!/usr/bin/env fsh\nlet answer = 42\necho $answer\n"[..],
+            &b"42\n"[..],
+            &b"engine=native reason=native-safe\n"[..],
+        ),
+    ] {
+        let file = fixture.create_file(name, body)?;
+        let trace = format!("routing-{name}");
+        let output = command(&fixture)?
+            .env("FSH_ENGINE_TRACE", fixture.workspace().join(&trace))
+            .arg(file)
+            .run()
+            .expect("shebang script execution");
+        assert_output(&output, 0, stdout, b"");
+        assert_eq!(fixture.read_file(&trace)?, routing, "{name}");
+    }
+    fixture.close()
+}
+
+/// A script file reaches its arguments as `$1`, `$2` in the native language,
+/// and a POSIX island in it sees the same values as bindings.
+#[test]
+fn a_native_script_file_passes_its_arguments_to_its_posix_islands() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let file = fixture.create_file(
+        "arguments.fsh",
+        b"let first = $1\nlet second = $2\nlet count = 42\n\
+          sh {\n    test \"$first\" = foo\n    test \"$second\" = bar\n    \
+          printf 'ARGS_VERIFIED:%s:%s:%s\\n' \"$first\" \"$second\" \"$count\"\n}\n",
+    )?;
+    let output = command(&fixture)?
+        .arg(file)
+        .args(["foo", "bar"])
+        .run()
+        .expect("native script execution");
+    assert_output(&output, 0, b"ARGS_VERIFIED:foo:bar:42\n", b"");
+    fixture.close()
+}
+
+#[test]
 fn auto_mode_keeps_native_safe_input_in_the_native_frontend() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let trace = fixture.workspace().join("routing");

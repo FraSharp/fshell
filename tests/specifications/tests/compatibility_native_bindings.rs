@@ -93,6 +93,12 @@ compatibility_cases! {
         "top nested\n",
         0,
     );
+    member_access_reads_integers_and_lists_from_a_nested_record: Case::native(
+        "let user = {name: \"Ferris\", metadata: {role: \"admin\", level: 42}, tags: [\"rust\", \"shell\"]}\n\
+         let level = $user.metadata.level; let tags = $user.tags; echo $level $tags",
+        "42 [rust, shell]\n",
+        0,
+    );
     // A binding never shadows the command of the same name.
     a_binding_does_not_shadow_a_command: Case::native(
         "let emit = 3; emit --stdout ran; echo $emit",

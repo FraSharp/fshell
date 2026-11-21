@@ -136,4 +136,122 @@ compatibility_cases! {
         Case::posix_only("export TMPE=1; TMPE=2 /usr/bin/printenv TMPE; /usr/bin/printenv TMPE");
     suffix_assignment_does_not_set_variable:
         Case::posix_only("argvdump n=1 > /dev/null; argvdump \"${n:-unset}\"");
+    // --- pathname expansion and parameter errors -----------------------
+    // `set -f` leaves a pattern as text, and `set +f` restores expansion, which
+    // still skips a hidden file.
+    noglob_disables_pathname_expansion: Case::posix(
+        r##": > a.txt
+: > b.txt
+: > .hidden.txt
+set -f
+printf '<%s>\n' *.txt
+set +f
+printf '<%s>\n' *.txt"##,
+    )
+    .exact_stderr();
+    // `${name?word}` fails only for an unset name; `:?` fails for an empty one
+    // too. The references disagree on the status of the failing shell, so the
+    // failure runs in a subshell and only that it failed is observed.
+    question_accepts_an_empty_value: Case::posix(
+        r##"EMPTY=
+: "${EMPTY?must-not-fail}"
+printf 'ran\n'"##,
+    )
+    .exact_stderr();
+    question_fails_the_expansion: Case::posix(
+        r##"( : "${UNSET_NAME?missing}"; printf 'after\n' ) 2>/dev/null
+[ $? -ne 0 ] && printf 'failed\n'
+( : "${UNSET_NAME:?missing}"; printf 'after\n' ) 2>/dev/null
+[ $? -ne 0 ] && printf 'failed\n'
+EMPTY=
+( : "${EMPTY:?missing}"; printf 'after\n' ) 2>/dev/null
+[ $? -ne 0 ] && printf 'failed\n'"##,
+    );
+    // --- arithmetic ------------------------------------------------------
+    // Division and remainder truncate toward zero.
+    arithmetic_precedence_and_grouping: Case::posix(
+        r##"printf '%s %s %s %s\n' "$(( 2 + 3 * 4 ))" "$(( (2 + 3) * 4 ))" "$(( 100 / 3 ))" "$(( 100 % 3 ))"
+printf '%s %s\n' "$(( -7 / 2 ))" "$(( -7 % 3 ))""##,
+    )
+    .exact_stderr();
+    arithmetic_bitwise_and_shifts: Case::posix(
+        r##"printf '%s %s %s %s %s %s\n' "$(( 1 << 8 ))" "$(( 256 >> 4 ))" "$(( 0xFF & 0x0F ))" "$(( 0xF0 | 0x0F ))" "$(( 0xFF ^ 0x0F ))" "$(( ~0 ))""##,
+    )
+    .exact_stderr();
+    arithmetic_conditional_and_compound_assignment: Case::posix(
+        r##"x=10
+printf '%s %s\n' "$(( 1 ? 42 : 99 ))" "$(( 0 ? 42 : 99 ))"
+printf '%s %s\n' "$(( x += 5 ))" "$x"
+printf '%s %s %s\n' "$(( x -= 3 ))" "$(( x *= 2 ))" "$x""##,
+    )
+    .exact_stderr();
+    arithmetic_hex_and_octal_constants: Case::posix(
+        r##"printf '%s %s\n' "$(( 0x2A ))" "$(( 052 ))""##,
+    )
+    .exact_stderr();
+    arithmetic_chained_ternary_assignment: Case::posix(
+        r##"X=15
+Y=30
+RESULT=$(( Z = (X * 2 == Y) ? Y + 10 : 0 ))
+printf '%s %s\n' "$RESULT" "$Z""##,
+    )
+    .exact_stderr();
+    // `base#digits` and `**` are bash's: dash rejects both.
+    arithmetic_radix_and_power: Case::posix(
+        r##"printf '%s %s\n' "$(( 2#101010 ))" "$(( 2 ** 10 ))""##,
+    )
+    .bash_posix_only()
+    .exact_stderr();
+    // A failing expansion ends the command list it is in; the subshell contains it
+    // because the references disagree on the status of the failing shell.
+    arithmetic_division_by_zero_fails_the_expansion: Case::posix(
+        r##"( printf '%s\n' "$((10 / 0))"; printf 'after\n' ) 2>/dev/null
+[ $? -ne 0 ] && printf 'failed\n'
+( printf '%s\n' "$((10 % 0))"; printf 'after\n' ) 2>/dev/null
+[ $? -ne 0 ] && printf 'failed\n'"##,
+    );
+    // A variable's text is evaluated as an expression, and an error in it is an
+    // error, not zero.
+    arithmetic_error_in_a_variables_expression_is_not_zero: Case::posix(
+        r##"EXPR='10 / 0'
+( printf '%s\n' "$((EXPR + 1))"; printf 'after\n' ) 2>/dev/null
+[ $? -ne 0 ] && printf 'failed\n'"##,
+    )
+    .bash_posix_only();
+    arithmetic_evaluates_a_variables_expression: Case::posix(
+        r##"EXPR='3 * 4'
+printf '%s\n' "$((EXPR + 1))""##,
+    )
+    .bash_posix_only()
+    .exact_stderr();
+    // POSIX leaves an out-of-range octal constant open and the references
+    // disagree; fsh refuses it rather than wrapping silently.
+    arithmetic_out_of_range_octal_is_an_error: Case::native(
+        r##"printf '%s\n' "$((077777777777777777777777))"
+echo after"##,
+        "",
+        1,
+    )
+    .engines(&[Engine::Posix])
+    .expect_diagnostic();
+    // --- substitution forms ----------------------------------------------
+    command_substitutions_nest_in_both_syntaxes: Case::posix(
+        r##"echo $(echo $(echo deeply $(echo nested)))
+echo `echo hello `"##,
+    )
+    .exact_stderr();
+    // `${name:offset:length}` is bash's; offset and length are arithmetic and a
+    // negative length counts back from the end.
+    substrings_take_arithmetic_offsets_and_negative_lengths: Case::posix(
+        r##"STR="abcdefghij"
+echo ${STR:2:4} ${STR:5} ${STR:1+1:2} "${STR: -2}" ${STR:2:-1}"##,
+    )
+    .bash_posix_only()
+    .exact_stderr();
+    a_negative_length_over_the_positionals_is_an_error: Case::posix(
+        r##"set -- a b c
+( echo ${@:1:-1}; echo after ) 2>/dev/null
+[ $? -ne 0 ] && echo failed"##,
+    )
+    .bash_posix_only();
 }

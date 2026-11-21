@@ -3,17 +3,15 @@
 //! Declared once in `tests/integration.rs`; test modules import it with
 //! `use crate::common;` and use `common::*`.
 
-#![allow(clippy::await_holding_lock, unused_imports, dead_code)]
+#![allow(clippy::await_holding_lock, unused_imports)]
 
 pub mod assertions;
-pub mod context;
 pub mod fixtures;
 pub mod guard;
 pub mod subprocess;
 
 // Re-export everything test files need.
 pub use assertions::*;
-pub use context::TestContext;
 pub use fixtures::*;
 pub use guard::{CwdGuard, EnvVarGuard, ProcessLockGuard};
 pub use subprocess::{FshCmd, FshOutput};

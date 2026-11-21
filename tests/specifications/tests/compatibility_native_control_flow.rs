@@ -98,6 +98,54 @@ compatibility_cases! {
         "3\n",
         0,
     );
+    // A function body runs every statement in order; a trailing `return`
+    // does not hide the output that came before it.
+    a_function_body_runs_each_command_in_order: native(
+        "fn lines() {\n    echo first\n    echo second\n}\nlines",
+        "first\nsecond\n",
+        0,
+    );
+    output_before_a_return_is_kept: native(
+        "fn lines() {\n    echo first\n    echo second\n    return 0\n}\nlines",
+        "first\nsecond\n",
+        0,
+    );
+    // A call used as a value is the `return` value, computed from the
+    // parameters.
+    a_call_as_a_value_is_the_returned_value: native(
+        "fn volume(width, height, depth) {\n    let base = ($width * $height)\n    let vol = ($base * $depth)\n    return $vol\n}\n\
+         let a = volume 3 4 5; let b = volume 10 2 3; echo $a $b",
+        "60 60\n",
+        0,
+    );
+    // A control transfer inside an `if` used as a value leaves the enclosing
+    // function, loop or shell instead of being dropped.
+    return_inside_a_value_if_leaves_the_function: native(
+        "fn g() {\n    let x = if true { return 7 } else { 2 }\n    return 0\n}\nlet r = g; echo $r",
+        "7\n",
+        0,
+    );
+    return_inside_a_nested_value_expression_leaves_the_function: native(
+        "fn g() {\n    let x = 1 + (if true { return 41 } else { 2 })\n    return 0\n}\nlet r = g; echo $r",
+        "41\n",
+        0,
+    );
+    break_inside_a_value_if_leaves_the_loop: native(
+        "let total = 0\nfor i in [1, 2, 3] {\n    let ignored = if $i == 2 { break } else { 0 }\n    total = ($total + $i)\n}\necho $total",
+        "1\n",
+        0,
+    );
+    exit_inside_a_value_if_leaves_the_shell: native(
+        "let x = if true { exit 9 } else { 2 }\necho after",
+        "",
+        9,
+    );
+    // A `let` in a loop body reads a string transformed by a modifier.
+    for_applies_a_case_modifier_to_each_item: native(
+        "let collected = \"\"\nfor item in [\"alpha\", \"beta\", \"gamma\"] {\n    let upper = ${item:u}\n    collected = ($collected + $upper)\n}\necho $collected",
+        "ALPHABETAGAMMA\n",
+        0,
+    );
     // `local` shadows a global for the call only; neither the shadow nor a
     // new local survives the call.
     locals_shadow_globals_without_leaking: native(
@@ -174,6 +222,15 @@ compatibility_cases! {
          match $m { {name: \"test\"} => { echo exact }, _ => { echo extra-fields } }\n\
          match $m { {name: \"test\", ..} => { echo rest } }",
         "exact\nextra-fields\nrest\n",
+        0,
+    );
+    // An arm body is a block: a `let` of an existing name in it updates that
+    // name for the code after the `match`.
+    match_arms_update_the_enclosing_binding: native(
+        "let desc = \"\"\nlet code = 404\n\
+         match $code { 200 => { let desc = \"OK\" }, 404 => { let desc = \"Not Found\" }, _ => { let desc = \"Unknown\" } }\n\
+         echo $desc",
+        "Not Found\n",
         0,
     );
     match_without_a_fitting_arm_is_a_failure: native(

@@ -55,50 +55,9 @@ impl CwdGuard {
         }
     }
 
-    /// Switch the working directory to an existing path, restoring on drop.
-    pub fn switch_to<P: AsRef<Path>>(path: P) -> Self {
-        let lock = ProcessLockGuard::acquire();
-        let original_cwd = std::env::current_dir()
-            .and_then(|p| p.canonicalize())
-            .unwrap_or_else(|_| PathBuf::from("/"));
-        let target = path
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| path.as_ref().to_path_buf());
-        std::env::set_current_dir(&target).expect("failed to switch current dir");
-
-        Self {
-            _lock: lock,
-            original_cwd,
-            current_cwd: target,
-            _temp_dir: None,
-        }
-    }
-
     /// The active directory path under this guard.
     pub fn path(&self) -> &Path {
         &self.current_cwd
-    }
-
-    /// Create a file with contents relative to the guard's directory.
-    pub fn create_file<P: AsRef<Path>>(
-        &self,
-        rel_path: P,
-        content: &str,
-    ) -> std::io::Result<PathBuf> {
-        let full_path = self.current_cwd.join(rel_path);
-        if let Some(parent) = full_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&full_path, content)?;
-        Ok(full_path)
-    }
-
-    /// Create a subdirectory relative to the guard's directory.
-    pub fn create_dir<P: AsRef<Path>>(&self, rel_path: P) -> std::io::Result<PathBuf> {
-        let full_path = self.current_cwd.join(rel_path);
-        std::fs::create_dir_all(&full_path)?;
-        Ok(full_path)
     }
 }
 
@@ -130,15 +89,6 @@ impl EnvVarGuard {
             self.original_vars.insert(key.to_string(), original);
         }
         fshell_core::set_var(key, value);
-    }
-
-    /// Remove an environment variable, recording its previous state.
-    pub fn remove(&mut self, key: &str) {
-        if !self.original_vars.contains_key(key) {
-            let original = std::env::var(key).ok();
-            self.original_vars.insert(key.to_string(), original);
-        }
-        fshell_core::remove_var(key);
     }
 }
 

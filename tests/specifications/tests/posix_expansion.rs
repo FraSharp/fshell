@@ -364,6 +364,19 @@ fn substrings_count_characters_and_a_negative_length_counts_from_the_end() {
 }
 
 #[test]
+fn length_counts_characters_not_bytes() {
+    let env = environment();
+    env.vars
+        .write()
+        .insert("value".into(), Val::String("🦀🦀".into()));
+    assert_eq!(fields("${#value}", &env), ["2"]);
+    env.vars
+        .write()
+        .insert("value".into(), Val::String("hello world".into()));
+    assert_eq!(fields("${#value}", &env), ["11"]);
+}
+
+#[test]
 fn prefix_and_suffix_patterns_select_shortest_or_longest_matches() {
     let env = environment();
     env.vars

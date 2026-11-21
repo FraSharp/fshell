@@ -822,3 +822,21 @@ async fn declare_printing_a_missing_variable_is_a_failure() {
         b"",
     );
 }
+
+#[tokio::test]
+async fn a_posix_function_lives_in_the_posix_table_not_the_native_one() {
+    let env = environment();
+    assert_capture(
+        capture(
+            "greet() { printf hello; }; greet",
+            &env,
+            &EvalConfig::default(),
+        )
+        .await
+        .expect("function definition and call"),
+        0,
+        b"hello",
+    );
+    assert!(env.posix_fns.read().contains_key("greet"));
+    assert!(!env.fns.read().contains_key("greet"));
+}

@@ -200,4 +200,28 @@ compatibility_cases! {
     );
     subshell_is_a_pipeline_stage:
         Case::posix_only("(emit --stdout a; emit --stdout b) | /usr/bin/sort -r");
+    brace_group_runs_in_the_current_shell: Case::posix(
+        r##"X=original
+{ X=modified; echo brace: $X; }
+echo parent: $X"##,
+    )
+    .exact_stderr();
+    pipeline_stage_assignments_stay_in_the_stage: Case::posix(
+        r##"VAR=initial
+echo hello | { VAR=mutated; }
+printf '%s\n' "$VAR""##,
+    )
+    .exact_stderr();
+    pipelines_run_through_substitutions_functions_and_groups: Case::posix(
+        r##"res=$(printf "%s\n" apple banana cherry | grep an)
+printf '%s\n' "$res"
+res=$(printf "%s\n" 30 10 20 | sort -n | head -n 1)
+printf '%s\n' "$res"
+gen() { echo alpha; echo beta; echo gamma; }
+res=$(gen | grep bet)
+printf '%s\n' "$res"
+res=$({ echo line1; echo line2; } | grep 2)
+printf '%s\n' "$res""##,
+    )
+    .exact_stderr();
 }

@@ -14,7 +14,6 @@ pub struct FshOutput {
     pub status: ExitStatus,
     pub stdout: String,
     pub stderr: String,
-    pub duration: Duration,
 }
 
 impl FshOutput {
@@ -39,19 +38,6 @@ impl FshOutput {
             panic!(
                 "expected command to fail, but succeeded with 0\n--- STDOUT ---\n{}\n--- STDERR ---\n{}",
                 self.stdout, self.stderr
-            );
-        }
-        self
-    }
-
-    /// Assert that the command exited with a specific exit code.
-    #[track_caller]
-    pub fn assert_exit_code(&self, expected: i32) -> &Self {
-        let code = self.status.code();
-        if code != Some(expected) {
-            panic!(
-                "expected exit code {}, but got {:?}\n--- STDOUT ---\n{}\n--- STDERR ---\n{}",
-                expected, code, self.stdout, self.stderr
             );
         }
         self
@@ -105,32 +91,13 @@ impl FshOutput {
         }
         self
     }
-
-    /// Assert that stderr is completely empty.
-    #[track_caller]
-    pub fn assert_stderr_empty(&self) -> &Self {
-        if !self.stderr.trim().is_empty() {
-            panic!(
-                "expected stderr to be empty, but got:\n--- STDERR ---\n{}\n--- STDOUT ---\n{}",
-                self.stderr, self.stdout
-            );
-        }
-        self
-    }
-
-    /// Parse stdout as JSON into type `T`.
-    pub fn stdout_json<T: serde::de::DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
-        serde_json::from_str(self.stdout.trim())
-    }
 }
 
 /// Hermetic subprocess builder for executing the `fsh` binary.
 pub struct FshCmd {
     bin_path: PathBuf,
     args: Vec<String>,
-    envs: HashMap<String, Option<String>>,
-    stdin_data: Option<Vec<u8>>,
-    current_dir: Option<PathBuf>,
+    envs: HashMap<String, String>,
     temp_dir: TempDir,
     timeout: Duration,
 }
@@ -150,23 +117,21 @@ impl FshCmd {
         let bin_path = PathBuf::from(env!("CARGO_BIN_EXE_fsh"));
 
         let mut envs = HashMap::new();
-        envs.insert("FSH_TEST_ENV".to_string(), Some("1".to_string()));
+        envs.insert("FSH_TEST_ENV".to_string(), "1".to_string());
         envs.insert(
             "FSH_CONFIG_DIR".to_string(),
-            Some(config_dir.to_string_lossy().to_string()),
+            config_dir.to_string_lossy().to_string(),
         );
         envs.insert(
             "FSH_Z_DB_PATH".to_string(),
-            Some(z_db_path.to_string_lossy().to_string()),
+            z_db_path.to_string_lossy().to_string(),
         );
-        envs.insert("NO_COLOR".to_string(), Some("1".to_string()));
+        envs.insert("NO_COLOR".to_string(), "1".to_string());
 
         Self {
             bin_path,
             args: Vec::new(),
             envs,
-            stdin_data: None,
-            current_dir: None,
             temp_dir,
             timeout: Duration::from_secs(15),
         }
@@ -178,61 +143,9 @@ impl FshCmd {
         self
     }
 
-    /// Append multiple arguments.
-    pub fn args<I, S>(mut self, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        for arg in args {
-            self.args.push(arg.as_ref().to_string_lossy().to_string());
-        }
-        self
-    }
-
     /// Shorthand to run an inline command: `-c <script>`.
     pub fn cmd(self, script: &str) -> Self {
         self.arg("-c").arg(script)
-    }
-
-    /// Shorthand to run in strict mode: `-s`.
-    pub fn strict(self) -> Self {
-        self.arg("-s")
-    }
-
-    /// Set an environment variable for the child process.
-    pub fn env<K: Into<String>, V: Into<String>>(mut self, key: K, val: V) -> Self {
-        self.envs.insert(key.into(), Some(val.into()));
-        self
-    }
-
-    /// Remove an environment variable for the child process.
-    pub fn env_remove<K: Into<String>>(mut self, key: K) -> Self {
-        self.envs.insert(key.into(), None);
-        self
-    }
-
-    /// Supply stdin bytes for the child process.
-    pub fn stdin<B: Into<Vec<u8>>>(mut self, bytes: B) -> Self {
-        self.stdin_data = Some(bytes.into());
-        self
-    }
-
-    /// Supply stdin string for the child process.
-    pub fn stdin_str(self, text: &str) -> Self {
-        self.stdin(text.as_bytes().to_vec())
-    }
-
-    /// Set the working directory for the child process.
-    pub fn current_dir<P: AsRef<Path>>(mut self, dir: P) -> Self {
-        self.current_dir = Some(dir.as_ref().to_path_buf());
-        self
-    }
-
-    /// Set a hard timeout for execution (defaults to 15s).
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
     }
 
     /// Execute the command synchronously with timeout enforcement and collect output.
@@ -240,50 +153,25 @@ impl FshCmd {
         let mut command = Command::new(&self.bin_path);
         command.args(&self.args);
 
-        for (k, v) in &self.envs {
-            match v {
-                Some(val) => command.env(k, val),
-                None => command.env_remove(k),
-            };
-        }
-
-        if let Some(ref dir) = self.current_dir {
-            command.current_dir(dir);
-        } else {
-            command.current_dir(self.temp_dir.path());
-        }
-
-        if self.stdin_data.is_some() {
-            command.stdin(Stdio::piped());
-        } else {
-            command.stdin(Stdio::null());
-        }
-
+        command.envs(&self.envs);
+        command.current_dir(self.temp_dir.path());
+        command.stdin(Stdio::null());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
         let start = Instant::now();
         let mut child = command.spawn()?;
 
-        if let Some(input) = self.stdin_data {
-            use std::io::Write;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(&input)?;
-            }
-        }
-
         // Wait with bounded polling timeout to prevent stuck child processes
         let poll_interval = Duration::from_millis(10);
         loop {
             match child.try_wait()? {
                 Some(status) => {
-                    let duration = start.elapsed();
                     let output = child.wait_with_output()?;
                     return Ok(FshOutput {
                         status,
                         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
                         stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-                        duration,
                     });
                 }
                 None => {
