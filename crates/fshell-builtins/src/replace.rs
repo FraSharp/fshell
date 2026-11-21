@@ -207,7 +207,7 @@ async fn process_file(
     let new_content = content.replace(old_text, new_text);
 
     // Emit result
-    let mut map = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("path"), Val::String(path.to_string()));
     map.insert(ustr("replacements"), Val::Int(count as i64));
     if tx

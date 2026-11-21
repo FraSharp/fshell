@@ -17,7 +17,7 @@ impl HeadInfo {
     pub fn label(&self) -> String {
         match (&self.branch, self.oid) {
             (Some(branch), _) => branch.clone(),
-            (None, Some(oid)) => format!("{}...", &fshell_hash::hex::encode(oid.as_slice())[..7]),
+            (None, Some(oid)) => format!("{}...", &hex::encode(oid.as_slice())[..7]),
             (None, None) => "HEAD".to_string(),
         }
     }

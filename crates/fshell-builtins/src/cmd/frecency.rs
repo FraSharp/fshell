@@ -347,8 +347,7 @@ pub fn z_builtin(
 
         tokio::spawn(async move {
             for (path, score) in scored.iter().take(20) {
-                let mut m =
-                    fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut m = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 m.insert(ustr::ustr("path"), Val::String(path.clone()));
                 m.insert(ustr::ustr("score"), Val::Float(*score));
                 let payload = PipelinePayload::Data(Arc::new(Val::Map(m)));

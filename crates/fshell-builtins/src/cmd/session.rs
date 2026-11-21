@@ -459,21 +459,21 @@ mod tests {
         let dir = cfg.join("sessions");
         std::fs::create_dir_all(&dir).unwrap();
 
-        let mut vars = fshell_hash::FxHashMap::default();
+        let mut vars = fxhash::FxHashMap::default();
         if let Some(n) = name {
             vars.insert("FSH_SESSION_NAME".to_string(), Val::String(n.to_string()));
         }
 
         let state = HandoffState {
             vars,
-            fns: fshell_hash::FxHashMap::default(),
+            fns: fxhash::FxHashMap::default(),
             caps_held: std::collections::HashSet::new(),
             caps_strict_mode: false,
-            reactive_pipelines: fshell_hash::FxHashMap::default(),
+            reactive_pipelines: fxhash::FxHashMap::default(),
             session_id: id.to_string(),
             cwd: cwd.unwrap_or("/tmp").to_string(),
             options: fshell_engine::ShellOptions::default(),
-            hooks: fshell_hash::FxHashMap::default(),
+            hooks: fxhash::FxHashMap::default(),
             last_exit_code: 0,
             last_duration_secs: 0.0,
             last_error: None,

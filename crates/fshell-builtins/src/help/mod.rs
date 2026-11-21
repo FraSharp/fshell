@@ -793,7 +793,7 @@ pub fn help_builtin(
 
 /// A command's specification as a topic record.
 fn spec_val(spec: &CommandSpec) -> Val {
-    let mut map = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     for (key, value) in [
         ("name", spec.name.to_string()),
         ("category", "builtin".to_string()),
@@ -811,7 +811,7 @@ fn spec_val(spec: &CommandSpec) -> Val {
             .into_iter()
             .chain(flag.long.map(|long| format!("--{long}")))
             .collect();
-        let mut entry = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut entry = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         entry.insert(ustr::ustr("flag"), Val::String(spellings.join(", ")));
         entry.insert(
             ustr::ustr("desc"),
@@ -826,7 +826,7 @@ fn spec_val(spec: &CommandSpec) -> Val {
                 .iter()
                 .map(|example| {
                     let mut entry =
-                        fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                        fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                     entry.insert(ustr::ustr("input"), Val::String(example.input.to_string()));
                     entry.insert(
                         ustr::ustr("explanation"),

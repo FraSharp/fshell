@@ -71,7 +71,7 @@ impl HistoryEntry {
     /// The entry as a pipeline record, so `history | filter …` works on
     /// named fields instead of columns of text.
     pub fn to_val(&self) -> Val {
-        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         map.insert(ustr("id"), Val::Int(self.id));
         map.insert(ustr("command"), Val::String(self.command.clone()));
         map.insert(ustr("cwd"), Val::String(self.cwd.clone()));

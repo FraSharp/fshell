@@ -1415,7 +1415,7 @@ fn parse_json_value(json: serde_json::Value) -> Val {
         serde_json::Value::String(s) => Val::String(s),
         serde_json::Value::Array(arr) => Val::List(arr.into_iter().map(parse_json_value).collect()),
         serde_json::Value::Object(obj) => {
-            let mut map = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
             for (k, v) in obj {
                 map.insert(ustr::ustr(&k), parse_json_value(v));
             }
@@ -1479,7 +1479,7 @@ mod tests {
     #![allow(clippy::approx_constant)]
     use super::*;
     use fshell_core::FxIndexMap;
-    use fshell_hash::FxBuildHasher;
+    use fxhash::FxBuildHasher;
     // coerce_val_to_bytes: per-variant tests
     #[test]
     fn test_coerce_null() {

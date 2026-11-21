@@ -15,7 +15,7 @@ fn make_env_with_items(count: usize) -> (tokio::runtime::Runtime, Env) {
 
     let mut items = Vec::with_capacity(count);
     for i in 0..count {
-        let mut map = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         map.insert(ustr::ustr("name"), Val::String(format!("item_{}", i)));
         map.insert(
             ustr::ustr("group"),

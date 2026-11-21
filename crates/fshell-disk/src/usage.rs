@@ -9,7 +9,7 @@
 //! so a parallel walk and a serial walk report the same subtree sizes.
 
 use crate::sys::{Stat, scan_dir, stat_path};
-use fshell_hash::FxHashSet;
+use fxhash::FxHashSet;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};

@@ -125,7 +125,7 @@ fn blocks(value: u64) -> i64 {
 }
 
 fn space_record(space: &Space) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("filesystem"), Val::String(space.source.clone()));
     map.insert(
         ustr("mount"),

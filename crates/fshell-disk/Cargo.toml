@@ -9,7 +9,7 @@ description = "Directory and filesystem primitives for fshell: dirent access, di
 repository.workspace = true
 
 [dependencies]
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
 globset = { workspace = true }
 libc = { workspace = true }
 parking_lot = { workspace = true }

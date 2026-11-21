@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_hash::FxHashMap;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ pub enum Status {
 
 impl Repository {
     /// Return the index and worktree change for every path in this repository.
-    pub fn status_pairs(&self) -> Result<FxHashMap<PathBuf, StatusPair>, Error> {
+    pub fn status_pairs(&self) -> Result<HashMap<PathBuf, StatusPair>, Error> {
         let index = self
             .inner
             .index_or_empty()
@@ -67,7 +67,7 @@ impl Repository {
                 "status for sparse indexes".into(),
             ));
         }
-        let mut statuses: FxHashMap<PathBuf, StatusPair> = FxHashMap::default();
+        let mut statuses: HashMap<PathBuf, StatusPair> = HashMap::new();
 
         for entry in index.entries() {
             let path = PathBuf::from(OsStr::from_bytes(entry.path(&index).as_ref()));
@@ -110,7 +110,7 @@ impl Repository {
     }
 
     /// Return the combined HEAD/index/worktree status for paths in this repository.
-    pub fn status(&self) -> Result<FxHashMap<PathBuf, Status>, Error> {
+    pub fn status(&self) -> Result<HashMap<PathBuf, Status>, Error> {
         Ok(self
             .status_pairs()?
             .into_iter()
@@ -127,7 +127,7 @@ impl Repository {
 
 fn map_tree_index_change(
     change: gix::diff::index::Change,
-    statuses: &mut FxHashMap<PathBuf, StatusPair>,
+    statuses: &mut HashMap<PathBuf, StatusPair>,
 ) {
     use gix::diff::index::Change;
 
@@ -190,7 +190,7 @@ fn map_tree_index_change(
 
 fn map_index_worktree_change(
     change: gix::status::index_worktree::Item,
-    statuses: &mut FxHashMap<PathBuf, StatusPair>,
+    statuses: &mut HashMap<PathBuf, StatusPair>,
 ) {
     use gix::status::index_worktree::Item;
 
@@ -269,7 +269,7 @@ fn path_from_git_bytes(path: &[u8]) -> PathBuf {
 
 /// Record a staged (index) or worktree change for a path.
 fn set_status(
-    statuses: &mut FxHashMap<PathBuf, StatusPair>,
+    statuses: &mut HashMap<PathBuf, StatusPair>,
     path: PathBuf,
     status: Status,
     staged: bool,

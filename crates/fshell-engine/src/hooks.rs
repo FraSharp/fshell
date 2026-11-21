@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 /// Hook system: maps hook event names to lists of function names.
 pub struct Hooks {
-    pub registry: Arc<RwLock<fshell_hash::FxHashMap<String, Vec<String>>>>,
+    pub registry: Arc<RwLock<fxhash::FxHashMap<String, Vec<String>>>>,
 }
 
 impl Clone for Hooks {

@@ -233,7 +233,7 @@ impl EntrySink for FileSink<'_> {
                         {
                             let mut map = FxIndexMap::with_capacity_and_hasher(
                                 5,
-                                fshell_hash::FxBuildHasher::default(),
+                                fxhash::FxBuildHasher::default(),
                             );
                             map.insert(
                                 ustr("file"),
@@ -288,7 +288,7 @@ impl EntrySink for FileSink<'_> {
         match self.config.mode {
             Mode::Count => {
                 if self.structured && self.show_filename {
-                    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                     map.insert(
                         ustr("file"),
                         byte_value(path.as_os_str().as_encoded_bytes()),
@@ -487,7 +487,7 @@ impl Stream<'_> {
             return self.output.bytes(bytes);
         }
         if self.config.number {
-            let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             map.insert(ustr("line"), Val::Int(line as i64));
             map.insert(ustr("text"), (*value).clone());
             self.output.data(Val::Map(map))

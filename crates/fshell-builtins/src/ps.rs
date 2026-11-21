@@ -179,7 +179,7 @@ async fn run_ps(all_users: bool, pids: &[String], tx: PipeSender) -> Result<(), 
         } else {
             comm.clone()
         };
-        let mut map = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         map.insert(ustr("pid"), Val::Int(pid));
         map.insert(ustr("ppid"), Val::Int(ppid));
         map.insert(ustr("user"), Val::String(user));

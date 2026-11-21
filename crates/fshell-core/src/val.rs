@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_hash::{FxBuildHasher, FxHashMap};
+use fxhash::{FxBuildHasher, FxHashMap};
 use indexmap::IndexMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ pub mod ustr_serde {
 
 pub mod map_ustr_serde {
     use super::{FxIndexMap, Val};
-    use fshell_hash::FxBuildHasher;
+    use fxhash::FxBuildHasher;
     use serde::{Deserialize, Deserializer, Serializer};
     use ustr::{Ustr, ustr};
 
@@ -429,7 +429,7 @@ impl From<Val> for serde_json::Value {
 )]
 mod tests {
     use super::*;
-    use fshell_hash::FxBuildHasher;
+    use fxhash::FxBuildHasher;
     use indexmap::IndexMap;
     use std::sync::Arc;
     use ustr::ustr;

@@ -11,7 +11,7 @@ use crate::file::{Entry, FileInfo, Metadata};
 use crate::utils::is_directory;
 use fshell_git::repo::Repository;
 use fshell_git::status::Status as FgStatus;
-use fshell_hash::FxHashMap;
+use std::collections::HashMap;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use libc::{
@@ -47,12 +47,12 @@ pub struct RootIdentity {
 /// below the root receive separate snapshots.
 #[derive(Default)]
 pub struct GitStatusCache {
-    snapshots: FxHashMap<std::path::PathBuf, GitStatusSnapshot>,
+    snapshots: HashMap<std::path::PathBuf, GitStatusSnapshot>,
 }
 
 struct GitStatusSnapshot {
     workdir: std::path::PathBuf,
-    statuses: FxHashMap<std::path::PathBuf, FgStatus>,
+    statuses: HashMap<std::path::PathBuf, FgStatus>,
 }
 
 impl GitStatusCache {

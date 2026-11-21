@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 libc = { workspace = true }
 fshell-core = { workspace = true }
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
 fshell-engine = { workspace = true }
 fshell-bridge = { path = "../fshell-bridge" }
 tokio = { workspace = true }

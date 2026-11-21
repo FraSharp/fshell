@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use fshell_core::{ResourceHandle, Val};
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use std::collections::HashSet;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

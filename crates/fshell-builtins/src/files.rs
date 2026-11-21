@@ -123,8 +123,7 @@ async fn scan_dir(
                 "other"
             };
 
-            let mut map =
-                fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             map.insert(ustr("name"), Val::String(name.clone()));
             map.insert(
                 ustr("path"),

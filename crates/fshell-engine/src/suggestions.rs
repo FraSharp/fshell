@@ -3,6 +3,7 @@
 
 use crate::{Env, PATH_CACHE, resolve_config_dir};
 use fshell_core::Val;
+use sha2::{Digest, Sha256};
 
 /// The largest edit distance a suggestion may be from what was typed.
 pub(crate) const MAX_SUGGESTION_DISTANCE: usize = 2;
@@ -264,8 +265,7 @@ pub fn is_script_trusted(path: impl AsRef<std::path::Path>, content: &str) -> bo
             trusted_hashes: std::collections::HashMap<String, String>,
         }
         if let Ok(data) = serde_json::from_str::<TrustData>(&file_content) {
-            let digest = fshell_hash::fhash256(content.as_bytes());
-            let hash_hex = fshell_hash::hex::encode(&digest);
+            let hash_hex = hex::encode(Sha256::digest(content.as_bytes()));
 
             let path = path.as_ref();
             let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());

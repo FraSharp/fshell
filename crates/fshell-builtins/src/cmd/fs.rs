@@ -15,7 +15,7 @@ use fshell_engine::command::{
     Shadowing, Signature, Value, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
-use fshell_hash::{FxHashMap, FxHashSet};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{BufRead, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -334,7 +334,7 @@ fn fileinfo_to_val_map(
     let name_str = String::from_utf8_lossy(name_bytes);
 
     let is_dir = info.entry.is_dir();
-    let mut map = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr::ustr("name"), Val::String(name_str.into_owned()));
     map.insert(
         ustr::ustr("type"),
@@ -393,7 +393,7 @@ fn fileinfo_to_val_map(
 
 fn canonicalize_cached(
     path: &std::path::Path,
-    cache: &mut FxHashMap<std::path::PathBuf, std::path::PathBuf>,
+    cache: &mut HashMap<std::path::PathBuf, std::path::PathBuf>,
 ) -> std::path::PathBuf {
     cache
         .entry(path.to_path_buf())
@@ -406,10 +406,10 @@ fn do_recursive_walk(
     config: &fshell_ls::Config,
     env: &Env,
     root: &std::path::Path,
-    canonical_cache: &mut FxHashMap<std::path::PathBuf, std::path::PathBuf>,
+    canonical_cache: &mut HashMap<std::path::PathBuf, std::path::PathBuf>,
     git_status_cache: &mut fshell_ls::scan::GitStatusCache,
 ) -> Result<(Vec<fshell_ls::FileInfo>, Vec<u8>), String> {
-    let mut visited = FxHashSet::default();
+    let mut visited = HashSet::new();
     visited.insert(canonicalize_cached(root, canonical_cache));
 
     fn is_dir_entry(
@@ -702,7 +702,7 @@ pub fn ls_builtin(
         let do_raw = config.raw;
 
         if config.recursive {
-            let mut canonical_cache = FxHashMap::default();
+            let mut canonical_cache = HashMap::new();
             let walk = do_recursive_walk(
                 &result,
                 &t_config,
@@ -2138,7 +2138,7 @@ pub fn type_builtin(
 
 fn type_one(name: &str, env: &Env) -> Val {
     let record = |kind: &str| {
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("name"), Val::String(name.to_string()));
         m.insert(ustr::ustr("type"), Val::String(kind.to_string()));
         m

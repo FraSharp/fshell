@@ -51,7 +51,7 @@ fn parse_grep_line(line: &str, _state: &mut ParseState) -> ParseResult {
         return ParseResult::Fallthrough;
     }
 
-    let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
     m.insert(ustr::ustr("file"), Val::String(filepath.to_string()));
     m.insert(ustr::ustr("line"), Val::Int(line_int));
     m.insert(ustr::ustr("content"), Val::String(content.to_string()));
@@ -118,7 +118,7 @@ fn parse_ls_line(line: &str, _state: &mut ParseState) -> ParseResult {
     // Name is whatever comes after the 8th whitespace-delimited token
     let name = parts[8..].join(" ");
 
-    let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
     m.insert(ustr::ustr("mode"), Val::String(mode.to_string()));
     m.insert(ustr::ustr("nlink"), Val::Int(nlink));
     m.insert(ustr::ustr("owner"), Val::String(owner));
@@ -167,7 +167,7 @@ fn parse_ps_line(line: &str, state: &mut ParseState) -> ParseResult {
     }
 
     let num_known = columns.len() - 1;
-    let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
     for (i, col) in columns.iter().enumerate() {
         let val = if i < num_known {
             Val::String(parts[i].to_string())
@@ -205,7 +205,7 @@ fn parse_mount_line(line: &str, _state: &mut ParseState) -> ParseResult {
                     None => options_part.to_string(),
                 };
 
-                let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 m.insert(ustr::ustr("device"), Val::String(device.to_string()));
                 m.insert(
                     ustr::ustr("mount_point"),

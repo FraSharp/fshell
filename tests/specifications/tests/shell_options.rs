@@ -15,7 +15,7 @@ fn texts(values: &[&str]) -> Val {
 }
 
 fn record(entries: &[(&str, &str)]) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     for (key, value) in entries {
         map.insert(ustr(key), text(value));
     }

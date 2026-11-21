@@ -13,14 +13,13 @@ use crate::ReactiveEvent;
 /// Reactive cells, dependency tracking, and file/cell tracking.
 pub struct Reactivity {
     #[allow(clippy::type_complexity)]
-    pub cells: Arc<
-        RwLock<fshell_hash::FxHashMap<String, tokio::sync::watch::Receiver<Arc<Vec<crate::Val>>>>>,
-    >,
+    pub cells:
+        Arc<RwLock<fxhash::FxHashMap<String, tokio::sync::watch::Receiver<Arc<Vec<crate::Val>>>>>>,
     pub tx: Arc<tokio::sync::mpsc::Sender<ReactiveEvent>>,
     /// The scheduler's receiver until the first cell starts it.
     pub(crate) pending_scheduler: Arc<Mutex<Option<tokio::sync::mpsc::Receiver<ReactiveEvent>>>>,
-    pub pipelines: Arc<RwLock<fshell_hash::FxHashMap<String, String>>>,
-    pub deps: Arc<RwLock<fshell_hash::FxHashMap<String, fshell_hash::FxHashSet<String>>>>,
+    pub pipelines: Arc<RwLock<fxhash::FxHashMap<String, String>>>,
+    pub deps: Arc<RwLock<fxhash::FxHashMap<String, fxhash::FxHashSet<String>>>>,
     pub tracked_reads: Arc<RwLock<Option<HashSet<PathBuf>>>>,
     pub tracked_cells: Arc<RwLock<Option<HashSet<String>>>>,
     /// Fast check: set before reactive evaluation starts, cleared after.
@@ -94,9 +93,9 @@ pub(crate) fn spawn_file_watcher(
     let _ = std::thread::Builder::new()
         .name("fsh-cell-watch".into())
         .spawn(move || {
-            let mut watchers: fshell_hash::FxHashMap<String, notify::RecommendedWatcher> =
+            let mut watchers: fxhash::FxHashMap<String, notify::RecommendedWatcher> =
                 Default::default();
-            let mut watched: fshell_hash::FxHashMap<String, HashSet<PathBuf>> = Default::default();
+            let mut watched: fxhash::FxHashMap<String, HashSet<PathBuf>> = Default::default();
             for (name, paths) in incoming {
                 if !watchers.contains_key(&name) {
                     let trigger = trigger.clone();

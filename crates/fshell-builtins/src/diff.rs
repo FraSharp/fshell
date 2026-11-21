@@ -148,7 +148,7 @@ async fn send_diff_entry(
     content: &str,
     line: usize,
 ) -> Result<(), DiffError> {
-    let mut map = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("type"), Val::String(diff_type.to_string()));
     map.insert(ustr("content"), Val::String(content.to_string()));
     map.insert(ustr("line_number"), Val::Int(line as i64));

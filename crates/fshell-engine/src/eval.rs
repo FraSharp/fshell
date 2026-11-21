@@ -396,7 +396,7 @@ async fn try_run_startup_builtin(
     }
 }
 
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -551,7 +551,7 @@ macro_rules! build_list {
 
 macro_rules! build_map {
     ($pairs:expr, $env:expr, $eval:tt) => {{
-        let mut map = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         for (k, v) in $pairs {
             map.insert(ustr(k), $eval!(v, $env));
         }
@@ -639,7 +639,7 @@ fn try_eval_sync_inner(expr: &Expr, env: &Env) -> Option<Result<Val, Diagnostic>
             Some(Ok(Val::List(vals)))
         }
         Expr::Map(pairs) => {
-            let mut map = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
             for (k, v) in pairs {
                 map.insert(ustr(k), eval_sync_val!(v, env));
             }
@@ -3633,7 +3633,7 @@ pub(crate) fn render_table(items: &[Val]) -> String {
     }
 
     let mut seen: FxIndexMap<ustr::Ustr, ()> =
-        FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     for item in items {
         if let Val::Map(map) = item {
             for key in map.keys() {
@@ -3800,7 +3800,7 @@ pub(crate) fn format_value(v: f64) -> String {
 
 pub(crate) struct PathCache {
     pub(crate) path: String,
-    pub(crate) executables: fshell_hash::FxHashMap<String, String>,
+    pub(crate) executables: fxhash::FxHashMap<String, String>,
     last_updated: std::time::Instant,
 }
 
@@ -3992,7 +3992,7 @@ pub(crate) fn rebuild_path_cache(current_path: &str, now: std::time::Instant) ->
             current_path
         );
     }
-    let mut executables = fshell_hash::FxHashMap::default();
+    let mut executables = fxhash::FxHashMap::default();
     let mut dir_count = 0;
     let mut total_entries = 0;
     let mut deduped_dirs = 0;
@@ -4635,7 +4635,7 @@ mod tests {
             "/a".to_string(),
             PathCache {
                 path: "/a".to_string(),
-                executables: fshell_hash::FxHashMap::default(),
+                executables: fxhash::FxHashMap::default(),
                 last_updated: std::time::Instant::now(),
             },
         );

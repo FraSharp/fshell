@@ -3,7 +3,7 @@
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use fshell_core::{FxIndexMap, Val};
-use fshell_hash::FxBuildHasher;
+use fxhash::FxBuildHasher;
 use std::hint::black_box;
 use ustr::ustr;
 

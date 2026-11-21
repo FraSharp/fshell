@@ -17,7 +17,7 @@ use crate::{EngineError, Env};
 use fshell_core::diagnostic::{Applicability, Diagnostic, Edit, Fix};
 use fshell_core::span::SpanRange;
 use fshell_core::{Expr, Pipeline, PipelineStage, StringPart, Val};
-use fshell_hash::FxHashSet;
+use fxhash::FxHashSet;
 use std::sync::Arc;
 
 /// The fields of the records leaving `pipeline`, when they are known.

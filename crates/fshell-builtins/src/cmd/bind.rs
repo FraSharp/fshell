@@ -323,7 +323,7 @@ fn binding(chord: &str, action: &KeyAction, mode: KeyMapMode) -> Val {
 }
 
 fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     for (key, value) in fields {
         map.insert(ustr(key), value);
     }

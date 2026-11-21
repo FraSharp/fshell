@@ -166,7 +166,7 @@ pub fn out_builtin(
 }
 
 fn listing(result: &StoredResult) -> Val {
-    let mut record = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut record = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     record.insert(
         ustr("number"),
         Val::Int(i64::try_from(result.number).unwrap_or(i64::MAX)),

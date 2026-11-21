@@ -127,7 +127,7 @@ impl EntrySink for FinderSink {
                     SearchError::Plan("file size exceeds shell integer range".into())
                 })?;
                 let mut map =
-                    FxIndexMap::with_capacity_and_hasher(6, fshell_hash::FxBuildHasher::default());
+                    FxIndexMap::with_capacity_and_hasher(6, fxhash::FxBuildHasher::default());
                 map.insert(ustr("path"), path.clone());
                 map.insert(ustr("abs_path"), path);
                 map.insert(ustr("name"), name);

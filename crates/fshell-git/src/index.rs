@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_hash::FxHashMap;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ pub struct Index {
     version: u32,
     sparse: bool,
     entries: Vec<IndexEntry>,
-    path_lookup: FxHashMap<PathBuf, usize>,
+    path_lookup: HashMap<PathBuf, usize>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,7 +96,7 @@ impl Index {
         }
 
         let mut entries = Vec::with_capacity(state.entries().len());
-        let mut path_lookup = FxHashMap::default();
+        let mut path_lookup = HashMap::new();
         for entry in state.entries() {
             let path = PathBuf::from(OsStr::from_bytes(entry.path(state).as_ref()));
             let oid =

@@ -14,7 +14,8 @@ fshell-engine = { workspace = true }
 fshell-builtins = { workspace = true }
 fshell-render = { workspace = true }
 fshell-git = { workspace = true }
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
+hex = { workspace = true }
 fshell-history = { workspace = true }
 nucleo-matcher = { workspace = true }
 tokio = { workspace = true }

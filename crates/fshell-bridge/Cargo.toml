@@ -16,7 +16,7 @@ serde_json = { workspace = true }
 fshell-engine = { workspace = true }
 fshell-sandbox = { workspace = true }
 indexmap = { workspace = true }
-fshell-hash = { workspace = true, features = ["std"] }
+fxhash = { workspace = true }
 ustr = { workspace = true }
 libc = { workspace = true }
 fshell-tty = { workspace = true }

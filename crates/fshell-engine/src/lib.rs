@@ -6,7 +6,7 @@
 use fshell_capabilities::CapsRegistry;
 use fshell_core::diagnostic::{Diagnostic, ErrorCode, ErrorPolicy, PolicyLevel, PolicyLookup};
 use fshell_core::{PromptConfig, Stmt, Val};
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 pub mod ast_cache;
 pub mod error;
 pub mod execution;
@@ -1183,7 +1183,7 @@ pub struct Shared {
     pub is_command_running: Arc<AtomicBool>,
     pub chat_mode: Arc<Mutex<Option<ChatConfig>>>,
     pub prompt_config: Arc<RwLock<PromptConfig>>,
-    pub completions: Arc<RwLock<fshell_hash::FxHashMap<String, fshell_core::CommandCompletion>>>,
+    pub completions: Arc<RwLock<fxhash::FxHashMap<String, fshell_core::CommandCompletion>>>,
     pub ast_cache: Arc<RwLock<crate::ast_cache::AstCache>>,
     pub special_vars: Arc<special_vars::SpecialVars>,
     /// `set -u` as the POSIX engine tracks it.
@@ -1193,7 +1193,7 @@ pub struct Shared {
     /// with `set -u`, whatever native's configuration says.
     pub posix_nounset: Arc<AtomicBool>,
     /// Names marked `readonly` by the POSIX engine.
-    pub posix_readonly: Arc<RwLock<fshell_hash::FxHashSet<String>>>,
+    pub posix_readonly: Arc<RwLock<fxhash::FxHashSet<String>>>,
     pub preview_theme: Arc<RwLock<Option<Arc<fshell_core::theme::Theme>>>>,
     pub profiler: Arc<RwLock<crate::profiler::ProfilerState>>,
     /// Best-effort per-process timing sink. Disabled unless FSH_TRACE_FILE is set.
@@ -1524,7 +1524,7 @@ impl Env {
         let mut vars = lock_vars!(self.vars.write());
         if !matches!(vars.get("env"), Some(Val::Map(_))) {
             let mut env_map =
-                fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             for (k, v) in std::env::vars() {
                 env_map.insert(ustr::ustr(&k), fshell_core::Val::String(v));
             }
@@ -2221,7 +2221,7 @@ impl Env {
             auto_declare_warned: Arc::new(AtomicBool::new(false)),
             backpressure_count: Arc::new(AtomicU64::new(0)),
             chat_mode: Arc::new(Mutex::new(None)),
-            completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
+            completions: Arc::new(RwLock::new(fxhash::FxHashMap::default())),
             exe_path,
             hooks: hooks::Hooks {
                 registry: Arc::new(RwLock::new(FxHashMap::default())),
@@ -2374,7 +2374,7 @@ impl Env {
             auto_declare_warned: Arc::new(AtomicBool::new(false)),
             backpressure_count: Arc::new(AtomicU64::new(0)),
             chat_mode: Arc::new(Mutex::new(None)),
-            completions: Arc::new(RwLock::new(fshell_hash::FxHashMap::default())),
+            completions: Arc::new(RwLock::new(fxhash::FxHashMap::default())),
             exe_path: Arc::new(crate::exe::resolve_exe()),
             hooks: hooks::Hooks {
                 registry: Arc::new(RwLock::new(FxHashMap::default())),
@@ -4162,7 +4162,7 @@ impl Env {
             }
             _ => {
                 let mut env_map =
-                    fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                    fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 for (k, v) in std::env::vars() {
                     env_map.insert(ustr::ustr(&k), Val::String(v));
                 }

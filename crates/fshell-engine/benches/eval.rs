@@ -7,7 +7,7 @@ use fshell_core::{
     StringPart, Val,
 };
 use fshell_engine::{Env, eval_expr, eval_stmt};
-use fshell_hash::FxBuildHasher;
+use fxhash::FxBuildHasher;
 use std::hint::black_box;
 use ustr::ustr;
 

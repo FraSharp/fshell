@@ -137,7 +137,7 @@ pub fn build_profile() -> &'static str {
 
 /// Structured self info. Used by `self --structured` and `self --json`.
 pub fn self_info_map() -> fshell_core::FxIndexMap<ustr::Ustr, fshell_core::Val> {
-    let mut m = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut m = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     m.insert(
         ustr::ustr("exe"),
         fshell_core::Val::String(resolve_exe().to_string_lossy().to_string()),

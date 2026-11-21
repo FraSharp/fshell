@@ -7,7 +7,7 @@ use brush_parser::{
 };
 use fshell_core::Val;
 use fshell_core::shell_glob;
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use std::sync::{Arc, LazyLock};
 
 mod fields;

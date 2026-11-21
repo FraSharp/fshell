@@ -290,7 +290,7 @@ pub fn caps_audit_builtin(
     match args.subcommand().map(|sub| (sub.spec().name, sub)) {
         Some(("list", _)) => {
             for (index, handle) in held(env).into_iter().enumerate() {
-                let mut record = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut record = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 record.insert(
                     ustr("index"),
                     Val::Int(i64::try_from(index + 1).unwrap_or(i64::MAX)),

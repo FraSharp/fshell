@@ -18,7 +18,7 @@ use fshell_core::span::{SourceFile, SpanRange};
 use fshell_core::syntax::{SyntaxClass, SyntaxSpan};
 use fshell_core::visit::{self, Visit};
 use fshell_core::{MatchPattern, Pipeline, Stmt, ValidationResult};
-use fshell_hash::FxHashSet;
+use fxhash::FxHashSet;
 use std::path::Path;
 use std::sync::Arc;
 

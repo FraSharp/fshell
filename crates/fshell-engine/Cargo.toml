@@ -23,7 +23,9 @@ toml_edit = { workspace = true }
 indexmap = { workspace = true }
 ustr = { workspace = true }
 libc = { workspace = true }
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
 csv-core = { workspace = true }
 tempfile = { workspace = true }
 unicode-width = { workspace = true }

@@ -17,7 +17,7 @@ use fshell_core::{
     Expr, Parser, Pipeline, PipelineStage, SerializationFormat, Stmt, StringPart, TypeConstraint,
     Val,
 };
-use fshell_hash::FxHashSet;
+use fxhash::FxHashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1795,7 +1795,7 @@ async fn execute_pipeline_inner(
                             // Set in env map (for external process visibility)
                             let env_map = vars.entry("env".to_string()).or_insert_with(|| {
                                 Val::Map(fshell_core::FxIndexMap::with_hasher(
-                                    fshell_hash::FxBuildHasher::default(),
+                                    fxhash::FxBuildHasher::default(),
                                 ))
                             });
                             if let Val::Map(map) = env_map {
@@ -2442,7 +2442,7 @@ async fn execute_pipeline_inner(
                                 PipelinePayload::Data(val_arc) => {
                                     let mut row = indexmap::IndexMap::with_capacity_and_hasher(
                                         columns.len(),
-                                        fshell_hash::FxBuildHasher::default(),
+                                        fxhash::FxBuildHasher::default(),
                                     );
                                     let mut err = None;
                                     if let Some(compiled) = &compiled {

@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 thiserror = { workspace = true }
 filetime = { workspace = true }
-fshell-hash = { workspace = true, features = ["std"] }
+hex = { workspace = true }
 gix = { workspace = true }
 
 [lints]

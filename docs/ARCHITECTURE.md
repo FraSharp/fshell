@@ -57,7 +57,7 @@ instead of treating all data as untyped byte streams, fshell routes structured `
 key architecture traits:
 - **single binary**: the root package builds one binary (`fsh`). symlinked utility invocations (e.g. `ls`) trigger multicall dispatch without launching the full REPL.
 - **in-process polyglot engine**: `.fsh` scripts, inline POSIX blocks (`sh { ... }`), and POSIX shell scripts run against the same live `Env` state without spawning intermediate subprocesses.
-- **fast data structures**: `Ustr` interned string keys eliminate string hashing and allocation on field lookups; `FxIndexMap` maintains record insertion order.
+- **fast data structures**: `Ustr` interned string keys eliminate string hashing and allocation on field lookups; `FxIndexMap` maintains record insertion order and hashes with `fxhash`. maps keyed by names the user's own configuration and scripts supply use `fxhash` too; maps keyed by file paths read from a directory tree or repository use std's randomly seeded `HashMap`, so a crafted tree cannot force collisions.
 
 ---
 
@@ -66,19 +66,18 @@ key architecture traits:
 the workspace is layered: a crate depends only on crates in the layers below it. each crate's `Cargo.toml` is the source for its dependencies and its one-line `description`; the lists below name only the fshell crates each one uses.
 
 ```
-fshell (fsh)       bridge builtins capabilities core engine hash history posix render repl terminal
-fshell-repl        bridge builtins core engine git hash history ls render terminal tty
-fshell-posix       bridge core engine hash
-fshell-builtins    capabilities core disk engine git hash history ls render sandbox search semantic terminal
-fshell-bridge      core engine hash sandbox tty
-fshell-history     core engine hash
-fshell-engine      capabilities core hash render tty
-fshell-ls          disk git hash tty
+fshell (fsh)       bridge builtins capabilities core engine history posix render repl terminal
+fshell-repl        bridge builtins core engine git history ls render terminal tty
+fshell-posix       bridge core engine
+fshell-builtins    capabilities core disk engine git history ls render sandbox search semantic terminal
+fshell-bridge      core engine sandbox tty
+fshell-history     core engine
+fshell-engine      capabilities core render tty
+fshell-ls          disk git tty
 fshell-capabilities, fshell-sandbox, fshell-semantic                     core
 fshell-render    core tty
-fshell-core, fshell-disk, fshell-git                                  hash
 fshell-terminal    tty
-fshell-hash, fshell-search, fshell-tty                                  (none)
+fshell-core, fshell-disk, fshell-git, fshell-hash, fshell-search, fshell-tty   (none)
 ```
 
 | Crate | Responsibility | Key external dependencies |

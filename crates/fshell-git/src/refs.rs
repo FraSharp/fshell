@@ -18,8 +18,8 @@ pub fn parse_oid_str(value: &str) -> Result<[u8; 20], ()> {
         return Err(());
     }
 
-    fshell_hash::hex::decode(value)
-        .ok_or(())?
+    hex::decode(value)
+        .map_err(|_| ())?
         .try_into()
         .map_err(|_| ())
 }

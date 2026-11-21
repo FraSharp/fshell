@@ -21,6 +21,7 @@ this document describes fshell's security architecture: capability-based authori
   - [sandbox profiles](#sandbox-profiles)
 - [destructive command protection](#destructive-command-protection)
 - [profiles & persistent configuration](#profiles--persistent-configuration)
+  - [trusted scripts](#trusted-scripts)
 
 ---
 
@@ -241,3 +242,19 @@ caps-audit clean        # forget every saved grant
 caps-audit              # the audit log of granted and denied requests
 strict on               # turn strict enforcement on (strict off turns it off)
 ```
+
+### trusted scripts
+
+a script the native engine runs with `source` can be marked trusted. a trusted script's capability requests are granted without a prompt even under `--strict` (a capability on the deny list is still refused, and a sealed registry still admits only what it holds).
+
+trust is recorded in `trust_profiles.json` in the configuration directory (`~/.config/fsh/`, or `$FSH_CONFIG_DIR`). nothing in fsh writes the file; it maps the canonical path of each script to the SHA-256 digest of its exact text, as hexadecimal:
+
+```json
+{
+  "trusted_hashes": {
+    "/home/me/scripts/deploy.fsh": "9526bf21e0f59f0cb31e0f2b8fc018c248d315ce212770fb6f2cd84f73fd69c7"
+  }
+}
+```
+
+`shasum -a 256 deploy.fsh` (or `sha256sum`) prints the digest. a script is trusted only while its text hashes to the recorded digest, so any edit withdraws the trust until the digest is updated. a digest that was recorded by a release that used its own hash function does not match the SHA-256 of anything, so it is never accepted: the script is simply untrusted until its SHA-256 digest is recorded.

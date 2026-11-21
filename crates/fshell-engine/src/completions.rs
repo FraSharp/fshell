@@ -3,7 +3,7 @@
 
 use crate::{Env, ensure_config_dir, resolve_config_dir};
 use fshell_core::CommandCompletion;
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use std::fs;
 
 pub fn load_completions(env: &Env) -> Result<(), String> {

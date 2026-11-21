@@ -78,7 +78,7 @@ proptest! {
         threshold in -500i64..500,
     ) {
         let record = |value: i64| {
-            let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             map.insert(ustr("val"), Val::Int(value));
             Val::Map(map)
         };

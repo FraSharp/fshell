@@ -247,7 +247,7 @@ fn display_path(node: &Path, root: &Root) -> String {
 
 /// One reported path as a pipeline record.
 fn node_record(node: &Node, path: String, human: bool) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("path"), Val::String(path));
     map.insert(
         ustr("type"),
@@ -366,7 +366,7 @@ pub async fn du_builtin(
         }
         if parsed.total {
             let sum: u64 = measured.iter().map(|usage| usage.total).sum();
-            let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             map.insert(ustr("path"), Val::String("total".to_string()));
             map.insert(ustr("type"), Val::String("total".to_string()));
             map.insert(ustr("size"), Val::Int(bytes(sum)));

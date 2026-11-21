@@ -30,7 +30,8 @@ fshell-disk = { workspace = true }
 fshell-git = { workspace = true }
 fshell-history = { workspace = true }
 fshell-ls = { workspace = true }
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
+hex = { workspace = true }
 bytes = { workspace = true }
 toml_edit = { workspace = true }
 nu-ansi-term = { workspace = true }

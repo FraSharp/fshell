@@ -886,7 +886,7 @@ mod tests {
         Ok(())
     }
     use fshell_engine::handoff::HandoffState;
-    use fshell_hash::FxHashMap;
+    use fxhash::FxHashMap;
     use std::collections::HashSet;
 
     #[test]

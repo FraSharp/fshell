@@ -799,7 +799,7 @@ mod tests {
     }
 
     fn commit(subject: &str, message: &str) -> Val {
-        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         map.insert(
             ustr("oid"),
             Val::String("91d72a97ff9af063be5af385e288b80041b7aff3".into()),

@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 fshell-core = { workspace = true }
 fshell-engine = { workspace = true }
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
 ustr = { workspace = true }
 chrono = { workspace = true }
 rusqlite = { workspace = true }

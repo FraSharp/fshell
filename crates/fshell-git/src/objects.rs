@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use fshell_hash::FxHashMap;
+use std::collections::HashMap;
 
 use crate::repo::{Error, Repository};
 
@@ -122,13 +122,13 @@ impl Repository {
     pub fn read_tree_entries(
         &self,
         root_oid: &[u8; 20],
-    ) -> Result<FxHashMap<PathBuf, TreeEntry>, Error> {
+    ) -> Result<HashMap<PathBuf, TreeEntry>, Error> {
         enum Work {
             Enter([u8; 20], PathBuf),
             Exit([u8; 20]),
         }
 
-        let mut entries = FxHashMap::default();
+        let mut entries = HashMap::new();
         let mut ancestors = Vec::new();
         let mut pending = vec![Work::Enter(*root_oid, PathBuf::new())];
 
@@ -195,8 +195,8 @@ impl Repository {
 fn parse_hex_oid(raw: &[u8]) -> Result<[u8; 20], Error> {
     let text = std::str::from_utf8(raw)
         .map_err(|_| Error::InvalidObject("object id is not ASCII".into()))?;
-    let bytes = fshell_hash::hex::decode(text)
-        .ok_or_else(|| Error::InvalidObject("object id is not hexadecimal".into()))?;
+    let bytes = hex::decode(text)
+        .map_err(|_| Error::InvalidObject("object id is not hexadecimal".into()))?;
     oid_to_array(&bytes)
 }
 

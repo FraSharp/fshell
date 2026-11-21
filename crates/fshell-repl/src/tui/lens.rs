@@ -353,7 +353,7 @@ mod tests {
     use fshell_core::FxIndexMap;
 
     fn record(fields: &[(&str, Val)]) -> Val {
-        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         for (key, value) in fields {
             map.insert(ustr(key), value.clone());
         }

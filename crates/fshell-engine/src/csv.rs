@@ -86,7 +86,7 @@ impl Decoder {
         };
         let mut record = FxIndexMap::with_capacity_and_hasher(
             headers.len().max(row.len()),
-            fshell_hash::FxBuildHasher::default(),
+            fxhash::FxBuildHasher::default(),
         );
         let mut cells = row.iter().map(|cell| value(cell));
         for name in headers {

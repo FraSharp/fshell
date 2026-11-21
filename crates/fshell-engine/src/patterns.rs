@@ -5,7 +5,7 @@
 //! loop or a `filter` stage is compiled once, not on every evaluation.
 
 use fshell_core::RwLock;
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use std::sync::{Arc, LazyLock};
 
 /// Distinct patterns kept per kind before a cache starts over, so patterns

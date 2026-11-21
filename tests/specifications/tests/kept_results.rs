@@ -9,7 +9,7 @@ use fshell_engine::{Env, collect_pipeline};
 use ustr::ustr;
 
 fn record(name: &str, size: i64) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("name"), Val::String(name.to_string()));
     map.insert(ustr("size"), Val::Int(size));
     Val::Map(map)
@@ -118,7 +118,7 @@ async fn a_kept_result_feeds_the_stages_after_it() {
     assert_eq!(
         run("out 1 | filter size > 1 | map name", &env).await,
         Ok(vec![{
-            let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             map.insert(ustr("name"), Val::String("b".to_string()));
             Val::Map(map)
         }])

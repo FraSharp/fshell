@@ -104,7 +104,7 @@ impl ShellOptions {
             "command_binaries" => {
                 let mut names: Vec<&String> = self.command_binaries.keys().collect();
                 names.sort();
-                let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 for name in names {
                     map.insert(ustr(name), Val::String(self.command_binaries[name].clone()));
                 }
@@ -364,7 +364,7 @@ impl Env {
                 .collect()
         };
         let options = self.options.read();
-        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         for key in ShellOptions::keys() {
             let value = options.value_of(key, |name| {
                 variables

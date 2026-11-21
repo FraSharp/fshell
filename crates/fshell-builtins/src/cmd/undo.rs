@@ -106,7 +106,7 @@ fn pending_record(step: &Pending, cwd: &Path) -> Val {
         .files
         .iter()
         .map(|(path, restoration)| {
-            let mut file = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut file = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             file.insert(ustr("path"), Val::String(shown(path, cwd)));
             let action = match restoration {
                 Restoration::Restored => "restore",
@@ -122,7 +122,7 @@ fn pending_record(step: &Pending, cwd: &Path) -> Val {
         .iter()
         .map(|path| Val::String(shown(path, cwd)))
         .collect();
-    let mut record = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut record = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     record.insert(ustr("command"), Val::String(step.command.clone()));
     record.insert(ustr("files"), Val::List(files));
     record.insert(ustr("changed"), Val::List(changed));

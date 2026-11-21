@@ -11,7 +11,7 @@
 //! - Macro injection and user function dispatch
 //! - Canonical readline/ZLE widget names
 
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

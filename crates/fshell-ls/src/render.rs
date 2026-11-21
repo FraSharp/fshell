@@ -8,7 +8,7 @@ use crate::utils::{
     calculate_output_buffer_size, determine_buffer_size, escape_name, escape_name_cow, format_size,
     format_time_with_now, get_group_name, get_mode_string, get_user_name,
 };
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use libc::{S_IFLNK, S_IFMT, S_IXUSR};
 use std::env;
 use std::io::{self, BufWriter, Write};

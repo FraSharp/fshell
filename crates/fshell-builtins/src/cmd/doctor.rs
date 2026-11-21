@@ -489,7 +489,7 @@ fn describe_var(value: &str) -> String {
 }
 
 fn record(finding: &Finding) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("check"), Val::String(finding.check.to_string()));
     map.insert(
         ustr("status"),

@@ -12,7 +12,6 @@ mod builtin_registry;
 mod capability_registry;
 mod capability_values;
 mod diagnostics_flow;
-mod digest_text;
 mod evaluation_effects;
 mod evaluation_properties;
 mod file_colors;

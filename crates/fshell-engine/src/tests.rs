@@ -375,9 +375,8 @@ mod tests {
         let script_content = "let x = 100\n";
         std::fs::write(&script_file, script_content).unwrap();
 
-        // Calculate fhash256
-        let digest = fshell_hash::fhash256(script_content.as_bytes());
-        let hash_hex = fshell_hash::hex::encode(&digest);
+        // `printf 'let x = 100\n' | shasum -a 256`
+        let hash_hex = "9526bf21e0f59f0cb31e0f2b8fc018c248d315ce212770fb6f2cd84f73fd69c7";
 
         // Canonical path
         let canonical_path_str = script_file
@@ -408,6 +407,25 @@ mod tests {
         // Untrusted file/content should fail
         assert!(!is_script_trusted(&script_file, "different content"));
         assert!(!is_script_trusted("/tmp/other_path.fsh", script_content));
+
+        // A digest recorded by a release that used its own hash function is
+        // not SHA-256 of the text, so it no longer vouches for the script.
+        let canonical_path_str = script_file
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        std::fs::write(
+            &trust_profiles_path,
+            serde_json::json!({
+                "trusted_hashes": {
+                    canonical_path_str: "ec49a413b96e70f69607b8a6ab3a0523879e0c2637cb1f24c9757efdc6a3399b"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!is_script_trusted(&script_file, script_content));
 
         // Restore env
         if let Some(d) = old_config_dir {
@@ -858,7 +876,7 @@ mod tests {
 
     #[test]
     fn test_matches_pattern_map_exact() {
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("a"), Val::Int(1));
         m.insert(ustr::ustr("b"), Val::String("x".into()));
         let val = Val::Map(m);
@@ -879,7 +897,7 @@ mod tests {
 
     #[test]
     fn test_matches_pattern_map_with_rest() {
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("a"), Val::Int(1));
         m.insert(ustr::ustr("b"), Val::Int(2));
         let val = Val::Map(m);
@@ -894,7 +912,7 @@ mod tests {
 
     #[test]
     fn test_matches_pattern_map_extra_field_no_rest() {
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("a"), Val::Int(1));
         m.insert(ustr::ustr("b"), Val::Int(2));
         let val = Val::Map(m);
@@ -909,7 +927,7 @@ mod tests {
 
     #[test]
     fn test_matches_pattern_map_missing_field() {
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("a"), Val::Int(1));
         let val = Val::Map(m);
         assert!(!matches_pattern(
@@ -1218,7 +1236,7 @@ mod tests {
     #[tokio::test]
     async fn test_eval_expr_member_access_ok() {
         let env = Env::new();
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("field"), Val::String("value".into()));
         env.vars.write().insert("obj".into(), Val::Map(m));
         let expr = Expr::MemberAccess {
@@ -1668,7 +1686,7 @@ mod tests {
     #[tokio::test]
     async fn test_eval_stmt_match_map_pattern() {
         let env = Env::new();
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("key"), Val::Int(42));
         env.vars.write().insert("obj".into(), Val::Map(m));
         let stmt = Stmt::Match {
@@ -1692,7 +1710,7 @@ mod tests {
     #[tokio::test]
     async fn test_eval_stmt_match_binds_identifier() {
         let env = Env::new();
-        let mut m = indexmap::IndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("status"), Val::Int(200));
         m.insert(ustr::ustr("data"), Val::String("payload".into()));
         env.vars.write().insert("resp".into(), Val::Map(m));
@@ -1995,7 +2013,7 @@ mod tests {
     #[test]
     fn test_render_table_basic() {
         let items = vec![Val::Map({
-            let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             m.insert(ustr("name"), Val::String("foo".into()));
             m.insert(ustr("size"), Val::Int(100));
             m
@@ -2016,12 +2034,12 @@ mod tests {
     fn test_render_table_multiple_rows() {
         let items = vec![
             Val::Map({
-                let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 m.insert(ustr("x"), Val::Int(1));
                 m
             }),
             Val::Map({
-                let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 m.insert(ustr("x"), Val::Int(2));
                 m
             }),
@@ -2033,7 +2051,7 @@ mod tests {
     #[test]
     fn test_render_bar_chart_basic() {
         let items = vec![Val::Map({
-            let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             m.insert(ustr("ext"), Val::String("rs".into()));
             m.insert(ustr("count"), Val::Int(42));
             m
@@ -2051,7 +2069,7 @@ mod tests {
     #[test]
     fn test_render_bar_chart_no_numeric() {
         let items = vec![Val::Map({
-            let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             m.insert(ustr("name"), Val::String("foo".into()));
             m
         })];
@@ -2062,13 +2080,13 @@ mod tests {
     fn test_render_bar_chart_sort_order() {
         let items = vec![
             Val::Map({
-                let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 m.insert(ustr("name"), Val::String("small".into()));
                 m.insert(ustr("val"), Val::Int(10));
                 m
             }),
             Val::Map({
-                let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 m.insert(ustr("name"), Val::String("big".into()));
                 m.insert(ustr("val"), Val::Int(100));
                 m

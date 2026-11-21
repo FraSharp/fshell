@@ -10,7 +10,7 @@
 use crate::tui::theme;
 use fshell_core::Val;
 use fshell_core::theme::Theme;
-use fshell_hash::FxHashSet;
+use fxhash::FxHashSet;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;

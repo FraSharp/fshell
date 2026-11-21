@@ -70,7 +70,7 @@ fshell-builtins = { workspace = true }
 fshell-bridge = { workspace = true }
 fshell-repl = { workspace = true }
 fshell-render = { workspace = true }
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
 fshell-history = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
@@ -116,6 +116,9 @@ clap = { version = "4.6.1", features = ["derive"] }
 annotate-snippets = "0.12.18"
 indexmap = { version = "2.14.0", features = ["serde"] }
 foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
+fxhash = "0.2.1"
+hex = "0.4.3"
+sha2 = "0.10.9"
 nucleo-matcher = "0.3"
 arboard = "3.4"
 thiserror = "2.0.18"

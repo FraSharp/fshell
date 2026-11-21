@@ -4,7 +4,7 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use fshell_core::{FxIndexMap, ResourceHandle, Val};
 use fshell_engine::Env;
-use fshell_hash::FxBuildHasher;
+use fxhash::FxBuildHasher;
 use std::hint::black_box;
 use ustr::ustr;
 

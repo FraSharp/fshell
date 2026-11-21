@@ -13,8 +13,8 @@
 //! moment; `undo` restores only a sealed step whose files still match it.
 
 use fshell_core::lock::Mutex;
-use fshell_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ struct Step {
     /// The command line, for the shell that began the step; a child shell that
     /// joined it has none and leaves the sealing to its parent.
     command: Option<String>,
-    preserved: FxHashSet<PathBuf>,
+    preserved: HashSet<PathBuf>,
 }
 
 static STEP: Mutex<Option<Step>> = Mutex::new(None);
@@ -150,7 +150,7 @@ pub fn begin_step(command: &str) {
     *STEP.lock() = Some(Step {
         dir: root.join(unique(now_nanos())),
         command: Some(command.to_string()),
-        preserved: FxHashSet::default(),
+        preserved: HashSet::new(),
     });
 }
 
@@ -164,7 +164,7 @@ pub fn join_step(dir: PathBuf) {
     *STEP.lock() = Some(Step {
         dir,
         command: None,
-        preserved: FxHashSet::default(),
+        preserved: HashSet::new(),
     });
 }
 
@@ -237,7 +237,7 @@ pub fn finish_step() -> io::Result<Option<Sealed>> {
     };
     names.retain(|name| name.extension().is_some_and(|ext| ext == "json"));
     names.sort();
-    let mut seen = FxHashSet::default();
+    let mut seen = HashSet::new();
     let mut entries = Vec::new();
     for name in names {
         let entry: Entry = serde_json::from_slice(&std::fs::read(&name)?)?;
@@ -351,7 +351,7 @@ pub struct Pending {
 /// `undo` reverts the first; only once it is gone is the next reachable.
 pub fn pending() -> Result<Vec<Pending>, UndoError> {
     let mut pending = Vec::new();
-    let mut written_since = FxHashSet::default();
+    let mut written_since = HashSet::new();
     for dir in sealed_steps()? {
         let record: Record = serde_json::from_slice(&std::fs::read(dir.join(RECORD))?)?;
         let changed = changed_since(&record)

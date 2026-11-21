@@ -14,7 +14,7 @@ libc = { workspace = true }
 unicode-width = { workspace = true }
 fshell-git = { workspace = true }
 fshell-disk = { workspace = true }
-fshell-hash = { workspace = true }
+fxhash = { workspace = true }
 rayon = { workspace = true }
 parking_lot = { workspace = true }
 globset = { workspace = true }

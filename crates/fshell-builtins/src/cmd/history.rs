@@ -148,7 +148,7 @@ impl HistoryOptions {
 }
 
 pub fn stats_value(stats: history::HistoryStats) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("total_commands"), Val::Int(stats.total_commands));
     map.insert(ustr("unique_commands"), Val::Int(stats.unique_commands));
     map.insert(ustr("success_rate_percent"), Val::Float(stats.success_rate));
@@ -156,7 +156,7 @@ pub fn stats_value(stats: history::HistoryStats) -> Val {
         .top_commands
         .into_iter()
         .map(|(command, count)| {
-            let mut entry = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut entry = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             entry.insert(ustr("command"), Val::String(command));
             entry.insert(ustr("count"), Val::Int(count));
             Val::Map(entry)

@@ -301,7 +301,7 @@ fn item_to_val(item: &Item) -> Result<Val, String> {
     match item {
         Item::Value(value) => value_to_val(value),
         Item::Table(table) => {
-            let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             for (key, item) in table.iter() {
                 map.insert(ustr(key), item_to_val(item)?);
             }
@@ -319,7 +319,7 @@ fn value_to_val(value: &Value) -> Result<Val, String> {
         Value::Boolean(b) => Val::Bool(*b.value()),
         Value::Array(items) => Val::List(items.iter().map(value_to_val).collect::<Result<_, _>>()?),
         Value::InlineTable(table) => {
-            let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             for (key, value) in table.iter() {
                 map.insert(ustr(key), value_to_val(value)?);
             }
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn values_round_trip_through_the_file() {
-        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         map.insert(ustr("rg"), Val::String("/opt/rg".into()));
         let values = [
             Val::Bool(true),

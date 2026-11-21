@@ -300,7 +300,7 @@ fn rules(command: &str, completion: &CommandCompletion) -> Vec<Val> {
                name: String,
                description: &Option<String>,
                choices: Option<&Choices>| {
-        let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         map.insert(ustr("command"), Val::String(command.to_string()));
         map.insert(ustr("kind"), Val::String(kind.to_string()));
         map.insert(ustr("context"), Val::String(context.join(" ")));

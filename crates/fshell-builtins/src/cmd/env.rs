@@ -39,8 +39,7 @@ fn show_env_vars(env: &Env, tx: PipeSender) -> Result<(), Diagnostic> {
 
     tokio::spawn(async move {
         for (key, value) in entries {
-            let mut map =
-                fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+            let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             map.insert(ustr::ustr("key"), Val::String(key));
             map.insert(ustr::ustr("value"), Val::String(value));
             let _ = tx

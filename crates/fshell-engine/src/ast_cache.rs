@@ -5,7 +5,7 @@
 //! parsed from, and its statements are shared with every evaluation.
 
 use fshell_core::Stmt;
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

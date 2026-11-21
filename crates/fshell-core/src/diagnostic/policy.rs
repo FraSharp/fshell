@@ -12,7 +12,7 @@ use super::index::{ALL, Code};
 use super::model::PolicyLevel;
 use crate::Val;
 use crate::val::FxIndexMap;
-use fshell_hash::FxBuildHasher;
+use fxhash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use ustr::{Ustr, ustr};

@@ -2206,7 +2206,7 @@ mod tests {
     #[test]
     fn the_last_rendered_records_are_bound_as_the_underscore_variable() {
         let env = fshell_engine::Env::new();
-        let mut first = fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut first = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         first.insert(ustr::ustr("name"), Val::String("a".into()));
         let rows = vec![Val::Map(first)];
         remember_result(&env, "ls", Some(4), Val::List(rows.clone()));

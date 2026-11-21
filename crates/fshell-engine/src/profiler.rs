@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use fshell_core::RwLock;
-use fshell_hash::FxHashMap;
+use fxhash::FxHashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

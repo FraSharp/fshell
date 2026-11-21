@@ -54,7 +54,7 @@ static RESOLVED_PATHS: Mutex<Option<(u64, HashMap<String, PathBuf>)>> = Mutex::n
 fn path_hash() -> u64 {
     std::env::var("PATH")
         .map(|p| {
-            let mut h = fshell_hash::FhashHasher::new();
+            let mut h = std::hash::DefaultHasher::new();
             p.hash(&mut h);
             h.finish()
         })

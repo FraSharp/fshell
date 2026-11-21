@@ -175,11 +175,11 @@ fn log_depth(log: &Arguments) -> usize {
 }
 
 fn short(oid: &[u8; 20]) -> String {
-    fshell_hash::hex::encode(oid.as_slice())[..7].to_string()
+    hex::encode(oid.as_slice())[..7].to_string()
 }
 
 fn record(fields: &[(&str, Val)]) -> Val {
-    let mut map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+    let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     for (name, value) in fields {
         map.insert(ustr(name), value.clone());
     }
@@ -323,7 +323,7 @@ fn branch_records(repository: &Repository) -> Result<Vec<Val>, Diagnostic> {
                 ("current", Val::Bool(branch.head)),
                 ("ahead", number(u64::from(branch.ahead))),
                 ("behind", number(u64::from(branch.behind))),
-                ("oid", text(fshell_hash::hex::encode(&branch.oid))),
+                ("oid", text(hex::encode(branch.oid))),
                 ("short", text(short(&branch.oid))),
             ])
         })
@@ -337,14 +337,7 @@ fn head_records(repository: &Repository) -> Result<Vec<Val>, Diagnostic> {
     Ok(vec![record(&[
         ("branch", text(head.branch.clone().unwrap_or_default())),
         ("label", text(head.label())),
-        (
-            "oid",
-            text(
-                head.oid
-                    .map(|oid| fshell_hash::hex::encode(&oid))
-                    .unwrap_or_default(),
-            ),
-        ),
+        ("oid", text(head.oid.map(hex::encode).unwrap_or_default())),
         (
             "short",
             text(head.oid.map(|oid| short(&oid)).unwrap_or_default()),
@@ -377,7 +370,7 @@ fn log_record(oid: &[u8; 20], commit: &CommitInfo) -> Val {
         None => (commit.message.clone(), String::new()),
     };
     record(&[
-        ("oid", text(fshell_hash::hex::encode(oid.as_slice()))),
+        ("oid", text(hex::encode(oid.as_slice()))),
         ("short", text(short(oid))),
         ("author", text(commit.author.name.clone())),
         ("email", text(commit.author.email.clone())),
@@ -402,7 +395,7 @@ fn log_text(commits: &[([u8; 20], CommitInfo)]) -> String {
         if index > 0 {
             out.push('\n');
         }
-        let _ = writeln!(out, "commit {}", fshell_hash::hex::encode(oid.as_slice()));
+        let _ = writeln!(out, "commit {}", hex::encode(oid.as_slice()));
         if commit.parents.len() > 1 {
             let parents: Vec<String> = commit.parents.iter().map(short).collect();
             let _ = writeln!(out, "Merge: {}", parents.join(" "));

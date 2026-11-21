@@ -10,8 +10,8 @@ use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, Positional, Signature, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use fshell_hash::FxBuildHasher;
 use fshell_render::{Destination, RenderFormat, RenderSettings, Sink};
+use fxhash::FxBuildHasher;
 use std::str::FromStr;
 use std::sync::Arc;
 use ustr::ustr;

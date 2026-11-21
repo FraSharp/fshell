@@ -82,7 +82,7 @@ impl HelpTopic {
     }
 
     pub fn to_val(&self) -> Val {
-        let mut m = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+        let mut m = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
         m.insert(ustr::ustr("name"), Val::String(self.name.to_string()));
         let cat_str = match self.category {
             HelpCategory::Builtin => "builtin",
@@ -107,7 +107,7 @@ impl HelpTopic {
             .examples
             .iter()
             .map(|ex| {
-                let mut ex_map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut ex_map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 ex_map.insert(ustr::ustr("input"), Val::String(ex.input.to_string()));
                 ex_map.insert(
                     ustr::ustr("explanation"),
@@ -122,7 +122,7 @@ impl HelpTopic {
             .flags
             .iter()
             .map(|f| {
-                let mut f_map = FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
+                let mut f_map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
                 f_map.insert(ustr::ustr("flag"), Val::String(f.flag.to_string()));
                 f_map.insert(ustr::ustr("desc"), Val::String(f.desc.to_string()));
                 Val::Map(f_map)
