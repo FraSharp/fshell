@@ -15,7 +15,7 @@ use thiserror::Error;
 /// A typed, structured error for a builtin command.
 ///
 /// Each variant records:
-/// - **cmd**: the command name (e.g. "ff", "config", "http")
+/// - **cmd**: the command name (e.g. "ff", "config", "json")
 /// - **message/arg/path/what**: the specific offending value
 /// - **span**: optional source span pointing at the relevant part of user input
 /// - **status/stderr**: optional subprocess exit details (for CommandFailed)
@@ -241,13 +241,13 @@ mod tests {
             ),
             (
                 BuiltinError::MissingArgument {
-                    cmd: "http".into(),
-                    description: "URL".into(),
+                    cmd: "json".into(),
+                    description: "FILE".into(),
                     span: None,
                 },
                 ErrorCode::InvalidArgument,
-                "http: missing argument: URL",
-                Some("run `http --help` for usage"),
+                "json: missing argument: FILE",
+                Some("run `json --help` for usage"),
             ),
             (
                 BuiltinError::FileNotFound {

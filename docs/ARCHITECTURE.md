@@ -99,7 +99,7 @@ fshell-hash, fshell-search, fshell-tty                                  (none)
 | `fshell-engine` | evaluator, pipeline executor, reactive streams, `Env`, CSV and command specifications | `tokio`, `notify`, `csv-core` |
 | `fshell-history` | the command ledger: SQLite schema, recording, queries and stats | `rusqlite` |
 | `fshell-bridge` | external commands: resolution, launch, confinement and byte streams | `tokio` |
-| `fshell-builtins` | the built-in commands registered into `Env` | `ratatui`, `nucleo-matcher`, `ureq` (`http`) |
+| `fshell-builtins` | the built-in commands registered into `Env` | `ratatui`, `nucleo-matcher`, `ureq` (`ai`) |
 | `fshell-posix` | the POSIX frontend and runtime | `brush-parser` |
 | `fshell-repl` | interactive prompt, FTUI line editor, completions, config TUI | `ratatui`, `nucleo-matcher`, `nu-ansi-term` |
 

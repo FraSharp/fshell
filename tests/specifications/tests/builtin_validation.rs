@@ -34,19 +34,11 @@ fn sleep_rejects_durations_it_cannot_wait() -> io::Result<()> {
     Ok(())
 }
 
-/// Commands that run another or serve files reject a malformed invocation
-/// before doing anything.
+/// Commands that run another reject a malformed invocation before doing
+/// anything.
 #[test]
 fn runners_reject_invocations_outside_their_signature() -> io::Result<()> {
     for (program, message) in [
-        (
-            "serve 70000",
-            "serve: invalid value `70000` for PORT: expected a port from 0 to 65535",
-        ),
-        (
-            "serve --bind",
-            "serve: option `--bind` requires a value (ADDRESS)",
-        ),
         ("command", "command: missing operand COMMAND"),
         ("command -v ls", "command: unknown option `-v`"),
         ("exec -l ls", "exec: unknown option `-l`"),
@@ -66,7 +58,7 @@ fn runners_reject_invocations_outside_their_signature() -> io::Result<()> {
 fn type_resolves_a_name_the_way_dispatch_does() -> io::Result<()> {
     let (fixture, output) = native(
         "alias g=\"git status\"\nfn mine() { echo }\n\
-         type mine serve z g filter nonexistent_command_xyzzy | map type | @json",
+         type mine history z g filter nonexistent_command_xyzzy | map type | @json",
     )?;
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(

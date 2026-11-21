@@ -150,7 +150,6 @@ fn features() -> String {
         ("sandbox", cfg!(feature = "sandbox")),
         ("vault", cfg!(feature = "vault")),
         ("ai", cfg!(feature = "ai")),
-        ("http", cfg!(feature = "http")),
         ("replace", cfg!(feature = "replace")),
         ("extract", cfg!(feature = "extract")),
     ] {

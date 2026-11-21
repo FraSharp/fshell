@@ -12,7 +12,6 @@ repository.workspace = true
 sandbox = ["fshell-sandbox"]
 vault = []
 ai = ["ureq"]
-http = ["ureq", "fshell-engine/http"]
 replace = []
 extract = ["dep:fshell-archive"]
 

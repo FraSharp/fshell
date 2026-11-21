@@ -33,7 +33,6 @@ pub mod schema;
 mod search_input;
 mod search_output;
 pub mod select;
-pub mod serve;
 pub mod string_ops;
 pub mod trap;
 pub mod utils;
@@ -141,7 +140,6 @@ pub fn init(env: &Env) {
     env.register_async_command(&cmd::git::GIT, cmd::git::git_builtin);
     env.register_async_command(&cmd::misc::EXEC, exec_builtin);
     env.register_async_command(&external::COMMAND, external::command_builtin);
-    env.register_async_command(&serve::SERVE, serve::serve_builtin);
     #[cfg(feature = "sandbox")]
     {
         use cmd::security::{self, path_capability, text_capability};

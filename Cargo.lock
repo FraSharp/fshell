@@ -1453,7 +1453,6 @@ dependencies = [
  "tokio",
  "toml_edit",
  "unicode-width",
- "ureq",
  "ustr",
  "yaml_serde",
 ]

@@ -455,8 +455,8 @@ pub static TOPICS: &[HelpTopic] = &[
                 explanation: "Show process count by user as a bar chart.",
             },
             HelpExample {
-                input: "http https://api.github.com/repos/FraSharp/fshell/issues | chart --by state --count",
-                explanation: "Group GitHub issues by state and show counts.",
+                input: "ls | chart --by type --count",
+                explanation: "Count directory entries by type.",
             },
             HelpExample {
                 input: "ps | chart --by user --val rss --sort desc -n 5",
@@ -2170,7 +2170,7 @@ Operations:
         name: "network-capabilities",
         category: HelpCategory::Builtin,
         summary: "Explicit network capability commands",
-        description: "Commands that perform network operations under explicit capability grants.\n\n  net-connect <host>:<port>  — Open a TCP connection.\n  net-all                     — List all network capabilities available to the current scope.\n\nThese are the low-level capability-gated network primitives. For HTTP requests, prefer the http builtin.",
+        description: "Commands that perform network operations under explicit capability grants.\n\n  net-connect <host>:<port>  — Open a TCP connection.\n  net-all                     — List all network capabilities available to the current scope.\n\nThese are the low-level capability-gated network primitives.",
         syntax: "net-connect <host>:<port> | net-all",
         examples: &[
             HelpExample {

@@ -1111,26 +1111,6 @@ fn numeric_words_reach_word_taking_builtins_as_text() -> io::Result<()> {
     fixture.close()
 }
 
-/// Without the `http` feature the binary has no HTTP or TLS stack: a URL is
-/// refused with a diagnostic naming the feature, and nothing is fetched.
-#[cfg(not(feature = "http"))]
-#[test]
-fn sourcing_a_url_without_http_support_names_the_missing_feature() -> io::Result<()> {
-    let fixture = ShellFixture::new()?;
-    let output = command(&fixture)?
-        .args(["--native", "-c", "source https://example.invalid/setup.fsh"])
-        .run()
-        .expect("native source execution");
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(output.capture.stdout, b"", "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.capture.stderr);
-    assert!(
-        stderr.contains("https://example.invalid/setup.fsh: sourcing a URL requires fsh built with the `http` feature"),
-        "{stderr}"
-    );
-    fixture.close()
-}
-
 /// `type` describes the command the router would run: in auto mode that can be
 /// an fsh builtin even though the `type` builtin itself is executed by the
 /// POSIX frontend, and with `--posix` there is no router to consult.

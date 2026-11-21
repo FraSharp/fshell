@@ -350,16 +350,6 @@ compares two files line by line and emits a record for each line that differs: `
 ### `select`
 lets you choose interactively among its arguments and the items arriving from the pipeline, filtering as you type, and emits the choice (`-m` for several). `-p` sets the prompt, `--height` the rows it takes, and `--fullscreen` uses the whole screen.
 
-### `serve`
-serves the current directory over HTTP until interrupted (default port 8080):
-
-```fsh
-serve 8080
-serve --bind 0.0.0.0 8080   # reachable from other machines
-```
-
-it listens on the loopback interface unless `--bind` names another address, answers `GET` and `HEAD`, serves a directory's `index.html`, and never serves a dotfile or a path that resolves outside the directory.
-
 ### `string`
 text operations in fish's order: the operation's own operand first, then the
 strings, each element of a list being one. without strings it operates on each

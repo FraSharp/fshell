@@ -2489,34 +2489,24 @@ pub(crate) async fn eval_publishing_block(
     Ok(Flow::Normal)
 }
 
-/// `source`: run a local file or a URL in this shell. The text is read
-/// once; that one copy is checked against the capabilities, matched against
-/// the trust profile and executed.
+/// `source`: run a local file in this shell. The text is read once; that one
+/// copy is checked against the capabilities, matched against the trust
+/// profile and executed.
 async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, Diagnostic> {
-    let content = if spelled.starts_with("http://") || spelled.starts_with("https://") {
-        match fetch_source(spelled, env).await? {
-            Ok(content) => SourceText::Remote(content),
-            Err(error) => return source_failure(env, error),
-        }
+    let path = if spelled == "~" {
+        env.home_dir()
+    } else if let Some(rest) = spelled.strip_prefix("~/") {
+        env.home_dir().join(rest)
     } else {
-        let path = if spelled == "~" {
-            env.home_dir()
-        } else if let Some(rest) = spelled.strip_prefix("~/") {
-            env.home_dir().join(rest)
-        } else {
-            env.resolve_path(spelled)
-        };
-        env.enforce_capability("source", crate::CapAction::ReadFile(path.clone()))?;
-        match tokio::fs::read_to_string(&path).await {
-            Ok(content) => SourceText::Local(path, content),
-            Err(error) => return source_failure(env, Diagnostic::from_io(spelled, &error)),
-        }
+        env.resolve_path(spelled)
     };
-    let text = content.text();
-    let source_name = match &content {
-        SourceText::Local(path, _) => path.to_string_lossy().into_owned(),
-        SourceText::Remote(_) => spelled.to_string(),
+    env.enforce_capability("source", crate::CapAction::ReadFile(path.clone()))?;
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(error) => return source_failure(env, Diagnostic::from_io(spelled, &error)),
     };
+    let text = text.as_str();
+    let source_name = path.to_string_lossy().into_owned();
 
     if bash || crate::login::looks_like_posix(text) {
         let Some(handler) = crate::posix_handler() else {
@@ -2538,10 +2528,7 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, Diagnostic
         };
     }
 
-    let cached = match &content {
-        SourceText::Local(path, _) => env.ast_cache.write().get(path, text),
-        SourceText::Remote(_) => None,
-    };
+    let cached = env.ast_cache.write().get(&path, text);
     let stmts: Arc<[Stmt]> = match cached {
         Some(stmts) => stmts,
         None => match fshell_core::Parser::new(text)
@@ -2554,11 +2541,9 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, Diagnostic
             Ok(mut stmts) => {
                 merge_adjacent_setopt(&mut stmts);
                 let stmts: Arc<[Stmt]> = stmts.into();
-                if let SourceText::Local(path, _) = &content {
-                    env.ast_cache
-                        .write()
-                        .insert(path.clone(), text, Arc::clone(&stmts));
-                }
+                env.ast_cache
+                    .write()
+                    .insert(path.clone(), text, Arc::clone(&stmts));
                 stmts
             }
             Err(error) => return source_failure(env, EngineError::from(error).diagnostic()),
@@ -2568,10 +2553,7 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, Diagnostic
         return Ok(Flow::Normal);
     }
 
-    let trusted = match &content {
-        SourceText::Local(path, text) => crate::suggestions::is_script_trusted(path, text),
-        SourceText::Remote(_) => false,
-    };
+    let trusted = crate::suggestions::is_script_trusted(&path, text);
     let _source_guard = ProfilerState::guard_with(&env.profiler, ProfilerCategory::Source, || {
         format!("source {spelled}")
     });
@@ -2595,71 +2577,6 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, Diagnostic
         IS_TRUSTED_CONTEXT.scope(true, run).await
     } else {
         run.await
-    }
-}
-
-/// Fetch a `source` URL. The outer error is a capability denial; the inner one
-/// is a fetch failure reported like any other unreadable source.
-#[cfg(feature = "http")]
-async fn fetch_source(spelled: &str, env: &Env) -> Result<Result<String, Diagnostic>, EngineError> {
-    let host = spelled
-        .parse::<ureq::http::Uri>()
-        .ok()
-        .and_then(|uri| uri.host().map(str::to_string));
-    let Some(host) = host else {
-        return Ok(Err(Diagnostic::for_code(
-            fshell_core::diagnostic::ErrorCode::InvalidArgument,
-            format!("{spelled}: invalid URL"),
-        )));
-    };
-    env.enforce_capability("source", crate::CapAction::Network(host))?;
-    let url = spelled.to_string();
-    Ok(
-        match tokio::task::spawn_blocking(move || {
-            let response = ureq::get(&url)
-                .call()
-                .map_err(|error| format!("failed to fetch {url}: {error}"))?;
-            response
-                .into_body()
-                .read_to_string()
-                .map_err(|error| format!("failed to read response: {error}"))
-        })
-        .await
-        {
-            Ok(result) => result.map_err(|message| {
-                Diagnostic::for_code(fshell_core::diagnostic::ErrorCode::IoError, message)
-            }),
-            Err(error) => Err(Diagnostic::engine(
-                fshell_core::diagnostic::ErrorCode::EngineFailure,
-                format!("{spelled}: fetch task failed: {error}"),
-            )),
-        },
-    )
-}
-
-/// Without the `http` feature the binary carries no HTTP or TLS stack, so a
-/// URL is refused before any capability or network decision is made.
-#[cfg(not(feature = "http"))]
-async fn fetch_source(
-    spelled: &str,
-    _env: &Env,
-) -> Result<Result<String, Diagnostic>, EngineError> {
-    Ok(Err(Diagnostic::for_code(
-        fshell_core::diagnostic::ErrorCode::InvalidArgument,
-        format!("{spelled}: sourcing a URL requires fsh built with the `http` feature"),
-    )))
-}
-
-enum SourceText {
-    Local(std::path::PathBuf, String),
-    Remote(String),
-}
-
-impl SourceText {
-    fn text(&self) -> &str {
-        match self {
-            Self::Local(_, text) | Self::Remote(text) => text,
-        }
     }
 }
 
