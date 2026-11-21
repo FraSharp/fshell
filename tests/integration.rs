@@ -20,10 +20,8 @@ mod happy_path_tests;
 mod hybrid_and_posix_scripts_tests;
 mod posix_compliance_tests;
 mod posix_edge_cases_tests;
-mod posix_interop_tests;
 mod reactive_tests;
 mod semantic_tests;
-mod session_handoff_tests;
 mod system_and_bridge_tests;
 mod terminal_pipeline_tests;
 

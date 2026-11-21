@@ -118,4 +118,17 @@ compatibility_cases! {
     find_exec_escaped_terminator_reaches_find:
         Case::posix("find . -maxdepth 1 -name a.txt -exec argvdump {} \\;")
             .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
+    // A script that opens in native syntax stays native when a POSIX loop
+    // follows, so it fails to parse instead of running through POSIX as
+    // `let: command not found`.
+    native_head_keeps_a_posix_loop_native: Case::native(
+        "# setup\nlet x = 41\nfor i in 1 2; do echo $i; done\necho x=$x",
+        "",
+        1,
+    )
+    .engines(&[Engine::Auto])
+    .expect_diagnostic();
+    // `--native` has no POSIX fallback to divert to.
+    native_mode_rejects_posix_syntax:
+        Case::native("for f in a b; do echo $f; done", "", 1).expect_diagnostic();
 }

@@ -359,3 +359,26 @@ fn a_blank_line_has_nothing_to_say() -> io::Result<()> {
     assert!(analysis.problems.is_empty());
     Ok(())
 }
+
+/// The editor keeps prompting only for input that opens a POSIX construct
+/// and leaves it open; a native head or a stray closer is an error at once.
+#[test]
+fn only_an_open_posix_construct_keeps_the_line_going() -> io::Result<()> {
+    let path = tempfile::tempdir()?;
+    let env = environment(&path, &[])?;
+    assert_eq!(
+        analyse("for i in 1 2; do", &env).class,
+        InputClass::Incomplete { hint: "posix" }
+    );
+    assert_eq!(
+        analyse("for i in 1 2; do echo $i; done", &env).class,
+        InputClass::Complete
+    );
+    for line in ["}", "let x = |", "# setup\nlet x = 1\nfor i in 1 2; do"] {
+        assert!(
+            matches!(analyse(line, &env).class, InputClass::Invalid { .. }),
+            "{line:?}"
+        );
+    }
+    Ok(())
+}

@@ -517,4 +517,16 @@ emit --stdout "rc=$?""#,
     // subcommand it declines still reaches the git on PATH.
     git_status:
         Case::agent("git init -q .; git status --porcelain | wc -l").expect_engine(Engine::Native);
+    // A bare assignment declares the variable as bash does, and a script's
+    // stderr stays its own: no interactive nudge toward `let`.
+    bare_assignment_declares_a_variable:
+        Case::agent(r#"G=/tmp/eboot.bin; echo "G=$G""#).exact_stderr();
+    append_assignment_to_an_undeclared_variable:
+        Case::agent(r#"p=/usr; p+=":/bin"; echo $p"#).exact_stderr();
+    // Background a probe, kill it, then count matches per log in a loop of
+    // function calls: a shape seen verbatim in an agent session.
+    killed_probe_then_counting_loop: Case::agent(
+        r#"G=/tmp/eboot.bin; (sleep 5 >> base.log 2>&1 & P=$!; kill -9 $P 2>/dev/null; wait $P 2>/dev/null); (SHAD_STORE_RING=1 sleep 5 >> ring.log 2>&1 & P=$!; kill -9 $P 2>/dev/null; wait $P 2>/dev/null); for f in base.log ring.log; do echo "=== $f ==="; C() { sed 's/x/y/g' $f | grep -a -c z; }; echo "lines $(wc -l < $f) | echoes $(C 'Native echo')"; done"#
+    )
+    .tree(&[("base.log", "x\nz\n"), ("ring.log", "")]);
 }

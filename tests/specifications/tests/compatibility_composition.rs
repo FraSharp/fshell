@@ -176,4 +176,28 @@ compatibility_cases! {
         "oops\n",
         0,
     );
+    // `$!` is empty until a list has been run in the background.
+    background_process_id_is_empty_before_any_job:
+        Case::posix("emit --stdout \"P=[$!]\"").engines(&[Engine::Posix, Engine::Auto]);
+    // `$!` names the job's own process, so killing it spares the shell.
+    killing_the_background_process_spares_the_shell: Case::posix(
+        "sleep 5 & P=$!; kill -9 $P; emit --stdout \"kill=$?\"; wait $P 2>/dev/null; emit --stdout \"survived $(kill -l $?)\""
+    )
+    .engines(&[Engine::Posix, Engine::Auto]);
+    // A background list runs while the shell carries on: the job blocks until
+    // the shell, which would otherwise wait for it, opens the fifo.
+    background_list_runs_asynchronously: Case::posix_only(
+        "mkfifo gate; (read x < gate; emit --stdout \"job $x\") & emit --stdout shell; echo go > gate; wait"
+    );
+    jobs_lists_a_running_background_job: Case::posix_only(
+        "sleep 1 & jobs > jobs.txt; wait; grep -c 'Running.*sleep 1' jobs.txt"
+    )
+    .bash_only();
+    disown_removes_the_job_from_the_table:
+        Case::posix_only("sleep 1 & disown; jobs; emit --stdout done").bash_only();
+    subshell_isolates_state_and_returns_its_status: Case::posix_only(
+        "x=outer; (x=inner; emit --stdout \"in=$x\"; exit 3); emit --stdout \"rc=$? out=$x\""
+    );
+    subshell_is_a_pipeline_stage:
+        Case::posix_only("(emit --stdout a; emit --stdout b) | /usr/bin/sort -r");
 }

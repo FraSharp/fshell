@@ -31,6 +31,7 @@ mod posix_io_control;
 mod release_metadata;
 mod search_streams;
 mod semantic_lowering;
+mod session_handoff;
 mod shell_integrations;
 mod shell_options;
 mod source_writing;
