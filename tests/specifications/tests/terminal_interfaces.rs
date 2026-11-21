@@ -49,8 +49,6 @@ fn history_at_the_prompt_opens_the_explorer_and_escape_returns_to_it() -> io::Re
         .args(["--native", "--no-color"])
         .size(40, 200)
         .spawn()?;
-    terminal.wait_for_text("press any key to continue", TIMEOUT)?;
-    terminal.send_text("d")?;
     terminal.wait_for_text(" > ", TIMEOUT)?;
     terminal.send_line("history")?;
     terminal.wait_for(|screen| screen.alternate_screen(), TIMEOUT)?;
@@ -168,7 +166,6 @@ fn the_shell_on_a_dumb_terminal_reads_plain_lines_and_leaves_on_ctrl_d() -> io::
         &b"\x1b[?1049h"[..],
         b"\x1b[?2004h",
         b"\x1b[?1004h",
-        b"press any key",
     ] {
         assert!(!has(&raw, escape), "{}", String::from_utf8_lossy(escape));
     }

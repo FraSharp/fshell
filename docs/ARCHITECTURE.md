@@ -130,7 +130,7 @@ every session initializes components in strict bottom-up dependency order:
 9. **REPL or execution**:
    - `fsh -c <cmd>`: executes the inline command and exits.
    - `fsh <script.fsh>`: executes the file non-interactively.
-   - `fsh`: starts `fshell_repl::init(&env)` and launches the interactive FTUI. On a terminal that cannot be driven (`TERM` unset, empty or `dumb`, as in an Emacs shell buffer; `fshell_engine::term_supports_ui`) it reads plain lines in the terminal's own cooked mode instead, and no raw-mode or fullscreen interface (splash, pickers, `help` browser, history explorer, `select`, pager, inspector, prompt customizer) opens.
+   - `fsh`: starts `fshell_repl::init(&env)` and launches the interactive FTUI. On a terminal that cannot be driven (`TERM` unset, empty or `dumb`, as in an Emacs shell buffer; `fshell_engine::term_supports_ui`) it reads plain lines in the terminal's own cooked mode instead, and no raw-mode or fullscreen interface (pickers, `help` browser, history explorer, `select`, pager, inspector, prompt customizer) opens.
 
 ### light boot vs full boot
 

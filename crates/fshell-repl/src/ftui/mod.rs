@@ -19,7 +19,6 @@ pub mod prompt;
 pub mod raw;
 pub mod render;
 pub mod schedule;
-pub mod splash;
 pub mod statusbar;
 pub mod widget_explorer;
 pub mod widgets;

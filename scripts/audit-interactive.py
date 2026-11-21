@@ -135,7 +135,6 @@ def main():
     }
     with tempfile.TemporaryDirectory(prefix="fshell-perf-") as temp:
         config = Path(temp)
-        (config / ".splash_disabled").touch()
         (config / "init.fsh").write_text(
             "" if args.default_prompt else 'set prompt "AUDIT> "\nset prompt_right ""\n'
         )

@@ -972,16 +972,6 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
                 fshell_engine::trace::SpanOutcome::Error
             });
         }
-        let (shell_ok, shell_msg) = if report.host_files.clean {
-            (true, "environment loaded".to_string())
-        } else {
-            (false, "a host startup file failed".to_string())
-        };
-        let (config_ok, config_msg) = if report.configuration.clean {
-            (true, "configuration loaded".to_string())
-        } else {
-            (false, "settings.toml or init.fsh failed".to_string())
-        };
         let mut path_span = env.trace.span(
             env.trace_context,
             "startup.path_warmup",
@@ -1004,21 +994,6 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         }
         if let Some(span) = path_span.take() {
             span.finish(fshell_engine::trace::SpanOutcome::Ok);
-        }
-        let splash_dismissed = fshell_engine::config_dir()
-            .map(|d| d.join(".splash_disabled").exists())
-            .unwrap_or(false);
-        if !splash_dismissed {
-            let mut splash_span = env.trace.span(
-                env.trace_context,
-                "startup.splash",
-                env.trace_mode,
-                serde_json::Map::new(),
-            );
-            crate::ftui::splash::show_splash(&env, config_ok, &config_msg, shell_ok, &shell_msg);
-            if let Some(span) = splash_span.take() {
-                span.finish(fshell_engine::trace::SpanOutcome::Ok);
-            }
         }
         init_done.notify_one();
     }

@@ -22,14 +22,12 @@ fn prompt(fixture: &ShellFixture) -> String {
     format!("fshell-specification {} >", fixture.workspace().display())
 }
 
-/// Start the shell, dismiss the first-run splash and wait for the first prompt.
+/// Start the shell and wait for the first prompt.
 fn start(fixture: &ShellFixture) -> io::Result<Terminal> {
     let terminal = fixture
         .terminal(shell_executable()?)
         .size(ROWS, COLUMNS)
         .spawn()?;
-    terminal.wait_for_text("press any key to continue", TIMEOUT)?;
-    terminal.send_text("d")?;
     wait_for_screen(&terminal, &format!("\n{}", prompt(fixture)))?;
     Ok(terminal)
 }
@@ -56,15 +54,12 @@ fn rows(terminal: &Terminal) -> Vec<String> {
 }
 
 #[test]
-fn the_first_start_shows_the_splash_until_a_key_is_pressed() -> io::Result<()> {
+fn the_first_start_goes_straight_to_the_prompt() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let terminal = fixture
         .terminal(shell_executable()?)
         .size(ROWS, COLUMNS)
         .spawn()?;
-    terminal.wait_for_text("press any key to continue", TIMEOUT)?;
-    assert!(!terminal.screen_text().contains(&prompt(&fixture)));
-    terminal.send_text("x")?;
     wait_for_screen(&terminal, &format!("\n{}", prompt(&fixture)))?;
     fixture.close()
 }
