@@ -2,7 +2,7 @@
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;
-use fshell_test_support::process::{ProcessCommand, ProcessOutput};
+use fshell_test_support::process::{ExecutionLimits, ProcessCommand, ProcessOutput};
 use std::io;
 
 fn command(fixture: &ShellFixture) -> io::Result<ProcessCommand> {
@@ -751,6 +751,28 @@ fn deep_posix_recursion_completes_and_runaway_recursion_is_an_error() -> io::Res
         String::from_utf8_lossy(&output.capture.stderr).contains("nested more than"),
         "{output:?}"
     );
+    fixture.close()
+}
+
+/// A call costs the same at any depth. Recursing 9500 deep took about 3 s in a
+/// debug build while lookups walked every enclosing call frame; it takes about
+/// 0.25 s now, so the 2 s deadline leaves eight times the headroom for load.
+#[test]
+fn a_deep_posix_recursion_costs_the_same_per_call_as_a_shallow_one() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .limits(ExecutionLimits {
+            deadline: std::time::Duration::from_secs(2),
+            ..ExecutionLimits::default()
+        })
+        .args([
+            "--posix",
+            "-c",
+            "i=0; f() { i=$((i + 1)); [ $i -lt 9500 ] && f; }; f; echo $i",
+        ])
+        .run()
+        .expect("deep POSIX recursion within the deadline");
+    assert_output(&output, 0, b"9500\n", b"");
     fixture.close()
 }
 

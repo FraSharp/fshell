@@ -121,11 +121,20 @@ impl LocalScope {
         }
     }
 
-    /// A frame nested inside `parent`.
+    /// A frame nested inside `parent`. An empty `parent` binds nothing a lookup
+    /// could find, so the chain links past it: its length is the number of
+    /// frames that hold bindings, not the depth of the calls that pushed them.
+    /// Only the frame that is running declares into itself, and it has no
+    /// children yet, so a frame cannot gain a binding after a child skipped it.
     pub fn child(frame: Frame, parent: Arc<LocalScope>) -> Self {
+        let parent = if parent.frame.read().is_empty() {
+            parent.parent.clone()
+        } else {
+            Some(parent)
+        };
         Self {
             frame: RwLock::new(frame),
-            parent: Some(parent),
+            parent,
         }
     }
 
