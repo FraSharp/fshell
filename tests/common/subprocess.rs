@@ -118,11 +118,6 @@ impl FshOutput {
         self
     }
 
-    /// Parse stdout as a `serde_json::Value`.
-    pub fn stdout_json_val(&self) -> Result<serde_json::Value, serde_json::Error> {
-        serde_json::from_str(self.stdout.trim())
-    }
-
     /// Parse stdout as JSON into type `T`.
     pub fn stdout_json<T: serde::de::DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         serde_json::from_str(self.stdout.trim())
@@ -175,18 +170,6 @@ impl FshCmd {
             temp_dir,
             timeout: Duration::from_secs(15),
         }
-    }
-
-    /// Create an `FshCmd` builder using a symlinked multicall binary name.
-    pub fn multicall(utility_name: &str) -> (Self, PathBuf) {
-        let mut cmd = Self::new();
-        let symlink_path = cmd.temp_dir.path().join(utility_name);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&cmd.bin_path, &symlink_path)
-            .expect("failed to create multicall symlink");
-
-        cmd.bin_path = symlink_path.clone();
-        (cmd, symlink_path)
     }
 
     /// Append a single argument.
@@ -250,25 +233,6 @@ impl FshCmd {
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
-    }
-
-    /// Path to this command's isolated temporary scratchpad.
-    pub fn temp_path(&self) -> &Path {
-        self.temp_dir.path()
-    }
-
-    /// Create a file in this command's temporary scratchpad before running.
-    pub fn create_file<P: AsRef<Path>>(
-        &self,
-        rel_path: P,
-        content: &str,
-    ) -> std::io::Result<PathBuf> {
-        let path = self.temp_dir.path().join(rel_path);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, content)?;
-        Ok(path)
     }
 
     /// Execute the command synchronously with timeout enforcement and collect output.

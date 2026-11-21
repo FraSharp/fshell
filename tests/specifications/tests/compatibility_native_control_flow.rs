@@ -212,4 +212,8 @@ compatibility_cases! {
         "body\ndone\n",
         0,
     );
+    // With `errexit` a statement whose status is failure ends the script, a
+    // false comparison included.
+    errexit_ends_the_script_at_a_false_comparison:
+        native("setopt errexit; 1 == 2; echo after", "", 1);
 }

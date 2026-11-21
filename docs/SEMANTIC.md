@@ -31,8 +31,8 @@ structured path.
 |---|---|
 | Semantic core (types, validation, risk, lowering, schema) | `crates/fshell-semantic` |
 | `intent` builtin (the integration point) | `crates/fshell-builtins/src/intent.rs` |
-| Evaluation corpus | `tests/fixtures/semantic/corpus.json` |
-| Tests | `crates/fshell-semantic/src/tests.rs`, `tests/semantic_tests.rs` |
+| Evaluation corpus | `tests/specifications/fixtures/semantic/corpus.json` |
+| Tests | `crates/fshell-semantic/src/tests.rs`, `tests/specifications/tests/semantic_lowering.rs`, `tests/specifications/tests/intent_builtin.rs` |
 
 Dependency order: `fshell-core` → `fshell-semantic` → `fshell-builtins`.
 The semantic crate does not depend on `fshell-posix`; POSIX execution goes through the
@@ -196,11 +196,13 @@ $ intent --file plan.json --run | count
 
 - Unit tests in `crates/fshell-semantic/src/tests.rs`: value parsing, serde round-trips,
   validation, risk, exact fsh/POSIX renderings, platform divergence, schema contents.
-- `tests/semantic_tests.rs`: the corpus contract (every prompt's expected action validates to
-  the expected issues and lowers to both targets), in-process execution of a lowered pipeline
-  against the real engine, and subprocess tests of the builtin (actions, schema, plan,
-  clarification, fsh + POSIX execution, and the destructive-action refusal).
-- `tests/fixtures/semantic/corpus.json` is the seed evaluation corpus: prompt → expected
+- `tests/specifications/tests/semantic_lowering.rs`: the corpus contract (every prompt's
+  expected action validates to the expected issues and lowers to both targets), the fsh
+  rendering reading back as the lowered pipeline, and in-process execution of a lowered
+  pipeline against the real engine.
+- `tests/specifications/tests/intent_builtin.rs`: the builtin through the built shell (actions,
+  schema, plan, clarification, fsh + POSIX execution, and the destructive-action refusal).
+- `tests/specifications/fixtures/semantic/corpus.json` is the seed evaluation corpus: prompt → expected
   semantics. It is intentionally small; it is the contract a model will later be scored
   against.
 
@@ -208,7 +210,8 @@ Run scoped:
 
 ```sh
 cargo test -p fshell-semantic
-cargo test --test integration semantic_tests::
+cargo run -p fshell-test-runner -- --suite library --filter 'test(semantic_lowering::)'
+cargo run -p fshell-test-runner -- --suite executable --filter 'test(intent_builtin::)'
 cargo clippy -p fshell-semantic --all-targets -- -D warnings
 ```
 
@@ -227,6 +230,6 @@ cargo clippy -p fshell-semantic --all-targets -- -D warnings
 ## Recommended next step
 
 Expose `intent --schema` to **stock** FunctionGemma 270M (no fine-tuning), run the seed
-prompts from `tests/fixtures/semantic/`, and diff the emitted `kind`/params against the
+prompts from `tests/specifications/fixtures/semantic/`, and diff the emitted `kind`/params against the
 expected semantics to build the failure analysis that drives dataset construction — *then*
 fine-tune.

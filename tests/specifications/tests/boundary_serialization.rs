@@ -247,3 +247,22 @@ fn csv_quotes_a_lone_empty_cell() {
         vec![record(&[("n", Val::Null)])]
     );
 }
+
+/// Each value names its type, and its plain text is what crosses a boundary:
+/// null is empty, a list is one item per line.
+#[test]
+fn a_value_names_its_type_and_renders_as_plain_text() {
+    for (value, type_name, text) in [
+        (Val::Int(42), "Int", "42"),
+        (Val::Float(3.5), "Float", "3.5"),
+        (Val::String("hi".into()), "String", "hi"),
+        (Val::Bool(true), "Bool", "true"),
+        (Val::Bool(false), "Bool", "false"),
+        (Val::List(vec![Val::Int(1), Val::Int(2)]), "List", "1\n2"),
+        (Val::List(Vec::new()), "List", ""),
+        (Val::Null, "Null", ""),
+    ] {
+        assert_eq!(value.type_name(), type_name, "{value:?}");
+        assert_eq!(value.to_text(), text, "{value:?}");
+    }
+}

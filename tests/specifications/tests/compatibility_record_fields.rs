@@ -34,6 +34,14 @@ compatibility_cases! {
         0,
     )
     .tree(&[("d/a.txt", "a\n")]);
+    // A record that lacks the field a condition names is dropped, not an
+    // error, while another record carries it.
+    a_record_without_the_field_does_not_match: Case::native(
+        "let users = [{\"name\": \"Alice\", \"score\": 90}, {\"name\": \"Bob\"}, \
+         {\"name\": \"Charlie\", \"score\": 40}]; $users | filter score > 50 | @json",
+        "{\"name\":\"Alice\",\"score\":90}\n",
+        0,
+    );
     // `map` decides the fields every later stage sees.
     a_field_projected_away_is_rejected_downstream: Case::native(
         "ls d | map name | sort size",

@@ -39,6 +39,7 @@ mod error_index;
 mod file_digests;
 mod git_repository;
 mod help_topics;
+mod intent_builtin;
 mod key_bindings;
 mod last_result;
 mod posix_diagnostics;

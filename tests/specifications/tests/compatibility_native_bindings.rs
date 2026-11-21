@@ -182,4 +182,43 @@ compatibility_cases! {
     trap_exit_action_runs_when_the_script_ends:
         Case::posix("trap 'echo bye' EXIT; echo body")
             .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
+    // --- options that change how a script runs ------------------------------
+    // An unset variable is an error unless `nounset` is off, when it reads as
+    // null.
+    an_unset_variable_is_an_error_by_default:
+        Case::native("echo $nonexistent_var; echo after", "", 1).expect_diagnostic();
+    unsetopt_nounset_reads_an_unset_variable_as_null: Case::native(
+        "unsetopt nounset; let check = $nonexistent_var; echo \"[{check}]\"",
+        "[]\n",
+        0,
+    );
+    // `noexec` parses a script without running it; the option itself still
+    // applies to the scripts started after it is set.
+    noexec_parses_a_sourced_file_without_running_it: Case::native(
+        "echo 'echo ran' > s.fsh; setopt noexec; source s.fsh; unsetopt noexec; \
+         echo checked; source s.fsh",
+        "checked\nran\n",
+        0,
+    );
+    // `cd` takes a variable's value as the directory only when `cdable_vars`
+    // is on, and `autopushd` records the directory it leaves in `$DIRSTACK`.
+    cdable_vars_is_off_by_default: Case::native(
+        "let hop = \"tgt\"; cd hop; cat marker",
+        "",
+        1,
+    )
+    .tree(&[("tgt/marker", "found\n")])
+    .expect_diagnostic();
+    cdable_vars_lets_cd_name_a_variable: Case::native(
+        "let hop = \"tgt\"; setopt cdable_vars; cd hop; cat marker",
+        "found\n",
+        0,
+    )
+    .tree(&[("tgt/marker", "found\n")]);
+    autopushd_records_each_directory_cd_leaves: Case::native(
+        "setopt autopushd; cd tgt; cd ..; $DIRSTACK | count",
+        "2\n",
+        0,
+    )
+    .tree(&[("tgt/marker", "found\n")]);
 }

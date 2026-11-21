@@ -28,6 +28,7 @@ mod pipeline_values;
 mod posix_evaluation;
 mod posix_expansion;
 mod posix_io_control;
+mod reactive_cells;
 mod release_metadata;
 mod search_streams;
 mod semantic_lowering;

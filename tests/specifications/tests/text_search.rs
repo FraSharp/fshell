@@ -135,13 +135,81 @@ fn a_named_symlink_is_searched_and_a_recursive_one_is_not_followed() -> io::Resu
     let workspace = fixture.workspace();
     std::os::unix::fs::symlink(workspace.join("tree/value"), workspace.join("file-link"))?;
     std::os::unix::fs::symlink(workspace.join("tree"), workspace.join("directory-link"))?;
-    for script in ["grep alpha file-link", "grep -r alpha directory-link"] {
+    for (script, expected) in [
+        ("grep alpha file-link", "alpha\n"),
+        ("grep -r alpha directory-link", "directory-link/value:alpha\n"),
+    ] {
         let output = run(&fixture, script)?;
         assert_eq!(output.status.code(), Some(0), "{script}: {output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.capture.stdout).contains("alpha"),
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stdout),
+            expected,
             "{script}: {output:?}"
         );
+    }
+    fixture.close()
+}
+
+/// An explicit file, a pipeline or a redirection is what `grep` searches; the
+/// stream is never mistaken for a request to search the directory, and a
+/// stream cannot be mixed with file operands.
+#[test]
+fn a_named_file_a_pipe_or_a_redirection_is_searched_and_nothing_else() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("nested/match.txt", b"needle from file\n")?;
+    fixture.create_file("redirected.txt", b"needle redirected\n")?;
+    fixture.create_file("other.txt", b"needle elsewhere\n")?;
+    for (script, status, stdout) in [
+        ("grep needle nested/match.txt", 0, "needle from file\n"),
+        ("grep absent nested/match.txt", 1, ""),
+        (
+            "echo 'needle from pipe' | grep needle",
+            0,
+            "needle from pipe\n",
+        ),
+        (
+            "echo 'needle from pipe' | grep --stdin needle",
+            0,
+            "needle from pipe\n",
+        ),
+        ("echo unrelated | grep needle", 1, ""),
+        ("let items = []; $items | grep needle", 1, ""),
+        ("grep needle < redirected.txt", 0, "needle redirected\n"),
+        (
+            "grep --stdin needle < redirected.txt",
+            0,
+            "needle redirected\n",
+        ),
+    ] {
+        let output = run(&fixture, script)?;
+        assert_eq!(output.status.code(), Some(status), "{script}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stdout),
+            stdout,
+            "{script}"
+        );
+        assert!(output.capture.stderr.is_empty(), "{script}: {output:?}");
+    }
+
+    let workspace = fixture.workspace();
+    for (script, stderr) in [
+        (
+            "grep needle nested",
+            format!(
+                "<command-line>:1:1: error[FSH-BLT-001]: grep: invalid search plan: {}/nested is a directory; use -r\n",
+                workspace.display()
+            ),
+        ),
+        (
+            "grep --stdin needle nested/match.txt",
+            "<command-line>:1:1: error[FSH-BLT-001]: grep: --stdin cannot be combined with file paths\n"
+                .to_owned(),
+        ),
+    ] {
+        let output = run(&fixture, script)?;
+        assert_eq!(output.status.code(), Some(2), "{script}: {output:?}");
+        assert!(output.capture.stdout.is_empty(), "{script}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.capture.stderr), stderr);
     }
     fixture.close()
 }

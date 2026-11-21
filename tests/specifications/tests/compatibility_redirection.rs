@@ -105,6 +105,15 @@ compatibility_cases! {
          emit --stdout c >| nc.txt; cat nc.txt",
     )
     .files(&["nc.txt"]);
+    // Native `noclobber` refuses `>` onto an existing file, for a command's
+    // output and a value alike, and still allows `>>`.
+    native_noclobber_refuses_overwriting_and_allows_appending: Case::native(
+        "echo hello > f.txt; setopt noclobber; echo x > f.txt; echo \"first=$?\"; \
+         let v = \"w\"; $v > f.txt; echo \"second=$?\"; $v >> f.txt; cat f.txt",
+        "first=1\nsecond=1\nhello\nw\n",
+        0,
+    )
+    .expect_diagnostic();
     builtin_write_to_closed_pipe_ends_the_stage:
         Case::posix_only("while :; do echo y; done | head -n 2");
     // --- here-document lines -------------------------------------------------

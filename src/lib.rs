@@ -807,7 +807,7 @@ async fn run_ls_utility(args: &[String], trace: Arc<TraceSink>) -> i32 {
             match fshell_builtins::ls_builtin(None, arguments, &env, tx, None) {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("ls: {}", e.message());
+                    eprintln!("{}", e.message());
                     1
                 }
             }

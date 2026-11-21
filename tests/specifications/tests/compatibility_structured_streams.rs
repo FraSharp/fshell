@@ -115,6 +115,18 @@ compatibility_cases! {
          whole line passes through unchanged",
         &[Engine::Native],
     );
+    // `grep` over a list of strings keeps the matching items, and `@text`
+    // writes each item of a list as one line.
+    grep_keeps_the_matching_items_of_a_list: Case::native(
+        "let fruits = [\"apple\", \"banana\", \"pineapple\", \"cherry\"]; $fruits | grep \"apple\"",
+        "apple\npineapple\n",
+        0,
+    );
+    text_boundary_writes_each_list_item_as_a_line: Case::native(
+        "let items = [10, 20, 30]; $items | @text",
+        "10\n20\n30\n",
+        0,
+    );
     // A file search reports each matching line as a typed record.
     grep_file_search_emits_one_record_per_matching_line: Case::native(
         "grep -n needle haystack.txt | @json",

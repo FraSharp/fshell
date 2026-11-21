@@ -12,16 +12,11 @@
 mod common;
 
 mod builtins_tests;
-mod config_and_multicall_tests;
-mod engine_robustness_tests;
-mod extract_tests;
 mod fsh_script_execution_tests;
 mod happy_path_tests;
 mod hybrid_and_posix_scripts_tests;
 mod posix_compliance_tests;
 mod posix_edge_cases_tests;
-mod reactive_tests;
-mod semantic_tests;
 mod system_and_bridge_tests;
 mod terminal_pipeline_tests;
 

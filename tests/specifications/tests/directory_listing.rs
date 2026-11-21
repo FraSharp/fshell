@@ -175,3 +175,53 @@ fn ls_colours_names_by_ls_colors() -> io::Result<()> {
     assert_stdout(&listing("never")?, "a.RS\ndir\nlink\nplain\nrun.sh\n");
     fixture.close()
 }
+
+/// Run as `ls` the binary is the standalone utility, which writes plain text
+/// when its output is not a terminal and prunes `--exclude` at every depth.
+#[test]
+fn the_ls_utility_lists_and_prunes_a_tree_without_colour_on_a_pipe() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("flat/a.txt", b"a")?;
+    fixture.create_file("flat/b.txt", b"b")?;
+    fixture.create_file("flat/sub/nested.txt", b"n")?;
+    fixture.create_file("pruned/keep/visible.txt", b"v")?;
+    fixture.create_file("pruned/keep/cache/inner.txt", b"i")?;
+    fixture.create_file("pruned/cache/hidden.txt", b"h")?;
+    let link = fixture.root().join("ls");
+    std::os::unix::fs::symlink(shell_executable()?, &link)?;
+    let utility = |args: &[&str]| -> io::Result<ProcessOutput> {
+        fixture
+            .command(&link)
+            .args(args)
+            .run()
+            .map_err(io::Error::other)
+    };
+    let workspace = fixture.workspace();
+    assert_stdout(&utility(&["flat"])?, "a.txt\nb.txt\nsub\n");
+    assert_stdout(
+        &utility(&["--tree", "flat"])?,
+        &format!(
+            "{}/flat\n├── a.txt\n├── b.txt\n└── sub\n    └── nested.txt\n",
+            workspace.display()
+        ),
+    );
+    assert_stdout(
+        &utility(&["--tree", "--exclude", "cache", "pruned"])?,
+        &format!(
+            "{}/pruned\n└── keep\n    └── visible.txt\n",
+            workspace.display()
+        ),
+    );
+    let missing = utility(&["absent"])?;
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert_eq!(missing.capture.stdout, b"", "{missing:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&missing.capture.stderr),
+        format!(
+            "ls: {}/absent: No such file or directory\n",
+            workspace.display()
+        ),
+        "{missing:?}"
+    );
+    fixture.close()
+}
