@@ -56,8 +56,6 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::self_cmd::SELF, cmd::self_cmd::self_builtin);
     env.register_command(&intent::INTENT, intent::intent_builtin);
     env.register_command(&cmd::chart::CHART, cmd::chart::chart_builtin);
-    #[cfg(feature = "vault")]
-    env.register_command(&cmd::vault::VAULT, cmd::vault::vault_builtin);
     env.register_command(&complete::COMPLETE, complete::complete_builtin);
     env.register_command(&complete::COMPGEN, complete::compgen_builtin);
     #[cfg(feature = "extract")]

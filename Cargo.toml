@@ -63,12 +63,10 @@ include = [
 default = []
 full = [
     "sandbox",
-    "vault",
     "replace",
     "extract",
 ]
 sandbox = ["fshell-builtins/sandbox"]
-vault = ["fshell-builtins/vault"]
 replace = ["fshell-builtins/replace"]
 extract = ["fshell-builtins/extract"]
 

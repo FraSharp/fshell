@@ -148,7 +148,6 @@ fn features() -> String {
     let mut enabled: Vec<&str> = Vec::new();
     for (name, present) in [
         ("sandbox", cfg!(feature = "sandbox")),
-        ("vault", cfg!(feature = "vault")),
         ("replace", cfg!(feature = "replace")),
         ("extract", cfg!(feature = "extract")),
     ] {

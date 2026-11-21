@@ -10,7 +10,6 @@ repository.workspace = true
 
 [features]
 sandbox = ["fshell-sandbox"]
-vault = []
 replace = []
 extract = ["dep:fshell-archive"]
 
@@ -44,7 +43,6 @@ nu-ansi-term = { workspace = true }
 ratatui = { workspace = true }
 nucleo-matcher = { workspace = true }
 unicode-width = { workspace = true }
-getrandom = { workspace = true }
 
 # gated deps
 fshell-sandbox = { workspace = true, optional = true }

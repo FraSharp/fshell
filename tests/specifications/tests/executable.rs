@@ -53,7 +53,6 @@ mod process_signals;
 mod readme_examples;
 mod running_binary;
 mod sandbox_confinement;
-mod secret_vault;
 mod session_commands;
 mod startup_configuration;
 mod terminal_interfaces;

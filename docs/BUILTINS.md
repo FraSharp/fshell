@@ -17,7 +17,6 @@ this document is the definitive reference for all built-in commands in fshell (`
 - [additional builtins](#additional-builtins)
 - [feature-gated builtins](#feature-gated-builtins)
   - [sandbox & capabilities (`feature = "sandbox"`)](#sandbox--capabilities-feature--sandbox)
-  - [secrets vault (`feature = "vault"`)](#secrets-vault-feature--vault)
   - [replace](#replace)
 - [posix standard builtins](#posix-standard-builtins)
 
@@ -653,20 +652,6 @@ builtins for managing the capability security subsystem (see `SECURITY.md`):
 - `sandbox [--isolated | --monitor | --allow-all] [--allow-path PATH] [--deny-path PATH] COMMAND ARG...`: runs an external command under Landlock (Linux) or Seatbelt (macOS); system directories are read-only and the network stays open unless `--isolated` closes it.
 - `unsafe COMMAND ARG...`: runs an external command with no kernel confinement; the destructive-command guard still applies.
 - `fs-read`, `fs-write`, `fs-readwrite PATH`, `net-connect HOST`, `net-all`, `env-read NAME`, `env-write NAME`, `process-spawn`: emit capability values for `with caps(...)`.
-
-### secrets vault (`feature = "vault"`)
-
-credentials and TOTP secrets in `vault.enc` in the configuration directory,
-encrypted with keys derived from a master password; `vault unlock` holds them in
-memory for the session and `vault lock` drops them:
-
-```fsh
-vault init                                  # create it, asking for a master password
-vault add github -u octo --gen -t work      # an entry with a generated password
-vault list | map name username              # one record per entry, secrets masked
-vault totp github                           # the current TOTP code
-vault gen --passphrase -w 6                 # a passphrase, nothing stored
-```
 
 ### replace
 

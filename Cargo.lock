@@ -1352,7 +1352,6 @@ dependencies = [
  "fshell-semantic",
  "fshell-terminal",
  "futures",
- "getrandom 0.4.3",
  "indexmap",
  "libc",
  "nu-ansi-term",
