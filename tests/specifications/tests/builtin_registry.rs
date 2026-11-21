@@ -108,14 +108,10 @@ fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
 }
 
 #[test]
-fn optional_sandbox_commands_follow_the_selected_build() {
+fn the_sandbox_commands_are_registered() {
     let env = registered_environment();
     for name in ["sandbox", "unsafe"] {
-        assert_eq!(
-            env.get_async_builtin(name).is_some(),
-            cfg!(feature = "sandbox"),
-            "{name}"
-        );
+        assert!(env.get_async_builtin(name).is_some(), "{name}");
     }
 }
 

@@ -21,9 +21,7 @@ pub mod intent;
 pub mod json;
 pub mod ps;
 pub mod read;
-#[cfg(feature = "replace")]
 pub mod replace;
-#[cfg(feature = "sandbox")]
 pub mod sandbox;
 pub mod schema;
 mod search_input;
@@ -47,6 +45,8 @@ pub use integrations::*;
 pub use utils::*;
 
 pub fn init(env: &Env) {
+    use cmd::security::{self, path_capability, text_capability};
+    use fshell_core::ResourceHandle;
     env.register_command(&cmd::bind::BIND, cmd::bind::bind_builtin);
     env.register_command(&read::READ, read::read_builtin);
     env.register_command(&cmd::hash::HASH, cmd::hash::hash_builtin);
@@ -128,38 +128,32 @@ pub fn init(env: &Env) {
     env.register_async_command(&cmd::git::GIT, cmd::git::git_builtin);
     env.register_async_command(&cmd::misc::EXEC, exec_builtin);
     env.register_async_command(&external::COMMAND, external::command_builtin);
-    #[cfg(feature = "sandbox")]
-    {
-        use cmd::security::{self, path_capability, text_capability};
-        use fshell_core::ResourceHandle;
-        env.register_command(&cmd::misc::CAPS_PROFILE, caps_profile_builtin);
-        env.register_command(&security::FS_READ, path_capability(ResourceHandle::ReadDir));
-        env.register_command(
-            &security::FS_WRITE,
-            path_capability(ResourceHandle::WriteDir),
-        );
-        env.register_command(&security::FS_READWRITE, security::fs_readwrite_builtin);
-        env.register_command(
-            &security::NET_CONNECT,
-            text_capability(ResourceHandle::NetworkSocket),
-        );
-        env.register_command(&security::NET_ALL, security::net_all_builtin);
-        env.register_command(
-            &security::ENV_READ,
-            text_capability(ResourceHandle::ReadEnv),
-        );
-        env.register_command(
-            &security::ENV_WRITE,
-            text_capability(ResourceHandle::WriteEnv),
-        );
-        env.register_command(&security::PROCESS_SPAWN, security::process_spawn_builtin);
-        env.register_command(&security::CAPS_AUDIT, security::caps_audit_builtin);
-        env.register_async_command(&security::STRICT, security::strict_builtin);
-        env.register_async_command(&sandbox::SANDBOX, sandbox::sandbox_builtin);
-        env.register_async_command(&sandbox::UNSAFE, sandbox::unsafe_builtin);
-    }
+    env.register_command(&cmd::misc::CAPS_PROFILE, caps_profile_builtin);
+    env.register_command(&security::FS_READ, path_capability(ResourceHandle::ReadDir));
+    env.register_command(
+        &security::FS_WRITE,
+        path_capability(ResourceHandle::WriteDir),
+    );
+    env.register_command(&security::FS_READWRITE, security::fs_readwrite_builtin);
+    env.register_command(
+        &security::NET_CONNECT,
+        text_capability(ResourceHandle::NetworkSocket),
+    );
+    env.register_command(&security::NET_ALL, security::net_all_builtin);
+    env.register_command(
+        &security::ENV_READ,
+        text_capability(ResourceHandle::ReadEnv),
+    );
+    env.register_command(
+        &security::ENV_WRITE,
+        text_capability(ResourceHandle::WriteEnv),
+    );
+    env.register_command(&security::PROCESS_SPAWN, security::process_spawn_builtin);
+    env.register_command(&security::CAPS_AUDIT, security::caps_audit_builtin);
+    env.register_async_command(&security::STRICT, security::strict_builtin);
+    env.register_async_command(&sandbox::SANDBOX, sandbox::sandbox_builtin);
+    env.register_async_command(&sandbox::UNSAFE, sandbox::unsafe_builtin);
     env.register_async_command(&string_ops::STRING, string_ops::string_builtin);
-    #[cfg(feature = "replace")]
     env.register_async_command(&replace::REPLACE, replace::replace_builtin);
 }
 

@@ -17,12 +17,6 @@ path = "tests/library.rs"
 name = "executable"
 path = "tests/executable.rs"
 
-[features]
-default = []
-full = ["sandbox", "replace"]
-sandbox = ["fshell-builtins/sandbox"]
-replace = ["fshell-builtins/replace"]
-
 [dependencies]
 fshell-test-support = { path = "../support" }
 tempfile.workspace = true

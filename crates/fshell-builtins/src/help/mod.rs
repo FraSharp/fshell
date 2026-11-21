@@ -48,11 +48,11 @@ fn dim(s: &str, color: bool) -> String {
 
 pub mod topics;
 pub mod tui;
-pub use topics::{HelpCategory, HelpExample, HelpFeature, HelpFlag, HelpTopic, TOPICS};
+pub use topics::{HelpCategory, HelpExample, HelpFlag, HelpTopic, TOPICS};
 
 /// Every topic this binary documents, in listing order.
 pub fn help_topics() -> impl Iterator<Item = &'static HelpTopic> {
-    TOPICS.iter().filter(|topic| topic.available())
+    TOPICS.iter()
 }
 
 pub fn find_topic(name: &str) -> Option<&'static HelpTopic> {

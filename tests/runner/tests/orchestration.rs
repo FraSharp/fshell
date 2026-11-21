@@ -97,7 +97,7 @@ fn filter_expression(call: &Value) -> &str {
 #[test]
 fn library_selection_never_builds_or_passes_a_shell_executable() -> io::Result<()> {
     let fixture = fixture("success")?;
-    let output = runner(&fixture, &["--suite", "library", "--full", "--release"]);
+    let output = runner(&fixture, &["--suite", "library", "--release"]);
     assert!(output.status.success(), "{output:?}");
     let calls = calls(&fixture)?;
     assert_eq!(
@@ -112,17 +112,13 @@ fn library_selection_never_builds_or_passes_a_shell_executable() -> io::Result<(
     );
     let listing = &calls[3];
     assert!(has_pair(listing, "--message-format", "json"));
-    assert!(has_pair(
-        listing,
-        "--features",
-        "fshell-specifications/full"
-    ));
+    assert!(!has_flag(listing, "--features"));
     assert!(!has_flag(listing, "--filter-expr"));
     assert!(!has_flag(listing, "--profile"));
     let run = calls.last().expect("nextest run");
     assert_eq!(run["artifacts"], serde_json::json!({}));
     assert!(has_pair(run, "--profile", "library"));
-    assert!(has_pair(run, "--features", "fshell-specifications/full"));
+    assert!(!has_flag(run, "--features"));
     assert!(has_pair(run, "--test", "library"));
     assert!(!has_pair(run, "--test", "executable"));
     assert!(
@@ -147,7 +143,7 @@ fn library_selection_never_builds_or_passes_a_shell_executable() -> io::Result<(
 #[test]
 fn executable_selection_uses_only_the_selected_cargo_artifact_and_host_layout() -> io::Result<()> {
     let fixture = fixture("success")?;
-    let output = runner(&fixture, &["--suite", "executable", "--full", "--release"]);
+    let output = runner(&fixture, &["--suite", "executable", "--release"]);
     assert!(output.status.success(), "{output:?}");
     let calls = calls(&fixture)?;
     assert_eq!(
@@ -183,8 +179,8 @@ fn executable_selection_uses_only_the_selected_cargo_artifact_and_host_layout() 
                 .contains(&Value::from("--release"))
         );
     }
-    assert!(has_pair(build, "--features", "full"));
-    assert!(has_pair(run, "--features", "fshell-specifications/full"));
+    assert!(!has_flag(build, "--features"));
+    assert!(!has_flag(run, "--features"));
     assert!(has_pair(run, "--profile", "executable"));
     assert!(has_pair(run, "--test", "executable"));
     assert!(!has_pair(run, "--test", "library"));
@@ -245,24 +241,6 @@ fn containment_selection_has_no_shell_artifact_or_specification_metadata_depende
     assert!(has_pair(run, "--profile", "containment"));
     assert!(has_pair(run, "--test", "namespace_containment"));
     fixture.close()
-}
-
-#[test]
-fn invalid_mechanical_full_feature_requests_fail_before_any_tool_invocation() -> io::Result<()> {
-    for suite in ["support", "containment"] {
-        let fixture = fixture("success")?;
-        let output = runner(&fixture, &["--suite", suite, "--full"]);
-        assert!(!output.status.success(), "{output:?}");
-        assert_eq!(
-            fixture
-                .read_file("calls")
-                .expect_err("no tools should execute")
-                .kind(),
-            io::ErrorKind::NotFound
-        );
-        fixture.close()?;
-    }
-    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]

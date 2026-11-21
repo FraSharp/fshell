@@ -1,6 +1,5 @@
 //! `replace` rewrites every occurrence of a text in the files it is given,
 //! reporting each file it changes, and with `--dry-run` only reports.
-#![cfg(feature = "replace")]
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;

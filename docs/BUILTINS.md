@@ -15,8 +15,8 @@ this document is the definitive reference for all built-in commands in fshell (`
 - [shell introspection & assistance](#shell-introspection--assistance)
 - [integrations](#integrations)
 - [additional builtins](#additional-builtins)
-- [feature-gated builtins](#feature-gated-builtins)
-  - [sandbox & capabilities (`feature = "sandbox"`)](#sandbox--capabilities-feature--sandbox)
+- [capabilities, sandbox & text replacement](#capabilities-sandbox--text-replacement)
+  - [sandbox & capabilities](#sandbox--capabilities)
   - [replace](#replace)
 - [posix standard builtins](#posix-standard-builtins)
 
@@ -628,11 +628,9 @@ intent --schema
 the input is always a typed action, never an arbitrary command string. by default nothing
 is executed; `--run` executes after a structural risk check.
 
-## feature-gated builtins
+## capabilities, sandbox & text replacement
 
-these builtins are compiled out unless their feature is enabled: the default build carries none of them, and `--features full` turns them all on.
-
-### sandbox & capabilities (`feature = "sandbox"`)
+### sandbox & capabilities
 
 builtins for managing the capability security subsystem (see `SECURITY.md`):
 - `caps-profile [PROFILE]`: lists the profiles in the nearest `.fsh/caps.yaml`, or grants one.
@@ -649,8 +647,7 @@ builtins for managing the capability security subsystem (see `SECURITY.md`):
   glob without wildcards names one file, and only `**` descends into
   directories. without `in`, the file paths arrive on the input. it emits a
   record per file it changes, with its `path` and number of `replacements`;
-  `--dry-run` reports them without writing. compiled only with
-  `feature = "replace"`.
+  `--dry-run` reports them without writing.
 
 ---
 

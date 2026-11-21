@@ -104,7 +104,6 @@ async fn with_caps_grants_for_its_block_only_and_audits_each_decision() {
     );
 }
 
-#[cfg(feature = "sandbox")]
 #[tokio::test]
 async fn constructors_build_the_tokens_they_name() {
     use std::path::PathBuf;
@@ -143,7 +142,6 @@ async fn constructors_build_the_tokens_they_name() {
     }
 }
 
-#[cfg(feature = "sandbox")]
 #[tokio::test]
 async fn a_constructed_grant_admits_a_strict_command_and_caps_audit_reports_it() {
     // Strict mode holds the working directory; a directory outside it needs
@@ -178,7 +176,6 @@ async fn a_constructed_grant_admits_a_strict_command_and_caps_audit_reports_it()
 
 /// `caps-audit list` numbers the capabilities held, sorted: the number
 /// `caps-audit revoke` takes.
-#[cfg(feature = "sandbox")]
 #[tokio::test]
 async fn caps_audit_lists_the_held_capabilities_by_index() {
     let env = Env::for_command();
@@ -297,7 +294,6 @@ async fn a_sealed_session_grants_nothing_beyond_its_manifest() {
     assert_eq!(exported(&env, "OTHER"), None);
 }
 
-#[cfg(feature = "sandbox")]
 #[tokio::test]
 async fn a_sealed_session_cannot_leave_strict_mode() {
     let env = sealed_environment(Vec::new());
@@ -411,7 +407,6 @@ fn a_sandbox_profile_opens_the_network_unless_isolated() {
     assert!(!custom.allow_network);
 }
 
-#[cfg(feature = "sandbox")]
 #[tokio::test]
 async fn a_constructor_expands_a_named_users_home() {
     let env = strict_environment();

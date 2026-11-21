@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --profile dist --features full --target ${{ matrix.target }}
+      - run: cargo build --profile dist --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |

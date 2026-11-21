@@ -82,7 +82,6 @@ fn a_captured_confined_command_yields_only_its_output() -> io::Result<()> {
     fixture.close()
 }
 
-#[cfg(feature = "sandbox")]
 #[test]
 fn an_explicitly_denied_path_cannot_be_written() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
@@ -100,7 +99,6 @@ fn an_explicitly_denied_path_cannot_be_written() -> io::Result<()> {
     fixture.close()
 }
 
-#[cfg(feature = "sandbox")]
 #[test]
 fn sandbox_without_a_command_is_a_usage_error() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
@@ -114,7 +112,6 @@ fn sandbox_without_a_command_is_a_usage_error() -> io::Result<()> {
 
 /// An explicit `sandbox` keeps the network open unless `--isolated` closes
 /// it, as the configured policy does.
-#[cfg(feature = "sandbox")]
 #[test]
 fn an_explicit_sandbox_leaves_the_network_open_unless_isolated() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
@@ -179,7 +176,6 @@ fn sandbox_all_confines_every_external_command() -> io::Result<()> {
     fixture.close()
 }
 
-#[cfg(feature = "sandbox")]
 #[test]
 fn sandbox_off_runs_a_command_unconfined() -> io::Result<()> {
     let fixture = ShellFixture::new()?;

@@ -65,42 +65,7 @@ pub struct HelpTopic {
     pub related: &'static [&'static str],
 }
 
-/// The build feature that registers a topic's commands. A topic whose feature
-/// is off names a command this binary does not carry, so help leaves it out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HelpFeature {
-    Sandbox,
-    Replace,
-}
-
-impl HelpFeature {
-    fn enabled(self) -> bool {
-        match self {
-            HelpFeature::Sandbox => cfg!(feature = "sandbox"),
-            HelpFeature::Replace => cfg!(feature = "replace"),
-        }
-    }
-}
-
 impl HelpTopic {
-    /// Whether the commands this topic documents are part of this binary.
-    pub fn available(&self) -> bool {
-        self.feature().is_none_or(HelpFeature::enabled)
-    }
-
-    fn feature(&self) -> Option<HelpFeature> {
-        match self.name {
-            "replace" => Some(HelpFeature::Replace),
-            "caps-profile"
-            | "caps-audit"
-            | "process-spawn"
-            | "filesystem-capabilities"
-            | "network-capabilities"
-            | "environment-capabilities" => Some(HelpFeature::Sandbox),
-            _ => None,
-        }
-    }
-
     /// The registry commands this topic documents.
     ///
     /// A topic documents the command that shares its name unless it groups
@@ -1175,7 +1140,7 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         name: "doctor",
         category: HelpCategory::Builtin,
         summary: "Check the shell's own health",
-        description: "Runs one check per subsystem — the binary and its build features, the configuration directory and whether init.fsh parses, the history ledger, the frecency database, the PATH and login-shell wiring, the terminal, HOME/TMPDIR/locale, capabilities, and sandbox availability. Every check only reads state: running it never repairs or rewrites anything it reports. A terminal prints an aligned report and a summary; a pipeline receives one record per check with check, status ('ok', 'warn', 'fail' or 'skip'), detail and hint fields. The exit status is 1 when any check fails and 0 otherwise, so a warning alone is not a failure.",
+        description: "Runs one check per subsystem — the binary, the configuration directory and whether init.fsh parses, the history ledger, the frecency database, the PATH and login-shell wiring, the terminal, HOME/TMPDIR/locale, capabilities, and sandbox availability. Every check only reads state: running it never repairs or rewrites anything it reports. A terminal prints an aligned report and a summary; a pipeline receives one record per check with check, status ('ok', 'warn', 'fail' or 'skip'), detail and hint fields. The exit status is 1 when any check fails and 0 otherwise, so a warning alone is not a failure.",
         syntax: "doctor [--quiet]",
         examples: &[
             HelpExample {

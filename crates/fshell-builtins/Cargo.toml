@@ -8,10 +8,6 @@ license.workspace = true
 description = "Builtins for fshell"
 repository.workspace = true
 
-[features]
-sandbox = ["fshell-sandbox"]
-replace = []
-
 [dependencies]
 fshell-core = { workspace = true }
 fshell-capabilities = { workspace = true }
@@ -41,9 +37,7 @@ nu-ansi-term = { workspace = true }
 ratatui = { workspace = true }
 nucleo-matcher = { workspace = true }
 unicode-width = { workspace = true }
-
-# gated deps
-fshell-sandbox = { workspace = true, optional = true }
+fshell-sandbox = { workspace = true }
 
 [lints]
 workspace = true

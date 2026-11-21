@@ -46,9 +46,9 @@ cd fshell
 cargo build
 ```
 
-The default build enables no optional features; the `full` feature set (`cargo build --features full`) adds the other optional builtins. Both need only the Rust toolchain and a C compiler.
+The build needs only the Rust toolchain and a C compiler.
 
-The history store compiles SQLite from source (rusqlite's `bundled` feature), so the default build needs no system libraries; that C compile is the longest single step of a clean build. Where a system SQLite 3.45.3 or newer is present — always on macOS — you can link it instead:
+The history store compiles SQLite from source (rusqlite's `bundled` feature), so the build needs no system libraries; that C compile is the longest single step of a clean build. Where a system SQLite 3.45.3 or newer is present — always on macOS — you can link it instead:
 
 ```sh
 export LIBSQLITE3_SYS_USE_PKG_CONFIG=1   # or put it under [env] in ~/.cargo/config.toml
@@ -67,9 +67,8 @@ The root package contains only the command-line application and its unit tests. 
 | Command | What it checks |
 |---|---|
 | `cargo fmt --check` | Rust formatting |
-| `cargo build` | Default debug build |
-| `cargo test` | Root package unit tests (default features) |
-| `cargo test --features full` | Root package tests with the full feature set |
+| `cargo build` | Debug build |
+| `cargo test` | Root package unit tests |
 | `cargo test --workspace` | Available tests across workspace members |
 | `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5+ and `dash` on `PATH`) |
 | `cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_composition::)'` | Pipeline and composition compatibility cases |
@@ -83,7 +82,7 @@ CI checks root-package targets on every native runner and the whole workspace on
 
 Production panic/unwrap checks remain enabled. Existing test modules that intentionally panic on failed fixture preconditions or assertions use narrowly scoped, documented `#[expect]` attributes, not a global lint exemption. Unfulfilled lint expectations fail the warning-denied gate. Prefer descriptive `expect` messages in new fixtures and propagate errors from search callbacks so unexpected output fails the test.
 
-CI runs on pushes and pull requests to `main`. Both the default (no optional features) and `--features full` configurations build, test, and lint the root package on all four native targets:
+CI runs on pushes and pull requests to `main`. The root package is built, tested, and linted on all four native targets:
 
 | Runner | Rust target |
 |---|---|
@@ -92,7 +91,7 @@ CI runs on pushes and pull requests to `main`. Both the default (no optional fea
 | `macos-15-intel` | `x86_64-apple-darwin` |
 | `macos-latest` | `aarch64-apple-darwin` |
 
-An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist --features full` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
+An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
 
 ## Publish to crates.io
 

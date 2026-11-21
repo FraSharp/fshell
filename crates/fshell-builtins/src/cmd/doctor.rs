@@ -144,32 +144,12 @@ fn diagnose(env: &Env) -> Vec<Finding> {
     ]
 }
 
-fn features() -> String {
-    let mut enabled: Vec<&str> = Vec::new();
-    for (name, present) in [
-        ("sandbox", cfg!(feature = "sandbox")),
-        ("replace", cfg!(feature = "replace")),
-    ] {
-        if present {
-            enabled.push(name);
-        }
-    }
-    if enabled.is_empty() {
-        "no optional features".to_string()
-    } else {
-        enabled.join(", ")
-    }
-}
-
 fn binary() -> Finding {
     let version = env!("CARGO_PKG_VERSION");
     let executable = std::env::current_exe()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|error| format!("unknown executable: {error}"));
-    Finding::ok(
-        "binary",
-        format!("fsh {version} at {executable} ({})", features()),
-    )
+    Finding::ok("binary", format!("fsh {version} at {executable}"))
 }
 
 fn config() -> Finding {
@@ -439,9 +419,6 @@ fn capabilities(env: &Env) -> Finding {
 }
 
 fn sandbox() -> Finding {
-    if !cfg!(feature = "sandbox") {
-        return Finding::skip("sandbox", "not built in; rebuild with `--features sandbox`");
-    }
     #[cfg(target_os = "linux")]
     return Finding::ok("sandbox", "Landlock confinement is available");
     #[cfg(target_os = "macos")]
@@ -654,10 +631,5 @@ mod tests {
         assert!(Status::Warn.is_problem(), "a warning is shown by -q");
         assert!(Status::Fail.is_problem(), "a failure is shown by -q");
         assert!(!Status::Skip.is_problem(), "a skip is informational");
-    }
-
-    #[test]
-    fn the_features_list_is_never_empty() {
-        assert!(!features().is_empty());
     }
 }

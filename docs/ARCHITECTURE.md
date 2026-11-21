@@ -382,7 +382,7 @@ provides the custom fhash sponge digest, XOF, KDF, and MAC APIs (a 1024-bit perm
 the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, Diagnostic>` where `Flow { Normal, ConditionFalse, Break, Continue, Return(Val), Exit(i32), Interrupted }` separates control flow and interrupts from errors, pipeline orchestration via `PipelineFailure { ConditionFalse, Reported { status, diagnostic }, Hard(Diagnostic) }`, reactive watch cells, session handoffs (including the last diagnostic and its snippet), AST caching, and execution profiling.
 
 ### fshell-builtins
-registers the shell's built-in commands: navigation and listing, the record queries (`ls`, `ps`, `du`, `df`, `git`, `history`, `doctor`), the structured text tools (`json`, `csv`, `diff`, `string`), and the feature-gated capability commands. feature-gated so a minimal build carries none of the optional ones. a builtin registered with a `CommandSpec` (`fshell_engine::command`) has its arguments parsed by the spec's signature before its handler runs, and the same spec is its help and its contract.
+registers the shell's built-in commands: navigation and listing, the record queries (`ls`, `ps`, `du`, `df`, `git`, `history`, `doctor`), the structured text tools (`json`, `csv`, `diff`, `string`), and the capability, sandbox and replace commands. a builtin registered with a `CommandSpec` (`fshell_engine::command`) has its arguments parsed by the spec's signature before its handler runs, and the same spec is its help and its contract.
 
 ### fshell-bridge
 handles external subprocess execution, process IO pipes, argument globbing, and the "did you mean?" command suggestion engine.

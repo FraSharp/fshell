@@ -37,9 +37,9 @@ jobs:
       - name: Format Check
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --check
-      - name: Build (default features)
+      - name: Build
         run: cargo build --target ${{ matrix.target }}
-      - name: Test (default features)
+      - name: Test
         run: cargo test --target ${{ matrix.target }}
       - name: Native Language Baseline
         if: matrix.os == 'ubuntu-latest'
@@ -47,7 +47,7 @@ jobs:
       - name: Check Fuzz Targets
         if: matrix.os == 'ubuntu-latest'
         run: cargo check -p fshell-fuzz
-      - name: Clippy (default features)
+      - name: Clippy
         run: cargo clippy --target ${{ matrix.target }} --all-targets -- -D warnings
       - name: Clippy (workspace)
         if: matrix.os == 'ubuntu-latest'
@@ -58,50 +58,6 @@ jobs:
       - name: Audit
         if: matrix.os == 'ubuntu-latest'
         run: cargo audit
-
-  full:
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest        # x86_64
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm     # native ARM64 Linux (no qemu/cross toolchain)
-            target: aarch64-unknown-linux-gnu
-          - os: macos-15-intel       # native Intel macOS
-            target: x86_64-apple-darwin
-          - os: macos-latest         # native ARM64 macOS
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - run: rustup target add ${{ matrix.target }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.114
-      - name: Build (full features)
-        run: cargo build --features full --target ${{ matrix.target }}
-      - name: Test (full features)
-        run: cargo test --features full --target ${{ matrix.target }}
-      - name: Clippy (full features)
-        run: cargo clippy --features full --target ${{ matrix.target }} --all-targets -- -D warnings
-      - name: Install reference shells (macOS)
-        # /bin/bash is 3.2; the compatibility oracle needs bash 5+. dash ships with macOS.
-        if: runner.os == 'macOS'
-        run: brew install bash
-      - name: Run full-feature specifications
-        run: cargo run --locked -p fshell-test-runner -- --full --target ${{ matrix.target }}
-      - name: Upload full-feature specification results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: specifications-full-${{ matrix.target }}
-          path: target/nextest/specifications/specifications.xml
-          if-no-files-found: error
 
   specifications:
     name: Specifications (${{ matrix.os }})
@@ -182,9 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.99.0
-      - name: Check (default features)
+      - name: Check
         run: cargo check --locked
-      - name: Check (full features)
-        run: cargo check --locked --features full
       - name: Check test infrastructure
         run: cargo check --locked -p fshell-test-support -p fshell-test-runner -p fshell-specifications --all-targets

@@ -58,15 +58,6 @@ include = [
     "/README.md",
 ]
 
-[features]
-default = []
-full = [
-    "sandbox",
-    "replace",
-]
-sandbox = ["fshell-builtins/sandbox"]
-replace = ["fshell-builtins/replace"]
-
 [[bin]]
 name = "fsh"
 path = "src/main.rs"

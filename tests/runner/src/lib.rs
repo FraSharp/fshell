@@ -5,11 +5,10 @@
 //!
 //! Selection is explicit. Suites name their packages and test targets, curated
 //! crate-local replacement families live here (not in nextest profiles), Cargo
-//! metadata must classify every specification target and keep the `full`
-//! feature lists in parity, and a machine-readable listing must show a live
-//! test for every curated family before anything executes. A renamed or
-//! deleted family therefore fails the run instead of silently dropping
-//! coverage.
+//! metadata must classify every specification target, and a machine-readable
+//! listing must show a live test for every curated family before anything
+//! executes. A renamed or deleted family therefore fails the run instead of
+//! silently dropping coverage.
 
 use clap::{Parser, ValueEnum};
 use serde::Deserialize;
@@ -107,9 +106,6 @@ impl Suite {
 pub struct Arguments {
     #[arg(long, value_enum, default_value = "all")]
     pub suite: Suite,
-    /// Build and test all optional shell features.
-    #[arg(long)]
-    pub full: bool,
     /// Build the selected artifacts and specifications in release mode.
     #[arg(long)]
     pub release: bool,
@@ -285,9 +281,6 @@ pub fn build_arguments(arguments: &Arguments, target: Option<&str>) -> Vec<OsStr
     if arguments.release {
         args.push("--release".into());
     }
-    if arguments.full {
-        args.extend(["--features".into(), "full".into()]);
-    }
     args
 }
 
@@ -311,9 +304,6 @@ pub fn nextest_arguments(
     arguments.suite.select_targets(&mut args);
     if arguments.release {
         args.push("--release".into());
-    }
-    if arguments.full {
-        args.extend(["--features".into(), "fshell-specifications/full".into()]);
     }
     match subcommand {
         Subcommand::Run => {
@@ -432,8 +422,6 @@ struct MetadataPackage {
     name: String,
     #[serde(default)]
     targets: Vec<CargoTarget>,
-    #[serde(default)]
-    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -442,13 +430,12 @@ struct CargoTarget {
     kind: Vec<String>,
 }
 
-/// Validate the specification target inventory and the feature parity between
-/// the root package and the specification package in one metadata pass.
+/// Validate that the specification package's test targets are exactly the
+/// classified ones.
 pub fn validate_package_metadata(output: &[u8]) -> io::Result<()> {
     let metadata: CargoMetadata = serde_json::from_slice(output)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    validate_specification_targets(&metadata)?;
-    validate_feature_parity(&metadata)
+    validate_specification_targets(&metadata)
 }
 
 fn unique_package<'a>(metadata: &'a CargoMetadata, name: &str) -> io::Result<&'a MetadataPackage> {
@@ -484,51 +471,6 @@ fn validate_specification_targets(metadata: &CargoMetadata) -> io::Result<()> {
         return Err(io::Error::other(format!(
             "specification targets must be classified: expected {expected:?}, found {actual:?}"
         )));
-    }
-    Ok(())
-}
-
-/// Every plain feature enabled by the root `full` selection must also be a
-/// feature of the specification package with the identical builtin forwarding.
-/// Without this, `--full` could silently test a smaller feature set.
-fn validate_feature_parity(metadata: &CargoMetadata) -> io::Result<()> {
-    let root = unique_package(metadata, "fshell")?;
-    let specifications = unique_package(metadata, "fshell-specifications")?;
-    let root_full = root
-        .features
-        .get("full")
-        .ok_or_else(|| io::Error::other("fshell must define a full feature"))?;
-    let specification_full = specifications
-        .features
-        .get("full")
-        .ok_or_else(|| io::Error::other("fshell-specifications must define a full feature"))?;
-    for feature in root_full {
-        // `dep:` and crate-relative forwards are wiring, not feature names.
-        if feature.contains('/') || feature.contains(':') {
-            continue;
-        }
-        if !specification_full.contains(feature) {
-            return Err(io::Error::other(format!(
-                "feature parity: fshell full enables {feature}, fshell-specifications full does not"
-            )));
-        }
-        let forwards = |package: &MetadataPackage| -> Vec<String> {
-            package
-                .features
-                .get(feature)
-                .into_iter()
-                .flatten()
-                .filter(|value| value.starts_with("fshell-builtins/"))
-                .cloned()
-                .collect()
-        };
-        let root_forwards = forwards(root);
-        let specification_forwards = forwards(specifications);
-        if root_forwards != specification_forwards {
-            return Err(io::Error::other(format!(
-                "feature parity: {feature} forwards {root_forwards:?} in fshell versus {specification_forwards:?} in fshell-specifications"
-            )));
-        }
     }
     Ok(())
 }
@@ -761,8 +703,8 @@ mod tests {
     }
 
     #[test]
-    fn profile_target_and_full_features_are_forwarded_to_both_builds() {
-        let arguments = Arguments::parse_from(["runner", "--release", "--full"]);
+    fn profile_and_target_are_forwarded_to_both_builds() {
+        let arguments = Arguments::parse_from(["runner", "--release"]);
         let build = build_arguments(&arguments, Some("aarch64-unknown-linux-gnu"));
         let run = nextest_arguments(
             &arguments,
@@ -778,11 +720,6 @@ mod tests {
                     .any(|pair| pair == ["--target", "aarch64-unknown-linux-gnu"])
             );
         }
-        assert!(build.windows(2).any(|pair| pair == ["--features", "full"]));
-        assert!(
-            run.windows(2)
-                .any(|pair| pair == ["--features", "fshell-specifications/full"])
-        );
     }
 
     #[test]
@@ -928,65 +865,6 @@ mod tests {
         );
     }
 
-    fn metadata(
-        root_full: &str,
-        specs_full: &str,
-        root_sandbox: &str,
-        specs_sandbox: &str,
-    ) -> Vec<u8> {
-        format!(
-            r#"{{"packages":[
-                {{"name":"fshell","targets":[],"features":{{"full":{root_full},"sandbox":{root_sandbox}}}}},
-                {{"name":"fshell-specifications","targets":[],"features":{{"full":{specs_full},"sandbox":{specs_sandbox}}}}}
-            ]}}"#
-        )
-        .into_bytes()
-    }
-
-    #[test]
-    fn feature_parity_accepts_mirrored_builtin_forwarding() {
-        let output = metadata(
-            r#"["sandbox"]"#,
-            r#"["sandbox"]"#,
-            r#"["fshell-builtins/sandbox","fshell-repl/sandbox"]"#,
-            r#"["fshell-builtins/sandbox"]"#,
-        );
-        validate_feature_parity(
-            &serde_json::from_slice::<CargoMetadata>(&output).expect("metadata"),
-        )
-        .expect("parity");
-    }
-
-    #[test]
-    fn feature_parity_rejects_missing_names_and_forwarding() {
-        let missing = metadata(
-            r#"["sandbox","replace"]"#,
-            r#"["sandbox"]"#,
-            r#"[]"#,
-            r#"[]"#,
-        );
-        let error = validate_feature_parity(
-            &serde_json::from_slice::<CargoMetadata>(&missing).expect("metadata"),
-        )
-        .expect_err("missing feature");
-        assert!(error.to_string().contains("replace"), "{error}");
-
-        let forward = metadata(
-            r#"["sandbox"]"#,
-            r#"["sandbox"]"#,
-            r#"["fshell-builtins/sandbox"]"#,
-            r#"[]"#,
-        );
-        let error = validate_feature_parity(
-            &serde_json::from_slice::<CargoMetadata>(&forward).expect("metadata"),
-        )
-        .expect_err("missing forwarding");
-        assert!(
-            error.to_string().contains("fshell-builtins/sandbox"),
-            "{error}"
-        );
-    }
-
     #[test]
     fn artifact_selection_uses_cargo_records_not_directory_conventions() {
         let output = br#"{"reason":"compiler-artifact","target":{"name":"fshell","kind":["lib"]},"executable":null}
@@ -1013,14 +891,13 @@ mod tests {
 
     #[test]
     fn instruments_are_selected_by_bin_name_from_one_support_build() {
-        let arguments = Arguments::parse_from(["runner", "--release", "--full"]);
+        let arguments = Arguments::parse_from(["runner", "--release"]);
         let build = instrument_build_arguments(&arguments, None);
         assert!(has_pair(&build, "--package", "fshell-test-support"));
         for (name, _) in INSTRUMENTS {
             assert!(has_pair(&build, "--bin", name), "{name}");
         }
         assert!(has_flag(&build, "--release"));
-        // Instruments carry no shell features; `--full` must not reach them.
         assert!(!has_flag(&build, "--features"));
         let output = br#"{"reason":"compiler-artifact","target":{"name":"argvdump","kind":["bin"]},"executable":"/t/argvdump"}
 {"reason":"compiler-artifact","target":{"name":"emit","kind":["bin"]},"executable":"/t/emit"}"#;

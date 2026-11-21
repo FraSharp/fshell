@@ -26,11 +26,6 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
-    if arguments.full && matches!(arguments.suite, Suite::Support | Suite::Containment) {
-        return Err(
-            io::Error::other("--full is not applicable to mechanical support checks").into(),
-        );
-    }
     if arguments.suite == Suite::Containment && !cfg!(target_os = "linux") {
         return Err(
             io::Error::other("PID-namespace containment requires a native Linux host").into(),
