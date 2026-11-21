@@ -23,9 +23,6 @@ pub fn show_splash(
     shell_ok: bool,
     shell_msg: &str,
 ) {
-    if fshell_engine::is_test_mode() {
-        return;
-    }
     if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
         return;
     }

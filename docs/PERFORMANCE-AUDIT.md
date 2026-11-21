@@ -21,7 +21,7 @@ This is an audit, not a runtime patch. No test harness, specifications, or runti
 - Binary SHA-256: `cb7a8db711011ea97a258fae049003cdfee6bf429f6520d5aab6742db9ba8e5b`.
 - Audit began at `834d09f`; other-agent commits advanced HEAD during the audit. Interactive sources were unchanged during measurement. The binary hash, rather than inherited build-version environment variables, identifies the measured artifact.
 - Host: aarch64 Linux, kernel `7.1.13-3-2-ARCH`.
-- Real Unix PTY, 100 columns × 24 rows. Real raw/cooked transitions and child terminal handoff: `FSH_TEST_ENV` and `CI` unset.
+- Real Unix PTY, 100 columns × 24 rows. Real raw/cooked transitions and child terminal handoff.
 - Temporary HOME, config directory, history database, and generated fixtures; splash and session logging disabled. Status bar off except the explicitly labelled run.
 - Baselines used the existing `scripts/audit-interactive.py`. Additional **temporary, standalone** Python probes reused its PTY session API; they were not integrated into the changing test harness.
 - Key latency ends at the last received frame byte. Enter waits for a **new prompt anchor**, not the cursor-show sequence emitted before execution. Quiet intervals delimit output but are excluded from reported latency.

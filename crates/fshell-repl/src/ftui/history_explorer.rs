@@ -738,10 +738,6 @@ pub fn run_history_tui_with_theme(
     theme: &Theme,
     results: &[Arc<StoredResult>],
 ) -> Result<TuiResult, String> {
-    if fshell_engine::is_test_mode() {
-        return Ok(TuiResult::Cancel);
-    }
-
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;

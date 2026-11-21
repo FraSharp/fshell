@@ -326,7 +326,6 @@ struct InteractiveTerminalGuard {
 
 impl InteractiveTerminalGuard {
     fn new(is_interactive: bool) -> Self {
-        let is_interactive = is_interactive && !fshell_engine::is_test_mode();
         let mut raw_mode_was_enabled = false;
         let debug_fg = std::env::var("FSH_DEBUG_FG").is_ok();
         if is_interactive {
@@ -497,8 +496,7 @@ pub fn check_destructive_command(
         return Ok(());
     }
 
-    let is_interactive =
-        !fshell_engine::is_test_mode() && unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
+    let is_interactive = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
     if is_interactive {
         use std::io::Write;
         eprintln!(
@@ -767,12 +765,11 @@ pub async fn run_external(
     // terminal ownership.
     // SAFETY: isatty only queries fd state, no side effects.
     let is_piped = in_rx.is_some() || has_next;
-    let has_controlling_terminal = !fshell_engine::is_test_mode()
-        && unsafe {
-            !env.is_captured
-                && libc::isatty(libc::STDIN_FILENO) == 1
-                && fshell_engine::is_stdout_a_tty()
-        };
+    let has_controlling_terminal = unsafe {
+        !env.is_captured
+            && libc::isatty(libc::STDIN_FILENO) == 1
+            && fshell_engine::is_stdout_a_tty()
+    };
     let is_interactive = has_controlling_terminal && !is_piped;
     let pipeline_job = env.pipeline_job.clone();
 

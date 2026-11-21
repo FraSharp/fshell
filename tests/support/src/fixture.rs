@@ -55,7 +55,6 @@ impl ShellFixture {
         self.root.join("tmp")
     }
 
-    /// Use production noninteractive behavior: no CI/FSH_TEST_ENV/TERM=dumb.
     /// A fresh process receives no ambient exports, tracing, aliases or history
     /// overrides. Override individual variables explicitly when testing them.
     pub fn command(&self, executable: impl AsRef<Path>) -> ProcessCommand {

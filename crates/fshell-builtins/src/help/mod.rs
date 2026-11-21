@@ -420,8 +420,8 @@ fn terminal_height() -> u16 {
 }
 
 fn needs_pager(text: &str, in_rx: &Option<PipeStream>, env: &Env) -> bool {
-    if fshell_engine::is_test_mode()
-        || !fshell_engine::is_interactive_terminal()
+    if !fshell_engine::is_interactive_terminal()
+        || !fshell_engine::term_supports_ui()
         || !fshell_engine::is_stdout_a_tty()
         || in_rx.is_some()
         || env.is_captured
@@ -635,7 +635,7 @@ pub fn help_builtin(
 
     let is_structured = flags.structured || env.is_captured || !env.is_last_stage;
 
-    let run_tui_mode = !fshell_engine::is_test_mode()
+    let run_tui_mode = fshell_engine::term_supports_ui()
         && (flags.tui
             || (flags.topic.is_none()
                 && flags.search.is_none()

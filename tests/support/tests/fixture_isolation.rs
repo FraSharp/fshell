@@ -222,7 +222,6 @@ fn fixture_environment_is_explicit_and_uses_production_noninteractive_behavior()
     let fixture = ShellFixture::new()?;
     for key in [
         "CI",
-        "FSH_TEST_ENV",
         "FSH_ENGINE_TRACE",
         "FSH_TRACE_FILE",
         "FSH_SESSION_LOG",

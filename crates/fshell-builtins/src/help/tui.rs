@@ -109,10 +109,6 @@ pub fn get_matching_topics(query: &str) -> Vec<&'static HelpTopic> {
 }
 
 pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
-    if fshell_engine::is_test_mode() {
-        return Ok(());
-    }
-
     let device = match TerminalDevice::auto() {
         Ok(dev) => dev,
         Err(_) => return Ok(()),

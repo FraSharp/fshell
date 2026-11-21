@@ -200,7 +200,7 @@ pub fn history_stats() -> Result<history::HistoryStats, String> {
 }
 
 pub fn history_builtin(
-    in_rx: Option<PipeStream>,
+    _in_rx: Option<PipeStream>,
     args: Arguments,
     env: &Env,
     tx: PipeSender,
@@ -215,9 +215,7 @@ pub fn history_builtin(
         return Ok(());
     }
 
-    let go_interactive = options.interactive
-        || (args.is_empty() && fshell_engine::is_stdout_a_tty() && in_rx.is_none());
-    if go_interactive {
+    if options.interactive {
         return Err("history: interactive mode requires the interactive shell".into());
     }
 

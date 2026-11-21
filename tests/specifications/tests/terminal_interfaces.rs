@@ -1,0 +1,192 @@
+//! The fullscreen interfaces of `help` and `history` open when the shell is
+//! on a terminal and stay out of the way when it is not: a terminal gets the
+//! interface and leaves it with the keyboard, anything else gets plain text.
+//! `history` opens its explorer only in the interactive shell, and strict mode
+//! asks about an unheld capability only where somebody can answer.
+
+use fshell_specifications::shell_executable;
+use fshell_test_support::fixture::ShellFixture;
+use fshell_test_support::terminal::Key;
+use std::io;
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[test]
+fn help_on_a_terminal_opens_the_browser_and_escape_leaves_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "--no-color", "-c", "help"])
+        .spawn()?;
+    terminal.wait_for_text("[Focus: Search]", TIMEOUT)?;
+    terminal.press(Key::Escape)?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
+    fixture.close()
+}
+
+#[test]
+fn help_without_a_terminal_prints_text_and_opens_no_interface() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = fixture
+        .command(shell_executable()?)
+        .args(["--native", "--no-color", "-c", "help"])
+        .run()
+        .map_err(io::Error::other)?;
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    assert!(!stdout.contains("[Focus:"), "{stdout}");
+    assert!(!output.capture.stdout.contains(&0x1b), "{stdout}");
+    fixture.close()
+}
+
+#[test]
+fn history_at_the_prompt_opens_the_explorer_and_escape_returns_to_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "--no-color"])
+        .size(40, 200)
+        .spawn()?;
+    terminal.wait_for_text("press any key to continue", TIMEOUT)?;
+    terminal.send_text("d")?;
+    terminal.wait_for_text(" > ", TIMEOUT)?;
+    terminal.send_line("history")?;
+    terminal.wait_for(|screen| screen.alternate_screen(), TIMEOUT)?;
+    terminal.press(Key::Escape)?;
+    terminal.wait_for(|screen| !screen.alternate_screen(), TIMEOUT)?;
+    terminal.send_line("exit")?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
+    fixture.close()
+}
+
+#[test]
+fn history_in_a_command_line_lists_entries_without_the_explorer_even_on_a_terminal()
+-> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "--no-color", "-c", "history"])
+        .spawn()?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
+    assert!(!terminal.screen_text().contains("error"));
+    fixture.close()
+}
+
+#[test]
+fn history_without_a_terminal_lists_entries() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = fixture
+        .command(shell_executable()?)
+        .args(["--native", "--no-color", "-c", "history"])
+        .run()
+        .map_err(io::Error::other)?;
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!output.capture.stdout.contains(&0x1b));
+    fixture.close()
+}
+
+#[test]
+fn strict_mode_asks_on_the_terminal_before_an_unheld_read_and_d_denies() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "--no-color", "--strict", "-c", "cat /etc/hosts"])
+        .spawn()?;
+    terminal.wait_for_text("[g] Grant once  [a] Grant always  [d] Deny", TIMEOUT)?;
+    terminal.send_line("d")?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_ne!(status.exit_code(), 0);
+    assert!(!terminal.screen_text().contains("localhost"));
+    fixture.close()
+}
+
+#[test]
+fn strict_mode_refuses_an_unheld_read_without_asking_when_there_is_no_terminal() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = fixture
+        .command(shell_executable()?)
+        .args(["--native", "--no-color", "--strict", "-c", "cat /etc/hosts"])
+        .run()
+        .map_err(io::Error::other)?;
+    assert_ne!(output.status.code(), Some(0));
+    assert!(output.capture.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.capture.stderr).contains("Grant once"));
+    fixture.close()
+}
+
+fn dumb(fixture: &ShellFixture) -> io::Result<fshell_test_support::terminal::TerminalCommand> {
+    Ok(fixture
+        .terminal(shell_executable()?)
+        .env("TERM", "dumb")
+        .args(["--native", "--no-color"]))
+}
+
+fn has(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.windows(needle.len()).any(|window| window == needle)
+}
+
+#[test]
+fn help_on_a_dumb_terminal_prints_text_instead_of_opening_the_browser() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = dumb(&fixture)?.args(["-c", "help"]).spawn()?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
+    assert!(!terminal.screen_text().contains("[Focus:"));
+    let raw = terminal.raw_output();
+    assert!(!has(&raw, b"\x1b[?1049h"));
+    assert!(raw.len() > 200, "help printed nothing");
+    fixture.close()
+}
+
+#[test]
+fn select_on_a_dumb_terminal_takes_the_first_item_without_drawing_an_interface() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = dumb(&fixture)?.args(["-c", "select alpha beta"]).spawn()?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
+    assert_eq!(terminal.screen_text().trim(), "alpha");
+    assert!(!has(&terminal.raw_output(), b"\x1b[?1049h"));
+    fixture.close()
+}
+
+#[test]
+fn the_shell_on_a_dumb_terminal_reads_plain_lines_and_leaves_on_ctrl_d() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = dumb(&fixture)?.spawn()?;
+    terminal.wait_for_text(" > ", TIMEOUT)?;
+    terminal.send_line("echo hi")?;
+    terminal.wait_for(|screen| screen.contents().contains("\nhi\n"), TIMEOUT)?;
+    terminal.press(Key::CtrlD)?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
+    let raw = terminal.raw_output();
+    for escape in [
+        &b"\x1b[?1049h"[..],
+        b"\x1b[?2004h",
+        b"\x1b[?1004h",
+        b"press any key",
+    ] {
+        assert!(!has(&raw, escape), "{}", String::from_utf8_lossy(escape));
+    }
+    fixture.close()
+}
+
+#[test]
+fn the_shell_on_a_dumb_terminal_continues_an_unfinished_command_and_exits_with_its_status()
+-> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = dumb(&fixture)?.spawn()?;
+    terminal.wait_for_text(" > ", TIMEOUT)?;
+    terminal.send_line("if true {")?;
+    terminal.send_line("echo inside")?;
+    terminal.send_line("}")?;
+    terminal.wait_for(|screen| screen.contents().contains("\ninside\n"), TIMEOUT)?;
+    terminal.send_line("exit 3")?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (3, None));
+    fixture.close()
+}

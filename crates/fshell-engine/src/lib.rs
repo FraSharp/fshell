@@ -485,9 +485,7 @@ extern "C" fn cleanup_on_exit() {
 }
 
 pub fn init_session_logger(log_path: PathBuf) {
-    if std::env::var("FSH_TEST_ENV").is_err()
-        && std::env::var("FSH_SESSION_LOG").as_deref() == Ok("1")
-    {
+    if std::env::var("FSH_SESSION_LOG").as_deref() == Ok("1") {
         match SessionLogger::new(log_path) {
             Ok(logger) => {
                 let mut guard = SESSION_LOGGER.lock();
@@ -527,39 +525,7 @@ pub fn is_session_logging_active() -> bool {
     }
 }
 
-pub fn is_test_mode() -> bool {
-    // Caching via OnceLock is unsafe here because FSH_TEST_ENV is set
-    // lazily by setup_test_env() after the first call. Use direct checks.
-    if std::env::var("FSH_TEST_ENV").is_ok()
-        || std::env::var("CI").is_ok()
-        || std::env::var("TERM").as_deref() == Ok("dumb")
-        || cfg!(test)
-    {
-        return true;
-    }
-    // Integration test binaries live in target/debug/deps/ and are
-    // invoked as `.../deps/<name>-<hash>`. The normal `fsh` binary lives
-    // in `target/debug/fsh`. Detecting the `deps` path reliably marks
-    // `cargo test` integration binaries as test mode even before
-    // FSH_TEST_ENV is set (which happens inside setup_test_env()).
-    if let Ok(exe) = std::env::current_exe() {
-        let s = exe.to_string_lossy();
-        if s.contains("/deps/") || s.contains("\\deps\\") {
-            return true;
-        }
-        // Cargo test harness also passes --test-threads or lists test binary name
-        // that ends with a hash. Fallback: check args for test harness flags.
-        if std::env::args().any(|a| a == "--test" || a.starts_with("--test-threads")) {
-            return true;
-        }
-    }
-    false
-}
-
 pub fn is_stdout_a_tty() -> bool {
-    if is_test_mode() {
-        return false;
-    }
     use std::io::IsTerminal;
     let guard = SESSION_LOGGER.lock();
     if let Some(logger) = guard.as_ref() {
@@ -569,9 +535,6 @@ pub fn is_stdout_a_tty() -> bool {
 }
 
 pub fn is_stderr_a_tty() -> bool {
-    if is_test_mode() {
-        return false;
-    }
     use std::io::IsTerminal;
     let guard = SESSION_LOGGER.lock();
     if let Some(logger) = guard.as_ref() {
@@ -581,10 +544,14 @@ pub fn is_stderr_a_tty() -> bool {
 }
 
 pub fn is_interactive_terminal() -> bool {
-    if is_test_mode() {
-        return false;
-    }
     (unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }) && is_stdout_a_tty()
+}
+
+/// Whether `TERM` names a terminal that can be driven with raw input and
+/// cursor addressing. A dumb terminal (an Emacs shell buffer, for one) cannot,
+/// and an unset `TERM` names nothing. Callers still check that there is a tty.
+pub fn term_supports_ui() -> bool {
+    std::env::var("TERM").is_ok_and(|term| !term.is_empty() && term != "dumb")
 }
 
 /// Returns the original (pre-redirect) stdout file descriptor, if the session
@@ -2003,7 +1970,7 @@ impl Env {
         let audit_msg = action.format_action();
 
         // SAFETY: isatty only queries fd state, no side effects, signal-safe.
-        let is_interactive = !is_test_mode() && unsafe { libc::isatty(0) == 1 };
+        let is_interactive = unsafe { libc::isatty(0) == 1 };
 
         let is_trusted = IS_TRUSTED_CONTEXT.try_with(|t| *t).unwrap_or(false);
 

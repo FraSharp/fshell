@@ -44,10 +44,7 @@ pub fn show_text_pager_with_theme(text: &str, theme: &fshell_core::theme::Theme)
         return;
     }
 
-    if fshell_engine::is_test_mode()
-        || !std::io::stdout().is_terminal()
-        || !std::io::stdin().is_terminal()
-    {
+    if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
         print!("{}", text);
         return;
     }

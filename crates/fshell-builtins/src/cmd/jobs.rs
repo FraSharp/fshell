@@ -168,8 +168,7 @@ pub fn fg_builtin(
 
     println!("Resuming foreground: {}", cmd);
 
-    let restore_terminal =
-        !fshell_engine::is_test_mode() && unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
+    let restore_terminal = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
 
     struct FgTerminalGuard {
         restore_terminal: bool,

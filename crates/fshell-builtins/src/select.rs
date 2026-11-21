@@ -760,36 +760,24 @@ async fn run_select_task(
 ) {
     let mut pending_buffer = std::collections::VecDeque::new();
     let rx = if let Some(mut r) = in_rx {
-        if fshell_engine::is_test_mode() {
-            // In test mode, collect upstream items completely for deterministic test evaluation
-            while let Some(payload) = r.recv().await {
+        // Wait for the first payload if empty, drain ready items, then stream.
+        if initial_items.is_empty() {
+            if let Some(payload) = r.recv().await {
                 if let PipelinePayload::Control(diag) = payload {
                     let _ = tx.send(PipelinePayload::Control(diag)).await;
                     return;
                 }
                 extract_payload_items(payload, &mut pending_buffer);
-            }
-            None
-        } else {
-            // Interactive mode: wait for the first payload if empty, drain ready items, then stream
-            if initial_items.is_empty() {
-                if let Some(payload) = r.recv().await {
-                    if let PipelinePayload::Control(diag) = payload {
-                        let _ = tx.send(PipelinePayload::Control(diag)).await;
-                        return;
-                    }
-                    extract_payload_items(payload, &mut pending_buffer);
-                    while let Ok(payload) = r.try_recv() {
-                        extract_payload_items(payload, &mut pending_buffer);
-                    }
-                }
-            } else {
                 while let Ok(payload) = r.try_recv() {
                     extract_payload_items(payload, &mut pending_buffer);
                 }
             }
-            Some(r)
+        } else {
+            while let Ok(payload) = r.try_recv() {
+                extract_payload_items(payload, &mut pending_buffer);
+            }
         }
+        Some(r)
     } else {
         None
     };
@@ -802,14 +790,11 @@ async fn run_select_task(
         return;
     }
 
-    if fshell_engine::is_test_mode() {
-        if let Some(first) = initial_items.into_iter().next() {
-            let _ = tx.send(PipelinePayload::Data(Arc::new(first))).await;
-        }
-        return;
-    }
-
-    let device = match TerminalDevice::auto() {
+    let device = match TerminalDevice::auto().and_then(|device| {
+        fshell_engine::term_supports_ui()
+            .then_some(device)
+            .ok_or_else(|| std::io::Error::other("the terminal cannot be driven"))
+    }) {
         Ok(dev) => dev,
         Err(_) => {
             if let Some(first) = initial_items.into_iter().next() {

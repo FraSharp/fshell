@@ -27,6 +27,9 @@ impl FullscreenTerminalGuard {
     }
 
     fn enter_with(hide_cursor: bool, enable_mouse: bool) -> io::Result<Self> {
+        if !fshell_engine::term_supports_ui() {
+            return Err(io::Error::other("the terminal cannot be driven"));
+        }
         let device = TerminalDevice::auto()?;
         let options = fshell_terminal::session::TerminalSessionOptions {
             mode: TerminalMode::Fullscreen,

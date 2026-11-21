@@ -1332,22 +1332,19 @@ async fn execute_pipeline_inner(
     // A multi-stage foreground pipeline is one terminal job. Every external
     // process launched by its stages shares this context, and its final owner
     // returns the terminal after all stage tasks have joined.
-    let pipeline_job = if env.pipeline_job.is_none()
-        && stages.len() > 1
-        && may_launch_processes(&stages, env)
-        && !crate::is_test_mode()
-    {
-        let owns_terminal = !env.is_captured
-            && unsafe {
-                libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1
-            };
-        Some(Arc::new(crate::job_control::PipelineJobContext::new(
-            unsafe { libc::getpgrp() },
-            owns_terminal,
-        )))
-    } else {
-        None
-    };
+    let pipeline_job =
+        if env.pipeline_job.is_none() && stages.len() > 1 && may_launch_processes(&stages, env) {
+            let owns_terminal = !env.is_captured
+                && unsafe {
+                    libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1
+                };
+            Some(Arc::new(crate::job_control::PipelineJobContext::new(
+                unsafe { libc::getpgrp() },
+                owns_terminal,
+            )))
+        } else {
+            None
+        };
     let stage_pipeline_job = pipeline_job.clone().or_else(|| env.pipeline_job.clone());
 
     let (cancel_tx, cancel_rx) = cancellation.unwrap_or_else(|| tokio::sync::watch::channel(false));
@@ -1862,13 +1859,12 @@ async fn execute_pipeline_inner(
                         }
 
                         let mut name = name;
-                        let is_interactive = !crate::is_test_mode()
-                            && unsafe {
-                                current_rx.is_none()
-                                    && is_last
-                                    && libc::isatty(0) == 1
-                                    && crate::is_stdout_a_tty()
-                            };
+                        let is_interactive = unsafe {
+                            current_rx.is_none()
+                                && is_last
+                                && libc::isatty(0) == 1
+                                && crate::is_stdout_a_tty()
+                        };
 
                         let cnf_debug = std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1");
                         if is_interactive && env_clone.options.read().did_you_mean {

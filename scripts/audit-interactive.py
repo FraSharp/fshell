@@ -45,9 +45,7 @@ class Session:
                 FSH_STATUS_BAR="1" if status_bar else "0",
                 FSH_SESSION_LOG="0",
             )
-            # Test mode skips real terminal handoff, which is part of this audit.
-            for name in ("CI", "FSH_TEST_ENV", "FSH_TRACE_FILE"):
-                os.environ.pop(name, None)
+            os.environ.pop("FSH_TRACE_FILE", None)
             if trace:
                 os.environ["FSH_TRACE_FILE"] = str(trace)
             os.execv(str(binary), [str(binary)])

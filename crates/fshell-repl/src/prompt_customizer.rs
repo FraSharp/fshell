@@ -473,9 +473,6 @@ fn next_separator(current: &SeparatorStyle) -> SeparatorStyle {
 }
 
 pub fn run_prompt_customizer(env: &Env) -> Result<(), String> {
-    if fshell_engine::is_test_mode() {
-        return Err("not a terminal (test mode)".to_string());
-    }
     if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
         return Err("not a terminal".to_string());
     }

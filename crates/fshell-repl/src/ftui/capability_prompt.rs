@@ -62,10 +62,6 @@ async fn handle_request(
     request: &CapPromptRequest,
     session_active: Arc<AtomicBool>,
 ) -> CapPromptResponse {
-    if fshell_engine::is_test_mode() {
-        return CapPromptResponse::Deny;
-    }
-
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;

@@ -24,10 +24,10 @@ const MODES: RawSessionModes = RawSessionModes {
     disable_blinking: true,
 };
 
-/// Enter the session-owned raw state, unless the test harness forbids it.
+/// Enter the session-owned raw state.
 pub fn enter_session() -> io::Result<RawSession> {
-    if fshell_engine::is_test_mode() {
-        return Err(io::Error::other("refusing raw mode in test mode"));
+    if !fshell_engine::term_supports_ui() {
+        return Err(io::Error::other("the terminal cannot be driven"));
     }
     RawSession::enter(MODES)
 }

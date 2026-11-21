@@ -220,7 +220,6 @@ fn run_case(
         )
         .env("HOME", fixture.home())
         .env("TMPDIR", fixture.temporary())
-        .env("FSH_TEST_ENV", "1")
         .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C.UTF-8")
         .env("TERM", "dumb")

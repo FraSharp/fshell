@@ -56,6 +56,7 @@ mod sandbox_confinement;
 mod secret_vault;
 mod session_commands;
 mod startup_configuration;
+mod terminal_interfaces;
 mod text_replacement;
 mod text_search;
 mod undo_journal;

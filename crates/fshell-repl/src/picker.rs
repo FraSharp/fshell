@@ -552,7 +552,7 @@ impl Picker {
     }
 
     pub async fn run_async(&mut self) -> Result<Option<String>, String> {
-        if fshell_engine::is_test_mode() {
+        if !fshell_engine::term_supports_ui() {
             return Ok(None);
         }
 
@@ -586,10 +586,6 @@ impl Picker {
     }
 
     pub fn run(&mut self) -> Result<Option<String>, String> {
-        if fshell_engine::is_test_mode() {
-            return Ok(None);
-        }
-
         if let Ok(_handle) = tokio::runtime::Handle::try_current() {
             std::thread::scope(|s| {
                 s.spawn(|| {

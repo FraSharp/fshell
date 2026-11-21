@@ -150,9 +150,9 @@ async fn history_async_builtin(
         return Ok(());
     }
 
-    let is_terminal = !fshell_engine::is_test_mode() && is_stdout_a_tty();
+    let is_terminal = is_stdout_a_tty();
     let has_pipe_input = _in_rx.is_some();
-    let go_interactive = !fshell_engine::is_test_mode()
+    let go_interactive = fshell_engine::term_supports_ui()
         && (options.interactive || (args.is_empty() && is_terminal && !has_pipe_input));
 
     if go_interactive {
@@ -293,7 +293,7 @@ async fn explore_builtin(
         return Ok(());
     }
 
-    let is_terminal = !fshell_engine::is_test_mode() && is_stdout_a_tty();
+    let is_terminal = is_stdout_a_tty() && fshell_engine::term_supports_ui();
 
     if is_terminal {
         let inspecting = env.clone();
@@ -381,9 +381,6 @@ fn parse_duration_color(color_name: &str) -> String {
 /// Emit OSC 7 terminal escape sequence so terminal emulators (Ghostty, cmux, iTerm2, Kitty, WezTerm)
 /// track current working directory changes for new tabs, splits, and windows.
 pub fn emit_osc7(pwd: &str) {
-    if fshell_engine::is_test_mode() {
-        return;
-    }
     use std::io::IsTerminal;
     if !std::io::stdout().is_terminal() {
         return;
@@ -660,7 +657,7 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
     // apply before anything else reads the options.
     let stdin_is_tty = fshell_terminal::is_stdin_tty();
     let stdout_is_tty = fshell_engine::is_stdout_a_tty();
-    let is_interactive = !fshell_engine::is_test_mode() && stdin_is_tty && stdout_is_tty;
+    let is_interactive = stdin_is_tty && stdout_is_tty;
     let is_login_shell = matches!(env.vars.read().get("FSH_LOGIN"), Some(Val::Bool(true)));
     let forced_interactive = env.options.read().interactive;
     let invocation = fshell_engine::startup::Invocation {
@@ -714,10 +711,7 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
             session_files.sort_by_key(|a| std::cmp::Reverse(a.1));
 
             if !session_files.is_empty() {
-                let selected_path = if target == "ask"
-                    && fshell_terminal::is_stdin_tty()
-                    && std::env::var("FSH_TEST_ENV").is_err()
-                {
+                let selected_path = if target == "ask" && fshell_terminal::is_stdin_tty() {
                     // Build picker items
                     let mut picker_items = vec![picker::PickerItem {
                         value: "new".to_string(),
@@ -900,7 +894,7 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         // Redirecting only stdout is the one case where the user is sitting at
         // a terminal but no prompt can be drawn. Say so instead of appearing
         // to hang until Ctrl-D.
-        if stdin_is_tty && !stdout_is_tty && !fshell_engine::is_test_mode() {
+        if stdin_is_tty && !stdout_is_tty {
             eprintln!(
                 "fsh: stdout is not a terminal; reading commands from stdin until EOF (Ctrl-D)"
             );
@@ -1036,14 +1030,19 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         env.trace_mode,
         serde_json::Map::new(),
     );
-    ftui::run_ftui_repl(
-        env.clone(),
-        session_id.clone(),
-        init_done,
-        should_clear,
-        first_prompt_span,
-    )
-    .await;
+    if fshell_engine::term_supports_ui() {
+        ftui::run_ftui_repl(
+            env.clone(),
+            session_id.clone(),
+            init_done,
+            should_clear,
+            first_prompt_span,
+        )
+        .await;
+    } else {
+        drop(first_prompt_span);
+        run_line_repl(&env, &session_id).await;
+    }
 
     // Save session on exit
     save_session_state(&env, &session_id);
@@ -1056,6 +1055,54 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         exit_code,
         fshell_engine::trace::SpanOutcome::Exit,
     );
+}
+
+/// The interactive shell for a terminal that cannot be driven (`TERM=dumb`):
+/// the terminal's own cooked line editing, a plain prompt, and a command
+/// that continues on the next line while it is incomplete.
+async fn run_line_repl(env: &Env, session_id: &str) {
+    use fshell_engine::frontend::{InputClass, classify_input};
+    use std::io::{BufRead, Write};
+
+    let mut pending = String::new();
+    loop {
+        let prompt = if pending.is_empty() {
+            format!("{} > ", env.cwd().display())
+        } else {
+            "> ".to_string()
+        };
+        print!("{prompt}");
+        let _ = std::io::stdout().flush();
+        let read = tokio::task::spawn_blocking(|| {
+            let mut line = String::new();
+            std::io::stdin()
+                .lock()
+                .read_line(&mut line)
+                .map(|read| (read, line))
+        })
+        .await;
+        let Ok(Ok((read, line))) = read else { break };
+        if read == 0 {
+            println!();
+            break;
+        }
+        pending.push_str(&line);
+        if matches!(classify_input(&pending), InputClass::Incomplete { .. }) {
+            continue;
+        }
+        let source = std::mem::take(&mut pending);
+        let source = source.trim_end_matches('\n');
+        if source.trim().is_empty() {
+            continue;
+        }
+        let pwd = env.cwd().to_string_lossy().to_string();
+        if handle_line_generic(env, source, &pwd, session_id)
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
 }
 
 fn restore_session_state(env: &Env, state: fshell_engine::handoff::HandoffState) {
@@ -1407,7 +1454,6 @@ async fn handle_line_generic_inner(
     }
 
     let _guard = if !fshell_engine::is_session_logging_active()
-        && std::env::var("FSH_TEST_ENV").is_err()
         && std::env::var("FSH_SESSION_LOG").as_deref() == Ok("1")
     {
         if let Some(cfg_dir) = fshell_engine::config_dir() {

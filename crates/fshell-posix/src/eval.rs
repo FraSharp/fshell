@@ -3272,8 +3272,7 @@ async fn run_external_command(
 /// Whether a child would run in the foreground of a controlling terminal: the
 /// shell has one, and the child's stdin and stdout are the shell's own.
 fn owns_terminal(env: &Env) -> bool {
-    !fshell_engine::is_test_mode()
-        && !env.is_captured
+    !env.is_captured
         && unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
         && fshell_engine::is_stdout_a_tty()
         && matches!(env.descriptor(0), Some(Descriptor::Process(0)))
