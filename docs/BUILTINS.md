@@ -99,7 +99,7 @@ lists the exported environment as one record per variable, with its `key` and `v
 
 ### `set` / `unset`
 - `set <name>=<val>`: assigns a shell variable.
-- `unset <name>`: removes the variable and the function `<name>`; `unset -f <name>` removes only the function.
+- `unset <name>`: removes the variable and the function `<name>`; `unset -f <name>` removes only the function. The shell's environment table is the only source of what a child inherits, so unsetting a variable inherited from the shell's own parent removes it from later children and from `printenv`, as for one the script exported.
 
 ### `setopt` / `unsetopt`
 turns boolean options on or off in this shell (`crates/fshell-engine/src/options.rs`); `--save` also keeps the change for later interactive shells (see [configuration](CONFIGURATION.md#saving-settings-settingstoml)):

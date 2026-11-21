@@ -1401,3 +1401,55 @@ fn sleep_waits_for_its_duration() -> io::Result<()> {
     assert_output(&output, 0, b"done\n", b"");
     fixture.close()
 }
+
+/// What the shell's environment table, not the process it started in, says a
+/// command inherits: a variable the shell unsets is gone from every child,
+/// whichever engine ran the script and wherever the variable came from.
+fn run_with_inherited_foo(engine: &str, script: &str) -> io::Result<ProcessOutput> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .env("FOO", "hello")
+        .args([engine, "-c", script])
+        .run()
+        .expect("inherited environment execution");
+    fixture.close()?;
+    Ok(output)
+}
+
+#[test]
+fn an_inherited_variable_reaches_external_and_builtin_commands() -> io::Result<()> {
+    for engine in ["--native", "--posix"] {
+        let output = run_with_inherited_foo(engine, "/usr/bin/printenv FOO; printenv FOO")?;
+        assert_output(&output, 0, b"hello\nhello\n", b"");
+    }
+    Ok(())
+}
+
+#[test]
+fn unset_removes_an_inherited_variable_from_an_external_child() -> io::Result<()> {
+    for engine in ["--native", "--posix"] {
+        let output = run_with_inherited_foo(engine, "unset FOO; /usr/bin/printenv FOO; echo $?")?;
+        assert_output(&output, 0, b"1\n", b"");
+    }
+    Ok(())
+}
+
+#[test]
+fn unset_removes_an_inherited_variable_from_the_printenv_builtin() -> io::Result<()> {
+    for engine in ["--native", "--posix"] {
+        let output = run_with_inherited_foo(engine, "unset FOO; printenv FOO; echo $?")?;
+        assert_output(&output, 0, b"1\n", b"");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inherited_variable_unset_stays_unset_after_a_later_command_reads_the_environment()
+-> io::Result<()> {
+    let output = run_with_inherited_foo(
+        "--native",
+        "unset FOO; export BAR=1; /usr/bin/env > /dev/null; /usr/bin/printenv FOO; echo $?",
+    )?;
+    assert_output(&output, 0, b"1\n", b"");
+    Ok(())
+}

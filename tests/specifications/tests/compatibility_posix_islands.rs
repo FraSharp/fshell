@@ -12,6 +12,8 @@
 use fshell_specifications::compatibility::{Case, Engine};
 use fshell_specifications::compatibility_cases;
 
+const SOURCED_LIBRARY: &[(&str, &str)] = &[("lib.sh", "my_fn() { echo val1; echo val2; }\n")];
+
 const NATIVE_AND_AUTO: &[Engine] = &[Engine::Native, Engine::Auto];
 
 const fn native(script: &'static str, stdout: &'static str, exit: i32) -> Case {
@@ -247,4 +249,26 @@ try { echo $VIRTUAL_ENV } catch |e| { echo unbound }"##,
         "service:\n  name: auth-service\n  port: 9090\n  active: true\n",
         0,
     );
+    // A function a sourced POSIX script defines writes to the stdout of the
+    // stage it runs as, exactly as a native function does.
+    sourced_function_prints_when_called_alone:
+        Case::native("source --bash lib.sh; my_fn", "val1\nval2\n", 0).tree(SOURCED_LIBRARY);
+    sourced_function_feeds_a_command_stage:
+        Case::native("source --bash lib.sh; my_fn | cat", "val1\nval2\n", 0).tree(SOURCED_LIBRARY);
+    sourced_function_feeds_a_chain_of_command_stages:
+        Case::native("source --bash lib.sh; my_fn | cat | cat", "val1\nval2\n", 0)
+            .tree(SOURCED_LIBRARY);
+    sourced_function_feeds_a_value_stage:
+        Case::native("source --bash lib.sh; my_fn | count", "2\n", 0).tree(SOURCED_LIBRARY);
+    sourced_function_output_can_be_redirected:
+        Case::native("source --bash lib.sh; my_fn > o; cat o", "val1\nval2\n", 0)
+            .tree(SOURCED_LIBRARY);
+    sourced_function_output_can_be_appended: Case::native(
+        "source --bash lib.sh; my_fn > o; my_fn >> o; cat o",
+        "val1\nval2\nval1\nval2\n",
+        0,
+    )
+    .tree(SOURCED_LIBRARY);
+    posix_function_feeds_a_command_stage:
+        Case::posix(". ./lib.sh; my_fn | cat").tree(SOURCED_LIBRARY);
 }

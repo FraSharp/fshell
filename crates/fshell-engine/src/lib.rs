@@ -1550,16 +1550,12 @@ impl Env {
         self.temp_files.lock().clear();
     }
 
+    /// Seed the `env` map from the process environment the shell started in.
+    /// The map is the shell's own export table from then on: it is never
+    /// re-read from the process, so a name the shell unset stays unset.
     pub fn ensure_env_populated(&self) {
         let mut vars = lock_vars!(self.vars.write());
-        if let Some(Val::Map(map)) = vars.get_mut("env") {
-            for (k, v) in std::env::vars() {
-                let ukey = ustr::ustr(&k);
-                if !map.contains_key(&ukey) {
-                    map.insert(ukey, fshell_core::Val::String(v));
-                }
-            }
-        } else {
+        if !matches!(vars.get("env"), Some(Val::Map(_))) {
             let mut env_map =
                 fshell_core::FxIndexMap::with_hasher(fshell_hash::FxBuildHasher::default());
             for (k, v) in std::env::vars() {

@@ -2025,8 +2025,15 @@ async fn execute_pipeline_inner(
                         // POSIX functions have their own explicit registry.
                         // They must not be represented as native AST functions
                         // with a synthetic comment body.
-                        let is_posix_fn = env_clone.posix_fns.read().contains_key(&name);
-                        if is_posix_fn && let Some(handler) = crate::posix_handler() {
+                        let posix_fn_handler = if env_clone.posix_fns.read().contains_key(&name) {
+                            crate::posix_handler()
+                        } else {
+                            None
+                        };
+                        // Native functions are looked up in one read, so the
+                        // body captured is the one found.
+                        let user_fn = env_clone.fns.read().get(&name).cloned();
+                        if let Some(handler) = posix_fn_handler {
                             spawn_stage!(async move {
                                 let evaluated_arg_strs: Vec<String> = evaluated_args
                                     .iter()
@@ -2057,14 +2064,7 @@ async fn execute_pipeline_inner(
                                     }
                                 }
                             });
-                            return join_pipeline_stages(stage_tasks, env, pipeline_job.as_ref())
-                                .await;
-                        }
-
-                        // Check native user-defined functions (single-lock
-                        // read to avoid TOCTOU between lookup and body capture).
-                        let user_fn = env_clone.fns.read().get(&name).cloned();
-                        if let Some(def) = user_fn {
+                        } else if let Some(def) = user_fn {
                             spawn_stage!(async move {
                                 // The body writes through an unbounded channel
                                 // feeding a forwarder, so a command never blocks

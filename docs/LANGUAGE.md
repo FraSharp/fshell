@@ -865,7 +865,7 @@ source ./lib/helpers.fsh
 source --bash .venv/bin/activate
 ```
 
-when sourcing files, fshell inspects the shebang. a POSIX/Bash shebang routes through the POSIX engine; a file without one is parsed as fsh source and follows the script policy, so shell syntax inside it runs on the POSIX engine. `source --bash` forces the shell engine.
+when sourcing files, fshell inspects the shebang. a POSIX/Bash shebang routes through the POSIX engine; a file without one is parsed as fsh source and follows the script policy, so shell syntax inside it runs on the POSIX engine. `source --bash` forces the shell engine. a function the sourced file defines is called like any other command: it prints to the terminal, feeds the next pipeline stage (`my_fn | cat`, `my_fn | count`) and honours a redirection (`my_fn > out`).
 
 `source https://…` fetches the script over HTTP(S), subject to the `source` network capability. it is part of the `http` feature: a build without it carries no HTTP or TLS stack and reports that the URL cannot be sourced.
 
