@@ -26,6 +26,7 @@ this document details fshell's polyglot execution engine, POSIX compliance subst
   - [`eval`](#eval)
   - [`export` & `readonly`](#export--readonly)
   - [`set` & `shift`](#set--shift)
+  - [special built-in errors](#special-built-in-errors)
   - [`read`](#read)
   - [`trap`](#trap)
   - [`.` / `source`](#--source)
@@ -320,6 +321,10 @@ sh {
 
 `set -u` is the POSIX engine's own state: a POSIX script starts with it off and turns it on with `set -u`, whatever native's `nounset` setting (on by default) says. a subshell inherits it. `set -e` is ignored for any command being tested — every element of an `&&`/`||` list except the last, every `!`-negated pipeline, and everything evaluated inside `if`/`while`/`until` conditions.
 
+### special built-in errors
+
+an error in a special built-in's utility ends a non-interactive shell with the built-in's status (POSIX 2.8.1): a misused option or operand of `break`, `continue`, `.`, `eval`, `exit`, `export`, `readonly`, `return`, `set`, `shift`, `trap` and `unset`, a syntax error in the text `eval` or `.` reads, `unset` of a readonly variable, and a failed redirection. `EXIT` traps still run. a subshell, a pipeline stage and a command substitution are shells of their own, so the error ends them and not the shell around them. `command` drops the special properties, so `command shift x` only fails. a shift count past `$#` is the one error that does not end the shell, since bash does not exit for it either. an interactive shell keeps running. errors of regular built-ins such as `cd` and `umask` only set the status.
+
 ### `read`
 
 reads a line from standard input, performing `$IFS` splitting into variables:
@@ -364,7 +369,7 @@ reads and executes commands from a file in the caller's environment context.
   the POSIX frontend itself can run.
 - `command <name> [args]`: bypasses shell functions and aliases.
 - `exec <cmd>`: replaces the shell process.
-- `alias <name>=<val>` / `unalias <name>`: defines/removes command aliases.
+- `alias <name>=<val>` / `unalias <name>`: defines/removes command aliases. the POSIX engine substitutes an alias the way POSIX 2.3.1 describes: the shell reads one complete command at a time and substitutes at command words as it reads, so a definition applies to the commands after the one that holds it (a use on the same line, or inside the same compound command, is not substituted) and a function body is substituted when the function is defined. a value ending in a blank makes the next word eligible too, and an alias is not substituted again inside its own value. a quoted word, a word after `for`, in a `case` pattern, in a here-document body or in a redirection target is never an alias. one table (`Env::aliases`) serves both engines, so an alias defined by either takes effect in the other, written in the syntax of the engine that runs it. an alias whose value only parses together with the rest of its line (`alias w='while true; do'`) is rejected, because the script is checked as written before it runs.
 
 ---
 
@@ -409,7 +414,7 @@ all standard POSIX control structures execute natively:
 | pathname expansion (globbing) | yes | yes | full in-process |
 | C-style arithmetic (`$((...))`) | yes | yes | full in-process |
 | `test` / `[` conditional syntax | yes | yes | full in-process |
-| extended test `[[ ... ]]` | no | yes | not supported |
+| extended test `[[ ... ]]` | no | yes | in-process; `-eq -ne -lt -le -gt -ge` evaluate both operands as arithmetic expressions, as bash does, where `[ ]` and `test` accept only integers |
 | subshell scoping `( ... )` | yes | yes | transactional scope clone |
 | dynamic `eval` | yes | yes | full in-process |
 | signal traps (`trap`) | yes | yes | shared with the native engine; actions run between commands |

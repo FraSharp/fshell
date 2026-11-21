@@ -64,7 +64,7 @@ pub async fn eval_source(
     let _positional_scope =
         (!cfg.positional.is_empty()).then(|| crate::positional::Scope::new(env, &cfg.positional));
 
-    let result = eval_program(&parsed.program, env, cfg).await;
+    let result = eval_program(parsed, env, cfg).await;
 
     // EXIT handlers are still part of this script's argument scope. The guard
     // restores the caller only after termination handling finishes.
@@ -148,12 +148,13 @@ async fn eval_source_to_stream(
         (!cfg.positional.is_empty()).then(|| crate::positional::Scope::new(env, &cfg.positional));
     let mut last_code = 0;
 
-    for complete in &parsed.program.complete_commands {
+    let mut commands = crate::alias::Commands::new(parsed);
+    while let Some(complete) = commands.next_command(env)? {
         if check_cancelled(env).is_err() {
             env.set_exit_code(130);
             return Err(EngineError::Interrupted { span: None });
         }
-        match eval_compound_list(complete, env, cfg).await {
+        match eval_compound_list(&complete, env, cfg).await {
             Ok(code) => {
                 last_code = code;
                 if code == 130 || env.pipeline_cancelled() {
@@ -237,10 +238,15 @@ pub(crate) fn check_cancelled(env: &Env) -> Result<(), PosixError> {
     }
 }
 
-async fn eval_program(program: &Program, env: &Env, cfg: &EvalConfig) -> Result<i32, PosixError> {
+async fn eval_program(
+    parsed: &ParsedScript,
+    env: &Env,
+    cfg: &EvalConfig,
+) -> Result<i32, PosixError> {
     let mut last_code = 0;
-    for complete in &program.complete_commands {
-        last_code = eval_compound_list(complete, env, cfg).await?;
+    let mut commands = crate::alias::Commands::new(parsed);
+    while let Some(complete) = commands.next_command(env)? {
+        last_code = eval_compound_list(&complete, env, cfg).await?;
     }
     Ok(last_code)
 }
@@ -374,7 +380,7 @@ pub async fn run_trap_action(
     use fshell_engine::traps::Outcome;
     let parsed = crate::parser::parse_posix_script_named(&source, "<trap>")
         .map_err(|error| error.diagnostic())?;
-    match eval_program(&parsed.program, &env, &EvalConfig::default()).await {
+    match eval_program(&parsed, &env, &EvalConfig::default()).await {
         Ok(code) => Ok(Outcome::Finished(code)),
         Err(PosixError::Exit(code)) => Ok(Outcome::Exit(code)),
         Err(PosixError::Return(code)) => Ok(Outcome::Finished(code)),
@@ -463,6 +469,30 @@ async fn redirection_failed(
         return Err(PosixError::Exit(1));
     }
     Ok(1)
+}
+
+/// The status a special built-in returns after a utility error.
+///
+/// POSIX 2.8.1: such an error makes a non-interactive shell exit, with that
+/// status. `fatal` is false for a regular built-in, and for a special one run
+/// through `command`, which drops its special properties.
+fn utility_status(env: &Env, fatal: bool, status: i32) -> Result<i32, PosixError> {
+    if fatal && !env.options.read().interactive {
+        Err(PosixError::Exit(status))
+    } else {
+        Ok(status)
+    }
+}
+
+/// Report a utility error of a special built-in and return its status.
+async fn utility_error(
+    env: &Env,
+    fatal: bool,
+    message: &str,
+    status: i32,
+) -> Result<i32, PosixError> {
+    report(env, message).await;
+    utility_status(env, fatal, status)
 }
 
 async fn eval_pipeline(
@@ -603,8 +633,14 @@ async fn eval_command_inner(cmd: &Command, env: &Env, cfg: &EvalConfig) -> Resul
                     Ok(applied) => applied,
                     Err(error) => return redirection_failed(env, cfg, None, error).await,
                 };
-            let result = eval_extended_test(&expr_cmd.expr, env)?;
-            Ok(if result { 0 } else { 1 })
+            match eval_extended_test(&expr_cmd.expr, env) {
+                Ok(result) => Ok(if result { 0 } else { 1 }),
+                Err(ExtendedTestError::Arithmetic(message)) => {
+                    report(env, &format!("[[: {message}")).await;
+                    Ok(1)
+                }
+                Err(ExtendedTestError::Other(error)) => Err(error),
+            }
         }
     }
 }
@@ -617,7 +653,38 @@ fn test_pattern(word: &brush_parser::ast::Word, env: &Env) -> Result<String, Pos
     Ok(expand_word_as_pattern(&word.value, env, &[])?)
 }
 
-fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, PosixError> {
+/// Why a `[[ ]]` expression has no truth value.
+enum ExtendedTestError {
+    /// An operand of an arithmetic comparison is not an expression. Only the
+    /// `[[ ]]` command fails, with status 1, and the shell carries on.
+    Arithmetic(String),
+    Other(PosixError),
+}
+
+impl From<PosixError> for ExtendedTestError {
+    fn from(error: PosixError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<EngineError> for ExtendedTestError {
+    fn from(error: EngineError) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+/// An operand of `-eq`, `-lt` and the like inside `[[ ]]`, which is an
+/// arithmetic expression: a name stands for its value, resolved the same way
+/// when that is itself an expression, and an unset or empty one for 0.
+fn arithmetic_operand(text: &str, env: &Env) -> Result<i64, ExtendedTestError> {
+    if text.trim().is_empty() {
+        return Ok(0);
+    }
+    crate::arithmetic::eval_arithmetic_expr(text, env)
+        .map_err(|message| ExtendedTestError::Arithmetic(format!("{}: {message}", text.trim())))
+}
+
+fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, ExtendedTestError> {
     match expr {
         ExtendedTestExpr::And(a, b) => {
             Ok(eval_extended_test(a, env)? && eval_extended_test(b, env)?)
@@ -639,7 +706,7 @@ fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, PosixE
                 | BinaryPredicate::StringDoesNotExactlyMatchPattern => test_pattern(right, env)?,
                 _ => test_operand(right, env)?,
             };
-            Ok(eval_binary_extended(op, &lv, &rv, env)?)
+            eval_binary_extended(op, &lv, &rv, env)
         }
     }
 }
@@ -755,8 +822,26 @@ fn eval_binary_extended(
     left: &str,
     right: &str,
     env: &Env,
-) -> Result<bool, PosixError> {
+) -> Result<bool, ExtendedTestError> {
+    use brush_parser::ast::BinaryPredicate as Predicate;
     match op {
+        Predicate::ArithmeticEqualTo
+        | Predicate::ArithmeticNotEqualTo
+        | Predicate::ArithmeticLessThan
+        | Predicate::ArithmeticLessThanOrEqualTo
+        | Predicate::ArithmeticGreaterThan
+        | Predicate::ArithmeticGreaterThanOrEqualTo => {
+            let left = arithmetic_operand(left, env)?;
+            let right = arithmetic_operand(right, env)?;
+            Ok(match op {
+                Predicate::ArithmeticEqualTo => left == right,
+                Predicate::ArithmeticNotEqualTo => left != right,
+                Predicate::ArithmeticLessThan => left < right,
+                Predicate::ArithmeticLessThanOrEqualTo => left <= right,
+                Predicate::ArithmeticGreaterThan => left > right,
+                _ => left >= right,
+            })
+        }
         brush_parser::ast::BinaryPredicate::StringExactlyMatchesPattern => {
             Ok(pattern_matches(right, left))
         }
@@ -793,24 +878,6 @@ fn eval_binary_extended(
                 None => Ok(false),
             }
         }
-        brush_parser::ast::BinaryPredicate::ArithmeticEqualTo => {
-            Ok(parse_test_int_for_extended(left)? == parse_test_int_for_extended(right)?)
-        }
-        brush_parser::ast::BinaryPredicate::ArithmeticNotEqualTo => {
-            Ok(parse_test_int_for_extended(left)? != parse_test_int_for_extended(right)?)
-        }
-        brush_parser::ast::BinaryPredicate::ArithmeticLessThan => {
-            Ok(parse_test_int_for_extended(left)? < parse_test_int_for_extended(right)?)
-        }
-        brush_parser::ast::BinaryPredicate::ArithmeticLessThanOrEqualTo => {
-            Ok(parse_test_int_for_extended(left)? <= parse_test_int_for_extended(right)?)
-        }
-        brush_parser::ast::BinaryPredicate::ArithmeticGreaterThan => {
-            Ok(parse_test_int_for_extended(left)? > parse_test_int_for_extended(right)?)
-        }
-        brush_parser::ast::BinaryPredicate::ArithmeticGreaterThanOrEqualTo => {
-            Ok(parse_test_int_for_extended(left)? >= parse_test_int_for_extended(right)?)
-        }
         brush_parser::ast::BinaryPredicate::LeftSortsBeforeRight => Ok(left < right),
         brush_parser::ast::BinaryPredicate::LeftSortsAfterRight => Ok(left > right),
         brush_parser::ast::BinaryPredicate::LeftFileIsNewerOrExistsWhenRightDoesNot => {
@@ -835,15 +902,6 @@ fn eval_binary_extended(
             ))
         }
     }
-}
-
-fn parse_test_int_for_extended(s: &str) -> Result<i64, PosixError> {
-    parse_test_int(s).map_err(|message| {
-        PosixError::Engine(EngineError::Generic {
-            message,
-            span: None,
-        })
-    })
 }
 
 // Registry for POSIX functions scoped to Env (name -> compound command)
@@ -1459,6 +1517,7 @@ async fn declaration_builtin(
     env: &Env,
     positional: &[String],
     readonly_default: bool,
+    fatal: bool,
 ) -> Result<i32, PosixError> {
     use std::io::Write;
     let mut array = false;
@@ -1494,8 +1553,8 @@ async fn declaration_builtin(
                 'g' => global = true,
                 'f' | 'F' => functions = true,
                 _ => {
-                    report(env, &format!("{command}: -{option}: invalid option")).await;
-                    return Ok(2);
+                    let message = format!("{command}: -{option}: invalid option");
+                    return utility_error(env, fatal, &message, 2).await;
                 }
             }
         }
@@ -1603,8 +1662,8 @@ async fn declaration_builtin(
         let mut value = match parse_declared_value(raw, integer, env, positional) {
             Ok(value) => value,
             Err(error) => {
-                report(env, &format!("{command}: {name}: {error}")).await;
-                return Ok(1);
+                let message = format!("{command}: {name}: {error}");
+                return utility_error(env, fatal, &message, 1).await;
             }
         };
         if associative && let Val::List(items) = value {
@@ -2119,13 +2178,15 @@ async fn eval_simple_command_inner(
         };
     }
 
+    let fatal =
+        !suppress_function_lookup && crate::posix_builtins::type_cmd::is_special_builtin(cmd_name);
+
     match cmd_name {
         ":" | "true" => return Ok(0),
         "false" => return Ok(1),
         "exit" => {
             if args.len() > 1 {
-                report(env, "exit: too many arguments").await;
-                return Ok(1);
+                return utility_error(env, fatal, "exit: too many arguments", 1).await;
             }
             let code = match parse_status_argument(args.first(), env.exit_code()) {
                 Ok(code) => code,
@@ -2138,14 +2199,13 @@ async fn eval_simple_command_inner(
         }
         "return" => {
             if args.len() > 1 {
-                report(env, "return: too many arguments").await;
-                return Ok(1);
+                return utility_error(env, fatal, "return: too many arguments", 1).await;
             }
             let code = match parse_status_argument(args.first(), env.exit_code()) {
                 Ok(code) => code,
                 Err(error) => {
-                    report(env, &format!("return: {error}")).await;
-                    return Err(PosixError::Return(2));
+                    let message = format!("return: {error}");
+                    return utility_error(env, fatal, &message, 2).await;
                 }
             };
             return Err(PosixError::Return(code));
@@ -2155,13 +2215,13 @@ async fn eval_simple_command_inner(
                 report(env, "local: can only be used in a function").await;
                 return Ok(1);
             }
-            return declaration_builtin(cmd_name, args, env, &cfg.positional, false).await;
+            return declaration_builtin(cmd_name, args, env, &cfg.positional, false, false).await;
         }
         "declare" | "typeset" => {
-            return declaration_builtin(cmd_name, args, env, &cfg.positional, false).await;
+            return declaration_builtin(cmd_name, args, env, &cfg.positional, false, false).await;
         }
         "readonly" => {
-            return declaration_builtin(cmd_name, args, env, &cfg.positional, true).await;
+            return declaration_builtin(cmd_name, args, env, &cfg.positional, true, fatal).await;
         }
         "break" | "continue" => {
             let count = match args {
@@ -2169,17 +2229,13 @@ async fn eval_simple_command_inner(
                 [count] => match count.parse::<usize>() {
                     Ok(count) if count > 0 => count,
                     _ => {
-                        report(
-                            env,
-                            &format!("{cmd_name}: {count}: loop count out of range"),
-                        )
-                        .await;
-                        return Ok(1);
+                        let message = format!("{cmd_name}: {count}: loop count out of range");
+                        return utility_error(env, fatal, &message, 2).await;
                     }
                 },
                 _ => {
-                    report(env, &format!("{cmd_name}: too many arguments")).await;
-                    return Ok(1);
+                    let message = format!("{cmd_name}: too many arguments");
+                    return utility_error(env, fatal, &message, 2).await;
                 }
             };
             // Outside a loop there is nothing to leave; a count beyond the
@@ -2196,16 +2252,15 @@ async fn eval_simple_command_inner(
         }
         "shift" => {
             if args.len() > 1 {
-                report(env, "shift: too many arguments").await;
-                return Ok(2);
+                return utility_error(env, fatal, "shift: too many arguments", 2).await;
             }
             let n = match args.first() {
                 None => 1,
                 Some(value) => match value.parse::<usize>() {
                     Ok(n) => n,
                     Err(error) => {
-                        report(env, &format!("shift: invalid count {:?}: {}", value, error)).await;
-                        return Ok(2);
+                        let message = format!("shift: invalid count {:?}: {}", value, error);
+                        return utility_error(env, fatal, &message, 2).await;
                     }
                 },
             };
@@ -2222,18 +2277,18 @@ async fn eval_simple_command_inner(
                 // `set -o` prints the options as the command's own stdout.
                 Ok(Some(text)) => emit(env, cmd_name, &text).await?,
                 Ok(None) => 0,
-                Err(message) => {
-                    report(env, &message).await;
-                    2
-                }
+                Err(message) => return utility_error(env, fatal, &message, 2).await,
             });
         }
         "unset" => {
             let mut unset_fns_only = false;
             let mut unset_vars_only = false;
             let mut names: Vec<String> = Vec::new();
+            let mut options_end = false;
             for a in args {
                 match a.as_str() {
+                    _ if options_end => names.push(a.clone()),
+                    "--" => options_end = true,
                     "-f" => {
                         unset_fns_only = true;
                         unset_vars_only = false;
@@ -2242,16 +2297,23 @@ async fn eval_simple_command_inner(
                         unset_fns_only = false;
                         unset_vars_only = true;
                     }
-                    s if s.starts_with('-') => {
-                        // Unknown flag like -n, treat as no-op for compatibility
+                    // bash's name-reference form unsets the variable the name
+                    // refers to; this shell has no references, so it is `-v`.
+                    "-n" => {
+                        unset_fns_only = false;
+                        unset_vars_only = true;
+                    }
+                    s if s.starts_with('-') && s.len() > 1 => {
+                        let message = format!("unset: {s}: invalid option");
+                        return utility_error(env, fatal, &message, 2).await;
                     }
                     _ => names.push(a.clone()),
                 }
             }
             for name in names {
                 if !unset_fns_only && env.posix_readonly.read().contains(&name) {
-                    report(env, &format!("unset: {name}: readonly variable")).await;
-                    return Ok(1);
+                    let message = format!("unset: {name}: readonly variable");
+                    return utility_error(env, fatal, &message, 1).await;
                 }
                 if unset_fns_only {
                     env.posix_fns.write().remove(&name);
@@ -2283,8 +2345,8 @@ async fn eval_simple_command_inner(
                     "-n" => unexport = true,
                     "--" => {}
                     other if other.starts_with('-') && other.len() > 1 => {
-                        report(env, &format!("export: {other}: invalid option")).await;
-                        return Ok(2);
+                        let message = format!("export: {other}: invalid option");
+                        return utility_error(env, fatal, &message, 2).await;
                     }
                     _ => operands.push(argument.clone()),
                 }
@@ -2547,9 +2609,14 @@ async fn eval_simple_command_inner(
             if args.is_empty() {
                 return Ok(0);
             }
-            let parsed = crate::parser::parse_posix_script_named(&args.join(" "), "<eval>")
-                .map_err(PosixError::Engine)?;
-            return eval_program(&parsed.program, env, cfg).await;
+            let parsed = match crate::parser::parse_posix_script_named(&args.join(" "), "<eval>") {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    env.render_posix_diagnostic(&error.diagnostic());
+                    return utility_status(env, fatal, 2);
+                }
+            };
+            return eval_program(&parsed, env, cfg).await;
         }
         "test" | "[" => {
             let test_args: &[String] = if cmd_name == "[" {
@@ -2726,7 +2793,16 @@ async fn eval_simple_command_inner(
             return Err(PosixError::Exit(code));
         }
         "trap" => {
-            let rendered = handle_posix_trap(args, env)?;
+            let rendered = match handle_posix_trap(args, env) {
+                Ok(rendered) => rendered,
+                Err(TrapError::Usage(message)) => {
+                    return utility_error(env, fatal, &message, 2).await;
+                }
+                Err(TrapError::Condition(message)) => {
+                    report(env, &message).await;
+                    return Ok(1);
+                }
+            };
             let written = emit(env, cmd_name, &rendered).await?;
             return Ok(if written != 0 { written } else { 0 });
         }
@@ -2888,37 +2964,40 @@ async fn eval_simple_command_inner(
         }
         "dot" | "." | "source" => {
             let Some(path) = args.first() else {
-                report(env, &format!("{cmd_name}: filename argument required")).await;
-                return Ok(2);
+                let message = format!("{cmd_name}: filename argument required");
+                return utility_error(env, fatal, &message, 2).await;
             };
             let Some(source_path) = find_dot_script(path, env) else {
-                report(env, &format!("{cmd_name}: {path}: not found")).await;
-                return Ok(1);
+                let message = format!("{cmd_name}: {path}: not found");
+                return utility_error(env, fatal, &message, 1).await;
             };
             if let Err(error) = env.enforce_capability(
                 cmd_name,
                 fshell_engine::CapAction::ReadFile(source_path.clone()),
             ) {
-                report(env, &format!("{cmd_name}: {path}: {error}")).await;
-                return Ok(1);
+                let message = format!("{cmd_name}: {path}: {error}");
+                return utility_error(env, fatal, &message, 1).await;
             }
             let content = match std::fs::read_to_string(&source_path) {
                 Ok(content) => content,
                 Err(error) => {
-                    report(
-                        env,
-                        &format!(
-                            "{cmd_name}: {path}: {}",
-                            fshell_core::diagnostic::os_message(&error)
-                        ),
-                    )
-                    .await;
-                    return Ok(1);
+                    let message = format!(
+                        "{cmd_name}: {path}: {}",
+                        fshell_core::diagnostic::os_message(&error)
+                    );
+                    return utility_error(env, fatal, &message, 1).await;
                 }
             };
-            let parsed =
-                crate::parser::parse_posix_script_named(&content, &source_path.to_string_lossy())
-                    .map_err(PosixError::Engine)?;
+            let parsed = match crate::parser::parse_posix_script_named(
+                &content,
+                &source_path.to_string_lossy(),
+            ) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    env.render_posix_diagnostic(&error.diagnostic());
+                    return utility_status(env, fatal, 2);
+                }
+            };
             // Operands become the positional parameters for the duration of the
             // file; without operands it sees the caller's.
             let operands = &args[1..];
@@ -2933,7 +3012,7 @@ async fn eval_simple_command_inner(
                 errexit: cfg.errexit,
                 loops: cfg.loops,
             };
-            return match eval_program(&parsed.program, env, &dot_cfg).await {
+            return match eval_program(&parsed, env, &dot_cfg).await {
                 Ok(code) | Err(PosixError::Return(code)) => Ok(code),
                 Err(other) => Err(other),
             };
@@ -3010,13 +3089,20 @@ fn parse_status_argument(value: Option<&String>, default: i64) -> Result<i32, St
 /// Render one trap the way `trap` and `trap -p` print it, so the output can be
 /// fed back to the shell.
 /// `trap`, through the table both engines share.
-fn handle_posix_trap(args: &[String], env: &Env) -> Result<String, PosixError> {
-    fshell_engine::traps::set(env, args, true).map_err(|message| {
-        PosixError::Engine(EngineError::Generic {
-            message,
-            span: None,
-        })
-    })
+fn handle_posix_trap(args: &[String], env: &Env) -> Result<String, TrapError> {
+    if let Some(option) = args.first().filter(|first| {
+        first.len() > 1 && first.starts_with('-') && !matches!(first.as_str(), "--" | "-p")
+    }) {
+        return Err(TrapError::Usage(format!("trap: {option}: invalid option")));
+    }
+    fshell_engine::traps::set(env, args, true).map_err(TrapError::Condition)
+}
+
+/// Why `trap` failed: a misused option is a utility error that ends a
+/// non-interactive shell; a condition it cannot set only fails the command.
+enum TrapError {
+    Usage(String),
+    Condition(String),
 }
 
 /// POSIX `wait [pid|%job ...]`: with no operands wait for every background

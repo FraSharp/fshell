@@ -55,6 +55,40 @@ fn posix_exit_stops_the_script_and_preserves_the_requested_status() -> io::Resul
 }
 
 #[test]
+fn posix_script_file_substitutes_an_alias_on_the_lines_after_its_definition() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let file = fixture.create_file(
+        "alias.sh",
+        b"#!/bin/sh\nalias greet='echo hi'\ngreet there\n",
+    )?;
+    let output = command(&fixture)?
+        .args(["--posix"])
+        .arg(file)
+        .run()
+        .expect("POSIX script execution");
+    assert_output(&output, 0, b"hi there\n", b"");
+    fixture.close()
+}
+
+#[test]
+fn posix_script_file_ends_at_a_special_builtin_error_with_its_status() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let file = fixture.create_file(
+        "shift.sh",
+        b"#!/bin/sh\ntrap 'echo bye' EXIT\nshift not-a-number\necho after\n",
+    )?;
+    let output = command(&fixture)?
+        .args(["--posix"])
+        .arg(file)
+        .run()
+        .expect("POSIX script execution");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.capture.stdout, b"bye\n", "{output:?}");
+    assert!(!output.capture.stderr.is_empty(), "{output:?}");
+    fixture.close()
+}
+
+#[test]
 fn posix_exit_handler_output_does_not_replace_the_exiting_status() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?

@@ -20,6 +20,7 @@
 
 /// Shell arithmetic lives in the engine, shared with the native frontend.
 pub use fshell_engine::arithmetic;
+mod alias;
 pub mod bridge;
 pub mod child;
 pub mod eval;

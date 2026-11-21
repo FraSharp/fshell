@@ -7,6 +7,8 @@ use brush_parser::{Parser, ParserOptions, ast};
 #[derive(Debug)]
 pub struct ParsedScript {
     pub program: ast::Program,
+    /// The text `program` was parsed from, which alias substitution reads
+    /// again. Empty for a program that was read elsewhere, as a child shell's.
     pub source: String,
 }
 
