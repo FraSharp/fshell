@@ -14,7 +14,7 @@ The Cargo workspace contains the root `fshell` package, 17 crates under `crates/
 
 | Package | Responsibility |
 |---|---|
-| `fshell` (workspace root) | Binary startup, CLI wiring, and top-level integration tests |
+| `fshell` (workspace root) | Binary startup and CLI wiring |
 | `fshell-core` | Shared values, AST, and parser foundations |
 | `fshell-capabilities` | Capability tokens and authorization registry |
 | `fshell-engine` | Native evaluation, runtime environment, and pipeline execution |
@@ -63,13 +63,13 @@ Build profiles: `dev` keeps line tables (file:line in backtraces) for workspace 
 
 At minimum, check formatting and run the tests that directly cover your change. Contributors are not expected to reproduce the full multi-platform CI matrix locally; run broader workspace tests, fuzz checks, audits, or benchmarks when the change warrants them.
 
-The root package contains the command-line application and domain-split integration tests. Each `tests/*_tests.rs` file is a module of one test binary, `integration` (`tests/integration.rs`), so the workspace links once for the whole suite; a new file must be declared there, and a test in that binary fails if one is not. Filter by module path. That binary is being retired in favour of the specification infrastructure under `tests/specifications` (run with `fshell-test-runner`), which observes the built shell through a fixture instead of production test-mode branches; new behaviour belongs there, and a legacy file whose contract is specified is deleted rather than extended. `cargo test` runs the root package; `cargo test --workspace` also runs available tests across workspace members.
+The root package contains only the command-line application and its unit tests. Behaviour is specified under `tests/specifications` and run with `fshell-test-runner`: the `library` suite exercises crates in process, and the `executable` suite drives the built `fsh` through a fixture with an isolated environment. A specification that needs a terminal (the line editor, a selector, handing the terminal to an external command) runs `fsh` on a pseudo-terminal with `ShellFixture::terminal` and asserts on the screen a user would see. `cargo test` runs the root package; `cargo test --workspace` also runs available tests across workspace members.
 
 | Command | What it checks |
 |---|---|
 | `cargo fmt --check` | Rust formatting |
 | `cargo build` | Default debug build |
-| `cargo test` | Root package unit and integration tests (default features) |
+| `cargo test` | Root package unit tests (default features) |
 | `cargo test --features full` | Root package tests with the full feature set (native archive dependencies required) |
 | `cargo test --workspace` | Available tests across workspace members |
 | `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5+ and `dash` on `PATH`) |
@@ -97,7 +97,7 @@ An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting
 
 ## Publish to crates.io
 
-The workspace publishes as a family: `fshell` plus its seventeen library crates. Every member inherits `version` and `rust-version` from `[workspace.package]`, and every internal dependency in `[workspace.dependencies]` carries the same version requirement — `tests/publishing_tests.rs` asserts both, so a version bump must update the workspace version and the dependency entries together.
+The workspace publishes as a family: `fshell` plus its seventeen library crates. Every member inherits `version` and `rust-version` from `[workspace.package]`, and every internal dependency in `[workspace.dependencies]` carries the same version requirement — the `release_metadata` library specification asserts both (`cargo run -p fshell-test-runner -- --suite library --filter 'test(release_metadata::)'`), so a version bump must update the workspace version and the dependency entries together.
 
 ```sh
 cargo package --workspace --no-verify   # manifests, file lists and sizes

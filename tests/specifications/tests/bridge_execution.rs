@@ -1,14 +1,14 @@
 //! External-process contracts at the executable boundary: exact byte streams,
 //! status observations, typed resolution failures and inherited fixture state.
 //!
-//! Terminal handoff and incremental stderr delivery need a controlling terminal
-//! and belong to the future PTY adapter, not this target.
+//! Terminal handoff to a pipeline stage is observed on a pty.
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;
 use fshell_test_support::process::{ProcessCommand, ProcessOutput};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::time::Duration;
 
 fn command(fixture: &ShellFixture) -> io::Result<ProcessCommand> {
     Ok(fixture
@@ -237,5 +237,30 @@ missing-spec-tool; printf '%s' "$?""#,
         b"alias-sh|alias-sh|127",
         b"missing-spec-tool: command not found\n",
     );
+    fixture.close()
+}
+
+/// A stage of a pipeline is not the foreground process group's leader, yet it
+/// can prompt on and read from the controlling terminal, and the pipeline is
+/// neither suspended nor stalled by the handoff.
+#[test]
+fn a_piped_external_stage_reads_a_password_from_the_controlling_terminal() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let timeout = Duration::from_secs(10);
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args([
+            "-c",
+            r#"echo "$(sh -c 'printf substitution-ok')" | cat; sh -c 'printf "TTY_READY\n" >/dev/tty; sleep 0.2; IFS= read -r value </dev/tty; printf "TTY_GOT:%s\n" "$value" >/dev/tty' | cat"#,
+        ])
+        .spawn()?;
+    terminal.wait_for_text("TTY_READY", timeout)?;
+    terminal.send_line("test-secret")?;
+    let status = terminal.wait_for_exit(timeout)?;
+    assert_eq!(
+        terminal.screen_text(),
+        "substitution-ok\nTTY_READY\ntest-secret\nTTY_GOT:test-secret"
+    );
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
     fixture.close()
 }

@@ -352,8 +352,16 @@ fn the_destructive_command_guard_refuses_without_a_terminal() {
     for (command, args, reason) in [
         ("rm", &["-rf", "/"][..], "Dangerous operation"),
         ("rm", &["-rf", "/*"][..], "Dangerous operation"),
-        ("chmod", &["-R", "777", "/"][..], "recursive permission change"),
-        ("chmod", &["-R", "000", "/System"][..], "recursive permission change"),
+        (
+            "chmod",
+            &["-R", "777", "/"][..],
+            "recursive permission change",
+        ),
+        (
+            "chmod",
+            &["-R", "000", "/System"][..],
+            "recursive permission change",
+        ),
         (
             "dd",
             &["if=/dev/zero", "of=/dev/sda", "bs=1M", "count=1"][..],
@@ -368,7 +376,11 @@ fn the_destructive_command_guard_refuses_without_a_terminal() {
             fshell_core::diagnostic::ErrorCode::PermissionDenied,
             "{command} {args:?}"
         );
-        assert!(refused.message().contains(reason), "{command}: {}", refused.message());
+        assert!(
+            refused.message().contains(reason),
+            "{command}: {}",
+            refused.message()
+        );
     }
     assert!(
         fshell_bridge::check_destructive_command("rm", &words(&["notes.txt"]), &env, None).is_ok()

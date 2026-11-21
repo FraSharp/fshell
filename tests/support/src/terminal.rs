@@ -169,17 +169,22 @@ impl State {
     }
 
     fn screen_text(&self) -> String {
-        let screen = self.parser.screen();
-        let (_, columns) = screen.size();
-        let mut rows: Vec<String> = screen
-            .rows(0, columns.get())
-            .map(|row| row.trim_end().to_owned())
-            .collect();
-        while rows.last().is_some_and(String::is_empty) {
-            rows.pop();
-        }
-        rows.join("\n")
+        visible_text(self.parser.screen())
     }
+}
+
+/// The rows of `screen` as the user sees them: trailing spaces trimmed on each
+/// row and blank rows after the last drawn one dropped, joined by `\n`.
+pub fn visible_text(screen: &vt100::Screen) -> String {
+    let (_, columns) = screen.size();
+    let mut rows: Vec<String> = screen
+        .rows(0, columns.get())
+        .map(|row| row.trim_end().to_owned())
+        .collect();
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    rows.join("\n")
 }
 
 struct Shared {
@@ -224,8 +229,7 @@ impl Terminal {
         self.send_bytes(key.bytes())
     }
 
-    /// The visible rows as the user sees them: trailing spaces trimmed on each
-    /// row and blank rows after the last drawn one dropped, joined by `\n`.
+    /// The screen as `visible_text` renders it.
     pub fn screen_text(&self) -> String {
         lock(&self.shared.state).screen_text()
     }

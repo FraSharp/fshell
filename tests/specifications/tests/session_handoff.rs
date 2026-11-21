@@ -26,7 +26,10 @@ async fn a_captured_session_comes_back_whole_and_the_file_is_consumed() -> io::R
         ("float", Val::Float(3.125)),
         ("text", Val::String("hello".into())),
         ("flag", Val::Bool(true)),
-        ("list", Val::List(vec![Val::Int(1), Val::String("two".into())])),
+        (
+            "list",
+            Val::List(vec![Val::Int(1), Val::String("two".into())]),
+        ),
         ("record", Val::Map(record)),
     ];
     {

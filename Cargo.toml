@@ -50,8 +50,6 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 autobins = false
-# The integration suite is one binary (tests/integration.rs); see that file.
-autotests = false
 default-run = "fsh"
 include = [
     "/src/**/*",
@@ -82,12 +80,6 @@ extract = ["fshell-builtins/extract"]
 name = "fsh"
 path = "src/main.rs"
 
-# Every tests/*.rs file is a module of this one target, so the workspace is
-# linked once for the whole suite instead of once per file.
-[[test]]
-name = "integration"
-path = "tests/integration.rs"
-
 [dependencies]
 fshell-core = { workspace = true }
 fshell-capabilities = { workspace = true }
@@ -108,7 +100,7 @@ libc = { workspace = true }
 
 [workspace.dependencies]
 # Internal crates. Published independently, so each carries the same version
-# as [workspace.package]; tests/publishing_tests.rs keeps them in sync.
+# as [workspace.package]; the release_metadata specification keeps them in sync.
 fshell-archive = { path = "crates/fshell-archive", version = "0.2.0" }
 fshell-bridge = { path = "crates/fshell-bridge", version = "0.2.0" }
 fshell-builtins = { path = "crates/fshell-builtins", version = "0.2.0" }
@@ -201,15 +193,3 @@ panic = "abort"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
-
-[dev-dependencies]
-portable-pty = { workspace = true }
-tempfile = { workspace = true }
-serde = { workspace = true }
-ustr = { workspace = true }
-fshell-sandbox = { path = "crates/fshell-sandbox" }
-fshell-semantic = { path = "crates/fshell-semantic" }
-fshell-hash = { path = "crates/fshell-hash" }
-fshell-history = { workspace = true }
-proptest = { workspace = true }
-toml_edit = { workspace = true }

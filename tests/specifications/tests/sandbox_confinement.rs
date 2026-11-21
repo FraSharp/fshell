@@ -190,6 +190,9 @@ fn sandbox_off_runs_a_command_unconfined() -> io::Result<()> {
         .expect("sandbox --off");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(command_stderr(&output), b"", "{output:?}");
-    assert!(!fixture.workspace().join("doomed.txt").exists(), "{output:?}");
+    assert!(
+        !fixture.workspace().join("doomed.txt").exists(),
+        "{output:?}"
+    );
     fixture.close()
 }

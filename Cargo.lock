@@ -1295,18 +1295,11 @@ dependencies = [
  "fshell-posix",
  "fshell-render",
  "fshell-repl",
- "fshell-sandbox",
- "fshell-semantic",
  "fshell-terminal",
  "indexmap",
  "libc",
- "portable-pty",
- "proptest",
- "serde",
  "serde_json",
- "tempfile",
  "tokio",
- "toml_edit",
  "ustr",
 ]
 
