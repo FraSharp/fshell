@@ -5,10 +5,6 @@
 #![allow(clippy::result_large_err)]
 use fshell_engine::Env;
 
-#[cfg(feature = "ai")]
-pub mod ai;
-#[cfg(feature = "ai")]
-pub mod ai_provider;
 pub mod cmd;
 pub mod complete;
 pub mod csv;
@@ -60,8 +56,6 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::self_cmd::SELF, cmd::self_cmd::self_builtin);
     env.register_command(&intent::INTENT, intent::intent_builtin);
     env.register_command(&cmd::chart::CHART, cmd::chart::chart_builtin);
-    #[cfg(feature = "ai")]
-    env.register_command(&ai::AI, ai::ai_main);
     #[cfg(feature = "vault")]
     env.register_command(&cmd::vault::VAULT, cmd::vault::vault_builtin);
     env.register_command(&complete::COMPLETE, complete::complete_builtin);

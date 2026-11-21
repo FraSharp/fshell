@@ -7,6 +7,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
     History,
-    Agent,
     WidgetExplorer,
 }

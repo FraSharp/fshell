@@ -162,11 +162,7 @@ fn the_shell_on_a_dumb_terminal_reads_plain_lines_and_leaves_on_ctrl_d() -> io::
     let status = terminal.wait_for_exit(TIMEOUT)?;
     assert_eq!((status.exit_code(), status.signal()), (0, None));
     let raw = terminal.raw_output();
-    for escape in [
-        &b"\x1b[?1049h"[..],
-        b"\x1b[?2004h",
-        b"\x1b[?1004h",
-    ] {
+    for escape in [&b"\x1b[?1049h"[..], b"\x1b[?2004h", b"\x1b[?1004h"] {
         assert!(!has(&raw, escape), "{}", String::from_utf8_lossy(escape));
     }
     fixture.close()

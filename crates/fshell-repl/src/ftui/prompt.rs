@@ -418,7 +418,7 @@ impl PromptManager {
     /// source needs it, otherwise falls back to a slow idle poll so external
     /// git changes are eventually picked up (until the fs watcher lands).
     /// `status_visible` enables second-boundary wakeups for the clock;
-    /// `external_busy` covers agent/completion loaders owned by the loop.
+    /// `external_busy` covers completion loaders owned by the loop.
     pub fn next_poll_timeout(&self, status_visible: bool, external_busy: bool) -> Duration {
         if external_busy {
             return Duration::from_millis(50);
@@ -650,7 +650,7 @@ mod tests {
             mgr.next_poll_timeout(false, false),
             Duration::from_millis(1000)
         );
-        // External busy (agent/completions): fast poll.
+        // External busy (completions): fast poll.
         assert_eq!(
             mgr.next_poll_timeout(false, true),
             Duration::from_millis(50)

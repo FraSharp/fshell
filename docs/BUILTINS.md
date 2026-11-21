@@ -18,7 +18,6 @@ this document is the definitive reference for all built-in commands in fshell (`
 - [feature-gated builtins](#feature-gated-builtins)
   - [sandbox & capabilities (`feature = "sandbox"`)](#sandbox--capabilities-feature--sandbox)
   - [secrets vault (`feature = "vault"`)](#secrets-vault-feature--vault)
-  - [ai assistant (`feature = "ai"`)](#ai-assistant-feature--ai)
   - [replace](#replace)
 - [posix standard builtins](#posix-standard-builtins)
 
@@ -410,9 +409,6 @@ explain --list | filter category == "syntax"
 reads no configuration, sources nothing and never runs a script, so it is safe
 in an editor or a CI job.
 
-for a plain-language explanation of a pipeline, use the assistant:
-`ai --explain "ps | filter cpu > 50.0 | map pid command"`.
-
 ### `reload`
 returns the saveable options to their defaults and applies `settings.toml`, `functions/` and `init.fsh` again (as `config reload`), or with `--full` replaces the shell process with a fresh `fsh` that keeps its variables, functions, capabilities, hooks, options and directory. `-b`/`--build` (with `-d`/`--build-debug` or `-r`/`--build-release` to choose the profile, as in `-br`) first rebuilds fshell from its source tree with cargo.
 
@@ -670,17 +666,6 @@ vault add github -u octo --gen -t work      # an entry with a generated password
 vault list | map name username              # one record per entry, secrets masked
 vault totp github                           # the current TOTP code
 vault gen --passphrase -w 6                 # a passphrase, nothing stored
-```
-
-### ai assistant (`feature = "ai"`)
-
-natural language translation and shell assistant:
-
-```fsh
-ai "find all files larger than 100mb modified in the last 2 days"
-ai --run "show disk usage by directory"     # execute without confirmation
-ai --explain "ls | filter size > 1000 | sort size desc"
-ai --chat                                   # or `ai` alone: a conversation
 ```
 
 ### replace

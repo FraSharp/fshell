@@ -91,7 +91,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if mode == "metadata-missing" {
                 targets.pop();
             }
-            let features = json!({"full":["ai"],"ai":["fshell-builtins/ai"]});
+            let features = json!({"full":["sandbox"],"sandbox":["fshell-builtins/sandbox"]});
             let root = json!({"name":"fshell","targets":[],"features":features});
             let package =
                 json!({"name":"fshell-specifications","targets":targets,"features":features});

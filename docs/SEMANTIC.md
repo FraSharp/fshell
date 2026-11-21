@@ -220,7 +220,6 @@ cargo clippy -p fshell-semantic --all-targets -- -D warnings
 - Any FunctionGemma integration, adapter, model download or fine-tuning.
 - A raw command-generation fallback (a separate small code model may add it later, isolated
   from the structured path).
-- Wiring the REPL agent overlay to emit structured `Intent`s.
 - Native builtins for `free`/`du`/`ss`/`docker`/`systemctl` — external lowerings prove the
   model first; adding native builtins later only improves the fsh backend.
 - Larger corpora and automatic ambiguity detection.

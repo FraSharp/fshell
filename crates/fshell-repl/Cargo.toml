@@ -8,9 +8,6 @@ license.workspace = true
 description = "Native FTUI REPL for fshell"
 repository.workspace = true
 
-[features]
-ai = ["fshell-builtins/ai"]
-
 [dependencies]
 fshell-core = { workspace = true }
 fshell-engine = { workspace = true }

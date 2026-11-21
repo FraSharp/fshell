@@ -11,7 +11,6 @@ repository.workspace = true
 [features]
 sandbox = ["fshell-sandbox"]
 vault = []
-ai = ["ureq"]
 replace = []
 extract = ["dep:fshell-archive"]
 
@@ -49,7 +48,6 @@ getrandom = { workspace = true }
 
 # gated deps
 fshell-sandbox = { workspace = true, optional = true }
-ureq = { workspace = true, optional = true }
 
 [lints]
 workspace = true

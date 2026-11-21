@@ -64,13 +64,11 @@ default = []
 full = [
     "sandbox",
     "vault",
-    "ai",
     "replace",
     "extract",
 ]
 sandbox = ["fshell-builtins/sandbox"]
 vault = ["fshell-builtins/vault"]
-ai = ["fshell-builtins/ai", "fshell-repl/ai"]
 replace = ["fshell-builtins/replace"]
 extract = ["fshell-builtins/extract"]
 
@@ -149,7 +147,6 @@ grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 csv-core = "0.1.13"
-ureq = { version = "3.4.0", default-features = false, features = ["rustls", "gzip"] }
 tempfile = "3"
 criterion = { version = "0.8.2", features = ["async_tokio", "html_reports"] }
 nu-ansi-term = "0.50.3"

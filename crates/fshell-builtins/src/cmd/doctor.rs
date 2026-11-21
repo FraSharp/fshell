@@ -149,7 +149,6 @@ fn features() -> String {
     for (name, present) in [
         ("sandbox", cfg!(feature = "sandbox")),
         ("vault", cfg!(feature = "vault")),
-        ("ai", cfg!(feature = "ai")),
         ("replace", cfg!(feature = "replace")),
         ("extract", cfg!(feature = "extract")),
     ] {

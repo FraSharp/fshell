@@ -928,11 +928,16 @@ mod tests {
         );
     }
 
-    fn metadata(root_full: &str, specs_full: &str, root_ai: &str, specs_ai: &str) -> Vec<u8> {
+    fn metadata(
+        root_full: &str,
+        specs_full: &str,
+        root_sandbox: &str,
+        specs_sandbox: &str,
+    ) -> Vec<u8> {
         format!(
             r#"{{"packages":[
-                {{"name":"fshell","targets":[],"features":{{"full":{root_full},"ai":{root_ai}}}}},
-                {{"name":"fshell-specifications","targets":[],"features":{{"full":{specs_full},"ai":{specs_ai}}}}}
+                {{"name":"fshell","targets":[],"features":{{"full":{root_full},"sandbox":{root_sandbox}}}}},
+                {{"name":"fshell-specifications","targets":[],"features":{{"full":{specs_full},"sandbox":{specs_sandbox}}}}}
             ]}}"#
         )
         .into_bytes()
@@ -941,10 +946,10 @@ mod tests {
     #[test]
     fn feature_parity_accepts_mirrored_builtin_forwarding() {
         let output = metadata(
-            r#"["ai"]"#,
-            r#"["ai"]"#,
-            r#"["fshell-builtins/ai","fshell-repl/ai"]"#,
-            r#"["fshell-builtins/ai"]"#,
+            r#"["sandbox"]"#,
+            r#"["sandbox"]"#,
+            r#"["fshell-builtins/sandbox","fshell-repl/sandbox"]"#,
+            r#"["fshell-builtins/sandbox"]"#,
         );
         validate_feature_parity(
             &serde_json::from_slice::<CargoMetadata>(&output).expect("metadata"),
@@ -954,24 +959,32 @@ mod tests {
 
     #[test]
     fn feature_parity_rejects_missing_names_and_forwarding() {
-        let missing = metadata(r#"["ai","extract"]"#, r#"["ai"]"#, r#"[]"#, r#"[]"#);
+        let missing = metadata(
+            r#"["sandbox","replace"]"#,
+            r#"["sandbox"]"#,
+            r#"[]"#,
+            r#"[]"#,
+        );
         let error = validate_feature_parity(
             &serde_json::from_slice::<CargoMetadata>(&missing).expect("metadata"),
         )
         .expect_err("missing feature");
-        assert!(error.to_string().contains("extract"), "{error}");
+        assert!(error.to_string().contains("replace"), "{error}");
 
         let forward = metadata(
-            r#"["ai"]"#,
-            r#"["ai"]"#,
-            r#"["fshell-builtins/ai"]"#,
+            r#"["sandbox"]"#,
+            r#"["sandbox"]"#,
+            r#"["fshell-builtins/sandbox"]"#,
             r#"[]"#,
         );
         let error = validate_feature_parity(
             &serde_json::from_slice::<CargoMetadata>(&forward).expect("metadata"),
         )
         .expect_err("missing forwarding");
-        assert!(error.to_string().contains("fshell-builtins/ai"), "{error}");
+        assert!(
+            error.to_string().contains("fshell-builtins/sandbox"),
+            "{error}"
+        );
     }
 
     #[test]

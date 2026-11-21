@@ -69,7 +69,6 @@ pub struct HelpTopic {
 /// is off names a command this binary does not carry, so help leaves it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpFeature {
-    Ai,
     Sandbox,
     Replace,
     Extract,
@@ -78,7 +77,6 @@ pub enum HelpFeature {
 impl HelpFeature {
     fn enabled(self) -> bool {
         match self {
-            HelpFeature::Ai => cfg!(feature = "ai"),
             HelpFeature::Sandbox => cfg!(feature = "sandbox"),
             HelpFeature::Replace => cfg!(feature = "replace"),
             HelpFeature::Extract => cfg!(feature = "extract"),
@@ -94,7 +92,6 @@ impl HelpTopic {
 
     fn feature(&self) -> Option<HelpFeature> {
         match self.name {
-            "ai" => Some(HelpFeature::Ai),
             "replace" => Some(HelpFeature::Replace),
             "extract" => Some(HelpFeature::Extract),
             "caps-profile"
@@ -187,44 +184,6 @@ impl HelpTopic {
 pub static TOPICS: &[HelpTopic] = &[
     // Builtins
     HelpTopic {
-        name: "ai",
-        category: HelpCategory::Builtin,
-        summary: "Natural language to fsh command generation",
-        description: "Convert natural language descriptions into valid fsh commands using an AI provider (default: NVIDIA NIM). Supports run mode (auto-execute), explain mode (describe a command), and interactive chat mode. When a request is impossible as an fsh builtin, the AI can use external commands via the bridge. Destructive commands (rm, mv, cp, dd, mkfs, format) are blocked at the AST level for safety.\n\nProviders: nvidia-nim (NVIDIA NIM via build.nvidia.com), anthropic (Anthropic Claude), ollama (local Ollama instance). Set the API key via NVIDIA_API_KEY, ANTHROPIC_API_KEY, or FSH_AI_API_KEY environment variables. Select provider via the FSH_AI_PROVIDER env var or the --provider flag.",
-        syntax: "ai [FLAGS] [PROMPT...]",
-        examples: &[
-            HelpExample {
-                input: "ai \"find all rust files\"",
-                explanation: "Generate an fsh command to find Rust files.",
-            },
-            HelpExample {
-                input: "ai --run \"show disk usage by directory\"",
-                explanation: "Generate and execute a command without confirmation prompt.",
-            },
-            HelpExample {
-                input: "ai --explain \"ls | filter size > 1000 | sort size desc\"",
-                explanation: "Explain what an fsh pipeline does in natural language.",
-            },
-            HelpExample {
-                input: "ai --chat",
-                explanation: "Enter interactive conversational chat mode with the AI.",
-            },
-            HelpExample {
-                input: "ai --provider ollama --model llama3 \"list files\"",
-                explanation: "Use a specific provider and model override.",
-            },
-        ],
-        flags: &[
-            HelpFlag { flag: "--run, -r", desc: "Skip the confirmation prompt and execute immediately" },
-            HelpFlag { flag: "--explain, -e", desc: "Explain an fsh command in natural language" },
-            HelpFlag { flag: "--chat, -c", desc: "Enter interactive chat mode" },
-            HelpFlag { flag: "--provider, -p <NAME>", desc: "Override AI provider (nvidia-nim, anthropic, ollama)" },
-            HelpFlag { flag: "--model, -m <NAME>", desc: "Override model name for the current provider" },
-            HelpFlag { flag: "--list-providers", desc: "List available AI providers" },
-        ],
-        related: &["help"],
-    },
-    HelpTopic {
         name: "intent",
         category: HelpCategory::Builtin,
         summary: "Run a structured semantic action",
@@ -258,7 +217,7 @@ pub static TOPICS: &[HelpTopic] = &[
             HelpFlag { flag: "--actions", desc: "List the supported semantic actions" },
             HelpFlag { flag: "--schema", desc: "Print function-calling tool schemas" },
         ],
-        related: &["ai", "help"],
+        related: &["help"],
     },
     HelpTopic {
         name: "ls",

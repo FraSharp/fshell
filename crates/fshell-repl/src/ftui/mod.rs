@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 pub(crate) mod accept;
-pub mod agent;
 pub mod ansi;
 pub mod buffer;
 pub mod capability_prompt;
@@ -219,7 +218,6 @@ use self::render::{
     wrap_spans, wrapped_position,
 };
 use self::schedule::RenderScheduler;
-use agent::{AgentModeState, AgentPhase};
 use buffer::TextBuffer;
 use completions::CompletionsManager;
 use cursor::{Coord, CursorConfig, CursorState};
@@ -314,7 +312,6 @@ pub async fn run_ftui_repl(
     let mut cursor_state = CursorState::new();
     let mut comp_mgr = CompletionsManager::new_async_with_waker(env.clone(), input_waker);
     let mut history_mgr = HistoryManager::new();
-    let mut agent_state = AgentModeState::new();
 
     // Initialize FshellHinter for lightweight history and path hints
     let mut hinter = crate::hinter::FshellHinter::default().with_env(env.clone());
@@ -443,15 +440,6 @@ pub async fn run_ftui_repl(
                 cpu_dbg!("cancellation flag set — breaking repl_loop");
                 break 'repl_loop;
             }
-            // Poll for background AI agent results owned by this session.
-            if agent_state.poll() {
-                if let AgentPhase::Ready(cmd) = agent_state.phase() {
-                    text_buf.clear();
-                    text_buf.insert_str(cmd);
-                }
-                redraw = true;
-            }
-
             if comp_mgr.apply_pending_results() {
                 if pending_completion_tab == Some(comp_mgr.generation()) && !comp_mgr.is_loading() {
                     pending_completion_tab = None;
@@ -1185,56 +1173,6 @@ pub async fn run_ftui_repl(
 
                                 let list_widget = List::new(items).block(hist_block);
                                 f.render_widget(list_widget, hist_area);
-                            } else if modal == Some(Modal::Agent) {
-                                let agent_area = popup_area;
-                                let agent_block = Block::default()
-                                    .borders(Borders::ALL)
-                                    .border_type(BorderType::Rounded)
-                                    .title(Span::styled(
-                                        " fsh-ai Agent Mode ",
-                                        theme.syntax.keyword.to_style_bold(),
-                                    ));
-
-                                let content = match agent_state.phase() {
-                                    AgentPhase::Loading(_) => vec![
-                                        Line::from("  Translating request into fsh command..."),
-                                        Line::from("  Please wait while the AI provider responds."),
-                                    ],
-                                    AgentPhase::Failed(err) => vec![
-                                        Line::from(vec![
-                                            Span::styled(
-                                                "  Error: ",
-                                                theme.status.error.to_style(),
-                                            ),
-                                            Span::raw(err),
-                                        ]),
-                                        Line::from(
-                                            "  Press Esc to return, Alt+Enter to try again.",
-                                        ),
-                                    ],
-                                    AgentPhase::Ready(cmd) => vec![
-                                        Line::from(format!("  Query: {}", agent_state.prompt)),
-                                        Line::from(vec![
-                                            Span::styled(
-                                                "  Generated: ",
-                                                theme.status.ok.to_style(),
-                                            ),
-                                            Span::styled(
-                                                cmd.as_str(),
-                                                theme.widgets.title.to_style_bold(),
-                                            ),
-                                        ]),
-                                        Line::from("  Press Enter to edit/run, Esc to exit."),
-                                    ],
-                                    AgentPhase::Idle => {
-                                        vec![Line::from(format!("  Query: {}", agent_state.prompt))]
-                                    }
-                                };
-
-                                f.render_widget(
-                                    Paragraph::new(content).block(agent_block),
-                                    agent_area,
-                                );
                             } else if modal.is_none() && comp_mgr.is_visible() {
                                 let total_items = comp_mgr.suggestions.len();
                                 let max_w = size.width.saturating_sub(2);
@@ -1762,8 +1700,7 @@ pub async fn run_ftui_repl(
             // busy widgets 50ms, clock on second boundary), otherwise slow
             // idle poll. `update()` diffing above keeps idle wakeups silent
             // (zero bytes).
-            let external_busy = agent_state.is_loading()
-                || history_mgr.is_searching()
+            let external_busy = history_mgr.is_searching()
                 || comp_mgr.is_loading()
                 || (comp_mgr.is_visible()
                     && comp_mgr
@@ -2000,35 +1937,6 @@ pub async fn run_ftui_repl(
                                 history_mgr.query.push(c);
                                 history_mgr.selected_idx = 0;
                                 history_mgr.update_results(&current_dir, &hostname, &session_id);
-                                redraw = true;
-                            }
-                            _ => {}
-                        }
-                        continue;
-                    }
-
-                    if modal == Some(Modal::Agent) {
-                        match key.key {
-                            Key::Escape => {
-                                agent_state.reset();
-                                modal = None;
-                                redraw = true;
-                            }
-                            Key::Character('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-                                // Bug 1.2: Ctrl+C in agent overlay = exit
-                                agent_state.reset();
-                                modal = None;
-                                redraw = true;
-                            }
-                            Key::Enter => {
-                                match agent_state.phase() {
-                                    AgentPhase::Loading(_) => {}
-                                    AgentPhase::Ready(_) => modal = None,
-                                    AgentPhase::Idle | AgentPhase::Failed(_) => {
-                                        let prompt_str = agent_state.prompt.clone();
-                                        agent_state.trigger_query(&prompt_str, &env);
-                                    }
-                                }
                                 redraw = true;
                             }
                             _ => {}
@@ -2875,13 +2783,6 @@ pub async fn run_ftui_repl(
                             modal = Some(Modal::History);
                             redraw = true;
                         }
-                        Key::Character('a') if key.modifiers.contains(Modifiers::ALT) => {
-                            history_index = None;
-                            let prompt = text_buf.text();
-                            agent_state.trigger_query(&prompt, &env);
-                            modal = Some(Modal::Agent);
-                            redraw = true;
-                        }
                         Key::Enter
                             if key.modifiers.contains(Modifiers::ALT)
                                 || key.modifiers.contains(Modifiers::SHIFT)
@@ -3039,7 +2940,6 @@ pub async fn run_ftui_repl(
         help_visible = false;
         modal = None;
         history_mgr.reset();
-        agent_state.reset();
 
         if exit_repl {
             // Clear only the prompt-owned region before restoring the session.

@@ -128,7 +128,7 @@ pub static INTENT: CommandSpec = CommandSpec {
             explanation: "Print the POSIX command the plan lowers to.",
         },
     ],
-    related: &["ai"],
+    related: &["help"],
     contract: Contract::NONE,
 };
 

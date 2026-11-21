@@ -5,7 +5,7 @@
 //!
 //! Extracted from the REPL loop (`ftui/mod.rs`) so wakeup policy is
 //! unit-testable without a terminal. The loop aggregates input state
-//! (agent/completion busyness, status-bar visibility) and asks the scheduler
+//! (completion busyness, status-bar visibility) and asks the scheduler
 //! when to wake and whether the clock needs a redraw. `update()` diffing plus
 //! backend no-op suppression keep idle wakeups at zero bytes.
 
