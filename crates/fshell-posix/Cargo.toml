@@ -13,7 +13,7 @@ libc = { workspace = true }
 fshell-core = { workspace = true }
 fxhash = { workspace = true }
 fshell-engine = { workspace = true }
-fshell-bridge = { path = "../fshell-bridge" }
+fshell-bridge = { workspace = true }
 tokio = { workspace = true }
 brush-parser = { workspace = true }
 ustr.workspace = true

@@ -1163,7 +1163,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "fshell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fshell-bridge",
  "fshell-builtins",
@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "criterion",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-builtins"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-capabilities"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "fshell-core",
@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "criterion",
@@ -1279,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-disk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "fxhash",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-git"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "filetime",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-history"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "fshell-core",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-ls"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "fshell-disk",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-posix"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "brush-parser",
  "fshell-bridge",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-render"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "annotate-snippets",
  "fshell-core",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-repl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-sandbox"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "fshell-core",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-search"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "globset",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-semantic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fshell-core",
  "schemars",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-terminal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fshell-tty",
  "futures",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "fshell-tty"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures",
  "libc",

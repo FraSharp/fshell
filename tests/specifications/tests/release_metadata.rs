@@ -70,10 +70,9 @@ fn root_package_include_patterns_are_anchored() {
     }
 }
 
-/// Every published crate inherits the workspace version and MSRV, and ships
-/// the license text alongside its source.
-#[test]
-fn published_crates_inherit_workspace_metadata_and_ship_the_license() {
+/// The root package and every workspace member that publishes, with its
+/// manifest.
+fn published_members() -> Vec<(String, DocumentMut)> {
     let root = read_manifest(".");
     let mut members = vec![".".to_string()];
     if let Some(array) = root["workspace"]["members"].as_array() {
@@ -83,15 +82,49 @@ fn published_crates_inherit_workspace_metadata_and_ship_the_license() {
                 .filter_map(|member| member.as_str().map(str::to_string)),
         );
     }
-    for member in members {
-        let manifest = read_manifest(&member);
-        let unpublished = manifest["package"]
-            .get("publish")
-            .and_then(|item| item.as_bool())
-            == Some(false);
-        if unpublished {
-            continue;
+    members
+        .into_iter()
+        .map(|member| {
+            let manifest = read_manifest(&member);
+            (member, manifest)
+        })
+        .filter(|(_, manifest)| {
+            manifest["package"]
+                .get("publish")
+                .and_then(|item| item.as_bool())
+                != Some(false)
+        })
+        .collect()
+}
+
+/// A published crate names a sibling through `[workspace.dependencies]`,
+/// never by a bare path: a path alone carries no version, so the crate could
+/// not be packaged.
+#[test]
+fn published_crates_depend_on_siblings_through_the_workspace() {
+    for (member, manifest) in published_members() {
+        for section in ["dependencies", "build-dependencies"] {
+            let Some(dependencies) = manifest.get(section).and_then(Item::as_table_like) else {
+                continue;
+            };
+            for (name, item) in dependencies.iter() {
+                let bare_path = item
+                    .as_table_like()
+                    .is_some_and(|spec| spec.get("path").is_some());
+                assert!(
+                    !bare_path,
+                    "{member}/Cargo.toml [{section}] `{name}` must be `{{ workspace = true }}`"
+                );
+            }
         }
+    }
+}
+
+/// Every published crate inherits the workspace version and MSRV, and ships
+/// the license text alongside its source.
+#[test]
+fn published_crates_inherit_workspace_metadata_and_ship_the_license() {
+    for (member, manifest) in published_members() {
         for field in ["version", "rust-version"] {
             assert!(
                 inherits_workspace(&manifest["package"][field]),

@@ -97,12 +97,12 @@ An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting
 The workspace publishes as a family: `fshell` plus its library crates. Every member inherits `version` and `rust-version` from `[workspace.package]`, and every internal dependency in `[workspace.dependencies]` carries the same version requirement — the `release_metadata` library specification asserts both (`cargo run -p fshell-test-runner -- --suite library --filter 'test(release_metadata::)'`), so a version bump must update the workspace version and the dependency entries together.
 
 ```sh
-cargo package --workspace --no-verify   # manifests, file lists and sizes
+cargo package --workspace --no-verify --exclude fshell-fuzz --exclude fshell-specifications --exclude fshell-test-support --exclude fshell-test-runner   # manifests, file lists and sizes
 cargo login
-cargo publish --workspace --exclude fshell-fuzz
+cargo publish --workspace --exclude fshell-fuzz --exclude fshell-specifications --exclude fshell-test-support --exclude fshell-test-runner
 ```
 
-`cargo publish --workspace` walks the dependency order and waits for each crate to appear in the index. Before the first release the siblings do not exist in the registry yet, so `--dry-run` cannot complete; review the packaged trees with `cargo package --list` instead. `include` patterns are gitignore-style, so the root package anchors its paths with a leading `/` — a bare `LICENSE` or `README.md` matches at any depth and drags unrelated files into the crate. Published versions can be yanked but never replaced. `fuzz/` is `publish = false`.
+`cargo publish --workspace` walks the dependency order and waits for each crate to appear in the index. Before the first release the siblings do not exist in the registry yet, so `--dry-run` cannot complete; review the packaged trees with `cargo package --list` instead. `include` patterns are gitignore-style, so the root package anchors its paths with a leading `/` — a bare `LICENSE` or `README.md` matches at any depth and drags unrelated files into the crate. Published versions can be yanked but never replaced. `fuzz/` and the three test packages are `publish = false`, and `--workspace` would still package them, so both commands exclude them.
 
 ## Error codes
 

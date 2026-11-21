@@ -24,7 +24,7 @@ members = [
     "tests/runner",
 ]
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Francesco Duca <f.duca00@gmail.com>"]
@@ -82,24 +82,24 @@ libc = { workspace = true }
 [workspace.dependencies]
 # Internal crates. Published independently, so each carries the same version
 # as [workspace.package]; the release_metadata specification keeps them in sync.
-fshell-bridge = { path = "crates/fshell-bridge", version = "0.2.0" }
-fshell-builtins = { path = "crates/fshell-builtins", version = "0.2.0" }
-fshell-capabilities = { path = "crates/fshell-capabilities", version = "0.2.0" }
-fshell-core = { path = "crates/fshell-core", version = "0.2.0" }
-fshell-disk = { path = "crates/fshell-disk", version = "0.2.0" }
-fshell-engine = { path = "crates/fshell-engine", version = "0.2.0" }
-fshell-git = { path = "crates/fshell-git", version = "0.2.0" }
+fshell-bridge = { path = "crates/fshell-bridge", version = "0.3.0" }
+fshell-builtins = { path = "crates/fshell-builtins", version = "0.3.0" }
+fshell-capabilities = { path = "crates/fshell-capabilities", version = "0.3.0" }
+fshell-core = { path = "crates/fshell-core", version = "0.3.0" }
+fshell-disk = { path = "crates/fshell-disk", version = "0.3.0" }
+fshell-engine = { path = "crates/fshell-engine", version = "0.3.0" }
+fshell-git = { path = "crates/fshell-git", version = "0.3.0" }
 gix = { version = "0.90.0", default-features = false, features = ["revision", "sha1", "status"] }
-fshell-history = { path = "crates/fshell-history", version = "0.2.0" }
-fshell-ls = { path = "crates/fshell-ls", version = "0.2.0" }
-fshell-posix = { path = "crates/fshell-posix", version = "0.2.0" }
-fshell-render = { path = "crates/fshell-render", version = "0.2.0" }
-fshell-repl = { path = "crates/fshell-repl", version = "0.2.0" }
-fshell-sandbox = { path = "crates/fshell-sandbox", version = "0.2.0" }
-fshell-semantic = { path = "crates/fshell-semantic", version = "0.2.0" }
-fshell-search = { path = "crates/fshell-search", version = "0.2.0" }
-fshell-terminal = { path = "crates/fshell-terminal", version = "0.2.0" }
-fshell-tty = { path = "crates/fshell-tty", version = "0.2.0" }
+fshell-history = { path = "crates/fshell-history", version = "0.3.0" }
+fshell-ls = { path = "crates/fshell-ls", version = "0.3.0" }
+fshell-posix = { path = "crates/fshell-posix", version = "0.3.0" }
+fshell-render = { path = "crates/fshell-render", version = "0.3.0" }
+fshell-repl = { path = "crates/fshell-repl", version = "0.3.0" }
+fshell-sandbox = { path = "crates/fshell-sandbox", version = "0.3.0" }
+fshell-semantic = { path = "crates/fshell-semantic", version = "0.3.0" }
+fshell-search = { path = "crates/fshell-search", version = "0.3.0" }
+fshell-terminal = { path = "crates/fshell-terminal", version = "0.3.0" }
+fshell-tty = { path = "crates/fshell-tty", version = "0.3.0" }
 tokio = { version = "1.52.3", features = ["rt", "rt-multi-thread", "net", "signal", "process", "fs", "time", "io-util", "io-std", "sync", "macros"] }
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = "1.0.150"
