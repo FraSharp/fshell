@@ -225,3 +225,23 @@ fn the_ls_utility_lists_and_prunes_a_tree_without_colour_on_a_pipe() -> io::Resu
     );
     fixture.close()
 }
+
+/// A listing that cannot be read is one failure with one diagnostic, and the
+/// status is the last stage's.
+#[test]
+fn a_missing_directory_is_reported_once() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (script, status) in [
+        ("ls /fshell-missing/dir", 1),
+        ("ls /fshell-missing/dir | count", 0),
+    ] {
+        let output = run(&fixture, script)?;
+        assert_eq!(output.status.code(), Some(status), "{script}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stderr),
+            "<command-line>:1:1: error[FSH-IO-001]: ls: /fshell-missing/dir: No such file or directory\n",
+            "{script}"
+        );
+    }
+    fixture.close()
+}

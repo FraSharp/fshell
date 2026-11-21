@@ -1353,3 +1353,17 @@ fn a_trace_records_the_start_up_phases_with_their_outcomes() -> io::Result<()> {
     }
     fixture.close()
 }
+
+/// `sleep` waits for the duration it is given, in any unit it accepts.
+#[test]
+fn sleep_waits_for_its_duration() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let started = std::time::Instant::now();
+    let output = command(&fixture)?
+        .args(["--native", "-c", "sleep 150ms; echo done"])
+        .run()
+        .expect("sleep");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(150));
+    assert_output(&output, 0, b"done\n", b"");
+    fixture.close()
+}

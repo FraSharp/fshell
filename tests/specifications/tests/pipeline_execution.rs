@@ -3,10 +3,10 @@
 //! owns all inter-stage forks, cancellation propagation, routes and status slots.
 
 use fshell_core::diagnostic::{Diagnostic, ErrorCode};
-use fshell_core::{Expr, Pipeline, PipelineStage, Stmt, StringPart, Val};
+use fshell_core::{Expr, Parser, Pipeline, PipelineStage, Stmt, StringPart, Val};
 use fshell_engine::{
-    ControlPayload, Env, Flow, PipeStream, PipelinePayload, StderrPayload, eval_stmt,
-    execute_pipeline, send_with_backpressure,
+    BuiltinHandler, ControlPayload, Env, Flow, PipeStream, PipelinePayload, StderrPayload,
+    eval_stmt, execute_pipeline, send_with_backpressure,
 };
 use fshell_test_support::fixture::ShellFixture;
 use std::future::{Future, poll_fn};
@@ -986,4 +986,77 @@ async fn nonboolean_filter_predicates_are_typed_failures_not_silent_drops() {
         assert_eq!(output.len(), 1);
         assert_diagnostic(&output[0], &expected);
     }
+}
+
+fn parsed(source: &str) -> Pipeline {
+    let statements = Parser::new(source)
+        .parse_statements()
+        .expect("a pipeline statement");
+    let Stmt::Expr(expr) = statements[0].unpack() else {
+        unreachable!("{source} must parse as an expression statement")
+    };
+    let Expr::Pipeline(pipeline) = expr.unpack() else {
+        unreachable!("{source} must parse as a pipeline")
+    };
+    pipeline.clone()
+}
+
+/// An alias stands for the command it names, so a failure of that command is
+/// reported as the command's own: what it emitted first stays real output and
+/// the diagnostic travels to the pipeline's output.
+#[tokio::test]
+async fn an_alias_stage_keeps_its_output_and_forwards_its_failure() {
+    let env = environment();
+    let failure = Diagnostic::for_code(ErrorCode::CommandFailed, "intentional alias failure");
+    let reported = failure.clone();
+    env.register_async_builtin("emit-then-fail", move |_, _, _, tx, _| {
+        let reported = reported.clone();
+        async move {
+            tx.send(data(Val::Int(1)))
+                .await
+                .expect("downstream connected");
+            Err(reported)
+        }
+    });
+    env.register_alias("failing-alias", "emit-then-fail");
+    let output = execute(&parsed("failing-alias | filter true"), &env).await;
+    assert_eq!(output.len(), 2, "{output:?}");
+    assert_data(&output[0], &Val::Int(1));
+    let PipelinePayload::Control(ControlPayload::Diagnostic(forwarded)) = &output[1] else {
+        unreachable!("expected the stage's diagnostic: {:?}", output[1])
+    };
+    assert_eq!(forwarded.code(), failure.code());
+    assert_eq!(forwarded.message(), failure.message());
+    assert_eq!(forwarded.class(), failure.class());
+    assert_eq!(
+        forwarded
+            .labels()
+            .iter()
+            .map(|label| label.source.name())
+            .collect::<Vec<_>>(),
+        ["<alias:failing-alias>"],
+        "the failure points at the alias that expanded to the stage"
+    );
+}
+
+/// A stage that panics is a reported pipeline failure that names the panic,
+/// also when the stage is reached through an alias.
+#[tokio::test]
+async fn a_panicking_alias_stage_is_a_pipeline_failure_naming_the_panic() {
+    let env = environment();
+    let panicking: BuiltinHandler = Arc::new(|_, _, _, _, _| {
+        std::panic::resume_unwind(Box::new("intentional alias-stage panic"))
+    });
+    env.register_builtin("panicking-stage", panicking);
+    env.register_alias("panicking-alias", "panicking-stage");
+    let (result, output) = statement(parsed("panicking-alias"), env).await;
+    assert_eq!(result.expect("a reported failure"), Flow::Normal);
+    let [PipelinePayload::Control(ControlPayload::Diagnostic(error))] = output.as_slice() else {
+        unreachable!("expected one diagnostic: {output:?}")
+    };
+    assert_eq!(error.code(), ErrorCode::PipelineError, "{error:?}");
+    assert!(
+        error.message().contains("intentional alias-stage panic"),
+        "{error:?}"
+    );
 }

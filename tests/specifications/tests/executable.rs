@@ -16,6 +16,7 @@ mod compatibility_agent_commands;
 mod compatibility_composition;
 mod compatibility_dispatch;
 mod compatibility_native_bindings;
+mod compatibility_native_builtins;
 mod compatibility_native_control_flow;
 mod compatibility_native_words;
 mod compatibility_posix_builtins;

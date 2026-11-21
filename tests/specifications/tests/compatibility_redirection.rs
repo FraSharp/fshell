@@ -230,4 +230,31 @@ test -z "$X" && echo x-unset
 cat sub.out"##,
     )
     .exact_stderr();
+    // A native value is written one item per line; `>>` appends.
+    native_value_redirection_writes_and_appends_one_item_per_line: Case::native(
+        "let list = [1, 2, 3]; $list > out.txt; cat out.txt; let more = [4]; $more >> out.txt; cat out.txt",
+        "1\n2\n3\n1\n2\n3\n4\n",
+        0,
+    );
+    // `2>` receives a builtin's diagnostic text, the status survives, and a
+    // value redirected only on stderr still reaches the output.
+    native_stderr_redirection_receives_a_builtins_diagnostic: Case::native(
+        "cd /fshell-missing 2> err.txt; echo status=$?; cat err.txt; \
+         let kept = [100, 200]; $kept 2> none.txt; echo \"[$(cat none.txt)]\"",
+        "status=1\n<command-line>:1:1: error[FSH-IO-001]: cd: /fshell-missing: No such file or directory\n100\n200\n[]\n",
+        0,
+    );
+    // `&>` and `>&` send both streams to the file.
+    native_both_streams_redirection_spellings_write_the_file: Case::native(
+        "let a = [42]; $a &> both.txt; cat both.txt; let b = [24]; $b >& both.txt; cat both.txt",
+        "42\n24\n",
+        0,
+    );
+    // A command and a command-less redirection both read a named file.
+    native_input_redirection_feeds_a_command_and_a_bare_redirection: Case::native(
+        "cat < a.txt > copy.txt; cat copy.txt; < lines.txt > again.txt; cat again.txt; \
+         grep second < lines.txt > hit.txt; cat hit.txt",
+        "alpha\nfirst\nsecond\nthird\nsecond\n",
+        0,
+    );
 }

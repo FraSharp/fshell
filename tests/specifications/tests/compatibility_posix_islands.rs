@@ -227,4 +227,24 @@ try { echo $VIRTUAL_ENV } catch |e| { echo unbound }"##,
         "venv.sh",
         "export VIRTUAL_ENV=\"/custom/venv/path\"\nexport _OLD_PATH=\"$PATH\"\nexport PATH=\"$VIRTUAL_ENV/bin:$PATH\"\n\ndeactivate_venv() {\n    export PATH=\"$_OLD_PATH\"\n    unset VIRTUAL_ENV\n    unset _OLD_PATH\n}\n",
     )]);
+    // A loop and arithmetic inside an island leave their result bound.
+    an_island_runs_a_loop_and_binds_its_result: native(
+        "sh {\n    val=0\n    for i in 1 2 3 4; do\n        val=$((val + i))\n    done\n}\necho $val",
+        "10\n",
+        0,
+    );
+    // The island's header stays on the line with `}` while the body follows
+    // it, exactly as a POSIX shell reads a here-document.
+    an_island_heredoc_body_follows_the_closing_brace: native(
+        "sh { cat <<'EOF' }\nbrace-heredoc-ok\nEOF\n",
+        "brace-heredoc-ok\n",
+        0,
+    );
+    // An unquoted here-document in an island expands native bindings and
+    // can be written to a file.
+    an_island_writes_a_heredoc_with_native_bindings_to_a_file: native(
+        "let service = \"auth-service\"\nlet port = \"9090\"\nsh {\n    cat <<EOF > conf.yaml\nservice:\n  name: $service\n  port: $port\n  active: true\nEOF\n}\ncat conf.yaml",
+        "service:\n  name: auth-service\n  port: 9090\n  active: true\n",
+        0,
+    );
 }

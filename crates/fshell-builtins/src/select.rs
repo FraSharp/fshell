@@ -803,33 +803,6 @@ async fn run_select_task(
     }
 
     if fshell_engine::is_test_mode() {
-        if multi
-            && let Some(indices_os) = fshell_core::get_var("FSH_TEST_SELECT_INDICES")
-            && let Ok(indices_str) = indices_os.into_string()
-        {
-            let mut selected = Vec::new();
-            for part in indices_str.split(',') {
-                if let Ok(idx) = part.trim().parse::<usize>()
-                    && idx < initial_items.len()
-                {
-                    selected.push(initial_items[idx].clone());
-                }
-            }
-            for item in selected {
-                let _ = tx.send(PipelinePayload::Data(Arc::new(item))).await;
-            }
-            return;
-        }
-        if let Some(idx_os) = fshell_core::get_var("FSH_TEST_SELECT_INDEX")
-            && let Ok(idx_str) = idx_os.into_string()
-            && let Ok(idx) = idx_str.parse::<usize>()
-            && idx < initial_items.len()
-        {
-            let _ = tx
-                .send(PipelinePayload::Data(Arc::new(initial_items[idx].clone())))
-                .await;
-            return;
-        }
         if let Some(first) = initial_items.into_iter().next() {
             let _ = tx.send(PipelinePayload::Data(Arc::new(first))).await;
         }

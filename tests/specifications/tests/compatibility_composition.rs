@@ -224,4 +224,16 @@ res=$({ echo line1; echo line2; } | grep 2)
 printf '%s\n' "$res""##,
     )
     .exact_stderr();
+    // A utility's output arrives whole whatever the pauses inside it.
+    an_external_commands_output_is_complete_across_its_pauses: Case::posix(
+        "sh -c 'printf first; sleep 0.05; printf second'",
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
+    // A producer far larger than the pipe between the stages is read to its
+    // end by the consumer, and the consumer's own output follows in order.
+    a_long_script_piped_into_a_shell_runs_to_its_prompt_line: Case::posix(
+        r##"sh -c 'for i in $(seq 1 500); do echo "echo Line $i"; done; echo "echo Pi Installer Mock"; echo "echo Install Node? [Y/n]"' | sh | tail -n 3
+sh -c 'for i in $(seq 1 500); do echo "echo Line $i"; done' | sh | grep -c Line"##,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
 }

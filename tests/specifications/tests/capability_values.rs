@@ -398,3 +398,20 @@ fn a_sandbox_profile_opens_the_network_unless_isolated() {
     );
     assert!(!custom.allow_network);
 }
+
+#[cfg(feature = "sandbox")]
+#[tokio::test]
+async fn a_constructor_expands_a_named_users_home() {
+    let env = strict_environment();
+    let Val::List(items) = value("$| fs-read \"~root\" |", &env).await else {
+        unreachable!("a constructor yields a list")
+    };
+    assert!(
+        matches!(
+            items.as_slice(),
+            [Val::Capability(ResourceHandle::ReadDir(path))]
+                if path.is_absolute() && path.file_name().is_some_and(|name| name == "root")
+        ),
+        "{items:?}"
+    );
+}

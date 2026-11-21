@@ -227,4 +227,48 @@ compatibility_cases! {
         0,
     )
     .tree(&[("tgt/marker", "found\n")]);
+    // Integers divide to an integer and floats keep their fraction; a value
+    // whose fraction is zero prints without it.
+    arithmetic_on_integers_and_floats: Case::native(
+        "5 + 3; 6 * 7; 10 / 3; 1.5 + 2.5; 1.5 * 2; 7.0 / 2",
+        "8\n42\n3\n4\n3\n3.5\n",
+        0,
+    );
+    // A list statement prints one item per line; a map prints as one record.
+    list_and_map_literals_print_as_values: Case::native(
+        "[1, 2, 3]; {name: \"Alice\", age: 30}",
+        "1\n2\n3\n{\"name\":\"Alice\",\"age\":30}\n",
+        0,
+    );
+    // `<<EOF` binds the body, trailing line break included.
+    a_heredoc_binds_its_body: Case::native(
+        "let data = <<EOF\nhello world\nEOF\necho \"[$data]\"",
+        "[hello world\n]\n",
+        0,
+    );
+    export_accepts_every_spelling_of_a_binding: Case::native(
+        "export A=\"hello world\"; export B=foobar; export C = \"spaced\"; \
+         echo $A $B $C; sh -c 'echo \"$A|$B|$C\"'",
+        "hello world foobar spaced\nhello world|foobar|spaced\n",
+        0,
+    );
+    // A background statement runs in a child, so its binding never reaches
+    // the shell that started it.
+    a_background_binding_does_not_reach_the_shell: Case::native(
+        "let x = 1\nlet x = 2 &\nwait\necho $x",
+        "1\n",
+        0,
+    );
+    // `~` is the home directory at the start of a word, and only there.
+    tilde_expands_at_the_start_of_a_command_argument: Case::native(
+        "echo ~/projects; echo ~; echo \"~\"; let r = $| echo ~/p |; echo $r | count",
+        "{HOME}/projects\n{HOME}\n~\n1\n",
+        0,
+    );
+    // A process substitution is the path of a file holding the output.
+    input_process_substitution_is_a_file_of_the_output: Case::native(
+        "let p = <(echo hello); echo $p | count; cat $p",
+        "1\nhello\n",
+        0,
+    );
 }

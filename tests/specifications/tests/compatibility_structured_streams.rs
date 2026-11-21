@@ -162,4 +162,65 @@ compatibility_cases! {
          `join` resolves to the external join(1) utility",
         &[Engine::Native],
     );
+    // `json` takes a path: `.name` selects a field, `[n]` an element and
+    // `[]` every element; a path that names nothing selects null.
+    json_query_selects_fields_and_iterates_arrays: Case::native(
+        r##"let payload = '{"users":[{"name":"ada","age":36},{"name":"bob","age":24}]}'; $payload | json .users[1].name; $payload | json .users[].name"##,
+        "bob\nada\nbob\n",
+        0,
+    );
+    json_query_of_a_missing_path_is_null: Case::native(
+        r##"let payload = '{"a":1}'; $payload | json .missing | @json"##,
+        "null\n",
+        0,
+    );
+    // A builtin's error is that command failing, with the usage status.
+    json_query_with_an_invalid_index_is_a_usage_error: Case::native(
+        "let payload = '{}'; $payload | json '[x]'; echo status=$?",
+        "status=2\n",
+        0,
+    )
+    .expect_diagnostic();
+    // A pretty-printed document held in one string is one value.
+    json_document_in_one_string_decodes_as_one_value: Case::native(
+        r##"let doc = $'{\n  "name": "test",\n  "value": 42\n}'; $doc | @json | map name value | @json; $doc | @json | count"##,
+        "{\"name\":\"test\",\"value\":42}\n1\n",
+        0,
+    );
+    // One document per line streams as one item per line.
+    json_lines_in_one_string_stream_independently: Case::native(
+        r##"let lines = $'{"a": 1}\n{"a": 2}'; $lines | @json | count; $lines | @json | map a | @json"##,
+        "2\n{\"a\":1}\n{\"a\":2}\n",
+        0,
+    );
+    // An object that happens to have `type` and `value` keys is data, not a
+    // hidden encoding of an internal value.
+    json_object_with_type_and_value_keys_is_plain_data: Case::native(
+        r##"let doc = '{"type":"Map","value":[["a",1]]}'; $doc | @json | map type | @json; $doc | @json | @json"##,
+        "{\"type\":\"Map\"}\n{\"type\":\"Map\",\"value\":[[\"a\",1]]}\n",
+        0,
+    );
+    // Text that is not a document is a failure, and the script stops.
+    json_decoding_text_that_is_not_json_stops_the_script: Case::native(
+        "let bad = 'not valid json'; $bad | @json; echo unreachable",
+        "",
+        1,
+    )
+    .expect_diagnostic();
+    // A string bound to a name is a stream of one for the stage after it.
+    string_operates_on_a_bound_text: Case::native(
+        "let text = \"hello\"; $text | string upper; let t = \"  hi  \"; $t | string trim; \
+         let h = \"hello world\"; $h | string contains world; $h | string lower",
+        "HELLO\nhi\ntrue\nhello world\n",
+        0,
+    );
+    // A parenthesised command is the list of results it produced, so each
+    // step of a chain takes the whole list as its input.
+    string_steps_chain_through_parenthesised_results: Case::native(
+        "let raw = \"  frontend, backend, database  \"; let trimmed = (string trim $raw); \
+         let upper = (string upper $trimmed); let parts = (string split \", \" $upper); \
+         echo $trimmed; echo $upper; $parts | @json",
+        "[frontend, backend, database]\n[FRONTEND, BACKEND, DATABASE]\n[\"FRONTEND\",\"BACKEND\",\"DATABASE\"]\n",
+        0,
+    );
 }

@@ -62,4 +62,22 @@ compatibility_cases! {
         "{\"nonsense\":null}\n",
         0,
     );
+    // A list of records is a stream; `sort`, `filter` and `map` take their
+    // fields by name.
+    records_sort_filter_and_project_by_field: Case::native(
+        "let files = [{name: \"c.txt\", size: 100}, {name: \"a.txt\", size: 10}, {name: \"b.txt\", size: 50}]; \
+         $files | sort size | map name | @json; $files | filter size >= 50 | count; \
+         $files | map name | @json",
+        "{\"name\":\"a.txt\"}\n{\"name\":\"b.txt\"}\n{\"name\":\"c.txt\"}\n2\n\
+         {\"name\":\"c.txt\"}\n{\"name\":\"a.txt\"}\n{\"name\":\"b.txt\"}\n",
+        0,
+    );
+    a_filter_then_a_descending_sort_orders_the_survivors: Case::native(
+        "let files = [{name: \"small.log\", size: 10}, {name: \"medium.txt\", size: 500}, {name: \"large.bin\", size: 5000}]; \
+         let big = $files | filter size > 100 | sort size desc; $big | map name size | @json",
+        "{\"name\":\"large.bin\",\"size\":5000}\n{\"name\":\"medium.txt\",\"size\":500}\n",
+        0,
+    );
+    // A utility's lines feed a typed stage.
+    an_external_commands_lines_are_counted: Case::native("seq 5 | count", "5\n", 0);
 }

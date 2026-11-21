@@ -5,15 +5,8 @@
 //!
 //! Each `tests/*_tests.rs` file is a module here rather than its own crate, so
 //! the workspace and its dependencies are linked once for the whole suite.
-//! Process-wide state (cwd, environment) is serialized by
-//! `common::guard::ProcessLockGuard`, now shared by every module.
 //! `every_test_file_is_a_declared_module` keeps a new file from being skipped.
 
-mod common;
-
-mod builtins_tests;
-mod happy_path_tests;
-mod system_and_bridge_tests;
 mod terminal_pipeline_tests;
 
 /// `autotests = false` means Cargo no longer discovers `tests/*.rs` itself; a

@@ -614,3 +614,44 @@ fn a_prompt_layout_that_does_not_parse_is_named() -> io::Result<()> {
     assert_eq!(std::fs::read(&layout)?, b"[[left]\n");
     fixture.close()
 }
+
+/// `config set` changes the running session only, and `config get` reads the
+/// value back, by its full name or its short one.
+#[test]
+fn config_set_changes_the_session_and_config_get_reads_it_back() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = fsh(
+        &fixture,
+        &[
+            "--native",
+            "-c",
+            "config set options.autocd true; config get options.autocd; \
+             config set autocd false; config get autocd",
+        ],
+    )?;
+    assert_output(&output, 0, "true\nfalse\n", "");
+    assert_eq!(configuration_files(&fixture)?, Vec::<String>::new());
+    fixture.close()
+}
+
+/// `hook` registers a function on an event, lists every registration in the
+/// form that registers it, and `-d` removes one.
+#[test]
+fn hook_registers_lists_and_removes_a_function() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = fsh(
+        &fixture,
+        &[
+            "--native",
+            "-c",
+            "hook precmd pwd; hook chpwd pwd; hook; hook -d precmd pwd; echo ---; hook",
+        ],
+    )?;
+    assert_output(
+        &output,
+        0,
+        "hook precmd pwd\nhook chpwd pwd\n---\nhook chpwd pwd\n",
+        "",
+    );
+    fixture.close()
+}
