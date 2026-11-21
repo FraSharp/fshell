@@ -54,7 +54,11 @@ fn arguments_preserve_empty_whitespace_and_non_unicode_values() {
         .collect();
     assert!(output.status.success());
     assert_eq!(output.capture.stdout, expected);
-    assert_eq!(output.capture.stderr, []);
+    assert!(
+        output.capture.stderr.is_empty(),
+        "{:?}",
+        output.capture.stderr
+    );
 }
 
 #[test]
@@ -122,7 +126,11 @@ fn empty_stdin_is_eof_not_an_inherited_terminal() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let output = command(&dir, "echo-input").run().expect("probe execution");
     assert!(output.status.success());
-    assert_eq!(output.capture.stdout, []);
+    assert!(
+        output.capture.stdout.is_empty(),
+        "{:?}",
+        output.capture.stdout
+    );
     assert_eq!(output.capture.stdin_written, 0);
 }
 

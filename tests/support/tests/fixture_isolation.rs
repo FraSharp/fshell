@@ -233,7 +233,11 @@ fn fixture_environment_is_explicit_and_uses_production_noninteractive_behavior()
             .expect("environment probe");
         assert!(output.status.success());
         assert_eq!(output.capture.stdout, [0], "{key} should be absent");
-        assert_eq!(output.capture.stderr, []);
+        assert!(
+            output.capture.stderr.is_empty(),
+            "{:?}",
+            output.capture.stderr
+        );
     }
     for (key, value) in [
         ("HOME", fixture.home()),

@@ -86,6 +86,16 @@ impl ShellFixture {
         TerminalCommand::new(self.command(executable))
     }
 
+    /// Point the shell's ambient configuration at this fixture for as long as the
+    /// guard lives, for a specification that runs a shell inside the test
+    /// process: `command` only isolates the children it spawns, and an in-process
+    /// shell resolves its configuration from the environment of the process
+    /// hosting it. nextest runs each specification in its own process, so that
+    /// environment belongs to the specification holding the guard.
+    pub fn isolate_config_in_process(&self) -> ProcessConfig {
+        ProcessConfig::point_at(&self.config())
+    }
+
     /// Create a new workspace file, creating parents without following symlinks.
     /// Existing files are rejected rather than accidentally overwriting effects.
     pub fn create_file(&self, relative: impl AsRef<Path>, bytes: &[u8]) -> io::Result<PathBuf> {
@@ -212,6 +222,29 @@ impl ShellFixture {
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
+}
+
+/// The shell's ambient configuration, redirected at a fixture by
+/// [`ShellFixture::isolate_config_in_process`] and restored when this is dropped.
+pub struct ProcessConfig {
+    saved: Option<OsString>,
+}
+
+impl ProcessConfig {
+    fn point_at(directory: &Path) -> Self {
+        let saved = std::env::var_os("FSH_CONFIG_DIR");
+        fshell_core::set_var("FSH_CONFIG_DIR", &directory.to_string_lossy());
+        Self { saved }
+    }
+}
+
+impl Drop for ProcessConfig {
+    fn drop(&mut self) {
+        match self.saved.take() {
+            Some(value) => fshell_core::set_var("FSH_CONFIG_DIR", &value.to_string_lossy()),
+            None => fshell_core::remove_var("FSH_CONFIG_DIR"),
+        }
+    }
 }
 
 fn relative_components(path: &Path) -> io::Result<Vec<OsString>> {

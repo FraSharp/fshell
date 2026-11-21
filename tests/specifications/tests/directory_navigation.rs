@@ -51,3 +51,57 @@ fn z_returns_to_a_directory_cd_visited() -> io::Result<()> {
     assert_eq!(output.capture.stderr, b"");
     fixture.close()
 }
+
+/// A visit keeps its record when the directory disappears — an unmounted volume
+/// returns with its history — but `z` never offers or jumps to it, and reading
+/// the database never rewrites it.
+#[test]
+fn z_ignores_a_visited_directory_that_no_longer_exists() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_directory("live")?;
+    let w = workspace(&fixture)?;
+    let now = unix_now()?;
+
+    let visits = fixture.state().join("frecency.json");
+    let seeded = format!(
+        r#"{{"paths":{{"{w}/gone":{{"frequency":100.0,"last_visited":{now}}},"{w}/live":{{"frequency":1.0,"last_visited":{now}}}}}}}"#
+    );
+    std::fs::write(&visits, &seeded)?;
+
+    let listed = run(&fixture, "z")?;
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&listed.capture.stdout),
+        format!("{{\"path\":\"{w}/live\",\"score\":4.0}}\n")
+    );
+    assert_eq!(listed.capture.stderr, b"");
+    assert_eq!(
+        std::fs::read_to_string(&visits)?,
+        seeded,
+        "listing a database must not rewrite it"
+    );
+
+    // The vanished visit outranks every live one on both frequency and recency,
+    // so only its absence from disk keeps `z` from jumping there.
+    let jumped = run(&fixture, "z gone")?;
+    assert_eq!(jumped.status.code(), Some(1), "{jumped:?}");
+    assert_eq!(jumped.capture.stdout, b"");
+    assert_eq!(
+        String::from_utf8_lossy(&jumped.capture.stderr),
+        "<command-line>:1:1: error[FSH-GEN-001]: z: directory matching [\"gone\"] not found\n"
+    );
+
+    let stayed = run(&fixture, "z gone; pwd")?;
+    assert_eq!(
+        String::from_utf8_lossy(&stayed.capture.stdout),
+        format!("{w}\n")
+    );
+    fixture.close()
+}
+
+fn unix_now() -> io::Result<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .map_err(io::Error::other)
+}

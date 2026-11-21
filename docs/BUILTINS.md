@@ -65,7 +65,7 @@ cd ~            # switch to home directory
 prints the absolute path of the current working directory.
 
 ### `z` / `zi`
-jumps to the directory `cd` visited most often and most recently whose path contains every keyword. visits are kept as JSON in `frecency.db` under the config directory (`$FSH_Z_DB_PATH` overrides it). `z` with no keywords lists the best-ranked directories as `path`/`score` records.
+jumps to the directory `cd` visited most often and most recently whose path contains every keyword. visits are kept as JSON in `frecency.db` under the config directory (`$FSH_Z_DB_PATH` overrides it), and a directory that no longer exists keeps its record but is never offered or jumped to. `z` with no keywords lists the best-ranked directories as `path`/`score` records.
 
 ```fsh
 z fshell        # jump to highest-scoring match containing "fshell"

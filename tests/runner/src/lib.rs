@@ -206,8 +206,9 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
 /// `cli::tests::` too.
 const SHELL_LIBRARY_FAMILIES: &[&str] = &["tests::"];
 
-/// Text operations' character counting and line framing.
-const BUILTINS_LIBRARY_FAMILIES: &[&str] = &["string_ops::tests::"];
+/// Text operations' character counting and line framing; the frecency database's
+/// ranking, filtering and capacity.
+const BUILTINS_LIBRARY_FAMILIES: &[&str] = &["string_ops::tests::", "cmd::frecency::tests::"];
 
 /// The ledger's schema, migration, connection settings and queries.
 const HISTORY_LIBRARY_FAMILIES: &[&str] = &["store::tests::"];

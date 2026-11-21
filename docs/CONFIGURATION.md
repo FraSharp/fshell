@@ -38,7 +38,7 @@ fshell resolves its configuration directory in the following order of precedence
 ├── functions/      # functions saved with funcsave, one NAME.fsh each
 ├── prompt.toml     # segment-based prompt layout & colors
 ├── history.db      # sqlite command ledger: what ran, where, and how it ended
-├── frecency.db     # sqlite directory frecency database (z / zi)
+├── frecency.db     # json directory frecency database (z / zi)
 ├── undo/           # what redirections overwrote, for `undo`: the last 50 command lines
 └── caps.json       # persistent capability tokens
 ```

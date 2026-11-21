@@ -450,7 +450,7 @@ pub static TOPICS: &[HelpTopic] = &[
         name: "cd",
         category: HelpCategory::Builtin,
         summary: "Change working directory",
-        description: "Change the current working directory. Supports '-' for the previous directory ($OLDPWD). Automatically falls back to smart frecency-based matching if the target directory path does not exist on disk.",
+        description: "Change the current working directory. Supports '-' for the previous directory ($OLDPWD). Each change updates $PWD and $OLDPWD and is recorded for `z`; a path that does not exist is an error.",
         syntax: "cd [path]",
         examples: &[
             HelpExample {
@@ -464,10 +464,6 @@ pub static TOPICS: &[HelpTopic] = &[
             HelpExample {
                 input: "cd -",
                 explanation: "Change to the previous directory ($OLDPWD).",
-            },
-            HelpExample {
-                input: "cd doc",
-                explanation: "Jump to highest ranked frecent match if 'doc' directory is not in current folder.",
             },
             HelpExample {
                 input: "cd ~/Documents",

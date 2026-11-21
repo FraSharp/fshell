@@ -600,6 +600,7 @@ mod tests {
     async fn test_cd_valid_directory_succeeds() {
         let _lock = CD_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
+        let _config = ConfigDirGuard::new();
         let env = init_test_env();
 
         let tmp = std::fs::canonicalize(std::env::temp_dir())
@@ -660,6 +661,7 @@ mod tests {
     async fn test_cd_no_args_changes_to_home() {
         let _lock = CD_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
+        let _config = ConfigDirGuard::new();
         let _fsh_guard = save_fsh_home();
         let env = init_test_env();
         let home = std::env::var("HOME").unwrap();
@@ -706,6 +708,7 @@ mod tests {
     async fn test_cd_with_tilde_expands_to_home() {
         let _lock = CD_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
+        let _config = ConfigDirGuard::new();
         let env = init_test_env();
         let home = std::env::var("HOME").unwrap();
         let home_canonical = std::fs::canonicalize(&home).unwrap();
@@ -725,6 +728,7 @@ mod tests {
     async fn test_cd_preserves_caps_after_movement() {
         let _lock = CD_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
+        let _config = ConfigDirGuard::new();
         let env = init_test_env();
         let old_dir = std::env::current_dir().unwrap();
 
@@ -777,6 +781,7 @@ mod tests {
     #[tokio::test]
     async fn test_cd_dispatch_via_registry() {
         let _lock = CD_LOCK.lock();
+        let _config = ConfigDirGuard::new();
         let env = init_test_env();
         let cd = env.get_builtin("cd").unwrap();
 
@@ -835,10 +840,38 @@ mod tests {
         FshHomeGuard(saved)
     }
 
+    /// A shell configures itself from its environment, so a test that moves the
+    /// shell around for real would otherwise record its `cd`s in the database of
+    /// whoever is running the tests.
+    struct ConfigDirGuard {
+        saved: Option<String>,
+        _directory: tempfile::TempDir,
+    }
+    impl ConfigDirGuard {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let saved = std::env::var("FSH_CONFIG_DIR").ok();
+            set_var("FSH_CONFIG_DIR", &directory.path().to_string_lossy());
+            Self {
+                saved,
+                _directory: directory,
+            }
+        }
+    }
+    impl Drop for ConfigDirGuard {
+        fn drop(&mut self) {
+            match self.saved.take() {
+                Some(value) => set_var("FSH_CONFIG_DIR", &value),
+                None => remove_var("FSH_CONFIG_DIR"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn test_cd_oldpwd_and_smart_fallback() {
         let _lock = CD_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
+        let _config = ConfigDirGuard::new();
         let env = init_test_env();
         {
             let mut caps = env.caps.caps.write();
@@ -930,6 +963,7 @@ mod tests {
     async fn test_z_exact_fallback_and_slash() {
         let _lock = CD_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
+        let _config = ConfigDirGuard::new();
         let env = init_test_env();
         {
             let mut caps = env.caps.caps.write();
