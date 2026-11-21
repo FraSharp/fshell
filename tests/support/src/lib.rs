@@ -11,3 +11,4 @@ pub mod fixture;
 #[cfg(target_os = "linux")]
 pub mod namespace;
 pub mod process;
+pub mod terminal;

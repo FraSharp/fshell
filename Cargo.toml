@@ -169,6 +169,7 @@ getrandom = "0.4"
 bytes = "1.12"
 futures = "0.3"
 portable-pty = "0.9"
+vt100 = "0.18.1"
 brush-parser = { version = "0.4", features = ["serde"] }
 filetime = "0.2"
 stacker = "0.1.25"

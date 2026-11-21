@@ -144,6 +144,22 @@ impl ProcessCommand {
         }
     }
 
+    pub(crate) fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub(crate) fn working_directory(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub(crate) fn arguments(&self) -> &[OsString] {
+        &self.args
+    }
+
+    pub(crate) fn environment(&self) -> &BTreeMap<OsString, OsString> {
+        &self.env
+    }
+
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
         self.args.push(arg.as_ref().to_owned());
         self

@@ -5,6 +5,7 @@
 //! only; expected effects must be read as bytes or explicit I/O errors.
 
 use crate::process::ProcessCommand;
+use crate::terminal::TerminalCommand;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -78,6 +79,12 @@ impl ShellFixture {
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
             .env("TERM", "xterm-256color")
+    }
+
+    /// The same isolated environment as `command`, with the program attached to
+    /// a pseudo-terminal that is its controlling terminal.
+    pub fn terminal(&self, executable: impl AsRef<Path>) -> TerminalCommand {
+        TerminalCommand::new(self.command(executable))
     }
 
     /// Create a new workspace file, creating parents without following symlinks.
