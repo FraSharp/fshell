@@ -170,6 +170,9 @@ const CORE_LIBRARY_FAMILIES: &[&str] = &[
 const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "pipeline_completion::",
     "pipeline::expression_diagnostics::",
+    // Which words the "command not found" message reports missing, and the
+    // correction it offers.
+    "pipeline::not_found::",
     // The POSIX `read` builtin's line splitting moved into the shared
     // descriptor helpers, and its tests moved with it.
     "read_input::tests::",

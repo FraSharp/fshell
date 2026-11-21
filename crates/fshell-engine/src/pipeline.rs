@@ -9,8 +9,7 @@ use crate::{
     CapAction, ControlPayload, EngineError, Env, ExprOutcome, LocalScope, PendingSuggestion,
     PipeSender, PipeStream, PipelinePayload, StderrPayload, SuggestionMode, cmp_vals, eval_expr,
     eval_expr_flow, eval_stmt, expand_alias_with_args, get_suggested_command,
-    is_external_command_at, pipeline_channel_size, render_bar_chart, render_table,
-    run_boundary_operator,
+    pipeline_channel_size, render_bar_chart, render_table, run_boundary_operator,
 };
 use fshell_core::diagnostic::Diagnostic;
 use fshell_core::lock::{Mutex, RwLock};
@@ -137,6 +136,18 @@ pub(crate) fn projection_column(projection: &Expr, index: usize) -> String {
 
 fn function_exists(env: &Env, name: &str) -> bool {
     env.fns.read().contains_key(name) || env.posix_fns.read().contains_key(name)
+}
+
+/// Whether `name` is something dispatch would run, in the order dispatch looks
+/// it up, so a word the shell cannot run is the only one reported missing.
+fn resolves_to_command(env: &Env, name: &str) -> bool {
+    // A path that exists but is not executable still reaches the exec attempt,
+    // which says why it failed. A bare word is never a file in the working
+    // directory: only `PATH` decides those.
+    !matches!(
+        crate::line::command_kind(name, env),
+        crate::line::CommandKind::Missing
+    ) || (name.contains('/') && env.resolve_path(name).exists())
 }
 
 /// Build the per-record local scope for `filter`/`map`, chained onto the
@@ -1555,26 +1566,7 @@ async fn execute_pipeline_inner(
                         false
                     };
                     if has_cell || has_var {
-                        let is_user_fn = function_exists(&env_clone, &name);
-                        let is_builtin = env.get_builtin(&name).is_some();
-                        let env_path = Some(env_clone.vars.read()).and_then(|vars| {
-                            vars.get("env").and_then(|v| {
-                                if let Val::Map(map) = v {
-                                    map.get(&ustr("PATH")).and_then(|pv| {
-                                        if let Val::String(s) = pv {
-                                            Some(s.clone())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                } else {
-                                    None
-                                }
-                            })
-                        });
-                        let is_external =
-                            is_external_command_at(&name, env_path.as_deref(), &env_clone.cwd());
-                        !(is_user_fn || is_builtin || is_external)
+                        !resolves_to_command(&env_clone, &name)
                     } else {
                         false
                     }
@@ -1906,18 +1898,7 @@ async fn execute_pipeline_inner(
                                     })
                             });
                             let dym_start = std::time::Instant::now();
-                            let is_valid = {
-                                let is_user_fn = function_exists(&env_clone, &name);
-                                let is_builtin = env_clone.get_builtin(&name).is_some();
-                                let is_external = is_external_command_at(
-                                    &name,
-                                    env_path.as_deref(),
-                                    &env_clone.cwd(),
-                                );
-                                let is_path =
-                                    name.contains('/') || env_clone.resolve_path(&name).exists();
-                                is_user_fn || is_builtin || is_external || is_path
-                            };
+                            let is_valid = resolves_to_command(&env_clone, &name);
                             if cnf_debug {
                                 eprintln!(
                                     "[cnf_debug] {}:{}: DYM check is_valid={}, took={:?}",
@@ -4320,5 +4301,41 @@ mod expression_diagnostics {
         );
         assert_error(&result.expect_err("recorded failure must survive output closure"));
         assert_eq!(env.exit_code(), 1);
+    }
+}
+
+/// The "command not found" message: which words are reported missing, and the
+/// correction a missing one is offered.
+#[cfg(test)]
+mod not_found {
+    use super::*;
+
+    #[test]
+    fn a_builtin_registered_as_a_future_is_not_a_missing_command() {
+        let env = Env::new();
+        env.register_async_builtin("explain", |_, _, _, _, _| async { Ok(()) });
+        assert!(resolves_to_command(&env, "explain"));
+        assert!(!resolves_to_command(&env, "explian"));
+    }
+
+    #[test]
+    fn a_word_the_shell_cannot_run_is_never_its_own_correction() {
+        let env = Env::new();
+        env.register_builtin("cd", Arc::new(|_, _, _, _, _| Ok(())));
+        env.options.write().disabled_builtins.push("cd".to_string());
+        assert_eq!(
+            crate::suggestions::get_suggested_command("cd", &env, None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_local_directory_does_not_make_its_name_a_command() {
+        let env = Env::new();
+        let directory = tempfile::tempdir().expect("a temporary working directory");
+        std::fs::create_dir(directory.path().join("build")).expect("a `build` directory");
+        env.set_cwd(directory.path().to_path_buf());
+        assert!(!resolves_to_command(&env, "build"));
+        assert!(resolves_to_command(&env, "./build"));
     }
 }

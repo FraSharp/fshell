@@ -156,3 +156,40 @@ fn the_posix_engine_confines_what_the_native_engine_confines() -> io::Result<()>
     );
     fixture.close()
 }
+
+/// `sandbox_all` extends confinement from shell workers to every external
+/// command.
+#[test]
+fn sandbox_all_confines_every_external_command() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg("set sandbox_mode monitor; /bin/echo plain; setopt sandbox_all; /bin/echo confined")
+        .run()
+        .expect("sandbox_all");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"plain\nconfined\n", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&command_stderr(&output)),
+        format!(
+            "[fshell sandbox:monitor] cwd={} allow_write=[] deny_write=[] network=allow\n",
+            fixture.workspace().canonicalize()?.display()
+        ),
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+#[cfg(feature = "sandbox")]
+#[test]
+fn sandbox_off_runs_a_command_unconfined() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("doomed.txt", b"x")?;
+    let output = command(&fixture)?
+        .arg("set sandbox_mode monitor; setopt sandbox_all; sandbox --off /bin/rm doomed.txt")
+        .run()
+        .expect("sandbox --off");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(command_stderr(&output), b"", "{output:?}");
+    assert!(!fixture.workspace().join("doomed.txt").exists(), "{output:?}");
+    fixture.close()
+}

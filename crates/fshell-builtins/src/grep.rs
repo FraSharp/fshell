@@ -162,16 +162,9 @@ fn files_search(
     if directories {
         walk_with(&plan, output.hooks("grep"), control.clone(), make_sink)?;
     } else {
-        if config.sorted {
-            plan.roots.sort();
-        }
-        visit_files(
-            &plan.roots,
-            output.hooks("grep"),
-            control.clone(),
-            if config.sorted { 1 } else { config.threads },
-            make_sink,
-        )?;
+        // Files named one by one are reported in the order they were named,
+        // as the utility reports them; only a directory walk runs in parallel.
+        visit_files(&plan.roots, output.hooks("grep"), control.clone(), 1, make_sink)?;
     }
     Ok(hits.load(Ordering::Relaxed))
 }
@@ -932,7 +925,7 @@ pub static GREP: CommandSpec = CommandSpec {
                 None,
                 "sort",
                 FlagValue::Switch,
-                "Report files in path order",
+                "Report a recursive search's files in path order",
             ),
             option(
                 "threads",

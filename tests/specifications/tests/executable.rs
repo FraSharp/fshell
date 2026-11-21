@@ -50,5 +50,6 @@ mod sandbox_confinement;
 mod secret_vault;
 mod session_commands;
 mod startup_configuration;
+mod text_search;
 mod text_replacement;
 mod undo_journal;

@@ -349,11 +349,17 @@ fn the_destructive_command_guard_refuses_without_a_terminal() {
             .map(|word| Val::String((*word).into()))
             .collect()
     };
-    for (command, args) in [
-        ("rm", &["-rf", "/"][..]),
-        ("rm", &["-rf", "/*"][..]),
-        ("chmod", &["-R", "777", "/"][..]),
-        ("chmod", &["-R", "000", "/System"][..]),
+    for (command, args, reason) in [
+        ("rm", &["-rf", "/"][..], "Dangerous operation"),
+        ("rm", &["-rf", "/*"][..], "Dangerous operation"),
+        ("chmod", &["-R", "777", "/"][..], "recursive permission change"),
+        ("chmod", &["-R", "000", "/System"][..], "recursive permission change"),
+        (
+            "dd",
+            &["if=/dev/zero", "of=/dev/sda", "bs=1M", "count=1"][..],
+            "raw block device write",
+        ),
+        ("mkfs", &["/dev/nvme0n1"][..], "disk formatting"),
     ] {
         let refused = fshell_bridge::check_destructive_command(command, &words(args), &env, None)
             .expect_err("a destructive command is refused");
@@ -362,6 +368,7 @@ fn the_destructive_command_guard_refuses_without_a_terminal() {
             fshell_core::diagnostic::ErrorCode::PermissionDenied,
             "{command} {args:?}"
         );
+        assert!(refused.message().contains(reason), "{command}: {}", refused.message());
     }
     assert!(
         fshell_bridge::check_destructive_command("rm", &words(&["notes.txt"]), &env, None).is_ok()

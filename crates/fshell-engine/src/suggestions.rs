@@ -247,7 +247,8 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
             best_cmd
         );
     }
-    best_cmd
+    // A word the shell could not run is never its own correction.
+    best_cmd.filter(|candidate| candidate != name)
 }
 
 /// Whether the trust profile records `content` as the trusted text of the

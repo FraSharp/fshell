@@ -88,6 +88,16 @@ compatibility_cases! {
     )
     .engines(&[Engine::Native])
     .expect_engine(Engine::Native);
+    // The POSIX modifiers work on native bindings too: substrings counted
+    // in characters, pattern removal, replacement and length.
+    modifiers_transform_native_bindings: Case::native(
+        "let s = \"banana\"; let p = \"/usr/local/bin/fsh\"; let f = \"archive.tar.gz\"; \
+         argvdump ${s:-x} ${s:+alt} ${s:1:3} ${s:2} ${p#*/} ${p##*/} ${f%.*} ${f%%.*} ${s/a/b} ${s//a/o} ${#s}",
+        "argc=11\narg[0]=\"banana\"\narg[1]=\"alt\"\narg[2]=\"ana\"\narg[3]=\"nana\"\narg[4]=\"usr/local/bin/fsh\"\narg[5]=\"fsh\"\narg[6]=\"archive.tar\"\narg[7]=\"archive\"\narg[8]=\"bbnana\"\narg[9]=\"bonono\"\narg[10]=\"6\"\n",
+        0,
+    )
+    .engines(&[Engine::Native])
+    .expect_engine(Engine::Native);
     // A predicate answers through its status; its value is output only
     // when something consumes it.
     predicate_prints_nothing_at_the_terminal: Case::native(
