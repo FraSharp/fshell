@@ -8,7 +8,6 @@ members = [
     "crates/fshell-semantic",
     "crates/fshell-search",
     "crates/fshell-builtins",
-    "crates/fshell-archive",
     "crates/fshell-bridge",
     "crates/fshell-repl",
     "crates/fshell-ls",
@@ -64,11 +63,9 @@ default = []
 full = [
     "sandbox",
     "replace",
-    "extract",
 ]
 sandbox = ["fshell-builtins/sandbox"]
 replace = ["fshell-builtins/replace"]
-extract = ["fshell-builtins/extract"]
 
 [[bin]]
 name = "fsh"
@@ -95,7 +92,6 @@ libc = { workspace = true }
 [workspace.dependencies]
 # Internal crates. Published independently, so each carries the same version
 # as [workspace.package]; the release_metadata specification keeps them in sync.
-fshell-archive = { path = "crates/fshell-archive", version = "0.2.0" }
 fshell-bridge = { path = "crates/fshell-bridge", version = "0.2.0" }
 fshell-builtins = { path = "crates/fshell-builtins", version = "0.2.0" }
 fshell-capabilities = { path = "crates/fshell-capabilities", version = "0.2.0" }

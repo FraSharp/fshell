@@ -108,7 +108,7 @@ fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
 }
 
 #[test]
-fn optional_sandbox_and_archive_commands_follow_the_selected_build() {
+fn optional_sandbox_commands_follow_the_selected_build() {
     let env = registered_environment();
     for name in ["sandbox", "unsafe"] {
         assert_eq!(
@@ -117,10 +117,6 @@ fn optional_sandbox_and_archive_commands_follow_the_selected_build() {
             "{name}"
         );
     }
-    assert_eq!(
-        env.get_builtin("extract").is_some(),
-        cfg!(feature = "extract")
-    );
 }
 
 /// The subject of a help topic: a registered command for a `Builtin` topic, the

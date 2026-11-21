@@ -19,10 +19,9 @@ path = "tests/executable.rs"
 
 [features]
 default = []
-full = ["sandbox", "replace", "extract"]
+full = ["sandbox", "replace"]
 sandbox = ["fshell-builtins/sandbox"]
 replace = ["fshell-builtins/replace"]
-extract = ["fshell-builtins/extract"]
 
 [dependencies]
 fshell-test-support = { path = "../support" }

@@ -133,7 +133,6 @@ pub fn command_description(cmd: &str) -> Option<&'static str> {
         "cd" => Some("Change current working directory and update PWD grants"),
         "z" => Some("Jump to a directory using frecency"),
         "zi" => Some("Interactive frecency directory picker"),
-        "extract" => Some("Extract compressed archives"),
         "head" => Some("Show first N lines or items"),
         "tail" => Some("Show last N lines or items"),
         "uniq" => Some("Remove duplicate adjacent lines"),

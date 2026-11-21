@@ -20,7 +20,6 @@ The Cargo workspace contains the root `fshell` package, 17 crates under `crates/
 | `fshell-engine` | Native evaluation, runtime environment, and pipeline execution |
 | `fshell-semantic` | Shell-independent semantic actions and POSIX/native lowering |
 | `fshell-builtins` | Builtin implementations and registration |
-| `fshell-archive` | Bounded in-process archive extraction; optional through the builtins `extract` feature |
 | `fshell-bridge` | External-command fallback and command-not-found behavior |
 | `fshell-repl` | Interactive REPL, configuration, and history |
 | `fshell-history` | The command ledger: SQLite storage and queries behind prompt history |
@@ -47,7 +46,7 @@ cd fshell
 cargo build
 ```
 
-The default build enables no optional features and needs only the Rust toolchain and a C compiler. The `full` feature set (`cargo build --features full`) adds native archive extraction and the other optional builtins, and requires `pkg-config`, Clang/libclang, libarchive 3.6+ development headers, and static libarchive and codec libraries. See the installation section in [README.md](README.md) for platform-specific packages.
+The default build enables no optional features; the `full` feature set (`cargo build --features full`) adds the other optional builtins. Both need only the Rust toolchain and a C compiler.
 
 The history store compiles SQLite from source (rusqlite's `bundled` feature), so the default build needs no system libraries; that C compile is the longest single step of a clean build. Where a system SQLite 3.45.3 or newer is present — always on macOS — you can link it instead:
 
@@ -70,21 +69,21 @@ The root package contains only the command-line application and its unit tests. 
 | `cargo fmt --check` | Rust formatting |
 | `cargo build` | Default debug build |
 | `cargo test` | Root package unit tests (default features) |
-| `cargo test --features full` | Root package tests with the full feature set (native archive dependencies required) |
+| `cargo test --features full` | Root package tests with the full feature set |
 | `cargo test --workspace` | Available tests across workspace members |
 | `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5+ and `dash` on `PATH`) |
 | `cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_composition::)'` | Pipeline and composition compatibility cases |
 | `cargo clippy --all-targets -- -D warnings` | Clippy checks for all root-package targets |
-| `cargo clippy --workspace --exclude fshell-archive --all-targets -- -D warnings` | Workspace libraries, tests, examples, benchmarks, and fuzz targets without native archive dependencies |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Workspace libraries, tests, examples, benchmarks, and fuzz targets |
 | `cargo check -p fshell-fuzz` | Fuzz-target compilation |
 | `cargo audit` | Dependency vulnerability audit |
 | `cargo bench` | Criterion benchmarks |
 
-CI checks root-package targets on every native runner and the non-archive workspace on `ubuntu-latest`. `fshell-archive` requires the native dependencies above even when checked as a workspace member; omit `--exclude fshell-archive` when those dependencies are installed.
+CI checks root-package targets on every native runner and the whole workspace on `ubuntu-latest`.
 
 Production panic/unwrap checks remain enabled. Existing test modules that intentionally panic on failed fixture preconditions or assertions use narrowly scoped, documented `#[expect]` attributes, not a global lint exemption. Unfulfilled lint expectations fail the warning-denied gate. Prefer descriptive `expect` messages in new fixtures and propagate errors from search callbacks so unexpected output fails the test.
 
-CI runs on pushes and pull requests to `main`. Both the default (no optional features) and `--features full` configurations build, test, and lint the root package on all four native targets; the `full` job also verifies portable archive linkage:
+CI runs on pushes and pull requests to `main`. Both the default (no optional features) and `--features full` configurations build, test, and lint the root package on all four native targets:
 
 | Runner | Rust target |
 |---|---|
@@ -97,7 +96,7 @@ An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting
 
 ## Publish to crates.io
 
-The workspace publishes as a family: `fshell` plus its seventeen library crates. Every member inherits `version` and `rust-version` from `[workspace.package]`, and every internal dependency in `[workspace.dependencies]` carries the same version requirement — the `release_metadata` library specification asserts both (`cargo run -p fshell-test-runner -- --suite library --filter 'test(release_metadata::)'`), so a version bump must update the workspace version and the dependency entries together.
+The workspace publishes as a family: `fshell` plus its library crates. Every member inherits `version` and `rust-version` from `[workspace.package]`, and every internal dependency in `[workspace.dependencies]` carries the same version requirement — the `release_metadata` library specification asserts both (`cargo run -p fshell-test-runner -- --suite library --filter 'test(release_metadata::)'`), so a version bump must update the workspace version and the dependency entries together.
 
 ```sh
 cargo package --workspace --no-verify   # manifests, file lists and sizes

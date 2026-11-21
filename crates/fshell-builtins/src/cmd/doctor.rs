@@ -149,7 +149,6 @@ fn features() -> String {
     for (name, present) in [
         ("sandbox", cfg!(feature = "sandbox")),
         ("replace", cfg!(feature = "replace")),
-        ("extract", cfg!(feature = "extract")),
     ] {
         if present {
             enabled.push(name);

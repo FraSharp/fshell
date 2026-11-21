@@ -36,8 +36,6 @@ pub mod utils;
 pub use cmd::config::*;
 pub use cmd::env::*;
 pub use cmd::explain::*;
-#[cfg(feature = "extract")]
-pub use cmd::extract::*;
 pub use cmd::frecency::*;
 pub use cmd::fs::*;
 pub use cmd::jobs::*;
@@ -58,8 +56,6 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::chart::CHART, cmd::chart::chart_builtin);
     env.register_command(&complete::COMPLETE, complete::complete_builtin);
     env.register_command(&complete::COMPGEN, complete::compgen_builtin);
-    #[cfg(feature = "extract")]
-    env.register_command(&cmd::extract::EXTRACT, cmd::extract::extract_builtin);
     env.register_command(&cmd::fs::HEAD, head_builtin);
     env.register_command(&cmd::fs::TAIL, tail_builtin);
     env.register_command(&cmd::fs::UNIQ, uniq_builtin);

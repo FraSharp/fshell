@@ -260,18 +260,6 @@ define_codes! {
     InternalError, "FSH-INT-001", "InternalError", "internal",
     Error, (engine), "An internal engine invariant or assertion was violated.",
     aliases: [], related: [];
-
-    ArchiveUnsafe, "FSH-ARC-001", "ArchiveUnsafe", "archive",
-    Error, (command(1)), "An archive entry would be written outside the extraction directory.",
-    aliases: [], related: [ArchiveConflict];
-
-    ArchiveLimit, "FSH-ARC-002", "ArchiveLimit", "archive",
-    Error, (command(1)), "An archive exceeds the configured extraction limits.",
-    aliases: [], related: [ArchiveConflict];
-
-    ArchiveConflict, "FSH-ARC-003", "ArchiveConflict", "archive",
-    Error, (command(1)), "An archive entry conflicts with a path that already exists.",
-    aliases: [], related: [ArchiveUnsafe];
 }
 
 /// Metadata for one live code.
@@ -378,6 +366,24 @@ pub const RETIRED: &[RetiredCode] = &[
         reason: "an operation the shell does not support is an invalid argument",
         replacement: Some(Code::InvalidArgument),
     },
+    RetiredCode {
+        id: "FSH-ARC-001",
+        name: "ArchiveUnsafe",
+        reason: "the shell no longer extracts archives",
+        replacement: None,
+    },
+    RetiredCode {
+        id: "FSH-ARC-002",
+        name: "ArchiveLimit",
+        reason: "the shell no longer extracts archives",
+        replacement: None,
+    },
+    RetiredCode {
+        id: "FSH-ARC-003",
+        name: "ArchiveConflict",
+        reason: "the shell no longer extracts archives",
+        replacement: None,
+    },
 ];
 
 /// The order assertion catches an entry inserted without moving its enum
@@ -388,7 +394,7 @@ const _: () = {
         assert!(INFO[index].code as usize == index);
         index += 1;
     }
-    assert!(INFO.len() == Code::ArchiveConflict as usize + 1);
+    assert!(INFO.len() == Code::InternalError as usize + 1);
 };
 
 impl Code {
@@ -481,10 +487,7 @@ impl Code {
             | Code::InvalidArgument
             | Code::MissingArgument
             | Code::NotFound
-            | Code::ConfigurationError
-            | Code::ArchiveUnsafe
-            | Code::ArchiveLimit
-            | Code::ArchiveConflict => Plain,
+            | Code::ConfigurationError => Plain,
             // No POSIX shell has this notion, and the rich report is the only
             // form that keeps the label and help.
             Code::SyntaxError
@@ -688,9 +691,6 @@ mod tests {
             "FSH-LNT-004",
             "FSH-LNT-005",
             "FSH-INT-001",
-            "FSH-ARC-001",
-            "FSH-ARC-002",
-            "FSH-ARC-003",
         ];
         let live: Vec<&str> = INFO.iter().map(|info| info.id).collect();
         assert_eq!(live, SNAPSHOT);

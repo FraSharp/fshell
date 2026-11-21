@@ -7,7 +7,6 @@
 //! One test binary per runner suite; see `library.rs` for the guard that every
 //! specification file is declared in exactly one of the two roots.
 
-mod archive_extraction;
 mod bridge_execution;
 mod builtin_validation;
 mod capability_enforcement;

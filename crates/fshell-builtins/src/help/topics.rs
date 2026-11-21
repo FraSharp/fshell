@@ -71,7 +71,6 @@ pub struct HelpTopic {
 pub enum HelpFeature {
     Sandbox,
     Replace,
-    Extract,
 }
 
 impl HelpFeature {
@@ -79,7 +78,6 @@ impl HelpFeature {
         match self {
             HelpFeature::Sandbox => cfg!(feature = "sandbox"),
             HelpFeature::Replace => cfg!(feature = "replace"),
-            HelpFeature::Extract => cfg!(feature = "extract"),
         }
     }
 }
@@ -93,7 +91,6 @@ impl HelpTopic {
     fn feature(&self) -> Option<HelpFeature> {
         match self.name {
             "replace" => Some(HelpFeature::Replace),
-            "extract" => Some(HelpFeature::Extract),
             "caps-profile"
             | "caps-audit"
             | "process-spawn"
@@ -1756,25 +1753,6 @@ Fuzzy search (--search/-s) matches against topic name, summary, and description.
         ],
         flags: &[],
         related: &["z", "cd", "ls"],
-    },
-    HelpTopic {
-        name: "extract",
-        category: HelpCategory::Builtin,
-        summary: "Bounded, format-agnostic archive extraction",
-        description: "Extract an archive to the current or an existing target directory using libarchive. Detects formats from file contents (including zip, tar, 7z, rar and common compression). Requires archive-read and destination-write capabilities, not process-spawn. Never overwrites existing files. Unsafe paths, special entries and excessive expanded sizes are rejected; encrypted or multi-volume input is not supported.",
-        syntax: "extract [-C DIR] [--max-bytes N] [--max-entries N] <archive-file>",
-        examples: &[
-            HelpExample {
-                input: "extract backup.tar.gz",
-                explanation: "Extract a tar.gz archive to the current folder.",
-            },
-            HelpExample {
-                input: "extract data.zip",
-                explanation: "Extract a zip file.",
-            },
-        ],
-        flags: &[],
-        related: &["ls", "capabilities"],
     },
     HelpTopic {
         name: "head",

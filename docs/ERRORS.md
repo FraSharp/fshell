@@ -543,39 +543,6 @@ Lint: a bare `name=value` assignment declared a new variable; `let` declares one
 
 An internal engine invariant or assertion was violated.
 
-## FSH-ARC-001
-
-- name: `ArchiveUnsafe`
-- category: `archive`
-- default severity: `error`
-- default class: `command`, exit status 1
-- aliases: none
-- related: `FSH-ARC-003`
-
-An archive entry would be written outside the extraction directory.
-
-## FSH-ARC-002
-
-- name: `ArchiveLimit`
-- category: `archive`
-- default severity: `error`
-- default class: `command`, exit status 1
-- aliases: none
-- related: `FSH-ARC-003`
-
-An archive exceeds the configured extraction limits.
-
-## FSH-ARC-003
-
-- name: `ArchiveConflict`
-- category: `archive`
-- default severity: `error`
-- default class: `command`, exit status 1
-- aliases: none
-- related: `FSH-ARC-001`
-
-An archive entry conflicts with a path that already exists.
-
 ## Retired codes
 
 Codes the shell no longer reports, kept so an old note can still be explained.
@@ -657,4 +624,22 @@ Codes the shell no longer reports, kept so an old note can still be explained.
 - name: `Unsupported`
 - reason: an operation the shell does not support is an invalid argument
 - replacement: `FSH-BLT-002`
+
+### FSH-ARC-001
+
+- name: `ArchiveUnsafe`
+- reason: the shell no longer extracts archives
+- replacement: none
+
+### FSH-ARC-002
+
+- name: `ArchiveLimit`
+- reason: the shell no longer extracts archives
+- replacement: none
+
+### FSH-ARC-003
+
+- name: `ArchiveConflict`
+- reason: the shell no longer extracts archives
+- replacement: none
 
