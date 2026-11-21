@@ -29,7 +29,6 @@ The Cargo workspace contains the root `fshell` package, 17 crates under `crates/
 | `fshell-tty` | Unix terminal input, raw mode, ANSI primitives, and lifecycle guards |
 | `fshell-terminal` | Ratatui backend, terminal sessions, and TUI runner |
 | `fshell-sandbox` | Linux Landlock and macOS Seatbelt sandboxing |
-| `fshell-hash` | Sponge-based hash provider |
 | `fshell-git` | Git integration shared by listing and builtins |
 | `fshell-posix` | POSIX shell parser and evaluator on the shared runtime |
 | `fshell-fuzz` | Cargo-fuzz targets; intentionally excluded from ordinary test binaries |

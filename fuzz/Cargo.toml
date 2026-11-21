@@ -13,7 +13,6 @@ libfuzzer-sys = "0.4"
 fshell-core = { workspace = true }
 fshell-engine = { workspace = true }
 fshell-posix = { workspace = true }
-fshell-hash = { workspace = true }
 fshell-render = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "sync"] }
 serde_json = { workspace = true }
@@ -77,11 +76,5 @@ doc = false
 [[bin]]
 name = "codecs"
 path = "fuzz_targets/codecs.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "sponge_hash"
-path = "fuzz_targets/sponge_hash.rs"
 test = false
 doc = false

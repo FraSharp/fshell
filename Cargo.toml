@@ -15,7 +15,6 @@ members = [
     "crates/fshell-tty",
     "crates/fshell-terminal",
     "crates/fshell-sandbox",
-    "crates/fshell-hash",
     "crates/fshell-history",
     "crates/fshell-git",
     "crates/fshell-posix",
@@ -91,7 +90,6 @@ fshell-disk = { path = "crates/fshell-disk", version = "0.2.0" }
 fshell-engine = { path = "crates/fshell-engine", version = "0.2.0" }
 fshell-git = { path = "crates/fshell-git", version = "0.2.0" }
 gix = { version = "0.90.0", default-features = false, features = ["revision", "sha1", "status"] }
-fshell-hash = { path = "crates/fshell-hash", version = "0.2.0" }
 fshell-history = { path = "crates/fshell-history", version = "0.2.0" }
 fshell-ls = { path = "crates/fshell-ls", version = "0.2.0" }
 fshell-posix = { path = "crates/fshell-posix", version = "0.2.0" }
@@ -115,7 +113,6 @@ notify = "8.2.0"
 clap = { version = "4.6.1", features = ["derive"] }
 annotate-snippets = "0.12.18"
 indexmap = { version = "2.14.0", features = ["serde"] }
-foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
 fxhash = "0.2.1"
 hex = "0.4.3"
 sha2 = "0.10.9"

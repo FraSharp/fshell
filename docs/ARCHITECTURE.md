@@ -33,7 +33,6 @@ this document describes the internal architecture of fshell (`fsh`) — workspac
 - [crate deep dives](#crate-deep-dives)
   - [fshell-core](#fshell-core)
   - [fshell-capabilities](#fshell-capabilities)
-  - [fshell-hash](#fshell-hash)
   - [fshell-engine](#fshell-engine)
   - [fshell-builtins](#fshell-builtins)
   - [fshell-bridge](#fshell-bridge)
@@ -77,12 +76,11 @@ fshell-ls          disk git tty
 fshell-capabilities, fshell-sandbox, fshell-semantic                     core
 fshell-render    core tty
 fshell-terminal    tty
-fshell-core, fshell-disk, fshell-git, fshell-hash, fshell-search, fshell-tty   (none)
+fshell-core, fshell-disk, fshell-git, fshell-search, fshell-tty   (none)
 ```
 
 | Crate | Responsibility | Key external dependencies |
 |---|---|---|
-| `fshell-hash` | sponge hash functions, fast map hashing, hexadecimal text | `foldhash` |
 | `fshell-tty` | Unix input decoding, raw mode, escape sequences and their parsing, window size, lifecycle guards | `libc`, `futures` |
 | `fshell-search` | typed, cancellable filesystem traversal and content search | `ignore`, `grep-searcher` |
 | `fshell-core` | AST, parser, the `Val` type system, themes, diagnostics | `ustr`, `indexmap`, `chrono` |
@@ -373,9 +371,6 @@ contains no dependencies on other workspace crates. defines the AST grammar (`Ex
 
 ### fshell-capabilities
 maintains capability tokens, tracks permission grants, and verifies file path prefixes and socket rules before operations run.
-
-### fshell-hash
-provides the custom fhash sponge digest, XOF, KDF, and MAC APIs (a 1024-bit permutation built from BLAKE2b's G and a χ layer, not third-party analysed), plus a deterministic non-cryptographic hasher. The workspace's historical `Fx*` map aliases use foldhash's randomly seeded `RandomState` to reduce hash-flooding risk; callers can still select the deterministic hasher explicitly for trusted keys.
 
 ### fshell-engine
 the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, Diagnostic>` where `Flow { Normal, ConditionFalse, Break, Continue, Return(Val), Exit(i32), Interrupted }` separates control flow and interrupts from errors, pipeline orchestration via `PipelineFailure { ConditionFalse, Reported { status, diagnostic }, Hard(Diagnostic) }`, reactive watch cells, session handoffs (including the last diagnostic and its snippet), AST caching, and execution profiling.
