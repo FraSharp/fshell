@@ -164,7 +164,13 @@ fn files_search(
     } else {
         // Files named one by one are reported in the order they were named,
         // as the utility reports them; only a directory walk runs in parallel.
-        visit_files(&plan.roots, output.hooks("grep"), control.clone(), 1, make_sink)?;
+        visit_files(
+            &plan.roots,
+            output.hooks("grep"),
+            control.clone(),
+            1,
+            make_sink,
+        )?;
     }
     Ok(hits.load(Ordering::Relaxed))
 }
