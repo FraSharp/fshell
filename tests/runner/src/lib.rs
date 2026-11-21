@@ -201,7 +201,9 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
 ];
 
 /// The binary's own command line, start-up state handoff and panic report.
-const SHELL_LIBRARY_FAMILIES: &[&str] = &["tests::", "cli::tests::"];
+/// A family selects every test whose path contains it, so `tests::` takes in
+/// `cli::tests::` too.
+const SHELL_LIBRARY_FAMILIES: &[&str] = &["tests::"];
 
 /// Text operations' character counting and line framing.
 const BUILTINS_LIBRARY_FAMILIES: &[&str] = &["string_ops::tests::"];
