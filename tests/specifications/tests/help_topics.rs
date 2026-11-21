@@ -19,7 +19,7 @@ fn stdout(fixture: &ShellFixture, script: &str) -> io::Result<String> {
 #[test]
 fn help_for_a_command_is_its_own_help() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
-    for name in ["bind", "read", "hash"] {
+    for name in ["bind", "read"] {
         let own = stdout(&fixture, &format!("{name} --help"))?;
         assert!(own.starts_with(&format!("{name} - ")), "{own}");
         assert_eq!(stdout(&fixture, &format!("help {name}"))?, own, "{name}");

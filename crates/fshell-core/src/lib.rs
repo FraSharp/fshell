@@ -35,9 +35,9 @@ pub mod validator;
 pub mod visit;
 
 pub use ast::{
-    BinOp, CatchClause, Expr, HashMode, LiteralPattern, MAX_HASH_XOF_OUTPUT_BYTES, MatchArm,
-    MatchPattern, OnHandler, Param, ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection,
-    QuoteKind, SerializationFormat, Stmt, StringPart, TimeUnit, TypeConstraint,
+    BinOp, CatchClause, Expr, LiteralPattern, MatchArm, MatchPattern, OnHandler, Param,
+    ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection, QuoteKind, SerializationFormat,
+    Stmt, StringPart, TimeUnit, TypeConstraint,
 };
 pub use completion::{
     Choices, CommandCompletion, DynamicProvider, FlagCompletion, PathKind, SubcmdCompletion,

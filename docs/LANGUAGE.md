@@ -56,7 +56,7 @@ The executable native-language smoke baseline is documented in [FSH-LANGUAGE-BAS
   - [`source` and `source --bash`](#source-and-source---bash)
 - [pipelines & stream processing](#pipelines--stream-processing)
   - [pipeline keywords vs external commands](#pipeline-keywords-vs-external-commands)
-  - [built-in stages (`filter`, `map`, `sort`, `grep`, `mark`, `count`, `limit`, `traverse`, `hash`)](#built-in-stages)
+  - [built-in stages (`filter`, `map`, `sort`, `grep`, `mark`, `count`, `limit`, `traverse`)](#built-in-stages)
   - [redirections, heredocs, and here-strings](#redirections-heredocs-and-here-strings)
   - [boundary serialization operators (`@json`, `@yaml`, `@msgpack`, etc.)](#boundary-serialization-operators)
 - [reactive streams & periodic tasks](#reactive-streams--periodic-tasks)
@@ -97,7 +97,7 @@ let local fn match try catch finally with unsafe break continue return for in wh
 
 reserved pipeline keywords:
 ```fsh
-filter map sort mark count hash limit traverse
+filter map sort mark count limit traverse
 ```
 
 > [!NOTE]
@@ -946,16 +946,6 @@ service_graph | traverse "depends_on"
 > [!NOTE]
 > the language has no constructor for an `ObjectGraph` yet, so this stage is
 > reserved for values produced by the engine's own graph queries.
-
-#### `hash`
-computes fhash digests using the custom `fshell-hash` sponge family. Byte
-payloads are hashed as-is; structured values use JSON serialization. At the
-head of a pipeline, `hash FILE...` is the builtin that digests each file's
-exact bytes into a `path`/`_hash` record. Shell XOF output is limited to 1 MiB:
-```fsh
-hash archive.tar
-$records | hash --per-record -a 512
-```
 
 ### redirections, heredocs, and here-strings
 

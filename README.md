@@ -334,7 +334,6 @@ these stages are part of the language and run inside the shell, without starting
 | `limit <n>` | keep the first n items | `ps \| sort cpu desc \| limit 5` |
 | `count` | count the items | `ls \| filter size == 0 \| count` |
 | `mark <pattern>` | highlight matching lines, keep the rest | `cat build.log \| mark "WARN"` |
-| `hash` | hash the whole stream, or each record | `cat archive.tar \| hash` |
 
 `grep` also works on records. size literals use SI and binary units: `10KB` is 10,000 bytes, `10KiB` is 10,240.
 

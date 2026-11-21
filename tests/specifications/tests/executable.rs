@@ -38,7 +38,6 @@ mod disk_usage;
 mod doctor;
 mod error_explanations;
 mod error_index;
-mod file_digests;
 mod git_repository;
 mod help_topics;
 mod intent_builtin;

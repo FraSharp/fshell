@@ -1,6 +1,6 @@
 //! Native typed pipelines exercise registered builtin handlers and collection.
 //!
-//! The intrinsic stages (`filter`, `map`, `sort`, `grep`, `mark`, `hash`,
+//! The intrinsic stages (`filter`, `map`, `sort`, `grep`, `mark`,
 //! `count`, `limit`) and the record builtins (`head`, `tail`, `uniq`) are
 //! judged by the exact typed values a pipeline collects, never by lengths or
 //! rendered text: a stage that keeps the right number of the wrong records,
@@ -427,76 +427,6 @@ async fn mark_forwards_structured_records_unchanged() {
             record(&[("name", text("readme.md")), ("size", Val::Int(100))]),
             record(&[("name", text("script.py")), ("size", Val::Int(200))]),
         ]
-    );
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// A structured value is hashed as its serialized encoding.
-fn encoding(value: &Val) -> Vec<u8> {
-    serde_json::to_vec(value).expect("values serialize")
-}
-
-#[tokio::test]
-async fn hash_digests_the_whole_stream_into_one_summary_record() {
-    let env = environment();
-    run("let data = [{val: 10}, {val: 20}]; let none = []", &env).await;
-    let (first, second) = (
-        record(&[("val", Val::Int(10))]),
-        record(&[("val", Val::Int(20))]),
-    );
-    let stream = [encoding(&first), encoding(&second)].concat();
-    assert_eq!(
-        collect("$data | hash", &env).await,
-        vec![record(&[
-            ("_count", Val::Int(2)),
-            ("_hash", text(&hex(&fshell_hash::fhash256(&stream)))),
-        ])]
-    );
-    assert_eq!(
-        collect("$none | hash", &env).await,
-        vec![record(&[
-            ("_count", Val::Int(0)),
-            ("_hash", text(&hex(&fshell_hash::fhash256(b"")))),
-        ])],
-        "an empty stream still has a digest"
-    );
-}
-
-#[tokio::test]
-async fn per_record_hash_appends_each_records_own_digest_and_keeps_its_fields() {
-    let env = environment();
-    run("let data = [{val: 10}, {val: 20}]", &env).await;
-    let expected = [10, 20]
-        .map(|value| {
-            let original = record(&[("val", Val::Int(value))]);
-            record(&[
-                ("val", Val::Int(value)),
-                (
-                    "_hash",
-                    text(&hex(&fshell_hash::fhash256(&encoding(&original)))),
-                ),
-            ])
-        })
-        .to_vec();
-    assert_eq!(collect("$data | hash --per-record", &env).await, expected);
-}
-
-#[tokio::test]
-async fn per_record_hash_of_a_blob_digests_its_raw_bytes() {
-    let env = environment();
-    let blob = vec![0x00, 0x80, 0xff, 0x41];
-    env.vars
-        .write()
-        .insert("blob".into(), Val::Blob(blob.clone()));
-    assert_eq!(
-        collect("$blob | hash --per-record", &env).await,
-        vec![record(&[
-            ("value", Val::Blob(blob.clone())),
-            ("_hash", text(&hex(&fshell_hash::fhash256(&blob)))),
-        ])]
     );
 }
 

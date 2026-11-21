@@ -747,17 +747,6 @@ fn pipeline_reference_rows() -> io::Result<()> {
     assert_success(&output);
     assert_eq!(stdout(&output), "a\n> the WARN line\nb\n");
 
-    fixture.create_file("archive.tar", b"abc")?;
-    let output = native(&fixture, "cat archive.tar | hash")?;
-    assert_success(&output);
-    let record = records(&output)
-        .into_iter()
-        .next()
-        .expect("hash reports the stream digest");
-    assert_eq!(record["_count"], 1, "{record}");
-    let digest = record["_hash"].as_str().expect("the digest is a string");
-    assert_eq!(digest.len(), 64, "the default algorithm is 256 bits");
-    assert!(digest.chars().all(|c| c.is_ascii_hexdigit()), "{digest}");
     fixture.close()
 }
 

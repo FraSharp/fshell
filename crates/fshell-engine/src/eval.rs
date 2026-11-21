@@ -186,7 +186,6 @@ fn expr_label(expr: &Expr) -> String {
                 PipelineStage::Heredoc { .. } => "heredoc".into(),
                 PipelineStage::HereString { .. } => "herestring".into(),
                 PipelineStage::FdRedirect { .. } => "fdredirect".into(),
-                PipelineStage::Hash { .. } => "hash".into(),
                 PipelineStage::Mark { .. } => "mark ...".into(),
             })
             .unwrap_or_else(|| "pipeline".into()),
@@ -3283,7 +3282,6 @@ pub(crate) fn is_query_stage(
         | PipelineStage::Sort { .. }
         | PipelineStage::Mark { .. }
         | PipelineStage::Count
-        | PipelineStage::Hash { .. }
         | PipelineStage::Limit { .. }
         | PipelineStage::BoundaryOperator { .. }
         | PipelineStage::Traverse { .. }

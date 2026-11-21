@@ -49,7 +49,6 @@ const GIT_LOG: &[&str] = &[
 
 const OUT_LIST: &[&str] = &["number", "id", "command", "items", "size"];
 const UNDO_LIST: &[&str] = &["command", "files", "changed"];
-const HASH_FILES: &[&str] = &["path", "_hash"];
 const COMPLETE_RULES: &[&str] = &[
     "command",
     "kind",
@@ -116,11 +115,6 @@ pub(crate) fn out_schema(args: &[Val]) -> Option<&'static [&'static str]> {
     args.iter()
         .any(|arg| matches!(arg.to_text().as_str(), "--list" | "-l"))
         .then_some(OUT_LIST)
-}
-
-/// `hash FILE...` emits a record per file.
-pub(crate) fn hash_schema(_args: &[Val]) -> Option<&'static [&'static str]> {
-    Some(HASH_FILES)
 }
 
 /// `complete` emits its rules when it lists them, and nothing otherwise.

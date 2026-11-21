@@ -163,10 +163,6 @@ fn the_fields_follow_each_stage() {
         fields("ls | map name size | sort size desc | limit 3"),
         Some(vec!["name".to_string(), "size".to_string()])
     );
-    assert_eq!(
-        fields("ls | map name | hash --per-record"),
-        Some(vec!["name".to_string(), "_hash".to_string()])
-    );
     assert_eq!(fields("ls | count"), None);
     assert_eq!(fields("ls | @json"), None);
 }

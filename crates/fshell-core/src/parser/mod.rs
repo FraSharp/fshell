@@ -211,9 +211,6 @@ pub struct Parser {
     redirect_mode: bool,
     /// When true, bare symbols like `=`, `!=`, `!`, `[`, `]` are parsed as string literals.
     cmd_arg_mode: bool,
-    /// When true, we are parsing a subsequent stage of a pipeline (after the first stage),
-    /// which allows keywords like `hash` to be parsed as pipeline stages instead of commands.
-    is_subsequent_stage: bool,
     /// When true, `&&`/`||` are boolean operators inside the expression. They are
     /// only enabled in value/condition contexts (right-hand sides, `if`/`while`
     /// conditions, ...); at statement level they keep their shell meaning of
@@ -270,7 +267,6 @@ pub(crate) struct ParserCheckpoint {
     pos: usize,
     redirect_mode: bool,
     cmd_arg_mode: bool,
-    is_subsequent_stage: bool,
     bool_ops: bool,
     value_context: bool,
     record_context: bool,
@@ -287,7 +283,6 @@ impl Parser {
             pos: self.pos,
             redirect_mode: self.redirect_mode,
             cmd_arg_mode: self.cmd_arg_mode,
-            is_subsequent_stage: self.is_subsequent_stage,
             bool_ops: self.bool_ops,
             value_context: self.value_context,
             record_context: self.record_context,
@@ -303,7 +298,6 @@ impl Parser {
         self.rewind(checkpoint.pos);
         self.redirect_mode = checkpoint.redirect_mode;
         self.cmd_arg_mode = checkpoint.cmd_arg_mode;
-        self.is_subsequent_stage = checkpoint.is_subsequent_stage;
         self.bool_ops = checkpoint.bool_ops;
         self.value_context = checkpoint.value_context;
         self.record_context = checkpoint.record_context;
@@ -4261,30 +4255,6 @@ mod tests {
         assert_eq!(right.boundaries, vec![1]);
         assert!(matches!(left.stages[1], PipelineStage::Write { .. }));
         assert!(matches!(right.stages[1], PipelineStage::Write { .. }));
-    }
-
-    #[test]
-    fn hash_stage_rejects_xof_output_over_shell_limit() {
-        let source = format!(
-            "echo input | hash -a xof -o {}",
-            MAX_HASH_XOF_OUTPUT_BYTES + 1
-        );
-        assert!(Parser::new(&source).parse_statements().is_err());
-    }
-
-    #[test]
-    fn hash_stage_accepts_xof_output_at_shell_limit() {
-        let source = format!("echo input | hash -a xof -o {MAX_HASH_XOF_OUTPUT_BYTES}");
-        assert!(Parser::new(&source).parse_statements().is_ok());
-    }
-
-    #[test]
-    fn hash_stage_rejects_negative_xof_output() {
-        assert!(
-            Parser::new("echo input | hash -a xof -o -1")
-                .parse_statements()
-                .is_err()
-        );
     }
 
     /// Every here-document body reachable from `stmt`, in source order.

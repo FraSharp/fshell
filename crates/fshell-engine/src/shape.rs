@@ -5,7 +5,7 @@
 //! before the pipeline runs.
 //!
 //! A builtin whose contract declares a schema says which fields its records
-//! may carry. Following them through `map`, `hash --per-record` and the
+//! may carry. Following them through `map` and the
 //! stages that pass records on unchanged gives the fields every later stage
 //! receives, so a stage naming a field none of them carries is rejected
 //! before any stage starts: such a `sort` would order nothing, such a `map`
@@ -91,12 +91,6 @@ fn walk(
                 }
             }
             PipelineStage::Mark { .. } | PipelineStage::Limit { .. } => {}
-            PipelineStage::Hash { per_record, .. } => {
-                fields = fields.filter(|_| *per_record).map(|mut fields| {
-                    fields.push("_hash".to_string());
-                    fields
-                });
-            }
             PipelineStage::Count
             | PipelineStage::BoundaryOperator { .. }
             | PipelineStage::Traverse { .. } => fields = None,

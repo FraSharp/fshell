@@ -23,7 +23,6 @@ unlike traditional unix pipes that pass unstructured byte streams and require br
   - [`count`](#count)
   - [`limit`](#limit)
   - [`traverse`](#traverse)
-  - [`hash`](#hash)
 - [external command disambiguation](#external-command-disambiguation)
 - [redirections, heredocs & here-strings](#redirections-heredocs--here-strings)
   - [file & descriptor redirections](#file--descriptor-redirections)
@@ -129,7 +128,7 @@ a stage or boundary operator with nothing before it reads the shell's standard i
 
 ### fields checked before running
 
-a builtin that answers with records (`ls`, `ps`, `du`, `df`, `files`, `doctor`, `git status`/`branch`/`head`/`log`) declares every field its records may carry. the shell follows those fields through the stages of a pipeline (`map` replaces them with its columns, `hash --per-record` adds `_hash`, `filter`, `sort`, `mark` and `limit` pass them on) and, before any stage starts, rejects a stage that names a field none of the records reaching it carries:
+a builtin that answers with records (`ls`, `ps`, `du`, `df`, `files`, `doctor`, `git status`/`branch`/`head`/`log`) declares every field its records may carry. the shell follows those fields through the stages of a pipeline (`map` replaces them with its columns, `filter`, `sort`, `mark` and `limit` pass them on) and, before any stage starts, rejects a stage that names a field none of the records reaching it carries:
 
 ```console
 $ ls | sort sise
@@ -289,22 +288,6 @@ dependency_graph | traverse "depends_on"
 - inspects `Val::ObjectGraph` root nodes.
 - looks up outgoing edges matching the label.
 - emits new `Val::ObjectGraph` records with updated root node pointers.
-
-### `hash`
-
-hashes incoming raw byte payloads directly and structured values as their JSON
-serialization via the custom fhash family. Blob values are hashed as their raw
-bytes. For an exact digest of a file, pass the file path to the `hash` builtin;
-record-oriented `cat` output is not the original file byte stream. Shell XOF
-output is limited to 1 MiB.
-
-```fsh
-# exact file-byte hash
-hash archive.tar
-
-# per-record hashing (appends `_hash` field to each incoming map)
-$records | hash --per-record -a 256
-```
 
 ---
 

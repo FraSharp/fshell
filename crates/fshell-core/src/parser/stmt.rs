@@ -374,7 +374,6 @@ fn assign_pipeline_heredocs(pipeline: &mut Pipeline, bodies: &mut impl Iterator<
             PipelineStage::Sort { .. }
             | PipelineStage::Count
             | PipelineStage::BoundaryOperator { .. }
-            | PipelineStage::Hash { .. }
             | PipelineStage::FdRedirect { .. } => {}
         }
     }
@@ -632,11 +631,7 @@ impl Parser {
                                 }
                                 self.next_char();
                                 boundaries.push(stages.len());
-                                let saved_subsequent = self.is_subsequent_stage;
-                                self.is_subsequent_stage = true;
-                                let stage_res = self.parse_pipeline_stage();
-                                self.is_subsequent_stage = saved_subsequent;
-                                stages.push(stage_res?);
+                                stages.push(self.parse_pipeline_stage()?);
                                 self.skip_whitespace();
                                 // Consume redirects after this stage (before next pipe or end)
                                 while let Some(write_stage) = self.parse_redirect()? {
@@ -1595,16 +1590,11 @@ impl Parser {
             }
             self.next_char();
             boundaries.push(stages.len());
-            let saved_subsequent = self.is_subsequent_stage;
-            self.is_subsequent_stage = true;
             while let Some(redirect) = self.parse_redirect()? {
                 stages.push(redirect);
                 self.skip_whitespace();
             }
-            let stage_res = self.parse_pipeline_stage();
-            self.is_subsequent_stage = saved_subsequent;
-            let stage = stage_res?;
-            stages.push(stage);
+            stages.push(self.parse_pipeline_stage()?);
             self.skip_whitespace();
             // Consume redirects after this stage (before next pipe or end)
             while let Some(r) = self.parse_redirect()? {
@@ -1980,77 +1970,6 @@ impl Parser {
         }
     }
 
-    pub(crate) fn parse_hash_stage(&mut self) -> Result<PipelineStage, ParseError> {
-        let mut mode = HashMode::Hash256;
-        let mut per_record = false;
-        let mut xof_len = 32;
-
-        self.skip_horizontal_whitespace();
-        while let Some(c) = self.peek() {
-            if c == '|' || c == '\n' || c == ';' || c == ')' || c == '}' || c == ']' {
-                break;
-            }
-            let arg = self.parse_identifier()?;
-            match arg.as_str() {
-                "per-record" | "--per-record" => {
-                    per_record = true;
-                }
-                "-a" | "a" => {
-                    self.skip_horizontal_whitespace();
-                    let algo = self.parse_identifier()?;
-                    match algo.as_str() {
-                        "256" => mode = HashMode::Hash256,
-                        "512" => mode = HashMode::Hash512,
-                        "xof" => mode = HashMode::Xof(xof_len),
-                        other => {
-                            return Err(ParseError::SyntaxError {
-                                message: format!("unknown hash algorithm: {}", other),
-                                span: self.error_span(),
-                            });
-                        }
-                    }
-                }
-                "-o" | "o" => {
-                    self.skip_horizontal_whitespace();
-                    let len_str = self.parse_identifier()?;
-                    if let Ok(len) = len_str.parse::<usize>() {
-                        if len > MAX_HASH_XOF_OUTPUT_BYTES {
-                            return Err(ParseError::SyntaxError {
-                                message: format!(
-                                    "XOF output length exceeds the {} byte shell limit",
-                                    MAX_HASH_XOF_OUTPUT_BYTES
-                                ),
-                                span: self.error_span(),
-                            });
-                        }
-                        xof_len = len;
-                        if let HashMode::Xof(_) = mode {
-                            mode = HashMode::Xof(xof_len);
-                        }
-                    } else {
-                        return Err(ParseError::SyntaxError {
-                            message: format!("invalid XOF output length: {}", len_str),
-                            span: self.error_span(),
-                        });
-                    }
-                }
-                other => {
-                    return Err(ParseError::SyntaxError {
-                        message: format!("unexpected argument for hash stage: {}", other),
-                        span: self.error_span(),
-                    });
-                }
-            }
-            self.skip_horizontal_whitespace();
-        }
-
-        if let HashMode::Xof(_) = mode {
-            mode = HashMode::Xof(xof_len);
-        }
-
-        Ok(PipelineStage::Hash { mode, per_record })
-    }
-
     pub(crate) fn parse_pipeline_stage(&mut self) -> Result<PipelineStage, ParseError> {
         self.skip_whitespace();
         let start = self.pos;
@@ -2159,8 +2078,7 @@ impl Parser {
         match name.as_str() {
             // A reserved pipeline keyword immediately followed by a `-flag` is an
             // external command call, not the built-in stage (e.g. `sort -n`,
-            // `map -x`). `hash` is exempt: its own flags (`-a`, `-o`,
-            // `--per-record`) are part of the stage.
+            // `map -x`).
             "filter" if !has_flag => {
                 self.saw_native_construct = true;
                 let condition =
@@ -2228,10 +2146,6 @@ impl Parser {
             "count" if !has_flag => {
                 self.saw_native_construct = true;
                 Ok(PipelineStage::Count)
-            }
-            "hash" if self.is_subsequent_stage => {
-                self.saw_native_construct = true;
-                self.parse_hash_stage()
             }
             "limit" if !has_flag => {
                 self.saw_native_construct = true;

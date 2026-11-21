@@ -49,7 +49,6 @@ pub fn init(env: &Env) {
     use fshell_core::ResourceHandle;
     env.register_command(&cmd::bind::BIND, cmd::bind::bind_builtin);
     env.register_command(&read::READ, read::read_builtin);
-    env.register_command(&cmd::hash::HASH, cmd::hash::hash_builtin);
     env.register_command(&help::HELP, help::help_builtin);
     env.register_command(&cmd::self_cmd::SELF, cmd::self_cmd::self_builtin);
     env.register_command(&intent::INTENT, intent::intent_builtin);

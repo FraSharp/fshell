@@ -296,35 +296,7 @@ pub enum PipelineStage {
     HereString {
         content: Expr,
     },
-    Hash {
-        mode: HashMode,
-        per_record: bool,
-    },
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum HashMode {
-    Hash256,
-    Hash512,
-    Xof(usize),
-}
-
-impl From<HashMode> for fshell_hash::Mode {
-    fn from(mode: HashMode) -> Self {
-        match mode {
-            HashMode::Hash256 => Self::Fhash256,
-            HashMode::Hash512 => Self::Fhash512,
-            HashMode::Xof(len) => Self::Xof(len),
-        }
-    }
-}
-
-/// Maximum XOF output accepted by shell hash commands and pipeline stages.
-///
-/// The library API remains unbounded for callers that manage allocation limits
-/// themselves. Shell input is user-controlled, so it has a conservative 1 MiB
-/// output cap.
-pub const MAX_HASH_XOF_OUTPUT_BYTES: usize = 1024 * 1024;
 
 /// Supported boundary serialization formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

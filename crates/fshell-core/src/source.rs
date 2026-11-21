@@ -607,20 +607,6 @@ impl Writer {
                 self.push("<<< ");
                 self.expr(content, Pos::Value);
             }
-            PipelineStage::Hash { mode, per_record } => {
-                self.push("hash");
-                match mode {
-                    HashMode::Hash256 => {}
-                    HashMode::Hash512 => self.push(" -a 512"),
-                    HashMode::Xof(length) => {
-                        self.push(" -a xof -o ");
-                        self.push(&length.to_string());
-                    }
-                }
-                if *per_record {
-                    self.push(" --per-record");
-                }
-            }
         }
     }
 
@@ -1882,8 +1868,6 @@ mod tests {
         "ls | limit $n",
         "ls | @json | @yaml | @msgpack | @text | @csv | @table | @bar | @inspect",
         "graph | traverse friends",
-        "cat x | hash | hash -a 512 | hash -a xof -o 64 --per-record",
-        "hash file.txt",
         "ls > out.txt",
         "ls >> out.txt",
         "ls 2> err.txt",

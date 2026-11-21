@@ -1696,16 +1696,6 @@ impl Parser {
         }
     }
 
-    fn parse_next_stage(&mut self, is_first: bool) -> Result<PipelineStage, ParseError> {
-        let saved = self.is_subsequent_stage;
-        if !is_first {
-            self.is_subsequent_stage = true;
-        }
-        let res = self.parse_pipeline_stage();
-        self.is_subsequent_stage = saved;
-        res
-    }
-
     fn try_parse_dollar_var(&mut self) -> Result<Option<Expr>, ParseError> {
         match self.peek() {
             Some('{') => {
@@ -1738,7 +1728,7 @@ impl Parser {
                     span: self.error_span(),
                 });
             }
-            stages.push(self.parse_next_stage(stages.is_empty())?);
+            stages.push(self.parse_pipeline_stage()?);
             self.skip_whitespace();
 
             // Must see | now
@@ -1895,7 +1885,7 @@ impl Parser {
                 self.next_char(); // consume )
                 break;
             }
-            stages.push(self.parse_next_stage(stages.is_empty())?);
+            stages.push(self.parse_pipeline_stage()?);
             self.skip_whitespace();
             // Trailing redirections for this stage, e.g. `>(gzip > out.gz)`.
             while let Some(r) = self.parse_redirect()? {

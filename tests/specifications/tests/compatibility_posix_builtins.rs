@@ -3,7 +3,7 @@
 
 //! POSIX utilities and special built-ins observed through the shell:
 //! `getopts`, `printf`, `test`, `read`, `type`, `alias`, `umask`, `ulimit`,
-//! `shift`, `set`, `eval`, `exit`, `return`, `command`, `unset` and `cd`, the
+//! `shift`, `set`, `eval`, `exit`, `return`, `command`, `unset`, `hash` and `cd`, the
 //! status a special built-in's error ends the shell with, alias substitution,
 //! and `[[ ]]`'s arithmetic comparisons.
 //!
@@ -454,4 +454,11 @@ x=3
 [ x -eq 3 ] 2>/dev/null
 echo "name: $?""##,
     );
+    hash_resets_the_command_cache_and_succeeds: Case::posix(
+        r##"hash -r
+echo "reset: $?"
+echo x | hash -r
+echo "piped: $?""##,
+    )
+    .expect_engine(Engine::Posix);
 }

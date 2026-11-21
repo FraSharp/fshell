@@ -194,7 +194,6 @@ pub fn walk_stage<V: Visit + ?Sized>(visitor: &mut V, stage: &PipelineStage) {
         PipelineStage::Sort { .. }
         | PipelineStage::Count
         | PipelineStage::BoundaryOperator { .. }
-        | PipelineStage::FdRedirect { .. }
-        | PipelineStage::Hash { .. } => {}
+        | PipelineStage::FdRedirect { .. } => {}
     }
 }

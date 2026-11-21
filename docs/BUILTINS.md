@@ -577,14 +577,6 @@ ls | sort size desc
 a leading flag (`sort -n`) makes the stage an external command instead (see
 `PIPELINES.md`). the standalone `sort` builtin sorts its arguments.
 
-### `hash`
-
-`hash FILE...` emits one record per file, its `path` and the fhash digest of
-its bytes as `_hash` (`-a 256|512|xof`, `-o <len>` for xof, at most 1 MiB). a
-file that cannot be read is reported and the rest are still digested. after a
-pipe, `hash` is the stage that digests the stream, or each record with
-`--per-record` (see `LANGUAGE.md`).
-
 ### `read [-r] [-s] [-p PROMPT] [-t SECONDS] [NAME...]`
 
 reads one logical line from the pipeline feeding it, or else from standard input,
