@@ -179,6 +179,8 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "startup::tests::",
     // Signal names and numbers in every spelling `kill` and `trap` accept.
     "signals::tests::",
+    // A script is trusted only by the SHA-256 digest of its exact text.
+    "tests::tests::test_cryptographic_trust_profiles",
 ];
 /// The line editor's own models: what a keystroke does to a list whose rows the
 /// widget windows, how a scroll offset is clamped, what a click on the prompt
