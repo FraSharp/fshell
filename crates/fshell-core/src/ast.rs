@@ -179,6 +179,31 @@ pub enum BinOp {
     Or,
 }
 
+impl BinOp {
+    /// How tightly the operator binds; a higher value binds tighter.
+    pub fn precedence(self) -> u8 {
+        match self {
+            BinOp::Or => 1,
+            BinOp::And => 2,
+            BinOp::Eq
+            | BinOp::Neq
+            | BinOp::Lt
+            | BinOp::Lte
+            | BinOp::Gt
+            | BinOp::Gte
+            | BinOp::ReMatch => 3,
+            BinOp::Add | BinOp::Sub => 4,
+            BinOp::Mul | BinOp::Div => 5,
+        }
+    }
+
+    /// Comparisons share a precedence and do not chain: `a < b < c` is not
+    /// an expression.
+    pub fn is_comparison(self) -> bool {
+        self.precedence() == BinOp::Eq.precedence()
+    }
+}
+
 /// A pipeline of sequential steps.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pipeline {
@@ -310,6 +335,134 @@ pub enum SerializationFormat {
     Bar,
     Inspect,
 }
+
+impl SerializationFormat {
+    /// Every format, in the order documentation and completion list them.
+    pub const ALL: &'static [SerializationFormat] = &[
+        SerializationFormat::Json,
+        SerializationFormat::Yaml,
+        SerializationFormat::MsgPack,
+        SerializationFormat::Text,
+        SerializationFormat::Csv,
+        SerializationFormat::Table,
+        SerializationFormat::Bar,
+        SerializationFormat::Inspect,
+    ];
+
+    /// The word after the `@` that names the format in source.
+    pub const fn name(self) -> &'static str {
+        match self {
+            SerializationFormat::Json => "json",
+            SerializationFormat::Yaml => "yaml",
+            SerializationFormat::MsgPack => "msgpack",
+            SerializationFormat::Text => "text",
+            SerializationFormat::Csv => "csv",
+            SerializationFormat::Table => "table",
+            SerializationFormat::Bar => "bar",
+            SerializationFormat::Inspect => "inspect",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<SerializationFormat> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|format| format.name() == name)
+    }
+
+    pub const fn summary(self) -> &'static str {
+        match self {
+            SerializationFormat::Json => "Decode JSON into values, or encode values as JSON",
+            SerializationFormat::Yaml => {
+                "Decode YAML documents into values, or encode values as YAML"
+            }
+            SerializationFormat::MsgPack => {
+                "Decode MessagePack into values, or encode values as MessagePack bytes"
+            }
+            SerializationFormat::Text => "Read the stream as plain text, or render values as text",
+            SerializationFormat::Csv => "Decode CSV into records, or encode records as CSV",
+            SerializationFormat::Table => "Render records as a terminal table",
+            SerializationFormat::Bar => "Render labelled numbers as a horizontal bar chart",
+            SerializationFormat::Inspect => {
+                "Open records in the interactive inspector at a terminal, a table elsewhere"
+            }
+        }
+    }
+}
+
+/// The words that open a pipeline stage of the language's own, as opposed to
+/// a command call. Each is a command call when a `-flag` follows it, and
+/// `sort` is a stage only before a column word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageKeyword {
+    Filter,
+    Map,
+    Sort,
+    Mark,
+    Count,
+    Limit,
+    Traverse,
+}
+
+impl StageKeyword {
+    pub const ALL: &'static [StageKeyword] = &[
+        StageKeyword::Filter,
+        StageKeyword::Map,
+        StageKeyword::Sort,
+        StageKeyword::Mark,
+        StageKeyword::Count,
+        StageKeyword::Limit,
+        StageKeyword::Traverse,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            StageKeyword::Filter => "filter",
+            StageKeyword::Map => "map",
+            StageKeyword::Sort => "sort",
+            StageKeyword::Mark => "mark",
+            StageKeyword::Count => "count",
+            StageKeyword::Limit => "limit",
+            StageKeyword::Traverse => "traverse",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<StageKeyword> {
+        Self::ALL.iter().copied().find(|stage| stage.name() == name)
+    }
+
+    pub const fn summary(self) -> &'static str {
+        match self {
+            StageKeyword::Filter => "Keep the records a condition holds for",
+            StageKeyword::Map => "Project each record onto named fields",
+            StageKeyword::Sort => "Order records by a field",
+            StageKeyword::Mark => "Annotate lines that match a pattern",
+            StageKeyword::Count => "Count the items in the stream",
+            StageKeyword::Limit => "Keep only the first items of the stream",
+            StageKeyword::Traverse => "Follow an edge label through an object graph",
+        }
+    }
+
+    /// Whether the stage's operands name fields of the records it receives.
+    pub const fn takes_field(self) -> bool {
+        matches!(
+            self,
+            StageKeyword::Filter | StageKeyword::Map | StageKeyword::Sort
+        )
+    }
+}
+
+/// The words the native grammar reserves in statement position. `unsafe`,
+/// `sh`, `posix` and `bash` open a block only before `{`, and are commands
+/// otherwise.
+pub const STATEMENT_KEYWORDS: &[&str] = &[
+    "let", "local", "fn", "match", "try", "catch", "finally", "with", "caps", "unsafe", "break",
+    "continue", "return", "for", "in", "while", "if", "else", "exit", "on", "source", "sh",
+    "posix", "bash", "every",
+];
+
+/// The words that are values: `true`, `false` and `null`.
+pub const LITERAL_KEYWORDS: &[&str] = &["true", "false", "null"];
 
 /// The `catch` half of a `try`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

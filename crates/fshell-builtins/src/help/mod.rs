@@ -9,7 +9,6 @@ use fshell_engine::command::{
     Value, ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
-use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -46,27 +45,23 @@ fn dim(s: &str, color: bool) -> String {
 
 // Data types
 
+mod entry;
 pub mod topics;
 pub mod tui;
-pub use topics::{HelpCategory, HelpExample, HelpFlag, HelpTopic, TOPICS};
+pub use entry::{Entry, entries, find};
+pub use topics::{HelpCategory, HelpTopic, TOPICS};
 
-/// Every topic this binary documents, in listing order.
+/// Every topic that names no command, in listing order.
 pub fn help_topics() -> impl Iterator<Item = &'static HelpTopic> {
     TOPICS.iter()
 }
 
 pub fn find_topic(name: &str) -> Option<&'static HelpTopic> {
     let name_lower = name.trim().to_lowercase();
-    // Legacy alias resolution and grouped-topic shortcuts
     let canonical = match name_lower.as_str() {
         "try" | "catch" => "try-catch",
         "caps" | "with" => "with-caps",
         "if" | "else" => "if",
-        "pushd" | "popd" | "dirs" => "directory-stack",
-        "fs-read" | "fs-write" | "fs-readwrite" => "filesystem-capabilities",
-        "net-connect" | "net-all" => "network-capabilities",
-        "env-read" | "env-write" => "environment-capabilities",
-        "eval_direnv" | "load_env_file" => "direnv",
         "break" | "continue" => "loop-control",
         other => other,
     };
@@ -78,14 +73,25 @@ pub fn find_topic(name: &str) -> Option<&'static HelpTopic> {
     })
 }
 
-pub fn topics_by_category() -> Vec<(HelpCategory, Vec<&'static HelpTopic>)> {
-    let mut map: HashMap<HelpCategory, Vec<&'static HelpTopic>> = HashMap::new();
-    for topic in help_topics() {
-        map.entry(topic.category).or_default().push(topic);
+/// The entries of `env` grouped by category, in category order.
+pub fn entries_by_category(env: &Env) -> Vec<(HelpCategory, Vec<Entry>)> {
+    let mut groups: Vec<(HelpCategory, Vec<Entry>)> = Vec::new();
+    for entry in entries(env) {
+        match groups.iter_mut().find(|(cat, _)| *cat == entry.category()) {
+            Some((_, group)) => group.push(entry),
+            None => groups.push((entry.category(), vec![entry])),
+        }
     }
-    let mut pairs: Vec<_> = map.into_iter().collect();
-    pairs.sort_by_key(|(cat, _)| *cat);
-    pairs
+    groups.sort_by_key(|(cat, _)| *cat);
+    groups
+}
+
+/// The entries of one category.
+fn entries_of(env: &Env, category: HelpCategory) -> Vec<Entry> {
+    entries(env)
+        .into_iter()
+        .filter(|entry| entry.category() == category)
+        .collect()
 }
 
 // Rendering
@@ -93,8 +99,12 @@ pub fn topics_by_category() -> Vec<(HelpCategory, Vec<&'static HelpTopic>)> {
 /// Horizontal rule used in rendered help output.
 const RULE: &str = "────────────────────────────────────────────────";
 
-/// Full detail view: `help <topic>`
-pub fn render_full(topic: &HelpTopic, color: bool) -> String {
+/// Full detail view: `help <name> -v`. A command's is its specification's.
+pub fn render_full(entry: Entry, color: bool) -> String {
+    let topic = match entry {
+        Entry::Command(spec) => return spec.help_text(),
+        Entry::Topic(topic) => topic,
+    };
     let mut buf = String::new();
 
     // Title bar
@@ -146,16 +156,6 @@ pub fn render_full(topic: &HelpTopic, color: bool) -> String {
         buf.push('\n');
     }
 
-    // Flags
-    if !topic.flags.is_empty() {
-        buf.push_str(&yellow("FLAGS", color));
-        buf.push('\n');
-        for f in topic.flags {
-            buf.push_str(&format!("  {}    {}\n", yellow(f.flag, color), f.desc));
-        }
-        buf.push('\n');
-    }
-
     // Related
     if !topic.related.is_empty() {
         buf.push_str(&yellow("RELATED", color));
@@ -170,42 +170,47 @@ pub fn render_full(topic: &HelpTopic, color: bool) -> String {
 }
 
 /// Compact name + summary listing: `help --quick` (or `-q`)
-pub fn render_quick_list(color: bool) -> String {
+pub fn render_quick_list(env: &Env, color: bool) -> String {
     let mut buf = String::new();
-    for topic in help_topics() {
+    for entry in entries(env) {
         buf.push_str(&format!(
             "  {:<20} {}\n",
-            cyan(topic.name, color),
-            dim(topic.summary, color)
+            cyan(entry.name(), color),
+            dim(entry.summary(), color)
         ));
     }
     buf
 }
 
 /// Names-only listing: `help --topics` (or `-t`)
-pub fn render_names_only(_color: bool) -> String {
+pub fn render_names_only(env: &Env) -> String {
+    entries(env)
+        .into_iter()
+        .map(|entry| format!("{}\n", entry.name()))
+        .collect()
+}
+
+/// All entries in full: `help --all`
+pub fn render_all(env: &Env, color: bool) -> String {
     let mut buf = String::new();
-    for topic in help_topics() {
-        buf.push_str(&format!("{}\n", topic.name));
+    for entry in entries(env) {
+        buf.push_str(&render_full(entry, color));
+        if matches!(entry, Entry::Command(_)) {
+            buf.push('\n');
+        }
     }
     buf
 }
 
-/// All topics in full: `help --all`
-pub fn render_all(color: bool) -> String {
+/// Examples-only for an entry: `help <name> --examples`
+pub fn render_examples(entry: Entry, color: bool) -> String {
     let mut buf = String::new();
-    for topic in help_topics() {
-        buf.push_str(&render_full(topic, color));
-    }
-    buf
-}
-
-/// Examples-only for a topic: `help <topic> --examples`
-pub fn render_examples(topic: &HelpTopic, color: bool) -> String {
-    let mut buf = String::new();
-    buf.push_str(&cyan(&format!("{} — {}", topic.name, topic.summary), color));
+    buf.push_str(&cyan(
+        &format!("{} — {}", entry.name(), entry.summary()),
+        color,
+    ));
     buf.push('\n');
-    for ex in topic.examples {
+    for ex in entry.examples() {
         buf.push_str(&format!("  {}\n", cyan(ex.input, color)));
         buf.push_str(&format!("    {}\n", dim(ex.explanation, color)));
     }
@@ -213,14 +218,13 @@ pub fn render_examples(topic: &HelpTopic, color: bool) -> String {
 }
 
 /// Category index: `help` with no arguments
-pub fn render_category_index(color: bool) -> String {
+pub fn render_category_index(env: &Env, color: bool) -> String {
     let mut buf = String::new();
-    let by_cat = topics_by_category();
 
-    for (cat, topics) in &by_cat {
+    for (cat, entries) in &entries_by_category(env) {
         buf.push_str(&format!(
             "  {:<15} {}",
-            cyan(&format!("{} ({})", cat.header(), topics.len()), color),
+            cyan(&format!("{} ({})", cat.header(), entries.len()), color),
             cat.description(),
         ));
         buf.push('\n');
@@ -236,19 +240,17 @@ pub fn render_category_index(color: bool) -> String {
 }
 
 /// Filtered topic listing by category: `help --category builtin`
-pub fn render_category_filtered(category: HelpCategory, color: bool) -> String {
+pub fn render_category_filtered(env: &Env, category: HelpCategory, color: bool) -> String {
     let mut buf = String::new();
     buf.push_str(&yellow(category.header(), color));
     buf.push('\n');
 
-    for topic in help_topics() {
-        if topic.category == category {
-            buf.push_str(&format!(
-                "  {:<12} {}\n",
-                cyan(topic.name, color),
-                topic.summary
-            ));
-        }
+    for entry in entries_of(env, category) {
+        buf.push_str(&format!(
+            "  {:<12} {}\n",
+            cyan(entry.name(), color),
+            entry.summary()
+        ));
     }
     buf.push('\n');
     buf.push_str(&dim("  help <topic> for details (-v for full)", color));
@@ -257,27 +259,25 @@ pub fn render_category_filtered(category: HelpCategory, color: bool) -> String {
 }
 
 /// Compact topic listing for a single category: `help <category>`
-pub fn render_category_topics(category: HelpCategory, color: bool) -> String {
+pub fn render_category_topics(env: &Env, category: HelpCategory, color: bool) -> String {
     let mut buf = String::new();
     buf.push_str(&yellow(category.header(), color));
     buf.push('\n');
 
-    let by_cat = topics_by_category();
-    let topics = by_cat.iter().find(|(c, _)| *c == category).map(|(_, t)| t);
-
-    if let Some(topics) = topics {
-        for topic in topics {
+    let entries = entries_of(env, category);
+    if !entries.is_empty() {
+        for entry in &entries {
             buf.push_str(&format!(
                 "  {:<12} {}\n",
-                cyan(topic.name, color),
-                topic.summary
+                cyan(entry.name(), color),
+                entry.summary()
             ));
         }
         buf.push('\n');
         buf.push_str(&dim(
             &format!(
                 "help <topic> for details (-v for full) · {} total",
-                topics.len()
+                entries.len()
             ),
             color,
         ));
@@ -298,8 +298,13 @@ pub fn category_from_str(s: &str) -> Option<HelpCategory> {
     }
 }
 
-/// Compact card view: `help <topic>` (without -v)
-pub fn render_compact(topic: &HelpTopic, color: bool) -> String {
+/// Compact card view: `help <name>` (without -v). A command's is its
+/// specification's.
+pub fn render_compact(entry: Entry, color: bool) -> String {
+    let topic = match entry {
+        Entry::Command(spec) => return spec.help_text(),
+        Entry::Topic(topic) => topic,
+    };
     let mut buf = String::new();
 
     // Title line
@@ -319,32 +324,13 @@ pub fn render_compact(topic: &HelpTopic, color: bool) -> String {
     }
 
     // Short description (first 3 lines max)
-    let desc: Vec<&str> = topic.description.lines().collect();
-    let desc_short: Vec<&&str> = desc.iter().take(3).collect();
-    for line in &desc_short {
+    for line in topic.description.lines().take(3) {
         buf.push_str(&format!("  {}\n", line));
     }
     buf.push('\n');
 
-    // Flags (up to 5, with overflow hint)
-    if !topic.flags.is_empty() {
-        let shown = topic.flags.iter().take(5).collect::<Vec<_>>();
-        for f in &shown {
-            buf.push_str(&format!("  {}    {}\n", yellow(f.flag, color), f.desc));
-        }
-        if topic.flags.len() > 5 {
-            buf.push_str(&format!(
-                "  {}  … and {} more\n",
-                dim("...", color),
-                topic.flags.len() - 5
-            ));
-        }
-        buf.push('\n');
-    }
-
     // Examples (at most 2)
-    let examples_shown = topic.examples.iter().take(2);
-    for ex in examples_shown {
+    for ex in topic.examples.iter().take(2) {
         buf.push_str(&format!("  {}\n", cyan(ex.input, color)));
         buf.push_str(&format!("    {}\n", dim(ex.explanation, color)));
     }
@@ -362,21 +348,27 @@ pub fn render_compact(topic: &HelpTopic, color: bool) -> String {
     buf
 }
 
-/// Search across all topics: `help --search <text>`
-/// Returns (formatted_text, found_any)
-pub fn render_search_results(text: &str, color: bool) -> (String, bool) {
-    let text_lower = text.to_lowercase();
-    let mut results: Vec<(&HelpTopic, &str)> = Vec::new();
-
-    for topic in help_topics() {
-        if topic.name.to_lowercase().contains(&text_lower) {
-            results.push((topic, "name"));
-        } else if topic.summary.to_lowercase().contains(&text_lower) {
-            results.push((topic, "summary"));
-        } else if topic.description.to_lowercase().contains(&text_lower) {
-            results.push((topic, "description"));
-        }
+/// Whether `entry` mentions `text` (any case), and where first.
+fn match_in(entry: Entry, text: &str) -> Option<&'static str> {
+    let text = text.to_lowercase();
+    if entry.name().to_lowercase().contains(&text) {
+        Some("name")
+    } else if entry.summary().to_lowercase().contains(&text) {
+        Some("summary")
+    } else if entry.description().to_lowercase().contains(&text) {
+        Some("description")
+    } else {
+        None
     }
+}
+
+/// Search across all entries: `help --search <text>`
+/// Returns (formatted_text, found_any)
+pub fn render_search_results(env: &Env, text: &str, color: bool) -> (String, bool) {
+    let results: Vec<(Entry, &str)> = entries(env)
+        .into_iter()
+        .filter_map(|entry| match_in(entry, text).map(|place| (entry, place)))
+        .collect();
 
     if results.is_empty() {
         return (
@@ -389,17 +381,16 @@ pub fn render_search_results(text: &str, color: bool) -> (String, bool) {
     }
 
     let mut buf = format!("Results for \"{}\":\n", text);
-    for (topic, match_type) in &results {
-        let tag = match *match_type {
+    for (entry, place) in &results {
+        let tag = match *place {
             "name" => cyan("(exact)", color),
             "summary" => dim("(summary)", color),
-            "description" => dim("(description)", color),
-            _ => unreachable!(),
+            _ => dim("(description)", color),
         };
         buf.push_str(&format!(
             "  {:<12} {}  {}\n",
-            cyan(topic.name, color),
-            topic.summary,
+            cyan(entry.name(), color),
+            entry.summary(),
             tag,
         ));
     }
@@ -598,23 +589,23 @@ fn help_flags(args: &Arguments) -> HelpFlags {
     }
 }
 
-/// Return a filtered list of topics matching a category or search.
-fn filter_topics_by(
+/// The entries of a category that mention `search_text`.
+fn filter_entries_by(
+    env: &Env,
     category: Option<HelpCategory>,
     search_text: Option<&str>,
-) -> Vec<&'static HelpTopic> {
-    help_topics()
-        .filter(|t| {
-            let cat_ok = category.is_none_or(|c| t.category == c);
-            let search_ok = search_text.is_none_or(|q| {
-                let q = q.to_lowercase();
-                t.name.to_lowercase().contains(&q)
-                    || t.summary.to_lowercase().contains(&q)
-                    || t.description.to_lowercase().contains(&q)
-            });
-            cat_ok && search_ok
+) -> Vec<Entry> {
+    entries(env)
+        .into_iter()
+        .filter(|entry| {
+            category.is_none_or(|c| entry.category() == c)
+                && search_text.is_none_or(|q| match_in(*entry, q).is_some())
         })
         .collect()
+}
+
+fn records(entries: Vec<Entry>) -> Val {
+    Val::List(entries.into_iter().map(Entry::to_val).collect())
 }
 
 // Help builtin handler
@@ -653,37 +644,17 @@ pub fn help_builtin(
 
     if is_structured {
         let val = if let Some(ref text) = flags.search {
-            let list: Vec<Val> = filter_topics_by(flags.category, Some(text))
-                .iter()
-                .map(|t| t.to_val())
-                .collect();
-            Val::List(list)
+            records(filter_entries_by(env, flags.category, Some(text)))
         } else if let Some(ref name) = flags.topic {
-            if let Some(spec) = env.command_spec(name) {
-                spec_val(spec)
-            } else if let Some(topic) = find_topic(name) {
-                topic.to_val()
+            if let Some(entry) = find(env, name) {
+                entry.to_val()
             } else if let Some(category) = category_from_str(name) {
-                let list: Vec<Val> = help_topics()
-                    .filter(|t| t.category == category)
-                    .map(|t| t.to_val())
-                    .collect();
-                Val::List(list)
+                records(entries_of(env, category))
             } else {
-                // search fallback
-                let list: Vec<Val> = filter_topics_by(flags.category, Some(name))
-                    .iter()
-                    .map(|t| t.to_val())
-                    .collect();
-                Val::List(list)
+                records(filter_entries_by(env, flags.category, Some(name)))
             }
         } else {
-            // No topic or search query — optionally filtered by category
-            let list: Vec<Val> = filter_topics_by(flags.category, None)
-                .iter()
-                .map(|t| t.to_val())
-                .collect();
-            Val::List(list)
+            records(filter_entries_by(env, flags.category, None))
         };
 
         tokio::spawn(async move {
@@ -692,83 +663,59 @@ pub fn help_builtin(
         return Ok(());
     }
 
+    let unknown =
+        |name: &str| format!("No help entry for '{name}'. Try 'help' for available topics.\n");
     let help_text = if flags.all {
-        render_all(color)
+        render_all(env, color)
     } else if flags.topics {
-        // --topics / -t: names only
-        if let Some(category) = flags.category {
-            let names: Vec<&str> = help_topics()
-                .filter(|t| t.category == category)
-                .map(|t| t.name)
-                .collect();
-            names.join("\n") + "\n"
-        } else {
-            render_names_only(color)
+        match flags.category {
+            Some(category) => entries_of(env, category)
+                .into_iter()
+                .map(|entry| format!("{}\n", entry.name()))
+                .collect(),
+            None => render_names_only(env),
         }
     } else if flags.quick {
-        // --quick / -q: name + summary
-        if let Some(category) = flags.category {
-            let mut buf = String::new();
-            for t in help_topics() {
-                if t.category == category {
-                    buf.push_str(&format!(
+        match flags.category {
+            Some(category) => entries_of(env, category)
+                .into_iter()
+                .map(|entry| {
+                    format!(
                         "  {:<20} {}\n",
-                        cyan(t.name, color),
-                        dim(t.summary, color)
-                    ));
-                }
-            }
-            buf
-        } else {
-            render_quick_list(color)
+                        cyan(entry.name(), color),
+                        dim(entry.summary(), color)
+                    )
+                })
+                .collect(),
+            None => render_quick_list(env, color),
         }
     } else if let Some(ref search_text) = flags.search {
-        render_search_results(search_text, color).0
+        render_search_results(env, search_text, color).0
     } else if let Some(ref name) = flags.topic {
         if flags.examples {
-            match find_topic(name) {
-                Some(topic) => render_examples(topic, color),
-                None => format!(
-                    "No help entry for '{}'. Try 'help' for available topics.\n",
-                    name
-                ),
-            }
+            find(env, name).map_or_else(|| unknown(name), |entry| render_examples(entry, color))
         } else if flags.verbose {
-            match find_topic(name) {
-                Some(topic) => render_full(topic, color),
-                None => format!(
-                    "No help entry for '{}'. Try 'help' for available topics.\n",
-                    name
-                ),
-            }
+            find(env, name).map_or_else(|| unknown(name), |entry| render_full(entry, color))
         } else {
-            // A command's specification, then a topic, then a category,
-            // then a search.
-            match (env.command_spec(name), find_topic(name)) {
-                (Some(spec), _) => spec.help_text(),
-                (None, Some(topic)) => render_compact(topic, color),
-                (None, None) => match category_from_str(name) {
-                    Some(category) => render_category_topics(category, color),
+            match find(env, name) {
+                Some(entry) => render_compact(entry, color),
+                None => match category_from_str(name) {
+                    Some(category) => render_category_topics(env, category, color),
                     None => {
-                        // Fallback: search and suggest
-                        let (result, found) = render_search_results(name, color);
+                        let (result, found) = render_search_results(env, name, color);
                         if found {
                             format!("No topic named '{}'.\n{}\n", name, result)
                         } else {
-                            format!(
-                                "No help entry for '{}'. Try 'help' for available topics.\n",
-                                name
-                            )
+                            unknown(name)
                         }
                     }
                 },
             }
         }
     } else if let Some(category) = flags.category {
-        // --category without a topic name
-        render_category_filtered(category, color)
+        render_category_filtered(env, category, color)
     } else {
-        render_category_index(color)
+        render_category_index(env, color)
     };
 
     // Decide on pager vs direct output
@@ -791,65 +738,6 @@ pub fn help_builtin(
     Ok(())
 }
 
-/// A command's specification as a topic record.
-fn spec_val(spec: &CommandSpec) -> Val {
-    let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
-    for (key, value) in [
-        ("name", spec.name.to_string()),
-        ("category", "builtin".to_string()),
-        ("category_label", HelpCategory::Builtin.label().to_string()),
-        ("summary", spec.summary.to_string()),
-        ("description", spec.description.to_string()),
-        ("syntax", spec.synopsis()),
-    ] {
-        map.insert(ustr::ustr(key), Val::String(value));
-    }
-    let flags = spec.signature.flags.iter().map(|flag| {
-        let spellings: Vec<String> = flag
-            .short
-            .map(|short| format!("-{short}"))
-            .into_iter()
-            .chain(flag.long.map(|long| format!("--{long}")))
-            .collect();
-        let mut entry = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
-        entry.insert(ustr::ustr("flag"), Val::String(spellings.join(", ")));
-        entry.insert(
-            ustr::ustr("desc"),
-            Val::String(flag.description.to_string()),
-        );
-        Val::Map(entry)
-    });
-    map.insert(
-        ustr::ustr("examples"),
-        Val::List(
-            spec.examples
-                .iter()
-                .map(|example| {
-                    let mut entry =
-                        fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
-                    entry.insert(ustr::ustr("input"), Val::String(example.input.to_string()));
-                    entry.insert(
-                        ustr::ustr("explanation"),
-                        Val::String(example.explanation.to_string()),
-                    );
-                    Val::Map(entry)
-                })
-                .collect(),
-        ),
-    );
-    map.insert(ustr::ustr("flags"), Val::List(flags.collect()));
-    map.insert(
-        ustr::ustr("related"),
-        Val::List(
-            spec.related
-                .iter()
-                .map(|name| Val::String(name.to_string()))
-                .collect(),
-        ),
-    );
-    Val::Map(map)
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -858,10 +746,15 @@ fn spec_val(spec: &CommandSpec) -> Val {
 mod tests {
     use super::*;
 
+    fn registered() -> Env {
+        let env = Env::for_command();
+        crate::init(&env);
+        env
+    }
+
     #[test]
     fn test_help_rendering_no_color() {
-        let topic = &TOPICS[0];
-        let rendered = render_compact(topic, false);
+        let rendered = render_compact(Entry::Topic(&TOPICS[0]), false);
         assert!(
             !rendered.contains("\x1b["),
             "Rendered compact output should not contain ANSI escape codes: {:?}",
@@ -871,43 +764,78 @@ mod tests {
 
     #[test]
     fn test_tui_fuzzy_matching() {
-        let matches = tui::get_matching_topics("filt");
-        let names: Vec<&str> = matches.iter().map(|t| t.name).collect();
+        let env = registered();
+        let matches = tui::get_matching_entries(&env, "filt");
+        let names: Vec<&str> = matches.iter().map(|entry| entry.name()).collect();
         assert!(names.contains(&"filter"), "Should contain 'filter'");
-        assert!(names.contains(&"head"), "Should contain 'head'");
-        assert!(names.contains(&"tail"), "Should contain 'tail'");
         assert_eq!(names[0], "filter");
     }
 
     #[test]
     fn test_render_names_only() {
-        let rendered = render_names_only(false);
+        let rendered = render_names_only(&registered());
         assert!(rendered.contains("ls\n"));
         assert!(rendered.contains("filter\n"));
         assert!(!rendered.contains(" — "));
     }
 
     #[test]
-    fn test_render_compact_shows_flags() {
-        let ls = find_topic("ls").unwrap();
-        let rendered = render_compact(ls, false);
-        assert!(rendered.contains("-a"));
-        assert!(rendered.contains("-v"));
+    fn a_command_is_rendered_from_its_specification() {
+        let env = registered();
+        let ls = find(&env, "ls").unwrap();
+        let spec = env.command_spec("ls").unwrap();
+        for rendered in [render_compact(ls, false), render_full(ls, false)] {
+            assert_eq!(rendered, spec.help_text());
+        }
+        assert!(
+            render_examples(ls, false).starts_with(&format!("ls — {}\n", spec.summary)),
+            "{}",
+            render_examples(ls, false)
+        );
     }
 
     #[test]
     fn test_render_category_filtered() {
-        let rendered = render_category_filtered(HelpCategory::Pipeline, false);
+        let rendered = render_category_filtered(&registered(), HelpCategory::Pipeline, false);
         assert!(rendered.contains("filter"));
         assert!(rendered.contains("map"));
         assert!(!rendered.contains("BUILTINS"));
     }
 
     #[test]
-    fn test_filter_topics_by() {
-        let results = filter_topics_by(Some(HelpCategory::Security), None);
+    fn test_filter_entries_by() {
+        let results = filter_entries_by(&registered(), Some(HelpCategory::Security), None);
         assert!(!results.is_empty());
-        assert!(results.iter().all(|t| t.category == HelpCategory::Security));
+        assert!(
+            results
+                .iter()
+                .all(|entry| entry.category() == HelpCategory::Security)
+        );
+    }
+
+    #[test]
+    fn every_command_is_listed_once_and_before_the_topics() {
+        let env = registered();
+        let listed = entries(&env);
+        let names: Vec<&str> = listed.iter().map(|entry| entry.name()).collect();
+        for spec in env.command_specs() {
+            assert_eq!(
+                names.iter().filter(|name| **name == spec.name).count(),
+                1,
+                "{}",
+                spec.name
+            );
+        }
+        let first_topic = listed
+            .iter()
+            .position(|entry| matches!(entry, Entry::Topic(_)))
+            .unwrap();
+        assert!(
+            listed[..first_topic]
+                .iter()
+                .all(|entry| matches!(entry, Entry::Command(_)))
+        );
+        assert!(names[..first_topic].is_sorted());
     }
 
     #[test]

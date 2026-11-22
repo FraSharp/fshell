@@ -259,33 +259,6 @@ compatibility_cases! {
         0,
     )
     .tree(&[("haystack.txt", "a needle\nb\nneedle c\n")]);
-    // `help group-by` documents an aggregation builtin that is not registered.
-    group_by_aggregates_records_by_a_key: Case::native(
-        "let items = [{id: 1, category: \"A\"}, {id: 2, category: \"B\"}, {id: 3, category: \"A\"}]; \
-         $items | group-by category | @json",
-        "{\"A\":[{\"category\":\"A\",\"id\":1},{\"category\":\"A\",\"id\":3}],\"B\":[{\"category\":\"B\",\"id\":2}]}\n",
-        0,
-    )
-    .known_failure(
-        "group-by-not-registered",
-        "`help group-by` documents the builtin, but no handler is registered, \
-         so the name is an unknown command",
-        &[Engine::Native],
-    );
-    // `help join` documents an inner join of two record lists on a key.
-    join_merges_records_that_share_a_key: Case::native(
-        "let people = [{id: 1, name: \"Alice\"}, {id: 2, name: \"Bob\"}]; \
-         let roles = [{id: 1, role: \"Admin\"}, {id: 3, role: \"User\"}]; \
-         $people | join $roles id | @json",
-        "{\"id\":1,\"name\":\"Alice\",\"role\":\"Admin\"}\n",
-        0,
-    )
-    .known_failure(
-        "join-not-registered",
-        "`help join` documents the builtin, but no handler is registered, so \
-         `join` resolves to the external join(1) utility",
-        &[Engine::Native],
-    );
     // `json` takes a path: `.name` selects a field, `[n]` an element and
     // `[]` every element; a path that names nothing selects null.
     json_query_selects_fields_and_iterates_arrays: Case::native(

@@ -113,11 +113,12 @@ fn listing_docs_over_twenty_kilobytes() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     // The sizes the README's table quotes, so the block is reproduced exactly.
     for (name, size) in [
-        ("LANGUAGE.md", 37898),
-        ("PERFORMANCE-AUDIT.md", 31129),
-        ("ARCHITECTURE.md", 25986),
-        ("BUILTINS.md", 21540),
-        ("PIPELINES.md", 16477),
+        ("LANGUAGE.md", 42024),
+        ("BUILTINS.md", 36543),
+        ("PERFORMANCE-AUDIT.md", 31087),
+        ("ARCHITECTURE.md", 30113),
+        ("PIPELINES.md", 21430),
+        ("POSIX-COMPATIBILITY.md", 19339),
     ] {
         fixture.create_file(format!("docs/{name}"), &vec![b'x'; size])?;
     }
@@ -131,10 +132,11 @@ fn listing_docs_over_twenty_kilobytes() -> io::Result<()> {
         "\
 | name                 | size  |
 |----------------------|-------|
-| LANGUAGE.md          | 37898 |
-| PERFORMANCE-AUDIT.md | 31129 |
-| ARCHITECTURE.md      | 25986 |
-| BUILTINS.md          | 21540 |
+| LANGUAGE.md          | 42024 |
+| BUILTINS.md          | 36543 |
+| PERFORMANCE-AUDIT.md | 31087 |
+| ARCHITECTURE.md      | 30113 |
+| PIPELINES.md         | 21430 |
 
 "
     );

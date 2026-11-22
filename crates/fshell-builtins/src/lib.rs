@@ -1097,7 +1097,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_help_builtin_no_args() {
-        let mut env = Env::new();
+        let mut env = init_test_env();
         env.is_last_stage = true;
         let (tx, mut rx) = mpsc::channel(100);
         let res = run_help(&env, vec![], tx.clone().into());
@@ -1112,7 +1112,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_help_builtin_topic() {
-        let mut env = Env::new();
+        let mut env = init_test_env();
         env.is_last_stage = true;
         let (tx, mut rx) = mpsc::channel(100);
         let res = run_help(&env, vec![Val::String("ls".to_string())], tx.clone().into());
@@ -1127,7 +1127,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_help_builtin_pipeline_auto_structured() {
-        let mut env = Env::new();
+        let mut env = init_test_env();
         env.is_last_stage = false; // Simulated pipeline stage
 
         // 1. Pipe help without args -> auto structured list
@@ -1175,7 +1175,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_help_builtin_structured() {
-        let env = Env::new();
+        let env = init_test_env();
 
         // 1. All topics structured (using --structured)
         {
@@ -1323,26 +1323,27 @@ mod tests {
 
     #[tokio::test]
     async fn test_help_render_quick_list() {
-        let topics: Vec<_> = help::help_topics().collect();
-        assert!(!topics.is_empty(), "Should have at least one topic");
+        let env = init_test_env();
+        assert!(!help::entries(&env).is_empty(), "Should have entries");
 
-        let ls = help::find_topic("ls");
-        assert!(ls.is_some(), "Should find 'ls' topic");
-        assert_eq!(ls.unwrap().name, "ls");
+        let ls = help::find(&env, "ls");
+        assert!(ls.is_some(), "Should find 'ls'");
+        assert_eq!(ls.unwrap().name(), "ls");
 
-        let rendered = help::render_quick_list(true);
+        let rendered = help::render_quick_list(&env, true);
         assert!(rendered.contains("ls"));
         assert!(rendered.contains("filter"));
     }
 
     #[tokio::test]
     async fn test_help_render_full() {
-        let ls = help::find_topic("ls").unwrap();
+        let env = init_test_env();
+        let ls = help::find(&env, "ls").unwrap();
         let rendered = help::render_full(ls, true);
         assert!(rendered.contains("ls"), "Should contain topic name");
         assert!(
-            rendered.contains("List directory"),
-            "Should contain description"
+            rendered.contains(env.command_spec("ls").unwrap().summary),
+            "Should contain the summary"
         );
     }
 

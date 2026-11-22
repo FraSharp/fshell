@@ -21,7 +21,9 @@ pub use self::types::*;
 use crate::fuzzy;
 use crate::history;
 use fshell_core::lock::Mutex;
+use fshell_core::{SerializationFormat, StageKeyword};
 use fshell_engine::Env;
+use fshell_engine::command::CommandSpec;
 
 /// The frecency database's directories by score, as of the file's version.
 struct FrecencySnapshot {
@@ -116,101 +118,72 @@ pub const COMMON_EXTERNAL_COMMANDS: &[(&str, &str)] = &[
     ("journalctl", "Query systemd journal"),
 ];
 
-/// Rich description for builtins and common external commands.
-pub fn command_description(cmd: &str) -> Option<&'static str> {
-    let builtin_desc = match cmd {
-        "abs" => Some("Return absolute value of a number"),
-        "round" => Some("Round a number to nearest integer"),
-        "floor" => Some("Round a number down to nearest integer"),
-        "ceil" => Some("Round a number up to nearest integer"),
-        "pow" => Some("Raise a number to a power"),
-        "min" => Some("Return the minimum of two or more values"),
-        "max" => Some("Return the maximum of two or more values"),
-        "which" => Some("Locate a command on PATH"),
-        "graph" => Some("Render a capability graph"),
-        "caps-profile" => Some("Show capability profile for current session"),
-        "ls" => Some("List directories and files under active capabilities"),
-        "cd" => Some("Change current working directory and update PWD grants"),
-        "z" => Some("Jump to a directory using frecency"),
-        "zi" => Some("Interactive frecency directory picker"),
-        "head" => Some("Show first N lines or items"),
-        "tail" => Some("Show last N lines or items"),
-        "uniq" => Some("Remove duplicate adjacent lines"),
-        "join" => Some("Join lines or CSV fields"),
-        "jobs" => Some("Display active background tasks and status"),
-        "fg" => Some("Resume background tasks in foreground"),
-        "bg" => Some("Resume suspended tasks in background"),
-        "export" => Some("Set shell environment variables"),
-        "env" => Some("Print shell environment variables"),
-        "help" => Some("Display global reference or detailed command information"),
-        "pwd" => Some("Print current working directory"),
-        "echo" => Some("Print arguments to stdout"),
-        "cat" => Some("Concatenate and print files"),
-        "touch" => Some("Create empty files or update timestamps"),
-        "mkdir" => Some("Create directories"),
-        "rm" => Some("Remove files or directories"),
-        "cp" => Some("Copy files or directories"),
-        "mv" => Some("Move or rename files or directories"),
-        "clear" => Some("Clear the terminal screen"),
-        "wrap" => Some("Wrap text to a given width"),
-        "type" => Some("Display type information for a value"),
-        "strict" => Some("Run a command under strict capability enforcement"),
-        "reload" => Some("Reload the shell configuration"),
-        "alias" => Some("Create or list command aliases"),
-        "history" => Some("Search, filter, and query SQLite command history"),
-        "hook" => Some("Register or list shell hooks"),
-        "group-by" => Some("Group pipeline items by a key"),
-        _ => None,
-    };
-    builtin_desc.or_else(|| {
-        COMMON_EXTERNAL_COMMANDS
-            .iter()
-            .find(|(name, _)| *name == cmd)
-            .map(|(_, desc)| *desc)
-    })
+/// What a common external program does. A builtin is described by its
+/// specification and never by this table.
+pub fn external_description(cmd: &str) -> Option<&'static str> {
+    COMMON_EXTERNAL_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == cmd)
+        .map(|(_, desc)| *desc)
 }
 
-/// Declarative flag metadata for builtin commands.
-pub fn builtin_flags(cmd: &str) -> &'static [(&'static str, &'static str)] {
-    match cmd {
-        "ls" => &[
-            ("-v", "Verbose: include permissions field"),
-            ("-a", "Include hidden entries"),
-        ],
-        "history" => &[
-            ("-i", "Explicitly open the interactive search TUI"),
-            (
-                "--interactive",
-                "Explicitly open the interactive search TUI",
-            ),
-            ("--stats", "Display database command statistics"),
-            ("--cwd", "Filter by current directory"),
-            ("--session", "Filter by current terminal session ID"),
-            (
-                "--global",
-                "Clear CWD/session filters to query global history",
-            ),
-            ("--host", "Filter by current machine hostname"),
-            ("--exit", "Filter by execution exit code"),
-            ("--limit", "Limit number of returned pipeline entries"),
-        ],
-        "help" => &[
-            ("-a", "Display all help topics in full"),
-            ("-q", "Compact listing (name + summary per topic)"),
-            ("-t", "List topic names only"),
-            ("-e", "Show examples only for a topic"),
-            ("-v", "Show full detail for a topic"),
-            ("--search", "Search help topics by keyword"),
-        ],
-        "head" => &[("-n", "Number of lines/items to output (default 10)")],
-        "tail" => &[("-n", "Number of lines/items to output (default 10)")],
-        "reload" => &[
-            ("--full", "Full process handoff with state preservation"),
-            ("--build", "Rebuild the shell from source before reloading"),
-            ("-b", "Rebuild the shell from source before reloading"),
-        ],
-        _ => &[],
+/// The words that open a pipeline stage of the language's own, each with
+/// what it does: the stage keywords, then the `@` boundary formats.
+fn pipeline_operators() -> impl Iterator<Item = (String, &'static str)> {
+    let stages = StageKeyword::ALL
+        .iter()
+        .map(|stage| (stage.name().to_string(), stage.summary()));
+    let formats = SerializationFormat::ALL
+        .iter()
+        .map(|format| (format!("@{}", format.name()), format.summary()));
+    stages.chain(formats)
+}
+
+/// The completion of a builtin's name, described by its specification.
+pub(crate) fn builtin_candidate(env: &Env, name: &str, span: TextSpan) -> CompletionCandidate {
+    let candidate = CompletionCandidate::new(name, CompletionKind::Builtin, span);
+    match env.command_spec(name) {
+        Some(spec) => candidate.with_description(spec.summary),
+        None => candidate,
     }
+}
+
+/// The options `spec` takes, as the spellings completion offers: each short
+/// and long form and each long alias. When a word names one of its
+/// subcommands, those are the subcommand's options.
+fn spec_flag_candidates(
+    spec: &'static CommandSpec,
+    arguments: &[&str],
+    span: TextSpan,
+) -> Vec<CompletionCandidate> {
+    let mut spec = spec;
+    while let Some(sub) = arguments.iter().find_map(|word| {
+        spec.signature
+            .subcommands
+            .iter()
+            .find(|sub| sub.names().any(|name| name == *word))
+    }) {
+        spec = sub;
+    }
+    spec.signature
+        .flags
+        .iter()
+        .flat_map(|flag| {
+            flag.short
+                .map(|short| format!("-{short}"))
+                .into_iter()
+                .chain(
+                    flag.long
+                        .iter()
+                        .chain(flag.aliases)
+                        .map(|long| format!("--{long}")),
+                )
+                .map(move |spelling| {
+                    CompletionCandidate::new(spelling, CompletionKind::Flag, span)
+                        .with_description(flag.description)
+                })
+        })
+        .collect()
 }
 
 impl FshellCompleter {
@@ -381,27 +354,10 @@ impl FshellCompleter {
             let downstream_trimmed = downstream.trim_start();
 
             if downstream_trimmed.is_empty() {
-                let pipe_ops = [
-                    ("filter ", "Filter pipeline items"),
-                    ("map ", "Map/transform pipeline items"),
-                    ("sort ", "Sort pipeline items"),
-                    ("grep ", "Grep text within pipeline items"),
-                    ("count ", "Count pipeline items"),
-                    ("limit ", "Limit pipeline output"),
-                    ("@json ", "Serialize/Deserialize JSON boundary"),
-                    ("@yaml ", "Serialize/Deserialize YAML boundary"),
-                    ("@msgpack ", "Serialize/Deserialize MsgPack boundary"),
-                    ("@text ", "Serialize to text boundary"),
-                    ("@csv ", "Parse or emit CSV data"),
-                    ("@table ", "Render structured data as an ASCII table"),
-                    ("@bar ", "Render numeric data as a bar chart"),
-                    ("@inspect ", "Open interactive fullscreen data inspector"),
-                ];
-                return pipe_ops
-                    .into_iter()
+                return pipeline_operators()
                     .map(|(op, desc)| {
                         CompletionCandidate::new(
-                            op,
+                            format!("{op} "),
                             CompletionKind::PipeOperator,
                             TextSpan::new(pos, pos),
                         )
@@ -410,16 +366,20 @@ impl FshellCompleter {
                     .collect();
             }
 
-            // Only these stages name a record field: `filter` tests one, `map`
-            // projects some and `sort` orders by one. `grep` and `mark` take a
-            // pattern, `limit` and `count` take a number, `traverse` an edge.
-            let field_stages = ["filter", "map", "sort"];
-            for stage in field_stages {
-                if let Some(stage_suffix) = downstream_trimmed.strip_prefix(stage)
-                    && (stage_suffix.is_empty() || stage_suffix.starts_with(' '))
-                {
+            // Only some stages name a record field: `filter` tests one, `map`
+            // projects some and `sort` orders by one. The others take a pattern,
+            // a number or an edge, which have no candidates to offer, and
+            // falling through would suggest command names in the middle of a
+            // pipeline.
+            if let Some((stage, suffix)) = StageKeyword::ALL.iter().find_map(|stage| {
+                downstream_trimmed
+                    .strip_prefix(stage.name())
+                    .map(|suffix| (*stage, suffix))
+            }) {
+                if stage.takes_field() && (suffix.is_empty() || suffix.starts_with(' ')) {
                     let typed = if starting_new_arg { "" } else { last_word };
                     let word_start = pos.saturating_sub(typed.len());
+                    let stage = stage.name();
                     return get_upstream_keys(upstream, &self.env)
                         .into_iter()
                         .filter(|field| field.starts_with(typed))
@@ -433,39 +393,25 @@ impl FshellCompleter {
                         })
                         .collect();
                 }
-            }
-
-            // A stage that takes a pattern or a number has no candidates to
-            // offer, and falling through would suggest command names in the
-            // middle of a pipeline.
-            for stage in ["grep", "mark", "limit", "count", "traverse"] {
-                if downstream_trimmed
-                    .strip_prefix(stage)
-                    .is_some_and(|suffix| suffix.starts_with(' '))
-                {
+                if !stage.takes_field() && suffix.starts_with(' ') {
                     return Vec::new();
                 }
             }
 
-            let all_ops = [
-                "filter", "map", "sort", "grep", "count", "limit", "explore", "chart", "@json",
-                "@yaml", "@msgpack", "@text", "@csv", "@table", "@bar", "@inspect",
-            ];
             if !downstream_trimmed.is_empty() {
-                let partial = all_ops
-                    .iter()
-                    .filter(|op| op.starts_with(downstream_trimmed))
-                    .collect::<Vec<_>>();
+                let partial: Vec<_> = pipeline_operators()
+                    .filter(|(op, _)| op.starts_with(downstream_trimmed))
+                    .collect();
                 if !partial.is_empty() {
                     return partial
                         .into_iter()
-                        .map(|op| {
+                        .map(|(op, desc)| {
                             CompletionCandidate::new(
-                                *op,
+                                op,
                                 CompletionKind::PipeOperator,
-                                TextSpan::new(pos, pos),
+                                TextSpan::new(pos - downstream_trimmed.len(), pos),
                             )
-                            .with_description(*op)
+                            .with_description(desc)
                         })
                         .collect();
                 }
@@ -488,19 +434,15 @@ impl FshellCompleter {
         let builtins = self.env.get_all_builtins();
 
         // Flag completions for builtins
-        if last_word.starts_with('-') && stmt.len() >= 2 {
-            let cmd = stmt[0];
-            let flags = builtin_flags(cmd);
-            if !flags.is_empty() {
-                suggestions.extend(flags.iter().map(|(flag, desc)| {
-                    CompletionCandidate::new(
-                        *flag,
-                        CompletionKind::Flag,
-                        TextSpan::new(pos.saturating_sub(last_word.len()), pos),
-                    )
-                    .with_description(*desc)
-                }));
-            }
+        if last_word.starts_with('-')
+            && stmt.len() >= 2
+            && let Some(spec) = self.env.command_spec(stmt[0])
+        {
+            suggestions.extend(spec_flag_candidates(
+                spec,
+                &stmt[1..stmt.len() - 1],
+                TextSpan::new(pos.saturating_sub(last_word.len()), pos),
+            ));
         }
 
         // Auto-generated completions for external commands via --help parsing
@@ -542,14 +484,14 @@ impl FshellCompleter {
 
         // Help argument: suggest topics AND categories
         if stmt.len() >= 2 && stmt[stmt.len() - 2] == "help" && !last_word.starts_with('-') {
-            for topic in fshell_builtins::help::help_topics() {
+            for entry in fshell_builtins::help::entries(&self.env) {
                 suggestions.push(
                     CompletionCandidate::new(
-                        topic.name.to_string(),
+                        entry.name().to_string(),
                         CompletionKind::HelpTopic,
                         TextSpan::new(pos.saturating_sub(last_word.len()), pos),
                     )
-                    .with_description(topic.summary),
+                    .with_description(entry.summary()),
                 );
             }
             let categories = [
@@ -649,15 +591,11 @@ impl FshellCompleter {
 
         // Registered builtins
         for b in &builtins {
-            let desc = command_description(b).unwrap_or("Built-in command");
-            suggestions.push(
-                CompletionCandidate::new(
-                    b.clone(),
-                    CompletionKind::Builtin,
-                    TextSpan::new(pos.saturating_sub(last_word.len()), pos),
-                )
-                .with_description(desc),
-            );
+            suggestions.push(builtin_candidate(
+                &self.env,
+                b,
+                TextSpan::new(pos.saturating_sub(last_word.len()), pos),
+            ));
         }
 
         // Common external commands (first word of the statement)
@@ -693,7 +631,7 @@ impl FshellCompleter {
                     continue;
                 }
                 if fuzzy::is_subsequence_case_insensitive(&last_word_lower, &exe) {
-                    let desc = command_description(&exe).unwrap_or("[ext] executable");
+                    let desc = external_description(&exe).unwrap_or("[ext] executable");
                     suggestions.push(
                         CompletionCandidate::new(
                             exe,
@@ -735,26 +673,10 @@ impl FshellCompleter {
         }
 
         // Pipeline operators standalone
-        let pipe_operators = [
-            "filter", "map", "sort", "grep", "count", "limit", "explore", "chart", "@json",
-            "@yaml", "@msgpack", "@text", "@csv", "@table", "@bar", "@inspect",
-        ];
-        for op in &pipe_operators {
-            let desc = match *op {
-                "filter" => "Filter pipeline items",
-                "map" => "Map/transform pipeline items",
-                "sort" => "Sort pipeline items",
-                "grep" => "Grep text within pipeline items",
-                "count" => "Count pipeline items",
-                "limit" => "Limit pipeline output",
-                "explore" => "Interactively explore structured data",
-                "chart" => "Draw inline bar charts and histograms",
-                "@inspect" => "Interactive fullscreen data inspector",
-                _ => "Pipeline boundary format",
-            };
+        for (op, desc) in pipeline_operators() {
             suggestions.push(
                 CompletionCandidate::new(
-                    *op,
+                    op,
                     CompletionKind::PipeOperator,
                     TextSpan::new(pos.saturating_sub(last_word.len()), pos),
                 )
@@ -762,11 +684,10 @@ impl FshellCompleter {
             );
         }
 
-        let common_keywords = [
-            "let", "fn", "match", "try", "catch", "finally", "with", "caps", "true", "false",
-            "null", "unsafe",
-        ];
-        for kw in &common_keywords {
+        for kw in fshell_core::STATEMENT_KEYWORDS
+            .iter()
+            .chain(fshell_core::LITERAL_KEYWORDS)
+        {
             suggestions.push(
                 CompletionCandidate::new(
                     *kw,

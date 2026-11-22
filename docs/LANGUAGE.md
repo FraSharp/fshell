@@ -92,7 +92,7 @@ count, _tmp, worker_id, totalRows
 
 reserved statement keywords:
 ```fsh
-let local fn match try catch finally with unsafe break continue return for in while if else exit on source sh posix bash every
+let local fn match try catch finally with caps unsafe break continue return for in while if else exit on source sh posix bash every
 ```
 
 reserved pipeline keywords:
@@ -114,6 +114,8 @@ cat ./config/app.toml
 ```
 
 paths beginning with `~` are expanded against the user's home directory.
+
+a command's list or record operand is not a word: pass it as a parenthesised expression, as in `sort ([3, 1, 2])`.
 
 ---
 
@@ -348,6 +350,8 @@ comparisons evaluate to `Val::Bool`:
 | `<=` | less than or equal | `retries <= 3` |
 | `>` | greater than | `mem > 1024` |
 | `>=` | greater than or equal | `load >= 1.0` |
+
+comparisons do not chain: `a < b < c` and `a == b == c` are parse errors, so group one side with parentheses. a bare `<` or `>` after a complete comparison is therefore a redirection, as after any command: `filter size > 1024 > big.ndjson` writes the matching records to `big.ndjson`, and `filter status == 500 < log.ndjson` reads them from `log.ndjson`.
 
 ### logical & unary operators
 
@@ -1010,7 +1014,7 @@ reactive cells declare live computational cells that automatically update when d
 $= hot_processes = ps | filter cpu > 50.0
 
 # cell polled periodically
-$= disk_free = every 10s { df | filter mount == "/" | map free }
+$= disk_free = every 10s { df | filter mount == "/" | map available }
 ```
 
 a declaration evaluates its cell once before it completes, so the next statement already reads a value, and a body that fails fails the declaration. reading `$hot_processes` anywhere in fshell evaluates to the latest live snapshot.
@@ -1047,7 +1051,7 @@ an argument is a capability value, a list of them, or a capability tag as text; 
 
 ### `unsafe` blocks
 
-bypasses the read-only query guard on reactive cells (it does not bypass capability or sandbox checks):
+bypasses the read-only query guard on reactive cells (it does not bypass capability or sandbox checks). `unsafe` is a block only before `{`; followed by anything else it is the `unsafe` command, which runs another command without kernel confinement (see [BUILTINS.md](BUILTINS.md)):
 
 ```fsh
 unsafe {

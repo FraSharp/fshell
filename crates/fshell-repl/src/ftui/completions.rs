@@ -548,10 +548,7 @@ fn compute_completion_candidates(
         let mut raw: Vec<CompletionCandidate> = builtins
             .into_iter()
             .map(|builtin| {
-                let desc = crate::autocomplete::command_description(&builtin)
-                    .unwrap_or("Built-in command");
-                CompletionCandidate::new(builtin, CompletionKind::Builtin, TextSpan::new(0, 0))
-                    .with_description(desc)
+                crate::autocomplete::builtin_candidate(env, &builtin, TextSpan::new(0, 0))
             })
             .collect();
 

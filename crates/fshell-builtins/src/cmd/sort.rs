@@ -43,7 +43,9 @@ pub static SORT: CommandSpec = CommandSpec {
         returns them in ascending order. A record is compared by the field `-k` \
         names, and records with no field named are refused; anything else is \
         compared by its own value, so text is sorted line by line. Options it \
-        does not implement (`-n`, `-t`) and file operands are the `sort` utility's.",
+        does not implement (`-n`, `-t`) and file operands are the `sort` utility's. \
+        With no option, `sort FIELD [asc|desc]` in a pipeline is the language's \
+        own stage, which orders records by one field.",
     signature: Signature {
         flags: &[
             Flag::switch("reverse", Some('r'), Some("reverse"), "Descending order"),
@@ -79,7 +81,11 @@ pub static SORT: CommandSpec = CommandSpec {
             explanation: "Entries from largest to smallest.",
         },
         Example {
-            input: "sort [3, 1, 2]",
+            input: "ls | sort size desc",
+            explanation: "The stage form: by field, with no option.",
+        },
+        Example {
+            input: "sort ([3, 1, 2])",
             explanation: "The list in ascending order.",
         },
     ],

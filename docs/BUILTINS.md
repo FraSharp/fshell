@@ -373,12 +373,13 @@ echo "a,b" | string split ,           # the input's records are the strings
 ## shell introspection & assistance
 
 ### `help`
-displays documentation for built-in commands and syntax topics:
+displays documentation for built-in commands and syntax topics. a command is documented by its specification, so `help setopt`, `help setopt -v` and `help setopt --examples` print what `setopt --help` prints; pipeline stages, language constructs and concepts have topics of their own. every listing (`-q`, `-t`, `-a`, `--category`, `--search`) and the structured output cover both:
 
 ```fsh
 help
 help filter
 help setopt
+help -c builtins -q
 ```
 
 ### `which` / `type`

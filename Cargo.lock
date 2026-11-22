@@ -1494,6 +1494,7 @@ dependencies = [
  "fshell-engine",
  "fshell-ls",
  "fshell-posix",
+ "fshell-repl",
  "fshell-search",
  "fshell-semantic",
  "fshell-test-support",

@@ -11,6 +11,7 @@ mod boundary_serialization;
 mod builtin_registry;
 mod capability_registry;
 mod capability_values;
+mod completion_sources;
 mod diagnostics_flow;
 mod evaluation_effects;
 mod evaluation_properties;

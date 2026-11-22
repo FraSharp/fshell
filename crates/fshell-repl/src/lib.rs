@@ -1173,12 +1173,13 @@ fn save_session_state(env: &Env, session_id: &str) {
     }
 }
 
-/// fshell language keywords — used to guard bare-directory navigation from collisions.
-const FSHELL_KEYWORDS: &[&str] = &[
-    "let", "fn", "match", "try", "catch", "finally", "with", "caps", "true", "false", "null", "if",
-    "else", "while", "source", "unsafe", "filter", "map", "sort", "grep", "count", "limit",
-    "return", "exit", "quit",
-];
+/// Whether `word` means something other than a directory in the language:
+/// a keyword, a literal or a pipeline stage.
+fn is_language_word(word: &str) -> bool {
+    fshell_core::STATEMENT_KEYWORDS.contains(&word)
+        || fshell_core::LITERAL_KEYWORDS.contains(&word)
+        || fshell_core::StageKeyword::from_name(word).is_some()
+}
 
 /// Attempt to treat `input` as a bare directory path and change into it.
 ///
@@ -1190,7 +1191,7 @@ fn try_bare_dir_cd(input: &str, env: &Env, tx: fshell_engine::PipeSender) -> boo
     let first_token = input.split_whitespace().next().unwrap_or("");
 
     // Never intercept fshell keywords.
-    if FSHELL_KEYWORDS.contains(&first_token) {
+    if is_language_word(first_token) {
         return false;
     }
 

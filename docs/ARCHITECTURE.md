@@ -311,9 +311,11 @@ when a stage that reads bytes follows one that produces records, the stage edge 
 - `@json`: writes JSON arrays or line-delimited JSON.
 - `@yaml`: serializes YAML documents.
 - `@msgpack`: writes binary MessagePack streams.
+- `@text`: writes the plain text of each value.
 - `@csv`: emits comma-separated rows.
 - `@table`: formats records as Unicode/ASCII terminal tables.
 - `@bar`: renders terminal horizontal distribution charts.
+- `@inspect`: opens the interactive table inspector at a terminal, and a table elsewhere.
 
 ---
 
@@ -412,7 +414,7 @@ prepares kernel confinement for external commands, which `fshell-bridge` install
 - **macOS**: an SBPL (Seatbelt) profile compiled in the parent and entered with `sandbox_init` before `exec`.
 
 ### fshell-repl
-the interactive terminal frontend: its own line editor (FTUI) drawn with Ratatui, the interactive configuration editor (`config tui`), the prompt customizer, the history explorer, fuzzy completion menus, and live line analysis.
+the interactive terminal frontend: its own line editor (FTUI) drawn with Ratatui, the interactive configuration editor (`config tui`), the prompt customizer, the history explorer, fuzzy completion menus, and live line analysis. a builtin's completion description and the options offered after it are read from its `CommandSpec`.
 
 On every edit the editor asks `fshell_engine::line::analyse_line` what the line would do. The line is parsed by the engine that would run it, routed exactly as the prompt routes it: the native parser records the role it gave each word (`fshell_core::syntax`), and a line native refuses and POSIX accepts is read by the POSIX analyser that `fshell-posix` registers, which takes the command names from the brush AST and treats a word token no AST word covers as a reserved word. Command names are resolved in dispatch order, and every pipeline is checked against its producers' record schemas (`fshell_engine::shape`) with the names the line itself binds counted as bound. The highlighter colours words from these roles and finds only the lexical classes (quotes, expansions, comments, here-documents) itself, so it holds no keyword or command list and cannot disagree with what Enter does.
 

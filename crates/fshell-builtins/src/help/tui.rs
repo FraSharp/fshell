@@ -3,7 +3,7 @@
 
 //! Modern, two-pane interactive help reference browser built on Ratatui.
 
-use crate::help::{HelpTopic, help_topics};
+use crate::help::{Entry, entries};
 use fshell_core::Diagnostic;
 use fshell_core::theme::{Theme, ThemeColor};
 use fshell_engine::Env;
@@ -75,36 +75,37 @@ impl FocusArea {
     }
 }
 
-pub fn get_matching_topics(query: &str) -> Vec<&'static HelpTopic> {
+pub fn get_matching_entries(env: &Env, query: &str) -> Vec<Entry> {
     if query.is_empty() {
-        return help_topics().collect();
+        return entries(env);
     }
     let mut matcher = Matcher::new(Config::DEFAULT);
     let needle = Utf32String::from(query);
     let needle_slice = needle.slice(..);
     let mut matched = Vec::new();
-    for topic in help_topics() {
+    for topic in entries(env) {
         let mut best_score = None;
         if let Some(score) =
-            matcher.fuzzy_match(Utf32String::from(topic.name).slice(..), needle_slice)
+            matcher.fuzzy_match(Utf32String::from(topic.name()).slice(..), needle_slice)
         {
             best_score = Some(best_score.unwrap_or(0).max(score * 10 + 1000));
         }
         if let Some(score) =
-            matcher.fuzzy_match(Utf32String::from(topic.summary).slice(..), needle_slice)
+            matcher.fuzzy_match(Utf32String::from(topic.summary()).slice(..), needle_slice)
         {
             best_score = Some(best_score.unwrap_or(0).max(score * 2 + 100));
         }
-        if let Some(score) =
-            matcher.fuzzy_match(Utf32String::from(topic.description).slice(..), needle_slice)
-        {
+        if let Some(score) = matcher.fuzzy_match(
+            Utf32String::from(topic.description()).slice(..),
+            needle_slice,
+        ) {
             best_score = Some(best_score.unwrap_or(0).max(score));
         }
         if let Some(score) = best_score {
             matched.push((topic, score));
         }
     }
-    matched.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(b.0.name)));
+    matched.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name().cmp(b.0.name())));
     matched.into_iter().map(|(t, _)| t).collect()
 }
 
@@ -132,7 +133,7 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
     let mut focus = FocusArea::Search;
     let mut selected_index = 0usize;
     let mut doc_scroll = 0usize;
-    let mut matches = get_matching_topics(&query);
+    let mut matches = get_matching_entries(env, &query);
     let mut input = UnixEventSource::new();
     let mut list_state = ListState::default();
     list_state.select(Some(0));
@@ -152,7 +153,7 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
         // Selected topic structured lines
         let selected_topic = matches.get(selected_index).copied();
         let doc_lines = selected_topic
-            .map(|t| format_topic_lines(t, &theme))
+            .map(|t| format_entry_lines(t, &theme))
             .unwrap_or_else(|| vec![Line::from("No topic selected.")]);
         let total_doc_lines = doc_lines.len();
 
@@ -293,7 +294,7 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
                                     },
                                 ),
                                 Span::styled(
-                                    t.name,
+                                    t.name(),
                                     if is_sel {
                                         Style::default().add_modifier(Modifier::BOLD)
                                     } else {
@@ -302,7 +303,7 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
                                 ),
                             ];
 
-                            let cat_tag = match t.category {
+                            let cat_tag = match t.category() {
                                 crate::help::HelpCategory::Builtin => " builtin",
                                 crate::help::HelpCategory::Pipeline => " pipe",
                                 crate::help::HelpCategory::Language => " lang",
@@ -339,7 +340,7 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
                 // Right Reading Pane
                 let doc_focused = focus == FocusArea::Doc;
                 let doc_title = selected_topic
-                    .map(|t| format!(" {} ", t.name))
+                    .map(|t| format!(" {} ", t.name()))
                     .unwrap_or_else(|| " Documentation ".to_string());
 
                 let doc_block = Block::default()
@@ -473,19 +474,19 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
                         break;
                     }
                     query.clear();
-                    matches = get_matching_topics(&query);
+                    matches = get_matching_entries(env, &query);
                     selected_index = 0;
                     doc_scroll = 0;
                 }
                 Key::Backspace => {
                     query.pop();
-                    matches = get_matching_topics(&query);
+                    matches = get_matching_entries(env, &query);
                     selected_index = 0;
                     doc_scroll = 0;
                 }
                 Key::Character('u') if key.modifiers.contains(Modifiers::CONTROL) => {
                     query.clear();
-                    matches = get_matching_topics(&query);
+                    matches = get_matching_entries(env, &query);
                     selected_index = 0;
                     doc_scroll = 0;
                 }
@@ -495,13 +496,13 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
                             break;
                         }
                     }
-                    matches = get_matching_topics(&query);
+                    matches = get_matching_entries(env, &query);
                     selected_index = 0;
                     doc_scroll = 0;
                 }
                 Key::Character(c) if !key.modifiers.contains(Modifiers::CONTROL) => {
                     query.push(c);
-                    matches = get_matching_topics(&query);
+                    matches = get_matching_entries(env, &query);
                     selected_index = 0;
                     doc_scroll = 0;
                 }
@@ -601,7 +602,7 @@ pub fn run_tui(env: &Env) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn format_topic_lines(topic: &HelpTopic, theme: &Theme) -> Vec<Line<'static>> {
+fn format_entry_lines(topic: Entry, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
     let title_style = to_style_bold(&theme.widgets.title);
@@ -614,9 +615,9 @@ fn format_topic_lines(topic: &HelpTopic, theme: &Theme) -> Vec<Line<'static>> {
 
     // 1. Header: Name + Category badge
     lines.push(Line::from(vec![
-        Span::styled(topic.name.to_string(), title_style),
+        Span::styled(topic.name().to_string(), title_style),
         Span::styled(
-            format!("  [{}]", topic.category.label()),
+            format!("  [{}]", topic.category().label()),
             to_style(&theme.syntax.keyword),
         ),
     ]));
@@ -627,28 +628,29 @@ fn format_topic_lines(topic: &HelpTopic, theme: &Theme) -> Vec<Line<'static>> {
         to_style_dim(&theme.status.muted),
     )));
     lines.push(Line::from(Span::styled(
-        topic.summary.to_string(),
+        topic.summary().to_string(),
         normal_style,
     )));
     lines.push(Line::raw(""));
 
     // 2. Syntax
-    if !topic.syntax.is_empty() {
+    let syntax = topic.syntax();
+    if !syntax.is_empty() {
         lines.push(Line::from(Span::styled("SYNTAX", section_header_style)));
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(topic.syntax.to_string(), syntax_style),
+            Span::styled(syntax, syntax_style),
         ]));
         lines.push(Line::raw(""));
     }
 
     // 3. Description
-    if !topic.description.is_empty() {
+    if !topic.description().is_empty() {
         lines.push(Line::from(Span::styled(
             "DESCRIPTION",
             section_header_style,
         )));
-        for d_line in topic.description.lines() {
+        for d_line in topic.description().lines() {
             lines.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(d_line.to_string(), normal_style),
@@ -658,22 +660,23 @@ fn format_topic_lines(topic: &HelpTopic, theme: &Theme) -> Vec<Line<'static>> {
     }
 
     // 4. Flags / Options
-    if !topic.flags.is_empty() {
+    let options = topic.options();
+    if !options.is_empty() {
         lines.push(Line::from(Span::styled("OPTIONS", section_header_style)));
-        for f in topic.flags {
+        for (forms, description) in options {
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(format!("{:<20}", f.flag), flag_style),
-                Span::styled(f.desc.to_string(), muted_style),
+                Span::styled(format!("{forms:<20}"), flag_style),
+                Span::styled(description.to_string(), muted_style),
             ]));
         }
         lines.push(Line::raw(""));
     }
 
     // 5. Examples
-    if !topic.examples.is_empty() {
+    if !topic.examples().is_empty() {
         lines.push(Line::from(Span::styled("EXAMPLES", section_header_style)));
-        for ex in topic.examples {
+        for ex in topic.examples() {
             lines.push(Line::from(vec![
                 Span::styled("  fsh> ", to_style_dim(&theme.status.muted)),
                 Span::styled(ex.input.to_string(), example_input_style),
@@ -689,11 +692,11 @@ fn format_topic_lines(topic: &HelpTopic, theme: &Theme) -> Vec<Line<'static>> {
     }
 
     // 6. See Also
-    if !topic.related.is_empty() {
+    if !topic.related().is_empty() {
         lines.push(Line::from(Span::styled("SEE ALSO", section_header_style)));
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(topic.related.join(", "), to_style(&theme.status.info)),
+            Span::styled(topic.related().join(", "), to_style(&theme.status.info)),
         ]));
         lines.push(Line::raw(""));
     }

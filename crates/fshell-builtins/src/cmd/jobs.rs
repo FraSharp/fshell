@@ -515,8 +515,8 @@ pub static WAIT: CommandSpec = CommandSpec {
         ..Signature::NONE
     },
     examples: &[Example {
-        input: "build &; test &; wait",
-        explanation: "Run build and test side by side, then continue.",
+        input: "sleep 1 &; sleep 2 &; wait",
+        explanation: "Start two jobs side by side, then continue once both end.",
     }],
     related: &["jobs"],
     contract: Contract::NONE,

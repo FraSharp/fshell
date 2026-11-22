@@ -18,10 +18,11 @@ list the docs over 20KB, sorted by the biggest first:
 $ ls docs | filter size > 20KB | sort size desc | map name size | @table
 | name                 | size  |
 |----------------------|-------|
-| LANGUAGE.md          | 37898 |
-| PERFORMANCE-AUDIT.md | 31129 |
-| ARCHITECTURE.md      | 25986 |
-| BUILTINS.md          | 21540 |
+| LANGUAGE.md          | 42024 |
+| BUILTINS.md          | 36543 |
+| PERFORMANCE-AUDIT.md | 31087 |
+| ARCHITECTURE.md      | 30113 |
+| PIPELINES.md         | 21430 |
 ```
 
 show the last three commits with their short hash, author and subject:
@@ -359,7 +360,7 @@ the full reference is in [docs/PIPELINES.md](docs/PIPELINES.md).
 
 fshell is a work in progress. these are the known gaps:
 
-- **the POSIX engine isn't bash.** most scripts run, but some corners still behave differently. for example, `trap … ERR` is accepted but its handler never runs.
+- **the POSIX engine isn't bash.** most scripts run, but some corners still behave differently. for example, `trap … ERR` is refused, because only `EXIT` and signals are trap conditions.
 - **`json` paths are a small part of jq.** fields, indexes (negative ones count from the end) and `[]` work; filters, pipes and slices don't.
 
 if one of these matters to you, open an issue. contributions are welcome.

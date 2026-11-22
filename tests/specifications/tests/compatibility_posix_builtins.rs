@@ -396,6 +396,12 @@ unalias not-an-alias 2>/dev/null || echo "unalias failed"
 trap 'echo x' NOSUCHSIGNAL 2>/dev/null || echo "trap failed"
 echo after"##,
     );
+    // bash runs an `ERR` trap where errexit would end the shell; POSIX
+    // defines no such condition, and fsh refuses it in both engines rather
+    // than accept an action it would never run.
+    trap_on_err_is_refused: Case::native("trap 'echo caught' ERR; false; echo \"after $?\"", "after 1\n", 0)
+        .engines(&[Engine::Native, Engine::Posix])
+        .expect_diagnostic();
     // The references disagree on whether a count past `$#` ends the shell.
     shift_past_the_count_does_not_end_the_shell: Case::posix(
         r##"set -- a

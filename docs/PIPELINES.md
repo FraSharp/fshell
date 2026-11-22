@@ -37,6 +37,7 @@ unlike traditional unix pipes that pass unstructured byte streams and require br
   - [`@text`](#text)
   - [`@table`](#table)
   - [`@bar`](#bar)
+  - [`@inspect`](#inspect)
 - [exit codes, `pipefail` & error handling](#exit-codes-pipefail--error-handling)
 - [performance architecture](#performance-architecture)
 
@@ -480,6 +481,14 @@ renders a horizontal terminal distribution bar chart from two-column map records
 
 ```fsh
 ps | map command cpu | sort cpu desc | limit 5 | @bar
+```
+
+### `@inspect`
+
+opens the records in the interactive table inspector (see `docs/WIDGETS.md`) at a terminal, and renders a table where there is none:
+
+```fsh
+ps | @inspect
 ```
 
 ---

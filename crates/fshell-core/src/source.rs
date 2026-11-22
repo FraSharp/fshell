@@ -542,16 +542,10 @@ impl Writer {
                 self.push("limit ");
                 self.guarded(|w| w.expr(amount, Pos::Operand), flag_like);
             }
-            PipelineStage::BoundaryOperator { format } => self.push(match format {
-                SerializationFormat::Json => "@json",
-                SerializationFormat::Yaml => "@yaml",
-                SerializationFormat::MsgPack => "@msgpack",
-                SerializationFormat::Text => "@text",
-                SerializationFormat::Csv => "@csv",
-                SerializationFormat::Table => "@table",
-                SerializationFormat::Bar => "@bar",
-                SerializationFormat::Inspect => "@inspect",
-            }),
+            PipelineStage::BoundaryOperator { format } => {
+                self.push("@");
+                self.push(format.name());
+            }
             PipelineStage::Traverse { edge_label } => {
                 self.push("traverse ");
                 self.guarded(|w| w.expr(edge_label, Pos::Operand), flag_like);
@@ -663,13 +657,15 @@ impl Writer {
 
     /// Write one side of a binary operator binding at `precedence`, adding
     /// the parentheses a looser operator needs. Operators associate to the
-    /// left, so a right operand at the same precedence is grouped too.
+    /// left, so a right operand at the same precedence is grouped too, and
+    /// comparisons do not chain, so a comparison inside one is grouped on
+    /// either side.
     fn operand(&mut self, expr: &Expr, precedence: u8, right: bool) {
         let expr = expr.unpack();
         match expr {
             Expr::BinaryOp { op, lhs, rhs, .. } => {
-                let own = binop_precedence(*op);
-                if own < precedence || (right && own == precedence) {
+                let own = op.precedence();
+                if own < precedence || (own == precedence && (right || op.is_comparison())) {
                     self.parenthesized(|w| w.operand(expr, 0, false));
                 } else {
                     self.operand(lhs, own, false);
@@ -1297,22 +1293,6 @@ fn binop(op: BinOp) -> &'static str {
         BinOp::ReMatch => "~",
         BinOp::And => "and",
         BinOp::Or => "or",
-    }
-}
-
-fn binop_precedence(op: BinOp) -> u8 {
-    match op {
-        BinOp::Or => 1,
-        BinOp::And => 2,
-        BinOp::Eq
-        | BinOp::Neq
-        | BinOp::Lt
-        | BinOp::Lte
-        | BinOp::Gt
-        | BinOp::Gte
-        | BinOp::ReMatch => 3,
-        BinOp::Add | BinOp::Sub => 4,
-        BinOp::Mul | BinOp::Div => 5,
     }
 }
 
@@ -1944,7 +1924,7 @@ mod tests {
         "echo \"line1\\nline2\"",
         "echo \"real\nnewline\"",
         "let a = \"x\" ~ \"y\"",
-        "let a = 1 == 1 == true",
+        "let a = (1 == 1) == true",
         "let a = !!$x",
         "let a = -(-$x)",
         "let a = $x.y.z * -$w",

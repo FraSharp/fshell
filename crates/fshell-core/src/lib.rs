@@ -35,9 +35,10 @@ pub mod validator;
 pub mod visit;
 
 pub use ast::{
-    BinOp, CatchClause, Expr, LiteralPattern, MatchArm, MatchPattern, OnHandler, Param,
-    ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection, QuoteKind, SerializationFormat,
-    Stmt, StringPart, TimeUnit, TypeConstraint,
+    BinOp, CatchClause, Expr, LITERAL_KEYWORDS, LiteralPattern, MatchArm, MatchPattern, OnHandler,
+    Param, ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection, QuoteKind,
+    STATEMENT_KEYWORDS, SerializationFormat, StageKeyword, Stmt, StringPart, TimeUnit,
+    TypeConstraint,
 };
 pub use completion::{
     Choices, CommandCompletion, DynamicProvider, FlagCompletion, PathKind, SubcmdCompletion,

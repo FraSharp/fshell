@@ -27,6 +27,7 @@ fshell-core.workspace = true
 fshell-engine.workspace = true
 fshell-posix.workspace = true
 fshell-builtins.workspace = true
+fshell-repl.workspace = true
 fshell-bridge.workspace = true
 fshell-capabilities.workspace = true
 fxhash.workspace = true

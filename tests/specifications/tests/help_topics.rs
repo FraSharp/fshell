@@ -43,3 +43,33 @@ fn a_stage_is_answered_from_its_topic() -> io::Result<()> {
     assert!(stdout(&fixture, "help filter")?.starts_with("filter — "));
     fixture.close()
 }
+
+#[test]
+fn the_verbose_and_example_views_of_a_command_come_from_its_specification() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let summary = "Sort pipeline items, or a list, by value or by a field";
+    let verbose = stdout(&fixture, "help sort -v")?;
+    assert_eq!(
+        verbose.lines().next(),
+        Some(format!("sort - {summary}").as_str())
+    );
+    assert_eq!(verbose, stdout(&fixture, "help sort")?);
+    let examples = stdout(&fixture, "help sort --examples")?;
+    let mut lines = examples.lines();
+    assert_eq!(lines.next(), Some(format!("sort — {summary}").as_str()));
+    assert_eq!(lines.next(), Some("  ls | sort -k size -r"));
+    fixture.close()
+}
+
+#[test]
+fn the_listings_name_each_command_once_from_its_specification() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let names = stdout(&fixture, "help -t")?;
+    let names: Vec<&str> = names.lines().collect();
+    assert_eq!(names.iter().filter(|name| **name == "sort").count(), 1);
+    assert_eq!(
+        stdout(&fixture, "help sort | map category")?,
+        "{\"category\":\"builtin\"}\n"
+    );
+    fixture.close()
+}

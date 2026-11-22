@@ -1371,14 +1371,15 @@ pub async fn run_ftui_repl(
                                                     .selected_path_detail()
                                                     .unwrap_or(&s.value)
                                                     .to_string();
-                                            } else if let Some(topic) =
-                                                fshell_builtins::help::find_topic(&s.value)
+                                            } else if let Some(entry) =
+                                                fshell_builtins::help::find(&env, &s.value)
                                             {
-                                                if !topic.syntax.is_empty() {
-                                                    footer_left = topic.syntax.to_string();
+                                                let syntax = entry.syntax();
+                                                footer_left = if syntax.is_empty() {
+                                                    entry.summary().to_string()
                                                 } else {
-                                                    footer_left = topic.summary.to_string();
-                                                }
+                                                    syntax
+                                                };
                                             } else if let Some(desc) = &s.description {
                                                 if !desc.is_empty()
                                                     && desc != "Directory"
@@ -1554,24 +1555,27 @@ pub async fn run_ftui_repl(
                                 // Render F1 Help Tooltip
                                 let cmd_name =
                                     get_command_for_cursor(&display_text, text_buf.cursor());
-                                if let Some(topic) = fshell_builtins::help::find_topic(&cmd_name) {
+                                if let Some(entry) = fshell_builtins::help::find(&env, &cmd_name) {
                                     let help_area = popup_area;
                                     let help_block = Block::default()
                                         .borders(Borders::ALL)
                                         .border_type(BorderType::Rounded)
                                         .border_style(theme.status.ok.to_style())
                                         .title(Span::styled(
-                                            format!(" Help: {} ", topic.name),
+                                            format!(" Help: {} ", entry.name()),
                                             theme.status.ok.to_style_bold(),
                                         ));
 
                                     let mut lines = Vec::new();
                                     // Line 1: Summary
                                     lines.push(Line::from(vec![
-                                        Span::styled(topic.name, theme.status.info.to_style_bold()),
+                                        Span::styled(
+                                            entry.name(),
+                                            theme.status.info.to_style_bold(),
+                                        ),
                                         Span::raw(" - "),
                                         Span::styled(
-                                            topic.summary,
+                                            entry.summary(),
                                             theme.widgets.foreground.to_style(),
                                         ),
                                     ]));
@@ -1579,12 +1583,12 @@ pub async fn run_ftui_repl(
                                     lines.push(Line::from(vec![
                                         Span::styled("Syntax: ", theme.widgets.title.to_style()),
                                         Span::styled(
-                                            topic.syntax,
+                                            entry.syntax(),
                                             theme.widgets.foreground.to_style(),
                                         ),
                                     ]));
                                     // Line 3: Examples/Flags
-                                    if let Some(ex) = topic.examples.first() {
+                                    if let Some(ex) = entry.examples().first() {
                                         lines.push(Line::from(vec![
                                             Span::styled(
                                                 "Example: ",
@@ -1598,19 +1602,21 @@ pub async fn run_ftui_repl(
                                             ),
                                             Span::raw(")"),
                                         ]));
-                                    } else if let Some(flag) = topic.flags.first() {
+                                    } else if let Some((flag, description)) =
+                                        entry.options().into_iter().next()
+                                    {
                                         lines.push(Line::from(vec![
                                             Span::styled("Flag: ", theme.widgets.title.to_style()),
-                                            Span::styled(flag.flag, theme.status.info.to_style()),
+                                            Span::styled(flag, theme.status.info.to_style()),
                                             Span::raw(" - "),
                                             Span::styled(
-                                                flag.desc,
+                                                description,
                                                 theme.widgets.foreground.to_style(),
                                             ),
                                         ]));
                                     } else {
                                         lines.push(Line::from(vec![Span::styled(
-                                            topic.description,
+                                            entry.description(),
                                             theme.status.muted.to_style(),
                                         )]));
                                     }

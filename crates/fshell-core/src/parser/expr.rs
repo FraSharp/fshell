@@ -182,7 +182,7 @@ impl Parser {
         result
     }
 
-    pub(crate) fn binop_precedence(&mut self) -> Option<(BinOp, u8)> {
+    pub(crate) fn binary_operator(&mut self) -> Option<BinOp> {
         let c = self.peek()?;
         match c {
             '&' => {
@@ -194,7 +194,7 @@ impl Parser {
                     return None;
                 }
                 self.pos += 2;
-                Some((BinOp::And, 2))
+                Some(BinOp::And)
             }
             '|' => {
                 if !self.bool_ops
@@ -203,11 +203,11 @@ impl Parser {
                     return None;
                 }
                 self.pos += 2;
-                Some((BinOp::Or, 1))
+                Some(BinOp::Or)
             }
             '+' => {
                 self.next_char();
-                Some((BinOp::Add, 4))
+                Some(BinOp::Add)
             }
             '-' => {
                 if self.pos + 1 < self.input.len()
@@ -222,26 +222,26 @@ impl Parser {
                     return None;
                 }
                 self.next_char();
-                Some((BinOp::Sub, 4))
+                Some(BinOp::Sub)
             }
             '*' => {
                 self.next_char();
-                Some((BinOp::Mul, 5))
+                Some(BinOp::Mul)
             }
             '/' => {
                 if self.cmd_arg_mode {
                     return None;
                 }
                 self.next_char();
-                Some((BinOp::Div, 5))
+                Some(BinOp::Div)
             }
             '=' if self.pos + 1 < self.input.len() && self.input[self.pos + 1] == '=' => {
                 self.pos += 2;
-                Some((BinOp::Eq, 3))
+                Some(BinOp::Eq)
             }
             '!' if self.pos + 1 < self.input.len() && self.input[self.pos + 1] == '=' => {
                 self.pos += 2;
-                Some((BinOp::Neq, 3))
+                Some(BinOp::Neq)
             }
             '<' => {
                 if (self.redirect_mode || self.cmd_arg_mode)
@@ -256,7 +256,7 @@ impl Parser {
                 } else {
                     BinOp::Lt
                 };
-                Some((op, 3))
+                Some(op)
             }
             '>' => {
                 if (self.redirect_mode || self.cmd_arg_mode)
@@ -274,7 +274,7 @@ impl Parser {
                 } else {
                     BinOp::Gt
                 };
-                Some((op, 3))
+                Some(op)
             }
             '~' => {
                 // In command-arg mode `~` is part of a literal bare word
@@ -283,7 +283,7 @@ impl Parser {
                     return None;
                 }
                 self.next_char();
-                Some((BinOp::ReMatch, 3))
+                Some(BinOp::ReMatch)
             }
             _ => None,
         }
@@ -426,7 +426,7 @@ impl Parser {
                 && ident != "catch"
                 && ident != "with"
                 && ident != "caps"
-                && ident != "unsafe"
+                && !(ident == "unsafe" && self.peek_block_keyword("unsafe"))
                 && ident != "let"
                 && ident != "fn"
                 && ident != "exit"
@@ -651,14 +651,26 @@ impl Parser {
 
     /// Pratt parser entry for binary expressions with precedence.
     pub(crate) fn parse_expr_with_precedence(&mut self, min_prec: u8) -> Result<Expr, ParseError> {
-        let span = self.error_span();
-        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_expr_with_precedence_inner(min_prec))
+        self.parse_operation(min_prec).map(|(expr, _)| expr)
     }
 
-    fn parse_expr_with_precedence_inner(&mut self, min_prec: u8) -> Result<Expr, ParseError> {
+    /// The expression binding at `min_prec`, and whether the operators parsed
+    /// for it end in a comparison. A comparison inside a grouped operand does
+    /// not count: `(a < b) == c` chains nothing.
+    fn parse_operation(&mut self, min_prec: u8) -> Result<(Expr, bool), ParseError> {
+        let span = self.error_span();
+        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
+        crate::stack::guarded(|| self.parse_operation_inner(min_prec))
+    }
+
+    fn parse_operation_inner(&mut self, min_prec: u8) -> Result<(Expr, bool), ParseError> {
         let start = self.pos;
-        let mut lhs = self.parse_primary_expr()?;
+        // A grouped operand is a value of its own: no redirection ends it.
+        let redirection_may_follow = std::mem::replace(&mut self.redirection_may_follow, false);
+        let primary = self.parse_primary_expr();
+        self.redirection_may_follow = redirection_may_follow;
+        let mut lhs = primary?;
+        let mut compared = false;
 
         loop {
             let before_whitespace = self.pos;
@@ -683,20 +695,22 @@ impl Parser {
                 for _ in 0..ident.len() {
                     self.next_char();
                 }
-                let rhs = self.parse_expr_with_precedence(prec + 1)?;
+                let (rhs, rhs_compared) = self.parse_operation(prec + 1)?;
                 lhs = Expr::BinaryOp {
                     op,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
                     span: self.ast_span_from(start),
                 };
+                compared = rhs_compared;
                 continue;
             }
 
             let crossed_newline = self.input[before_whitespace..self.pos].contains(&'\n');
-            let next = self.binop_precedence();
-            match next {
-                Some((op, prec)) => {
+            let operator_start = self.pos;
+            match self.binary_operator() {
+                Some(op) => {
+                    let prec = op.precedence();
                     // Across a line break only a spaced operator continues the
                     // expression: `\n+ 2` does, while `\n/bin/ls` and
                     // `\n*.txt` start the next statement.
@@ -705,13 +719,28 @@ impl Parser {
                         self.rewind(before_whitespace);
                         break;
                     }
-                    let rhs = self.parse_expr_with_precedence(prec + 1)?;
+                    // Comparisons do not chain. Where a stage's redirection
+                    // may follow, a bare `<` or `>` after one is that
+                    // redirection (`filter a == 1 > out.json`).
+                    if op.is_comparison() && compared {
+                        if self.redirection_may_follow && matches!(op, BinOp::Lt | BinOp::Gt) {
+                            self.rewind(before_whitespace);
+                            break;
+                        }
+                        return Err(ParseError::SyntaxError {
+                            message: "comparisons do not chain; group one with parentheses"
+                                .to_string(),
+                            span: self.error_span_from(operator_start),
+                        });
+                    }
+                    let (rhs, rhs_compared) = self.parse_operation(prec + 1)?;
                     lhs = Expr::BinaryOp {
                         op,
                         lhs: Box::new(lhs),
                         rhs: Box::new(rhs),
                         span: self.ast_span_from(start),
                     };
+                    compared = op.is_comparison() || rhs_compared;
                 }
                 None => {
                     self.rewind(before_whitespace);
@@ -720,7 +749,7 @@ impl Parser {
             }
         }
 
-        Ok(lhs)
+        Ok((lhs, compared))
     }
 
     pub(crate) fn parse_bare_path_or_string(&mut self) -> Result<Expr, ParseError> {

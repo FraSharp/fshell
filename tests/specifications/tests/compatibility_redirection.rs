@@ -155,6 +155,46 @@ compatibility_cases! {
         Case::native("cat <<E\"O\"F\nbody $HOME\nEOF\n", "body $HOME\n", 0)
             .engines(&[Engine::Native])
             .expect_engine(Engine::Native);
+    // Comparisons do not chain, so a bare `<` or `>` after a `filter`
+    // condition redirects the stage instead of comparing again.
+    filter_reads_a_redirected_file: Case::native(
+        "filter a == 1 < in.ndjson | @json",
+        "{\"a\":1}\n",
+        0,
+    )
+    .tree(&[("in.ndjson", "{\"a\":1}\n{\"a\":2}\n")])
+    .engines(&[Engine::Native, Engine::Auto])
+    .expect_engine(Engine::Native);
+    filter_from_a_missing_file_fails: Case::native(
+        "filter 1 == 1 < missing.ndjson",
+        "",
+        1,
+    )
+    .engines(&[Engine::Native, Engine::Auto])
+    .expect_engine(Engine::Native)
+    .expect_diagnostic();
+    filter_writes_a_redirected_file: Case::native(
+        "let xs = [{a: 1}, {a: 2}]; $xs | filter a < 2 > out.ndjson; cat out.ndjson",
+        "{\"a\":1}\n",
+        0,
+    )
+    .engines(&[Engine::Native, Engine::Auto])
+    .expect_engine(Engine::Native);
+    chained_comparison_is_rejected: Case::native("let x = 1 < 2 == true", "", 1)
+        .expect_diagnostic();
+    // Inside parentheses no redirection can follow, so `<` chains nothing.
+    chained_comparison_in_a_group_is_rejected: Case::native(
+        "let xs = [{a: 1}]; $xs | filter (a < 2 < 3) | @json",
+        "",
+        1,
+    )
+    .expect_diagnostic();
+    // A condition joined by `and` still ends at a bare redirection.
+    filter_with_and_writes_a_redirected_file: Case::native(
+        "let xs = [{a: 1, b: 1}, {a: 1, b: 5}]; $xs | filter a == 1 and b < 2 > out.ndjson; cat out.ndjson",
+        "{\"a\":1,\"b\":1}\n",
+        0,
+    );
     // A redirection that cannot be opened fails its own command; the rest
     // of the pipeline runs and the last command still decides the status.
     failed_redirect_fails_only_its_command:

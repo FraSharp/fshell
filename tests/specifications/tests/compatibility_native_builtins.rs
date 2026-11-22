@@ -9,10 +9,19 @@
 //! No reference shell models the native builtins' typed results, so every
 //! expectation is literal.
 
-use fshell_specifications::compatibility::Case;
+use fshell_specifications::compatibility::{Case, Engine};
 use fshell_specifications::compatibility_cases;
 
 compatibility_cases! {
+    // `unsafe` opens a block only before `{`; before anything else it is the
+    // command that runs another without kernel confinement.
+    unsafe_runs_a_command: Case::native(
+        "unsafe sh -c 'echo ran'; unsafe { echo block }",
+        "ran\nblock\n",
+        0,
+    )
+    .engines(&[Engine::Native, Engine::Auto])
+    .expect_engine(Engine::Native);
     // The words after `echo` are one line joined by single spaces; `-n`
     // drops the line break and `-e` reads escapes.
     echo_joins_its_arguments_into_one_line: Case::native(

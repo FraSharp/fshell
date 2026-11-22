@@ -224,6 +224,10 @@ pub struct Parser {
     /// record's fields, so it keeps its location for a check of that field.
     /// Set while parsing a `filter` condition or a `map` projection.
     record_context: bool,
+    /// When true, the expression being parsed is a stage's condition, which
+    /// the stage's redirections may follow. Set while parsing a `filter`
+    /// condition, outside any grouping in it.
+    redirection_may_follow: bool,
     /// The character that ends the statement list currently being parsed. `}`
     /// for a block; `)` while parsing a `$(...)` statement list.
     statement_terminator: char,
@@ -270,6 +274,7 @@ pub(crate) struct ParserCheckpoint {
     bool_ops: bool,
     value_context: bool,
     record_context: bool,
+    redirection_may_follow: bool,
     statement_terminator: char,
     recursion_depth: usize,
     pending_heredocs: Vec<PendingHeredoc>,
@@ -286,6 +291,7 @@ impl Parser {
             bool_ops: self.bool_ops,
             value_context: self.value_context,
             record_context: self.record_context,
+            redirection_may_follow: self.redirection_may_follow,
             statement_terminator: self.statement_terminator,
             recursion_depth: self.recursion_depth.get(),
             pending_heredocs: self.pending_heredocs.clone(),
@@ -301,6 +307,7 @@ impl Parser {
         self.bool_ops = checkpoint.bool_ops;
         self.value_context = checkpoint.value_context;
         self.record_context = checkpoint.record_context;
+        self.redirection_may_follow = checkpoint.redirection_may_follow;
         self.statement_terminator = checkpoint.statement_terminator;
         self.recursion_depth.set(checkpoint.recursion_depth);
         self.pending_heredocs = checkpoint.pending_heredocs;

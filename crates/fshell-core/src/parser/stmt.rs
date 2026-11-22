@@ -485,8 +485,8 @@ impl Parser {
                     }
                 }
             }
-            "fn" | "match" | "try" | "catch" | "with" | "caps" | "unsafe" | "every" | "on" => true,
-            "sh" | "posix" | "bash" => {
+            "fn" | "match" | "try" | "catch" | "with" | "caps" | "every" | "on" => true,
+            "sh" | "posix" | "bash" | "unsafe" => {
                 let mut q = p;
                 while q < self.input.len() && self.input[q].is_whitespace() {
                     q += 1;
@@ -874,7 +874,9 @@ impl Parser {
             self.expect('{')?;
             let body = self.parse_block_statements()?;
             Ok(Stmt::WithCaps { caps, body })
-        } else if self.match_keyword("unsafe") {
+        } else if self.peek_block_keyword("unsafe") {
+            self.match_keyword("unsafe");
+            self.skip_whitespace();
             self.expect('{')?;
             let body = self.parse_block_statements()?;
             Ok(Stmt::Unsafe { body })
@@ -1137,14 +1139,21 @@ impl Parser {
     /// Peek if the next tokens are the POSIX block keyword `sh` followed by `{`.
     /// Pure lookahead — does not consume input.
     pub(crate) fn peek_posix_block(&self) -> bool {
+        self.peek_block_keyword("sh")
+    }
+
+    /// Whether `keyword` is next, followed by `{`. Without the brace the word
+    /// names a command: `sh script.sh`, `unsafe ./setup.sh`.
+    pub(crate) fn peek_block_keyword(&self, keyword: &str) -> bool {
         let mut p = self.pos;
         while p < self.input.len() && self.input[p].is_whitespace() {
             p += 1;
         }
-        if p + 2 > self.input.len() || self.input[p] != 's' || self.input[p + 1] != 'h' {
+        let word: Vec<char> = keyword.chars().collect();
+        if !self.input[p..].starts_with(&word) {
             return false;
         }
-        let end = p + 2;
+        let end = p + word.len();
         if end < self.input.len() && (self.input[end].is_alphanumeric() || self.input[end] == '_') {
             return false;
         }
@@ -2008,21 +2017,11 @@ impl Parser {
             self.saw_native_construct = true;
             self.next_char();
             let format_name = self.parse_identifier()?;
-            let format = match format_name.as_str() {
-                "json" => SerializationFormat::Json,
-                "yaml" => SerializationFormat::Yaml,
-                "msgpack" => SerializationFormat::MsgPack,
-                "text" => SerializationFormat::Text,
-                "csv" => SerializationFormat::Csv,
-                "table" => SerializationFormat::Table,
-                "bar" => SerializationFormat::Bar,
-                "inspect" => SerializationFormat::Inspect,
-                _ => {
-                    return Err(ParseError::SyntaxError {
-                        message: format!("Unknown serialization format: {}", format_name),
-                        span: self.error_span_from(start),
-                    });
-                }
+            let Some(format) = SerializationFormat::from_name(&format_name) else {
+                return Err(ParseError::SyntaxError {
+                    message: format!("Unknown serialization format: {}", format_name),
+                    span: self.error_span_from(start),
+                });
             };
             return Ok(PipelineStage::BoundaryOperator { format });
         }
@@ -2075,17 +2074,21 @@ impl Parser {
         has_flag: bool,
         inline_env: Vec<(String, Expr)>,
     ) -> Result<PipelineStage, ParseError> {
-        match name.as_str() {
-            // A reserved pipeline keyword immediately followed by a `-flag` is an
-            // external command call, not the built-in stage (e.g. `sort -n`,
-            // `map -x`).
-            "filter" if !has_flag => {
+        // A reserved pipeline keyword immediately followed by a `-flag` is an
+        // external command call, not the built-in stage (e.g. `sort -n`,
+        // `map -x`).
+        match StageKeyword::from_name(&name).filter(|_| !has_flag) {
+            Some(StageKeyword::Filter) => {
                 self.saw_native_construct = true;
-                let condition =
-                    self.in_record_context(|parser| parser.parse_expr_with_pipeline_bool(false))?;
+                let condition = self.in_record_context(|parser| {
+                    let saved = std::mem::replace(&mut parser.redirection_may_follow, true);
+                    let condition = parser.parse_expr_with_pipeline_bool(false);
+                    parser.redirection_may_follow = saved;
+                    condition
+                })?;
                 Ok(PipelineStage::Filter { condition })
             }
-            "map" if !has_flag => {
+            Some(StageKeyword::Map) => {
                 self.saw_native_construct = true;
                 let mut projections = Vec::new();
                 loop {
@@ -2106,13 +2109,12 @@ impl Parser {
             }
             // The structured stage sorts by a column named by a whole word
             // (`sort size`); `sort file.txt` is the sort utility on a file.
-            "sort"
-                if !has_flag
-                    && self.peek_identifier().is_some_and(|column| {
-                        self.input
-                            .get(self.pos + column.chars().count())
-                            .is_none_or(|c| c.is_whitespace() || matches!(c, '|' | ';' | ')' | '}'))
-                    }) =>
+            Some(StageKeyword::Sort)
+                if self.peek_identifier().is_some_and(|column| {
+                    self.input
+                        .get(self.pos + column.chars().count())
+                        .is_none_or(|c| c.is_whitespace() || matches!(c, '|' | ';' | ')' | '}'))
+                }) =>
             {
                 self.saw_native_construct = true;
                 self.skip_whitespace();
@@ -2138,16 +2140,16 @@ impl Parser {
                     span,
                 })
             }
-            "mark" if !has_flag => {
+            Some(StageKeyword::Mark) => {
                 self.saw_native_construct = true;
                 let pattern = self.parse_command_arg()?;
                 Ok(PipelineStage::Mark { pattern })
             }
-            "count" if !has_flag => {
+            Some(StageKeyword::Count) => {
                 self.saw_native_construct = true;
                 Ok(PipelineStage::Count)
             }
-            "limit" if !has_flag => {
+            Some(StageKeyword::Limit) => {
                 self.saw_native_construct = true;
                 let saved_redirect = self.redirect_mode;
                 let saved_arg = self.cmd_arg_mode;
@@ -2158,7 +2160,7 @@ impl Parser {
                 self.cmd_arg_mode = saved_arg;
                 Ok(PipelineStage::Limit { amount })
             }
-            "traverse" if !has_flag => {
+            Some(StageKeyword::Traverse) => {
                 self.saw_native_construct = true;
                 let saved_redirect = self.redirect_mode;
                 let saved_arg = self.cmd_arg_mode;
