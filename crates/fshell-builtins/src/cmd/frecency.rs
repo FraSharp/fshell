@@ -40,6 +40,9 @@ struct FrecencyCache {
 }
 
 static FRECENCY_CACHE: Mutex<Option<FrecencyCache>> = Mutex::new(None);
+/// The number of the latest snapshot a visit took, and of the latest one on disk.
+static SNAPSHOTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERSISTED: Mutex<u64> = Mutex::new(0);
 
 /// Loads the frecency database from disk.
 ///
@@ -159,54 +162,60 @@ pub fn log_frecency_visit(path: &std::path::Path) -> Result<(), Diagnostic> {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    // Use in-memory cache to avoid disk read on every visit. If the existing
-    // database cannot be read, skip logging rather than overwrite it.
-    let mut db = match get_frecency_db(&db_path) {
-        Ok(db) => db,
-        Err(e) => {
-            fshell_core::debug_log!("frecency visit not recorded: {e}");
-            return Ok(());
+    let now = unix_now();
+    // The visit updates the cache under its lock and numbers the snapshot
+    // there, so a higher number always holds every earlier visit.
+    let (snapshot, generation) = {
+        let mut cache = FRECENCY_CACHE.lock();
+        if !cache
+            .as_ref()
+            .is_some_and(|cached| cached.db_path == db_path)
+        {
+            // If the existing database cannot be read, skip logging rather
+            // than overwrite it.
+            match load_frecency_db(&db_path) {
+                Ok(db) => {
+                    *cache = Some(FrecencyCache {
+                        db,
+                        db_path: db_path.clone(),
+                        _loaded_at: Instant::now(),
+                    });
+                }
+                Err(e) => {
+                    fshell_core::debug_log!("frecency visit not recorded: {e}");
+                    return Ok(());
+                }
+            }
         }
+        let Some(cached) = cache.as_mut() else {
+            return Ok(());
+        };
+        let entry = cached.db.paths.entry(path_str).or_insert(FrecencyEntry {
+            frequency: 0.0,
+            last_visited: now,
+        });
+        entry.frequency += 1.0;
+        entry.last_visited = now;
+        trim_to_capacity(&mut cached.db, now, MAX_ENTRIES, TRIM_TO);
+        (
+            cached.db.clone(),
+            SNAPSHOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+        )
     };
 
-    let now = unix_now();
-
-    let entry = db.paths.entry(path_str).or_insert(FrecencyEntry {
-        frequency: 0.0,
-        last_visited: now,
-    });
-    entry.frequency += 1.0;
-    entry.last_visited = now;
-
-    trim_to_capacity(&mut db, now, MAX_ENTRIES, TRIM_TO);
-
-    let write_path = db_path.clone();
-    let write_db = db.clone();
-    // Persist off the hot path: `cd`/`z` shouldn't block on disk I/O. The
-    // in-memory cache above is updated synchronously so ranking stays correct;
-    // the JSON write happens on a background thread. `cd` is user-paced, so
-    // a per-visit writer thread (writing a monotonic snapshot) is cheap.
+    // Persist off the hot path: `cd`/`z` shouldn't block on disk I/O. Writers
+    // can finish in any order, so one that finds a newer snapshot already on
+    // disk leaves it there.
     std::thread::spawn(move || {
-        if let Err(e) = write_frecency_db_atomic(write_path.as_path(), &write_db) {
-            fshell_core::debug_log!("failed to persist frecency DB: {e}");
+        let mut persisted = PERSISTED.lock();
+        if generation <= *persisted {
+            return;
+        }
+        match write_frecency_db_atomic(db_path.as_path(), &snapshot) {
+            Ok(()) => *persisted = generation,
+            Err(e) => fshell_core::debug_log!("failed to persist frecency DB: {e}"),
         }
     });
-
-    // Update cache with latest state
-    let mut cache = FRECENCY_CACHE.lock();
-    match cache.as_mut() {
-        Some(cached) => {
-            cached.db = db;
-            cached.db_path = db_path;
-        }
-        None => {
-            *cache = Some(FrecencyCache {
-                db,
-                db_path,
-                _loaded_at: Instant::now(),
-            });
-        }
-    }
 
     Ok(())
 }
