@@ -680,6 +680,7 @@ mod tests {
             "FSH-PIPE-002",
             "FSH-PIPE-004",
             "FSH-PIPE-005",
+            "FSH-PIPE-006",
             "FSH-SBX-002",
             "FSH-BLT-001",
             "FSH-BLT-002",
