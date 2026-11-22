@@ -61,14 +61,14 @@ Build profiles: `dev` keeps line tables (file:line in backtraces) for workspace 
 
 At minimum, check formatting and run the tests that directly cover your change. Contributors are not expected to reproduce the full multi-platform CI matrix locally; run broader workspace tests, fuzz checks, audits, or benchmarks when the change warrants them.
 
-The root package contains only the command-line application and its unit tests. Behaviour is specified under `tests/specifications` and run with `fshell-test-runner`: the `library` suite exercises crates in process, and the `executable` suite drives the built `fsh` through a fixture with an isolated environment. A specification that needs a terminal (the line editor, a selector, handing the terminal to an external command) runs `fsh` on a pseudo-terminal with `ShellFixture::terminal` and asserts on the screen a user would see. `cargo test` runs the root package; `cargo test --workspace` also runs available tests across workspace members.
+The root package contains only the command-line application and its unit tests. Behaviour is specified under `tests/specifications` and run with `fshell-test-runner`: the `library` suite exercises crates in process, and the `executable` suite drives the built `fsh` through a fixture with an isolated environment. A specification that needs a terminal (the line editor, a selector, handing the terminal to an external command) runs `fsh` on a pseudo-terminal with `ShellFixture::terminal` and asserts on the screen a user would see. `cargo test` runs the root package; `cargo test --workspace --lib --bins --exclude fshell-fuzz` runs the unit tests of every workspace member. The fuzz package is excluded because its targets are libFuzzer binaries: `--bins` selects them, and the run starts fuzzing instead of running tests. `cargo check -p fshell-fuzz` is the check for them. Integration tests under `tests/specifications` need the runner, so the workspace command selects `--lib --bins`.
 
 | Command | What it checks |
 |---|---|
 | `cargo fmt --check` | Rust formatting |
 | `cargo build` | Debug build |
 | `cargo test` | Root package unit tests |
-| `cargo test --workspace` | Available tests across workspace members |
+| `cargo test --workspace --lib --bins --exclude fshell-fuzz` | Unit tests across workspace members |
 | `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5+ and `dash` on `PATH`) |
 | `cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_composition::)'` | Pipeline and composition compatibility cases |
 | `cargo clippy --all-targets -- -D warnings` | Clippy checks for all root-package targets |
