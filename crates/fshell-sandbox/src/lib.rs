@@ -47,9 +47,6 @@ impl std::fmt::Display for ConfinementError {
 impl std::error::Error for ConfinementError {}
 
 /// A kernel sandbox prepared for one child process.
-///
-/// Keep it alive until the command has been spawned: on Linux it owns the
-/// ruleset the child enters.
 pub struct Confinement(platform::Prepared);
 
 impl Confinement {
@@ -75,8 +72,10 @@ impl Confinement {
         platform::prepare(profile, cwd).map(|prepared| Some(Self(prepared)))
     }
 
-    /// Enter the sandbox in the child, after fork and before exec.
-    pub fn install(&self, command: &mut std::process::Command) {
+    /// Enter the sandbox in the child, after fork and before exec. The
+    /// command keeps what the sandbox needs, such as Linux's ruleset, for as
+    /// long as it can spawn.
+    pub fn install(self, command: &mut std::process::Command) {
         self.0.install(command);
     }
 }

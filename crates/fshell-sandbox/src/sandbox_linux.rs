@@ -46,14 +46,16 @@ struct landlock_path_beneath_attr {
 pub(crate) struct Prepared(OwnedFd);
 
 impl Prepared {
-    pub(crate) fn install(&self, command: &mut std::process::Command) {
-        let ruleset = self.0.as_raw_fd();
+    pub(crate) fn install(self, command: &mut std::process::Command) {
+        // The closure owns the ruleset, so it stays open for as long as the
+        // command can spawn and no other descriptor can take its number.
+        let ruleset = self.0;
         // SAFETY: the closure runs in the forked child and only makes the
         // `prctl` and `landlock_restrict_self` system calls.
         unsafe {
             command.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                    || libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0) < 0
+                    || libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0) < 0
                 {
                     return Err(std::io::Error::last_os_error());
                 }

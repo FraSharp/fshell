@@ -22,7 +22,7 @@ fn spawn(mode: SandboxMode, c: &mut Criterion, name: &str) {
             let mut command = Command::new(true_command());
             let confinement =
                 Confinement::prepare(&profile, &cwd).expect("benchmark sandbox must prepare");
-            if let Some(confinement) = &confinement {
+            if let Some(confinement) = confinement {
                 confinement.install(&mut command);
             }
             let status = command.status().expect("benchmark child must run");

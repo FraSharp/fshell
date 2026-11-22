@@ -25,8 +25,8 @@ pub(crate) fn prepare(profile: &SandboxProfile, cwd: &Path) -> Result<Prepared, 
 }
 
 impl Prepared {
-    pub(crate) fn install(&self, command: &mut std::process::Command) {
-        let profile = self.0.clone();
+    pub(crate) fn install(self, command: &mut std::process::Command) {
+        let profile = self.0;
         // SAFETY: the closure runs in the forked child and only enters the
         // sandbox with a profile built before the fork.
         unsafe {

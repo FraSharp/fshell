@@ -940,7 +940,7 @@ pub async fn run_external(
         eprintln!("[FSH_DEBUG_FG] parent: about to spawn child");
     }
 
-    if let Some(confinement) = &confinement {
+    if let Some(confinement) = confinement {
         confinement.install(&mut cmd);
     }
 
