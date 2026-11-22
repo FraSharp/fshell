@@ -21,7 +21,7 @@ jobs:
         include:
           - os: ubuntu-latest        # x86_64
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm     # native ARM64 Linux (no qemu/cross toolchain)
+          - os: ubuntu-26.04-arm     # native ARM64 Linux (no qemu/cross toolchain)
             target: aarch64-unknown-linux-gnu
           - os: macos-15-intel       # native Intel macOS
             target: x86_64-apple-darwin
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest]
+        os: [ubuntu-latest, ubuntu-26.04-arm, macos-15-intel, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        os: [ubuntu-latest, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -123,6 +123,10 @@ jobs:
           tool: cargo-nextest@0.9.114
       - name: Require unprivileged execution
         run: test "$(id -u)" -ne 0
+      # Ubuntu's AppArmor policy denies unprivileged user namespaces, which the
+      # containment probes create without root.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Verify namespace containment
         run: cargo run --locked -p fshell-test-runner -- --suite containment
       - name: Upload containment results

@@ -8,7 +8,7 @@ use fshell_test_runner::{
     AMBIENT_TARGET_VARIABLE, Arguments, BASH_VERSION_PROBE, EXECUTABLE_VARIABLE, INSTRUMENTS,
     REFERENCE_SHELLS, Subcommand, Suite, artifact_variables, bin_artifact, build_arguments,
     find_program, instrument_build_arguments, native_target, nextest_arguments,
-    validate_bash_major, validate_library_listing, validate_package_metadata, validate_target,
+    validate_bash_version, validate_library_listing, validate_package_metadata, validate_target,
 };
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -112,7 +112,7 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                     ))
                     .into());
                 }
-                validate_bash_major(&probe.stdout)?;
+                validate_bash_version(&probe.stdout)?;
             }
             println!("reference shell: {}", path.display());
             artifacts.push((variable, path));

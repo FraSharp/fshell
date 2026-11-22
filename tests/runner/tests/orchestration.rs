@@ -16,8 +16,8 @@ fn fixture(mode: &str) -> io::Result<ShellFixture> {
     }
     // Reference shells the runner resolves on PATH. Only bash is executed,
     // for its version probe, and the stand-in answers it without a real bash.
-    let major: &[u8] = if mode == "bash-old" { b"3" } else { b"5" };
-    let mut shells = vec![("bash", [b"#!/bin/sh\nprintf ", major, b"\n"].concat())];
+    let version: &[u8] = if mode == "bash-old" { b"5.2" } else { b"5.3" };
+    let mut shells = vec![("bash", [b"#!/bin/sh\nprintf ", version, b"\n"].concat())];
     if mode != "dash-missing" {
         shells.push(("dash", b"#!/bin/sh\nexit 99\n".to_vec()));
     }
@@ -375,7 +375,7 @@ fn an_explicit_native_target_is_forwarded_to_build_and_run() -> io::Result<()> {
 fn missing_or_outdated_reference_shells_fail_before_any_build() -> io::Result<()> {
     for (mode, reason) in [
         ("dash-missing", "dash is required"),
-        ("bash-old", "reference bash 3 is too old"),
+        ("bash-old", "reference bash 5.2 is too old"),
     ] {
         let fixture = fixture(mode)?;
         let output = runner(&fixture, &["--suite", "executable"]);

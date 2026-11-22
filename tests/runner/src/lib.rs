@@ -568,8 +568,10 @@ pub const REFERENCE_SHELLS: &[(&str, &str)] = &[
     ("dash", "FSHELL_REFERENCE_DASH"),
 ];
 
-/// Oldest bash whose POSIX mode and extensions the corpus is written against.
-pub const MINIMUM_BASH_MAJOR: u32 = 5;
+/// Oldest bash whose POSIX mode and extensions the corpus is written against,
+/// as (major, minor). Before 5.3 a special builtin's error does not end a
+/// shell in POSIX mode, so bash and dash disagree where POSIX does not.
+pub const MINIMUM_BASH: (u32, u32) = (5, 3);
 
 /// Every variable through which the runner hands an artifact to a test. A
 /// selection that does not prepare them must not inherit a caller's values.
@@ -627,26 +629,29 @@ pub fn find_program(name: &str, path: Option<&std::ffi::OsStr>) -> io::Result<Pa
         })
 }
 
-/// Arguments that make bash report only its major version, `BASH_VERSINFO[0]`.
+/// Arguments that make bash report its version as `major.minor`, from
+/// `BASH_VERSINFO`.
 pub const BASH_VERSION_PROBE: [&str; 4] = [
     "--noprofile",
     "--norc",
     "-c",
-    "printf %s \"${BASH_VERSINFO[0]}\"",
+    "printf %s.%s \"${BASH_VERSINFO[0]}\" \"${BASH_VERSINFO[1]}\"",
 ];
 
-/// Validate the probe's output against [`MINIMUM_BASH_MAJOR`].
-pub fn validate_bash_major(output: &[u8]) -> io::Result<u32> {
-    let major = std::str::from_utf8(output)
+/// Validate the probe's output against [`MINIMUM_BASH`].
+pub fn validate_bash_version(output: &[u8]) -> io::Result<(u32, u32)> {
+    let version = std::str::from_utf8(output)
         .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok())
+        .and_then(|text| text.trim().split_once('.'))
+        .and_then(|(major, minor)| Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?)))
         .ok_or_else(|| io::Error::other("reference bash did not report its version"))?;
-    if major < MINIMUM_BASH_MAJOR {
+    if version < MINIMUM_BASH {
+        let ((major, minor), (floor_major, floor_minor)) = (version, MINIMUM_BASH);
         return Err(io::Error::other(format!(
-            "reference bash {major} is too old; bash {MINIMUM_BASH_MAJOR} or newer must come first on PATH"
+            "reference bash {major}.{minor} is too old; bash {floor_major}.{floor_minor} or newer must come first on PATH"
         )));
     }
-    Ok(major)
+    Ok(version)
 }
 
 #[cfg(test)]
@@ -943,11 +948,12 @@ mod tests {
     }
 
     #[test]
-    fn reference_bash_must_report_a_supported_major_version() {
-        assert_eq!(validate_bash_major(b"5").expect("bash 5"), 5);
-        assert_eq!(validate_bash_major(b"6\n").expect("bash 6"), 6);
-        assert!(validate_bash_major(b"3").is_err());
-        assert!(validate_bash_major(b"").is_err());
-        assert!(validate_bash_major(b"5.2").is_err());
+    fn reference_bash_must_report_a_supported_version() {
+        assert_eq!(validate_bash_version(b"5.3").expect("bash 5.3"), (5, 3));
+        assert_eq!(validate_bash_version(b"6.0\n").expect("bash 6.0"), (6, 0));
+        assert!(validate_bash_version(b"5.2").is_err());
+        assert!(validate_bash_version(b"3.2").is_err());
+        assert!(validate_bash_version(b"5").is_err());
+        assert!(validate_bash_version(b"").is_err());
     }
 }

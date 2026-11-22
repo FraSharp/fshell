@@ -69,8 +69,9 @@ The root package contains only the command-line application and its unit tests. 
 | `cargo build` | Debug build |
 | `cargo test` | Root package unit tests |
 | `cargo test --workspace --lib --bins --exclude fshell-fuzz` | Unit tests across workspace members |
-| `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5+ and `dash` on `PATH`) |
+| `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5.3+ and `dash` on `PATH`) |
 | `cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_composition::)'` | Pipeline and composition compatibility cases |
+| `cargo run -p fshell-test-runner -- --suite containment` | PID-namespace containment (native Linux only; needs unprivileged user namespaces, which Ubuntu's AppArmor denies until `kernel.apparmor_restrict_unprivileged_userns=0`) |
 | `cargo clippy --all-targets -- -D warnings` | Clippy checks for all root-package targets |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Workspace libraries, tests, examples, benchmarks, and fuzz targets |
 | `cargo check -p fshell-fuzz` | Fuzz-target compilation |
@@ -86,7 +87,7 @@ CI runs on pushes and pull requests to `main`. The root package is built, tested
 | Runner | Rust target |
 |---|---|
 | `ubuntu-latest` | `x86_64-unknown-linux-gnu` |
-| `ubuntu-24.04-arm` | `aarch64-unknown-linux-gnu` |
+| `ubuntu-26.04-arm` | `aarch64-unknown-linux-gnu` |
 | `macos-15-intel` | `x86_64-apple-darwin` |
 | `macos-latest` | `aarch64-apple-darwin` |
 

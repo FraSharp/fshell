@@ -13,7 +13,7 @@ Run it from the repository root:
 cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_)'
 ```
 
-The runner builds `fsh` and the `argvdump`/`emit` instruments, resolves `bash` (5 or newer) and
+The runner builds `fsh` and the `argvdump`/`emit` instruments, resolves `bash` (5.3 or newer) and
 `dash` from `PATH`, and hands all five to the specifications as absolute paths. Nothing is skipped:
 a missing reference shell fails the run before anything is built.
 
