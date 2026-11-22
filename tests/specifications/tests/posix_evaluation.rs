@@ -582,6 +582,11 @@ async fn readonly_rejects_reassignment() {
 #[tokio::test]
 async fn let_quoted_type_flags_export_print_and_option_flags() {
     let env = environment();
+    // `type -p` reports the first match along PATH, so /bin comes first:
+    // some hosts also have /usr/bin/sh, and every host has /bin/sh.
+    env.vars
+        .write()
+        .insert("PATH".into(), Val::String("/bin:/usr/bin".into()));
     let (code, output) = capture(
         r#"let "x = 1 + 2"; printf '%s' "$x"
 type -t sh; type -p sh

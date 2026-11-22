@@ -189,9 +189,12 @@ fn a_stopped_pipeline_is_one_job_with_its_last_stages_status() -> io::Result<()>
     let fixture = ShellFixture::new()?;
     // `kill -STOP 0` stops the pipeline's whole process group, once the second
     // stage — in the group before it runs anything — has said it is running.
+    // The second stage forks nothing after that: a stage stopped while it
+    // forks never reports the stop (Linux dash forks with vfork), so the job
+    // would never be suspended.
     let output = command(&fixture)?
         .arg(
-            "/bin/sh -c 'while [ ! -e started ]; do :; done; kill -STOP 0; exit 3' | /bin/sh -c ': > started; cat >/dev/null; exit 5'\njobs\nbg\nwait %1\necho \"waited=$?\"",
+            "/bin/sh -c 'while [ ! -e started ]; do :; done; kill -STOP 0; exit 3' | /bin/sh -c ': > started; read -r line; exit 5'\njobs\nbg\nwait %1\necho \"waited=$?\"",
         )
         .run()
         .expect("stopped pipeline");

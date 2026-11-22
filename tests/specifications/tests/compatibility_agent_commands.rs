@@ -179,7 +179,7 @@ unalias fsh
 fsh() { echo function; }
 command -v fsh
 command fsh
-command -p -v sh
+command -p -v sh >/dev/null && echo found-sh
 PATH=/nonexistent command -p sh -c 'printf "default-path\n"'
 command -V printf
 printf() { echo function; }
