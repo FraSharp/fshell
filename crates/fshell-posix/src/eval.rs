@@ -3988,6 +3988,9 @@ mod redirection_ownership {
     async fn duplicating_a_closed_descriptor_fails_the_command_only() {
         let env = Env::for_command();
         env.options.write().errexit = false;
+        // A command shell inherits every descriptor its caller left open, so pin
+        // the number the script closes instead of trusting the test runner's.
+        env.descriptors.write().close(9);
         let parsed =
             crate::parse_posix_script("{ echo x >&9; echo status=$?; } 2>&1").expect("script");
         let result = tokio::time::timeout(
