@@ -23,7 +23,7 @@ mod verdict;
 pub use case::{Case, Engine, KnownFailure, Oracle, Stderr};
 pub use verdict::Failure;
 
-use sandbox::{Artifacts, Observation, Sandbox};
+use sandbox::{Artifacts, Observation, Sandbox, Termination};
 use verdict::{EngineResult, Expectation, Trace};
 
 /// Declare compatibility cases, one test each:
@@ -126,6 +126,17 @@ fn expectation(
         let mut args = prefix.to_vec();
         args.extend(["-c", case.script]);
         observed.push((label, sandbox.invoke(program, &args, case.files)?));
+    }
+    // A reference that ran out of time says nothing about the right answer, so
+    // it can neither become the expectation (which would let fsh hang and pass)
+    // nor read as a disagreement.
+    if let Some((label, _)) = observed
+        .iter()
+        .find(|(_, observation)| observation.termination == Termination::TimedOut)
+    {
+        return Err(std::io::Error::other(format!(
+            "{label} did not finish before the deadline, so the case has no expectation"
+        )));
     }
     Ok(Expectation::agreed(case.stderr, observed))
 }

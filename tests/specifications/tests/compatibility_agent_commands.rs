@@ -515,8 +515,9 @@ emit --stdout "rc=$?""#,
     perl_expression: Case::agent(r#"perl -e 'print "a" . "b", "\n"'"#).expect_engine(Engine::Posix);
     // `git` is a native builtin: a line that names it is native, and the
     // subcommand it declines still reaches the git on PATH.
-    git_status:
-        Case::agent("git init -q .; git status --porcelain | wc -l").expect_engine(Engine::Native);
+    git_status: Case::agent("git init -q .; git status --porcelain | wc -l")
+        .expect_engine(Engine::Native)
+        .stubs(STUBS);
     // A bare assignment declares the variable as bash does, and a script's
     // stderr stays its own: no interactive nudge toward `let`.
     bare_assignment_declares_a_variable:
