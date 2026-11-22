@@ -2609,673 +2609,759 @@ async fn eval_stmt_inner(stmt: &Stmt, env: &Env, unsafe_context: bool) -> Result
     let (cur, span) = strip_stmt_spans(stmt);
     let res: Result<Flow, Diagnostic> = match cur {
         Stmt::Spanned { .. } => unreachable!("Spanned should have been stripped"),
-        Stmt::Local { name, ty, expr } => {
-            let val = if let Some(expr) = expr {
-                eval_rhs!(expr, env)
-            } else {
-                Val::Null
-            };
-            check_declared(name, &val, ty.as_ref(), expr.as_ref())?;
-            bind_local(env, name, val);
-            Ok(Flow::Normal)
-        }
-        Stmt::Let { name, ty, expr } => {
-            check_assignable(name)?;
-            env.execution.take_substitution_status();
-            let val = eval_rhs!(expr, env);
-            // An assignment's status is its last substitution's, or success.
-            env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
-            bind_let(env, name, ty.as_ref(), expr, val)
-        }
-        Stmt::Assign { name, expr } => {
-            check_assignable(name)?;
-            env.execution.take_substitution_status();
-            let val = eval_rhs!(expr, env);
-            // An assignment's status is its last substitution's, or success.
-            env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
-            Ok(bind_assignment(env, name, val))
-        }
-        Stmt::Update { name, op, expr } => {
-            check_assignable(name)?;
-            let val = eval_rhs!(expr, env);
-            update_variable(env, name, *op, val)?;
-            Ok(Flow::Normal)
-        }
+        Stmt::Local { name, ty, expr } => eval_local(env, name, ty.as_ref(), expr.as_ref()).await,
+        Stmt::Let { name, ty, expr } => eval_let(env, name, ty.as_ref(), expr).await,
+        Stmt::Assign { name, expr } => eval_assign(env, name, expr).await,
+        Stmt::Update { name, op, expr } => eval_update(env, name, *op, expr).await,
         Stmt::FnDef {
             name,
             params,
             ret_type,
             body,
-        } => {
-            // Native and POSIX functions have separate representations. A
-            // native definition replaces a same-named POSIX function without
-            // encoding the distinction in a synthetic comment statement.
-            env.posix_fns.write().remove(name);
-            let mut fns = env.fns.write();
-            fns.insert(
-                name.clone(),
-                Arc::new(crate::FnDef {
-                    params: params.clone(),
-                    ret_type: ret_type.clone(),
-                    body: body.clone(),
-                }),
-            );
-            Ok(Flow::Normal)
-        }
-        // `-e` is suspended for the left side only: the right side is the
-        // list's last command, and its failure counts.
-        Stmt::And(a, b) => {
-            let res = {
-                let _guard = ErrexitRestoreGuard::new(env)?;
-                eval_stmt(a, env, unsafe_context).await
-            };
-            let flow = res?;
-            if !flow.is_normal() {
-                // Logical false, or a control-flow signal: `&&` short-
-                // circuits and the outcome propagates unchanged.
-                return Ok(flow);
-            }
-            let last_ec = env.exit_code();
-            if last_ec == 0 {
-                eval_stmt(b, env, unsafe_context).await
-            } else {
-                Ok(Flow::Normal)
-            }
-        }
-        Stmt::Or(a, b) => {
-            let res = {
-                let _guard = ErrexitRestoreGuard::new(env)?;
-                eval_stmt(a, env, unsafe_context).await
-            };
-            match res {
-                // Signals other than logical false propagate untouched.
-                Ok(
-                    flow @ (Flow::Break(_)
-                    | Flow::Continue(_)
-                    | Flow::Return(..)
-                    | Flow::Exit(_)
-                    | Flow::Interrupted),
-                ) => Ok(flow),
-                // A normal completion consults $?; only logical false runs
-                // the right side. Hard errors remain structured errors so
-                // `||` cannot hide diagnostics or bypass `try`/`catch`.
-                Ok(Flow::Normal) => {
-                    let last_ec = env.exit_code();
-                    if last_ec != 0 {
-                        eval_stmt(b, env, unsafe_context).await
-                    } else {
-                        Ok(Flow::Normal)
-                    }
-                }
-                Ok(Flow::ConditionFalse) => eval_stmt(b, env, unsafe_context).await,
-                Err(error) => Err(error),
-            }
-        }
+        } => eval_fn_def(env, name, params, ret_type, body),
+        Stmt::And(a, b) => eval_and(env, a, b, unsafe_context).await,
+        Stmt::Or(a, b) => eval_or(env, a, b, unsafe_context).await,
         Stmt::Comment(_) => Ok(Flow::Normal),
-        Stmt::Expr(expr) => match expr.unpack() {
-            Expr::If {
-                condition,
-                then_body,
-                else_body,
-            } => {
-                let cond_val = eval_rhs!(condition, env);
-                let is_truthy = val_to_bool(&cond_val)?;
-                let body = if is_truthy {
-                    then_body
-                } else if let Some(else_body) = else_body {
-                    else_body
-                } else {
-                    // No branch ran, so the `if` completed successfully.
-                    return eval_publishing_block(&[], env, false).await;
-                };
-                eval_publishing_block(body, env, false).await
-            }
-            Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline) => {
-                if let Some(result) = try_run_startup_builtin(pipeline, env).await {
-                    result
-                } else {
-                    crate::pipeline::run_pipeline_statement(pipeline, env).await
-                }
-            }
-            _ => {
-                let val = eval_rhs!(expr, env);
-                publish_value_status(env, &val)
-            }
-        },
+        Stmt::Expr(expr) => eval_expr_stmt(env, expr).await,
         Stmt::TryCatch {
             try_body,
             catch,
             finally_body,
-        } => {
-            let catching_status = catch.as_ref().is_some_and(|catch| catch.status);
-            let body_env = if catching_status {
-                let mut scoped = env.clone();
-                scoped.catch_command_failures = true;
-                scoped
-            } else {
-                env.clone()
-            };
-            let outcome = eval_try_body(try_body, &body_env).await;
-            let outcome = match outcome {
-                Ok(flow) => Ok(flow),
-                Err(diag) => {
-                    let effective = env.classify(&diag);
-                    let caught = match effective.class {
-                        fshell_core::diagnostic::FailureClass::Engine => true,
-                        fshell_core::diagnostic::FailureClass::Command { .. } => catching_status,
-                        fshell_core::diagnostic::FailureClass::Advisory => false,
-                    };
-                    match catch.as_ref().filter(|_| caught) {
-                        Some(catch) => {
-                            env.record_diagnostic(&diag);
-                            let err_val = env.diagnostic_record(&diag);
-                            // The binding is scoped to the catch body, and
-                            // `return`/`exit`/`break` inside it propagates.
-                            let catch_env =
-                                env.push_scope(crate::Frame::single(&catch.var, err_val));
-                            eval_publishing_block(&catch.body, &catch_env, false).await
-                        }
-                        None => Err(diag),
-                    }
-                }
-            };
-            run_finally(env, finally_body.as_deref(), outcome).await
-        }
-        Stmt::WithCaps { caps, body } => {
-            // Build a scoped capability registry: the current grants plus the
-            // requested ones. The shared registry is never mutated, so a `with
-            // caps` block cannot leak privileges to concurrent tasks (background
-            // jobs, reactive cells) and a later block cannot revoke another's
-            // grants.
-            let mut granted = Vec::new();
-            for cap_expr in caps {
-                let span = match cap_expr {
-                    Expr::Spanned { span, .. } => Some(span.clone()),
-                    _ => None,
-                };
-                let val = eval_rhs!(cap_expr, env);
-                let items = match val {
-                    Val::List(list) => list,
-                    other => vec![other],
-                };
-                for item in items {
-                    granted.push(match item {
-                        Val::Capability(handle) => handle,
-                        Val::String(tag) => env.capability_from_tag(&tag).ok_or_else(|| {
-                            EngineError::TypeMismatch {
-                                expected: "a capability tag such as `fs.read:/etc` or `net.all`"
-                                    .to_string(),
-                                found: format!("`{tag}`"),
-                                span: span.clone(),
-                            }
-                        })?,
-                        other => {
-                            return Err(EngineError::TypeMismatch {
-                                expected: "a capability or a capability tag".to_string(),
-                                found: other.type_name().to_string(),
-                                span: span.clone(),
-                            }
-                            .into());
-                        }
-                    });
-                }
-            }
-            let mut scoped = env.caps.caps.read().clone();
-            for handle in granted {
-                if !scoped.grant(handle.clone()) {
-                    return Err(EngineError::CapabilityDenied {
-                        cmd_name: "with caps".to_string(),
-                        action: format!(
-                            "cannot grant {handle}: the script's approved manifest does not include it"
-                        ),
-                        grant: None,
-                        span: None,
-                    }
-                    .into());
-                }
-            }
-            let mut scoped_env = env.clone();
-            scoped_env.caps = crate::caps::Caps {
-                caps: Arc::new(fshell_core::RwLock::new(scoped)),
-                strict_mode_temp_count: env.caps.strict_mode_temp_count.clone(),
-                audit_log: env.caps.audit_log.clone(),
-                cap_prompt_tx: env.caps.cap_prompt_tx.clone(),
-                cap_prompt_rx: env.caps.cap_prompt_rx.clone(),
-            };
-            match eval_publishing_block(body, &scoped_env, false).await? {
-                Flow::Normal => {}
-                flow => return Ok(flow),
-            }
-            Ok(Flow::Normal)
-        }
+        } => eval_try_catch(env, try_body, catch, finally_body).await,
+        Stmt::WithCaps { caps, body } => eval_with_caps(env, caps, body).await,
         Stmt::ReactiveCell { name, pipeline } => {
-            // Reject mutations unless in unsafe context
-            if !unsafe_context {
-                let contracts = pipeline
-                    .stages
-                    .iter()
-                    .filter_map(|stage| {
-                        if let PipelineStage::CommandCall { name, .. } = stage {
-                            Some((name.clone(), env.builtin_contract(name)))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                for stage in &pipeline.stages {
-                    if !is_query_stage(stage, &contracts) {
-                        let name = match stage {
-                            PipelineStage::CommandCall { name, .. } => name.clone(),
-                            _ => "unknown".to_string(),
-                        };
-                        return Err(EngineError::MutationNotAllowed {
-                            message: format!(
-                                "Mutation '{}' not allowed in reactive cell. Wrap in 'unsafe {{ ... }}' to allow.",
-                                name
-                            ),
-                            span: None,
-                        }.into());
-                    }
-                }
-            }
-
-            // Set up reactive watch channel
-            let (tx, rx) = watch::channel(Arc::new(Vec::new()));
-            {
-                let mut cells = lock_reactive!(env.reactive.cells.write());
-                cells.insert(name.clone(), rx);
-                env.reactive
-                    .has_cells
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-
-            // Populate reactive pipelines
-            {
-                let mut pipes = env.reactive.pipelines.write();
-                pipes.insert(name.clone(), fshell_core::source::pipeline(pipeline));
-            }
-
-            // The declaration completes with the cell's first value, so the
-            // next statement reads a result rather than an empty placeholder.
-            env.start_reactive_scheduler();
-            let (ready, first) = tokio::sync::oneshot::channel();
-            let registered = env
-                .reactive
-                .tx
-                .send(ReactiveEvent::RegisterCell {
-                    name: name.clone(),
-                    pipeline: pipeline.clone(),
-                    tx,
-                    ready,
-                })
-                .await;
-            if registered.is_ok()
-                && let Ok(result) = first.await
-            {
-                result?;
-            }
-
-            Ok(Flow::Normal)
+            eval_reactive_cell(env, name, pipeline, unsafe_context).await
         }
-        Stmt::Match { expr, arms } => {
-            let val = eval_rhs!(expr, env);
-            let mut matched = false;
-            for arm in arms {
-                let mut bindings: FxHashMap<String, Val> = FxHashMap::default();
-                if match_pattern_into(&val, &arm.pattern, &mut bindings) {
-                    // Bindings captured by the pattern are visible only to this
-                    // arm's body.
-                    let arm_env = if bindings.is_empty() {
-                        env.clone()
-                    } else {
-                        env.push_scope(bindings.into_iter().collect())
-                    };
-                    match eval_publishing_block(&arm.body, &arm_env, false).await? {
-                        Flow::Normal => {}
-                        flow => return Ok(flow),
-                    }
-                    matched = true;
-                    break;
-                }
-            }
-            if !matched {
-                return Err(EngineError::MatchNonExhaustive { span: None }.into());
-            }
-            Ok(Flow::Normal)
-        }
-        Stmt::Source { path, bash } => {
-            let path_val = eval_rhs!(path, env);
-            let Val::String(path_str) = path_val else {
-                return Err(EngineError::TypeMismatch {
-                    expected: "String".to_string(),
-                    found: path_val.type_name().to_string(),
-                    span: None,
-                }
-                .into());
-            };
-            source(&path_str, *bash, env).await
-        }
-        Stmt::While { condition, body } => {
-            // A loop that runs no iteration completed successfully; an iteration
-            // that runs publishes its own last statement's status.
-            env.set_exit_code(0);
-            let old_errexit = {
-                let opts = env.options.read();
-                opts.errexit
-            };
-            loop {
-                if check_sigint(env) {
-                    return Ok(Flow::Interrupted);
-                }
-                let cond_val = if let Some(res) = try_eval_sync(condition, env) {
-                    res?
-                } else {
-                    if old_errexit {
-                        let mut opts = env.options.write();
-                        opts.errexit = false;
-                    }
-                    let cond_res = eval_expr_flow(condition, env).await;
-                    if old_errexit {
-                        let mut opts = env.options.write();
-                        opts.errexit = true;
-                    }
-                    match cond_res? {
-                        ExprOutcome::Value(v) => v,
-                        other => return Ok(other.into_flow()),
-                    }
-                };
-                if !val_to_bool(&cond_val)? {
-                    break;
-                }
-                match eval_loop_body(body, env).await? {
-                    Flow::Normal | Flow::Continue(_) => {
-                        if check_sigint(env) {
-                            return Ok(Flow::Interrupted);
-                        }
-                    }
-                    Flow::Break(_) => return Ok(Flow::Normal),
-                    flow => return Ok(flow),
-                }
-            }
-            Ok(Flow::Normal)
-        }
-        // `for <var> in <iterable> { body }`
-        Stmt::For { var, iter, body } => {
-            // A loop that runs no iteration completed successfully.
-            env.set_exit_code(0);
-            let items = if let (Expr::Range(range), _) = strip_expr_spans(iter) {
-                LoopItems::Range(range.iter())
-            } else {
-                match eval_rhs!(iter, env) {
-                    Val::List(items) => LoopItems::Values(items.into_iter()),
-                    Val::String(s) => LoopItems::Values(
-                        s.chars()
-                            .map(|c| Val::String(c.to_string()))
-                            .collect::<Vec<_>>()
-                            .into_iter(),
-                    ),
-                    other => {
-                        return Err(EngineError::TypeMismatch {
-                            expected: "List or String (iterable)".to_string(),
-                            found: other.type_name().to_string(),
-                            span: None,
-                        }
-                        .into());
-                    }
-                }
-            };
-            for item in items {
-                if check_sigint(env) {
-                    return Ok(Flow::Interrupted);
-                }
-                let loop_env = env.push_scope(crate::Frame::single(var, item));
-                match eval_loop_body(body, &loop_env).await? {
-                    Flow::Normal | Flow::Continue(_) => {
-                        if check_sigint(env) {
-                            return Ok(Flow::Interrupted);
-                        }
-                    }
-                    Flow::Break(_) => break,
-                    flow => return Ok(flow),
-                }
-            }
-            Ok(Flow::Normal)
-        }
-        // Loop control-flow signals
+        Stmt::Match { expr, arms } => eval_match(env, expr, arms).await,
+        Stmt::Source { path, bash } => eval_source(env, path, *bash).await,
+        Stmt::While { condition, body } => eval_while(env, condition, body).await,
+        Stmt::For { var, iter, body } => eval_for(env, var, iter, body).await,
         Stmt::Break => Ok(Flow::Break(None)),
         Stmt::Continue => Ok(Flow::Continue(None)),
-        // Return signal
-        Stmt::Return(expr) => {
-            let val = eval_rhs!(expr, env);
-            Ok(Flow::Return(val, None))
-        }
-        // Exit signal — propagates through all frames, only caught by REPL loop
-        Stmt::Exit(expr) => {
-            let code = if let Some(expr) = expr {
-                let val = eval_rhs!(expr, env);
-                requested_exit_status(&val)?
-            } else {
-                // A bare `exit` leaves with the last command's status.
-                env.exit_code() as i32
-            };
-            env.set_exit_code(code as i64);
-            Ok(Flow::Exit(code))
-        }
-        // On signal handler — registered via hook system
-        Stmt::On { signal, handler } => {
-            dispatch_on_signal(signal, handler, env).await?;
-            Ok(Flow::Normal)
-        }
-        Stmt::Unsafe { body } => {
-            match eval_publishing_block(body, env, true).await? {
-                Flow::Normal => {}
-                flow => return Ok(flow),
-            }
-            Ok(Flow::Normal)
-        }
+        Stmt::Return(expr) => eval_return(env, expr).await,
+        Stmt::Exit(expr) => eval_exit(env, expr.as_ref()).await,
+        Stmt::On { signal, handler } => eval_on(env, signal, handler).await,
+        Stmt::Unsafe { body } => eval_unsafe(env, body).await,
         Stmt::Every {
             duration,
             unit,
             body,
-        } => {
-            // Clamp to >= 1ms: `tokio::time::interval` panics on a zero period,
-            // and saturate so a huge literal cannot overflow the multiplication.
-            let millis = match unit {
-                TimeUnit::Second => duration.saturating_mul(1000),
-                TimeUnit::Minute => duration.saturating_mul(60_000),
-                TimeUnit::Hour => duration.saturating_mul(3_600_000),
-            }
-            .max(1);
-
-            let interval_duration = std::time::Duration::from_millis(millis);
-            let mut interval = tokio::time::interval(interval_duration);
-            // The first tick completes immediately; consume it so the first
-            // body execution is not followed by an immediate second burst.
-            interval.tick().await;
-            let unit_label = match unit {
-                TimeUnit::Second => "s",
-                TimeUnit::Minute => "m",
-                TimeUnit::Hour => "h",
-            };
-
-            loop {
-                if check_sigint(env) {
-                    return Ok(Flow::Interrupted);
-                }
-
-                // Header for each tick — makes the stream scannable and
-                // distinguishes ticks when the underlying data hasn't changed.
-                // Uses local time for human readability; falls back to UTC.
-                let ts = chrono::Local::now().format("%H:%M:%S").to_string();
-                // Use stderr for the header so that `every 5s { ps | @json }`
-                // remains machine-readable on stdout.
-                let header = format!("— every {}{} @ {} —", duration, unit_label, ts);
-                if fshell_render::color_enabled(
-                    env.options.read().error_color,
-                    std::io::IsTerminal::is_terminal(&std::io::stderr()),
-                ) {
-                    eprintln!("\x1b[2m{header}\x1b[0m");
-                } else {
-                    eprintln!("{header}");
-                }
-
-                // The body is a loop body: its commands write their own
-                // output and publish their status, `continue` waits for the
-                // next tick and `break` ends the loop.
-                match eval_loop_body(body, env).await? {
-                    Flow::Normal | Flow::Continue(_) => {}
-                    Flow::Break(_) => return Ok(Flow::Normal),
-                    flow => return Ok(flow),
-                }
-                tokio::select! {
-                    _ = interval.tick() => {}
-                    () = env.wait_pipeline_cancelled() => {
-                        check_sigint(env);
-                        return Ok(Flow::Interrupted);
-                    }
-                }
-            }
-        }
+        } => eval_every(env, *duration, *unit, body).await,
         Stmt::ReactiveCellEvery {
             name,
             duration,
             unit,
             body,
-        } => {
-            // The first tick runs as part of the declaration, so the cell holds
-            // a value as soon as it exists and a failing body fails it.
-            env.start_reactive_scheduler();
-            let first = every_tick(body, env).await?;
-            let (tx, rx) = tokio::sync::watch::channel(Arc::new(first));
-            {
-                let mut cells = lock_reactive!(env.reactive.cells.write());
-                cells.insert(name.clone(), rx);
-                env.reactive
-                    .has_cells
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-
-            {
-                let mut pipes = env.reactive.pipelines.write();
-                pipes.insert(
-                    name.clone(),
-                    fshell_core::source::stmt(&Stmt::Every {
-                        duration: *duration,
-                        unit: *unit,
-                        body: body.clone(),
-                    }),
-                );
-            }
-
-            let env_clone = env.clone();
-            let name_clone = name.clone();
-            let body_clone = body.clone();
-            let duration_val = *duration;
-            let unit_val = *unit;
-
-            tokio::spawn(async move {
-                // See the `every` statement: clamp to >= 1ms and saturate.
-                let millis = match unit_val {
-                    TimeUnit::Second => duration_val.saturating_mul(1000),
-                    TimeUnit::Minute => duration_val.saturating_mul(60_000),
-                    TimeUnit::Hour => duration_val.saturating_mul(3_600_000),
-                }
-                .max(1);
-
-                let mut interval = tokio::time::interval(std::time::Duration::from_millis(millis));
-                // The immediate first tick already ran in the declaration.
-                interval.tick().await;
-                loop {
-                    if tx.receiver_count() == 0 {
-                        break;
-                    }
-                    if env_clone.job_control.cancellation.load(Ordering::Acquire) {
-                        break;
-                    }
-
-                    interval.tick().await;
-
-                    match every_tick(&body_clone, &env_clone).await {
-                        Ok(results) => {
-                            let _ = tx.send(Arc::new(results));
-                            let _ = env_clone
-                                .reactive
-                                .tx
-                                .send(ReactiveEvent::TriggerCell(name_clone.clone()))
-                                .await;
-                        }
-                        // A failed tick must not replace a valid snapshot with
-                        // partial data. Keep polling so transient failures can
-                        // recover, while making the diagnostic observable.
-                        Err(error) => {
-                            env_clone.record_diagnostic(&error);
-                        }
-                    }
-                }
-            });
-
-            Ok(Flow::Normal)
-        }
-        // `sh { … }` is a command: its status is published like any other,
-        // and `-e` applies to it as to any simple statement.
-        Stmt::PosixBlock { body } => {
-            let handler = crate::posix_handler()
-                .ok_or_else(|| EngineError::from("sh { … }: the POSIX engine is not registered"))?;
-            // Inside the block POSIX is the chosen engine, not a routing
-            // outcome: `type` there must not offer commands only the native
-            // engine can run.
-            let mut block_env = env.clone();
-            block_env.posix_explicit = true;
-            let block = Arc::new(fshell_core::span::SourceFile::eval(body.as_str()));
-            match handler(block, Vec::new(), block_env, false).await {
-                Ok((code, _)) => {
-                    env.set_exit_code(code as i64);
-                    Ok(Flow::Normal)
-                }
-                Err(EngineError::Interrupted { .. }) => {
-                    env.set_exit_code(130);
-                    Ok(Flow::Interrupted)
-                }
-                Err(error) => Err(error.diagnostic()),
-            }
-        }
-        Stmt::Background(stmt) => {
-            let cmd_str = fshell_core::source::stmt(stmt);
-            // The child runs the parsed statement natively: re-rendering it
-            // as text for another engine would change what it means.
-            let payload = crate::background::ChildPayload::native(std::slice::from_ref(stmt))?;
-            if crate::background::spawn_background(&payload, &cmd_str, env).is_ok() {
-                return Ok(Flow::Normal);
-            }
-
-            let stmt = stmt.clone();
-            let env = env.begin_invocation();
-            let job_id = env.job_control.add_task(&cmd_str);
-            let mut env_for_task = env.clone();
-            env_for_task.is_captured = true;
-            tokio::spawn(async move {
-                let result = Box::pin(eval_stmt(&stmt, &env_for_task, false)).await;
-                let status = match result {
-                    Ok(Flow::Exit(code)) => code,
-                    Ok(_) => 0,
-                    Err(diag) => {
-                        // The job's notification point is where its failure
-                        // becomes visible and where `$last_error` records it.
-                        env_for_task.report_diagnostic(&diag);
-                        1
-                    }
-                };
-                if let Some(crate::jobs::Change::Finished { job, status }) =
-                    env_for_task.job_control.finish_task(job_id, status)
-                {
-                    crate::jobs::announce_finish(&env_for_task, &job, status);
-                }
-            });
-            Ok(Flow::Normal)
-        }
+        } => eval_reactive_cell_every(env, name, *duration, *unit, body).await,
+        Stmt::PosixBlock { body } => eval_posix_block(env, body).await,
+        Stmt::Background(stmt) => eval_background(env, stmt),
     };
     res.map(|flow| flow.located(span.as_ref()))
         .map_err(|err| with_diagnostic_span(err, span))
+}
+
+async fn eval_local(
+    env: &Env,
+    name: &str,
+    ty: Option<&fshell_core::ast::TypeConstraint>,
+    expr: Option<&Expr>,
+) -> Result<Flow, Diagnostic> {
+    let val = if let Some(expr) = expr {
+        eval_rhs!(expr, env)
+    } else {
+        Val::Null
+    };
+    check_declared(name, &val, ty, expr)?;
+    bind_local(env, name, val);
+    Ok(Flow::Normal)
+}
+
+async fn eval_let(
+    env: &Env,
+    name: &str,
+    ty: Option<&fshell_core::ast::TypeConstraint>,
+    expr: &Expr,
+) -> Result<Flow, Diagnostic> {
+    check_assignable(name)?;
+    env.execution.take_substitution_status();
+    let val = eval_rhs!(expr, env);
+    // An assignment's status is its last substitution's, or success.
+    env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
+    bind_let(env, name, ty, expr, val)
+}
+
+async fn eval_assign(env: &Env, name: &str, expr: &Expr) -> Result<Flow, Diagnostic> {
+    check_assignable(name)?;
+    env.execution.take_substitution_status();
+    let val = eval_rhs!(expr, env);
+    // An assignment's status is its last substitution's, or success.
+    env.set_exit_code(env.execution.take_substitution_status().unwrap_or(0));
+    Ok(bind_assignment(env, name, val))
+}
+
+async fn eval_update(env: &Env, name: &str, op: BinOp, expr: &Expr) -> Result<Flow, Diagnostic> {
+    check_assignable(name)?;
+    let val = eval_rhs!(expr, env);
+    update_variable(env, name, op, val)?;
+    Ok(Flow::Normal)
+}
+
+fn eval_fn_def(
+    env: &Env,
+    name: &str,
+    params: &[fshell_core::ast::Param],
+    ret_type: &Option<String>,
+    body: &[Stmt],
+) -> Result<Flow, Diagnostic> {
+    // Native and POSIX functions have separate representations. A
+    // native definition replaces a same-named POSIX function without
+    // encoding the distinction in a synthetic comment statement.
+    env.posix_fns.write().remove(name);
+    let mut fns = env.fns.write();
+    fns.insert(
+        name.to_string(),
+        Arc::new(crate::FnDef {
+            params: params.to_vec(),
+            ret_type: ret_type.clone(),
+            body: body.to_vec(),
+        }),
+    );
+    Ok(Flow::Normal)
+}
+
+// `-e` is suspended for the left side only: the right side is the
+// list's last command, and its failure counts.
+async fn eval_and(env: &Env, a: &Stmt, b: &Stmt, unsafe_context: bool) -> Result<Flow, Diagnostic> {
+    let res = {
+        let _guard = ErrexitRestoreGuard::new(env)?;
+        eval_stmt(a, env, unsafe_context).await
+    };
+    let flow = res?;
+    if !flow.is_normal() {
+        // Logical false, or a control-flow signal: `&&` short-
+        // circuits and the outcome propagates unchanged.
+        return Ok(flow);
+    }
+    let last_ec = env.exit_code();
+    if last_ec == 0 {
+        eval_stmt(b, env, unsafe_context).await
+    } else {
+        Ok(Flow::Normal)
+    }
+}
+
+async fn eval_or(env: &Env, a: &Stmt, b: &Stmt, unsafe_context: bool) -> Result<Flow, Diagnostic> {
+    let res = {
+        let _guard = ErrexitRestoreGuard::new(env)?;
+        eval_stmt(a, env, unsafe_context).await
+    };
+    match res {
+        // Signals other than logical false propagate untouched.
+        Ok(
+            flow @ (Flow::Break(_)
+            | Flow::Continue(_)
+            | Flow::Return(..)
+            | Flow::Exit(_)
+            | Flow::Interrupted),
+        ) => Ok(flow),
+        // A normal completion consults $?; only logical false runs
+        // the right side. Hard errors remain structured errors so
+        // `||` cannot hide diagnostics or bypass `try`/`catch`.
+        Ok(Flow::Normal) => {
+            let last_ec = env.exit_code();
+            if last_ec != 0 {
+                eval_stmt(b, env, unsafe_context).await
+            } else {
+                Ok(Flow::Normal)
+            }
+        }
+        Ok(Flow::ConditionFalse) => eval_stmt(b, env, unsafe_context).await,
+        Err(error) => Err(error),
+    }
+}
+
+async fn eval_expr_stmt(env: &Env, expr: &Expr) -> Result<Flow, Diagnostic> {
+    match expr.unpack() {
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            let cond_val = eval_rhs!(condition, env);
+            let is_truthy = val_to_bool(&cond_val)?;
+            let body = if is_truthy {
+                then_body
+            } else if let Some(else_body) = else_body {
+                else_body
+            } else {
+                // No branch ran, so the `if` completed successfully.
+                return eval_publishing_block(&[], env, false).await;
+            };
+            eval_publishing_block(body, env, false).await
+        }
+        Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline) => {
+            if let Some(result) = try_run_startup_builtin(pipeline, env).await {
+                result
+            } else {
+                crate::pipeline::run_pipeline_statement(pipeline, env).await
+            }
+        }
+        _ => {
+            let val = eval_rhs!(expr, env);
+            publish_value_status(env, &val)
+        }
+    }
+}
+
+async fn eval_try_catch(
+    env: &Env,
+    try_body: &[Stmt],
+    catch: &Option<fshell_core::ast::CatchClause>,
+    finally_body: &Option<Vec<Stmt>>,
+) -> Result<Flow, Diagnostic> {
+    let catching_status = catch.as_ref().is_some_and(|catch| catch.status);
+    let body_env = if catching_status {
+        let mut scoped = env.clone();
+        scoped.catch_command_failures = true;
+        scoped
+    } else {
+        env.clone()
+    };
+    let outcome = eval_try_body(try_body, &body_env).await;
+    let outcome = match outcome {
+        Ok(flow) => Ok(flow),
+        Err(diag) => {
+            let effective = env.classify(&diag);
+            let caught = match effective.class {
+                fshell_core::diagnostic::FailureClass::Engine => true,
+                fshell_core::diagnostic::FailureClass::Command { .. } => catching_status,
+                fshell_core::diagnostic::FailureClass::Advisory => false,
+            };
+            match catch.as_ref().filter(|_| caught) {
+                Some(catch) => {
+                    env.record_diagnostic(&diag);
+                    let err_val = env.diagnostic_record(&diag);
+                    // The binding is scoped to the catch body, and
+                    // `return`/`exit`/`break` inside it propagates.
+                    let catch_env = env.push_scope(crate::Frame::single(&catch.var, err_val));
+                    eval_publishing_block(&catch.body, &catch_env, false).await
+                }
+                None => Err(diag),
+            }
+        }
+    };
+    run_finally(env, finally_body.as_deref(), outcome).await
+}
+
+async fn eval_with_caps(env: &Env, caps: &[Expr], body: &[Stmt]) -> Result<Flow, Diagnostic> {
+    let mut granted = Vec::new();
+    for cap_expr in caps {
+        let span = match cap_expr {
+            Expr::Spanned { span, .. } => Some(span.clone()),
+            _ => None,
+        };
+        let val = eval_rhs!(cap_expr, env);
+        let items = match val {
+            Val::List(list) => list,
+            other => vec![other],
+        };
+        for item in items {
+            granted.push(match item {
+                Val::Capability(handle) => handle,
+                Val::String(tag) => {
+                    env.capability_from_tag(&tag)
+                        .ok_or_else(|| EngineError::TypeMismatch {
+                            expected: "a capability tag such as `fs.read:/etc` or `net.all`"
+                                .to_string(),
+                            found: format!("`{tag}`"),
+                            span: span.clone(),
+                        })?
+                }
+                other => {
+                    return Err(EngineError::TypeMismatch {
+                        expected: "a capability or a capability tag".to_string(),
+                        found: other.type_name().to_string(),
+                        span: span.clone(),
+                    }
+                    .into());
+                }
+            });
+        }
+    }
+    let mut scoped = env.caps.caps.read().clone();
+    for handle in granted {
+        if !scoped.grant(handle.clone()) {
+            return Err(EngineError::CapabilityDenied {
+                cmd_name: "with caps".to_string(),
+                action: format!(
+                    "cannot grant {handle}: the script's approved manifest does not include it"
+                ),
+                grant: None,
+                span: None,
+            }
+            .into());
+        }
+    }
+    let mut scoped_env = env.clone();
+    scoped_env.caps = crate::caps::Caps {
+        caps: Arc::new(fshell_core::RwLock::new(scoped)),
+        strict_mode_temp_count: env.caps.strict_mode_temp_count.clone(),
+        audit_log: env.caps.audit_log.clone(),
+        cap_prompt_tx: env.caps.cap_prompt_tx.clone(),
+        cap_prompt_rx: env.caps.cap_prompt_rx.clone(),
+    };
+    match eval_publishing_block(body, &scoped_env, false).await? {
+        Flow::Normal => {}
+        flow => return Ok(flow),
+    }
+    Ok(Flow::Normal)
+}
+
+async fn eval_reactive_cell(
+    env: &Env,
+    name: &str,
+    pipeline: &Pipeline,
+    unsafe_context: bool,
+) -> Result<Flow, Diagnostic> {
+    if !unsafe_context {
+        let contracts = pipeline
+            .stages
+            .iter()
+            .filter_map(|stage| {
+                if let PipelineStage::CommandCall { name, .. } = stage {
+                    Some((name.clone(), env.builtin_contract(name)))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for stage in &pipeline.stages {
+            if !is_query_stage(stage, &contracts) {
+                let name = match stage {
+                    PipelineStage::CommandCall { name, .. } => name.clone(),
+                    _ => "unknown".to_string(),
+                };
+                return Err(EngineError::MutationNotAllowed {
+                        message: format!(
+                            "Mutation '{}' not allowed in reactive cell. Wrap in 'unsafe {{ ... }}' to allow.",
+                            name
+                        ),
+                        span: None,
+                    }.into());
+            }
+        }
+    }
+
+    // Set up reactive watch channel
+    let (tx, rx) = watch::channel(Arc::new(Vec::new()));
+    {
+        let mut cells = lock_reactive!(env.reactive.cells.write());
+        cells.insert(name.to_string(), rx);
+        env.reactive
+            .has_cells
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // Populate reactive pipelines
+    {
+        let mut pipes = env.reactive.pipelines.write();
+        pipes.insert(name.to_string(), fshell_core::source::pipeline(pipeline));
+    }
+
+    // The declaration completes with the cell's first value, so the
+    // next statement reads a result rather than an empty placeholder.
+    env.start_reactive_scheduler();
+    let (ready, first) = tokio::sync::oneshot::channel();
+    let registered = env
+        .reactive
+        .tx
+        .send(ReactiveEvent::RegisterCell {
+            name: name.to_string(),
+            pipeline: pipeline.clone(),
+            tx,
+            ready,
+        })
+        .await;
+    if registered.is_ok()
+        && let Ok(result) = first.await
+    {
+        result?;
+    }
+
+    Ok(Flow::Normal)
+}
+
+async fn eval_match(
+    env: &Env,
+    expr: &Expr,
+    arms: &[fshell_core::ast::MatchArm],
+) -> Result<Flow, Diagnostic> {
+    let val = eval_rhs!(expr, env);
+    let mut matched = false;
+    for arm in arms {
+        let mut bindings: FxHashMap<String, Val> = FxHashMap::default();
+        if match_pattern_into(&val, &arm.pattern, &mut bindings) {
+            // Bindings captured by the pattern are visible only to this
+            // arm's body.
+            let arm_env = if bindings.is_empty() {
+                env.clone()
+            } else {
+                env.push_scope(bindings.into_iter().collect())
+            };
+            match eval_publishing_block(&arm.body, &arm_env, false).await? {
+                Flow::Normal => {}
+                flow => return Ok(flow),
+            }
+            matched = true;
+            break;
+        }
+    }
+    if !matched {
+        return Err(EngineError::MatchNonExhaustive { span: None }.into());
+    }
+    Ok(Flow::Normal)
+}
+
+async fn eval_source(env: &Env, path: &Expr, bash: bool) -> Result<Flow, Diagnostic> {
+    let path_val = eval_rhs!(path, env);
+    let Val::String(path_str) = path_val else {
+        return Err(EngineError::TypeMismatch {
+            expected: "String".to_string(),
+            found: path_val.type_name().to_string(),
+            span: None,
+        }
+        .into());
+    };
+    source(&path_str, bash, env).await
+}
+
+async fn eval_while(env: &Env, condition: &Expr, body: &[Stmt]) -> Result<Flow, Diagnostic> {
+    // A loop that runs no iteration completed successfully; an iteration
+    // that runs publishes its own last statement's status.
+    env.set_exit_code(0);
+    let old_errexit = {
+        let opts = env.options.read();
+        opts.errexit
+    };
+    loop {
+        if check_sigint(env) {
+            return Ok(Flow::Interrupted);
+        }
+        let cond_val = if let Some(res) = try_eval_sync(condition, env) {
+            res?
+        } else {
+            if old_errexit {
+                let mut opts = env.options.write();
+                opts.errexit = false;
+            }
+            let cond_res = eval_expr_flow(condition, env).await;
+            if old_errexit {
+                let mut opts = env.options.write();
+                opts.errexit = true;
+            }
+            match cond_res? {
+                ExprOutcome::Value(v) => v,
+                other => return Ok(other.into_flow()),
+            }
+        };
+        if !val_to_bool(&cond_val)? {
+            break;
+        }
+        match eval_loop_body(body, env).await? {
+            Flow::Normal | Flow::Continue(_) => {
+                if check_sigint(env) {
+                    return Ok(Flow::Interrupted);
+                }
+            }
+            Flow::Break(_) => return Ok(Flow::Normal),
+            flow => return Ok(flow),
+        }
+    }
+    Ok(Flow::Normal)
+}
+
+// `for <var> in <iterable> { body }`
+async fn eval_for(env: &Env, var: &str, iter: &Expr, body: &[Stmt]) -> Result<Flow, Diagnostic> {
+    // A loop that runs no iteration completed successfully.
+    env.set_exit_code(0);
+    let items = if let (Expr::Range(range), _) = strip_expr_spans(iter) {
+        LoopItems::Range(range.iter())
+    } else {
+        match eval_rhs!(iter, env) {
+            Val::List(items) => LoopItems::Values(items.into_iter()),
+            Val::String(s) => LoopItems::Values(
+                s.chars()
+                    .map(|c| Val::String(c.to_string()))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            ),
+            other => {
+                return Err(EngineError::TypeMismatch {
+                    expected: "List or String (iterable)".to_string(),
+                    found: other.type_name().to_string(),
+                    span: None,
+                }
+                .into());
+            }
+        }
+    };
+    for item in items {
+        if check_sigint(env) {
+            return Ok(Flow::Interrupted);
+        }
+        let loop_env = env.push_scope(crate::Frame::single(var, item));
+        match eval_loop_body(body, &loop_env).await? {
+            Flow::Normal | Flow::Continue(_) => {
+                if check_sigint(env) {
+                    return Ok(Flow::Interrupted);
+                }
+            }
+            Flow::Break(_) => break,
+            flow => return Ok(flow),
+        }
+    }
+    Ok(Flow::Normal)
+}
+
+async fn eval_return(env: &Env, expr: &Expr) -> Result<Flow, Diagnostic> {
+    let val = eval_rhs!(expr, env);
+    Ok(Flow::Return(val, None))
+}
+
+// Exit signal: propagates through all frames, only caught by the REPL loop.
+async fn eval_exit(env: &Env, expr: Option<&Expr>) -> Result<Flow, Diagnostic> {
+    let code = if let Some(expr) = expr {
+        let val = eval_rhs!(expr, env);
+        requested_exit_status(&val)?
+    } else {
+        // A bare `exit` leaves with the last command's status.
+        env.exit_code() as i32
+    };
+    env.set_exit_code(code as i64);
+    Ok(Flow::Exit(code))
+}
+
+// Registered through the hook system.
+async fn eval_on(
+    env: &Env,
+    signal: &str,
+    handler: &fshell_core::ast::OnHandler,
+) -> Result<Flow, Diagnostic> {
+    dispatch_on_signal(signal, handler, env).await?;
+    Ok(Flow::Normal)
+}
+
+async fn eval_unsafe(env: &Env, body: &[Stmt]) -> Result<Flow, Diagnostic> {
+    match eval_publishing_block(body, env, true).await? {
+        Flow::Normal => {}
+        flow => return Ok(flow),
+    }
+    Ok(Flow::Normal)
+}
+
+async fn eval_every(
+    env: &Env,
+    duration: u64,
+    unit: TimeUnit,
+    body: &[Stmt],
+) -> Result<Flow, Diagnostic> {
+    // and saturate so a huge literal cannot overflow the multiplication.
+    let millis = match unit {
+        TimeUnit::Second => duration.saturating_mul(1000),
+        TimeUnit::Minute => duration.saturating_mul(60_000),
+        TimeUnit::Hour => duration.saturating_mul(3_600_000),
+    }
+    .max(1);
+
+    let interval_duration = std::time::Duration::from_millis(millis);
+    let mut interval = tokio::time::interval(interval_duration);
+    // The first tick completes immediately; consume it so the first
+    // body execution is not followed by an immediate second burst.
+    interval.tick().await;
+    let unit_label = match unit {
+        TimeUnit::Second => "s",
+        TimeUnit::Minute => "m",
+        TimeUnit::Hour => "h",
+    };
+
+    loop {
+        if check_sigint(env) {
+            return Ok(Flow::Interrupted);
+        }
+
+        // Header for each tick — makes the stream scannable and
+        // distinguishes ticks when the underlying data hasn't changed.
+        // Uses local time for human readability; falls back to UTC.
+        let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+        // Use stderr for the header so that `every 5s { ps | @json }`
+        // remains machine-readable on stdout.
+        let header = format!("— every {}{} @ {} —", duration, unit_label, ts);
+        if fshell_render::color_enabled(
+            env.options.read().error_color,
+            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        ) {
+            eprintln!("\x1b[2m{header}\x1b[0m");
+        } else {
+            eprintln!("{header}");
+        }
+
+        // The body is a loop body: its commands write their own
+        // output and publish their status, `continue` waits for the
+        // next tick and `break` ends the loop.
+        match eval_loop_body(body, env).await? {
+            Flow::Normal | Flow::Continue(_) => {}
+            Flow::Break(_) => return Ok(Flow::Normal),
+            flow => return Ok(flow),
+        }
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = env.wait_pipeline_cancelled() => {
+                check_sigint(env);
+                return Ok(Flow::Interrupted);
+            }
+        }
+    }
+}
+
+async fn eval_reactive_cell_every(
+    env: &Env,
+    name: &str,
+    duration: u64,
+    unit: TimeUnit,
+    body: &[Stmt],
+) -> Result<Flow, Diagnostic> {
+    // The first tick runs as part of the declaration, so the cell holds
+    // a value as soon as it exists and a failing body fails it.
+    env.start_reactive_scheduler();
+    let first = every_tick(body, env).await?;
+    let (tx, rx) = tokio::sync::watch::channel(Arc::new(first));
+    {
+        let mut cells = lock_reactive!(env.reactive.cells.write());
+        cells.insert(name.to_string(), rx);
+        env.reactive
+            .has_cells
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    {
+        let mut pipes = env.reactive.pipelines.write();
+        pipes.insert(
+            name.to_string(),
+            fshell_core::source::stmt(&Stmt::Every {
+                duration,
+                unit,
+                body: body.to_vec(),
+            }),
+        );
+    }
+
+    let env_clone = env.clone();
+    let name_clone = name.to_string();
+    let body_clone = body.to_vec();
+    let duration_val = duration;
+    let unit_val = unit;
+
+    tokio::spawn(async move {
+        // See the `every` statement: clamp to >= 1ms and saturate.
+        let millis = match unit_val {
+            TimeUnit::Second => duration_val.saturating_mul(1000),
+            TimeUnit::Minute => duration_val.saturating_mul(60_000),
+            TimeUnit::Hour => duration_val.saturating_mul(3_600_000),
+        }
+        .max(1);
+
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(millis));
+        // The immediate first tick already ran in the declaration.
+        interval.tick().await;
+        loop {
+            if tx.receiver_count() == 0 {
+                break;
+            }
+            if env_clone.job_control.cancellation.load(Ordering::Acquire) {
+                break;
+            }
+
+            interval.tick().await;
+
+            match every_tick(&body_clone, &env_clone).await {
+                Ok(results) => {
+                    let _ = tx.send(Arc::new(results));
+                    let _ = env_clone
+                        .reactive
+                        .tx
+                        .send(ReactiveEvent::TriggerCell(name_clone.clone()))
+                        .await;
+                }
+                // A failed tick must not replace a valid snapshot with
+                // partial data. Keep polling so transient failures can
+                // recover, while making the diagnostic observable.
+                Err(error) => {
+                    env_clone.record_diagnostic(&error);
+                }
+            }
+        }
+    });
+
+    Ok(Flow::Normal)
+}
+
+// `sh { … }` is a command: its status is published like any other,
+// and `-e` applies to it as to any simple statement.
+async fn eval_posix_block(env: &Env, body: &str) -> Result<Flow, Diagnostic> {
+    let handler = crate::posix_handler()
+        .ok_or_else(|| EngineError::from("sh { … }: the POSIX engine is not registered"))?;
+    // Inside the block POSIX is the chosen engine, not a routing
+    // outcome: `type` there must not offer commands only the native
+    // engine can run.
+    let mut block_env = env.clone();
+    block_env.posix_explicit = true;
+    let block = Arc::new(fshell_core::span::SourceFile::eval(body));
+    match handler(block, Vec::new(), block_env, false).await {
+        Ok((code, _)) => {
+            env.set_exit_code(code as i64);
+            Ok(Flow::Normal)
+        }
+        Err(EngineError::Interrupted { .. }) => {
+            env.set_exit_code(130);
+            Ok(Flow::Interrupted)
+        }
+        Err(error) => Err(error.diagnostic()),
+    }
+}
+
+fn eval_background(env: &Env, stmt: &Stmt) -> Result<Flow, Diagnostic> {
+    let cmd_str = fshell_core::source::stmt(stmt);
+    // The child runs the parsed statement natively: re-rendering it
+    // as text for another engine would change what it means.
+    let payload = crate::background::ChildPayload::native(std::slice::from_ref(stmt))?;
+    if crate::background::spawn_background(&payload, &cmd_str, env).is_ok() {
+        return Ok(Flow::Normal);
+    }
+
+    let stmt = stmt.clone();
+    let env = env.begin_invocation();
+    let job_id = env.job_control.add_task(&cmd_str);
+    let mut env_for_task = env.clone();
+    env_for_task.is_captured = true;
+    tokio::spawn(async move {
+        let result = Box::pin(eval_stmt(&stmt, &env_for_task, false)).await;
+        let status = match result {
+            Ok(Flow::Exit(code)) => code,
+            Ok(_) => 0,
+            Err(diag) => {
+                // The job's notification point is where its failure
+                // becomes visible and where `$last_error` records it.
+                env_for_task.report_diagnostic(&diag);
+                1
+            }
+        };
+        if let Some(crate::jobs::Change::Finished { job, status }) =
+            env_for_task.job_control.finish_task(job_id, status)
+        {
+            crate::jobs::announce_finish(&env_for_task, &job, status);
+        }
+    });
+    Ok(Flow::Normal)
 }
 
 pub(crate) fn is_query_stage(
