@@ -2625,7 +2625,9 @@ async fn execute_pipeline_inner(
                 });
             }
             PipelineStage::Sort {
-                column, descending, ..
+                column,
+                descending,
+                span,
             } => {
                 let sort_max_items = env.options.read().sort_max_items;
                 spawn_stage!(async move {
@@ -2663,6 +2665,22 @@ async fn execute_pipeline_inner(
                             while rx.recv().await.is_some() {}
                             return;
                         }
+                    }
+                    // The stage names a field, so every item must be a record;
+                    // a line of text has no `size` and sorting it by the field
+                    // would silently sort the lines instead.
+                    if let Some(item) = items.iter().find(|item| !matches!(&***item, Val::Map(_))) {
+                        let diag = fshell_core::Diagnostic::for_code(
+                            fshell_core::diagnostic::ErrorCode::NotARecord,
+                            format!("sort: a {} value is not a record", item.type_name()),
+                        )
+                        .with_help(
+                            "`sort FIELD` names a field, so its input must be records; \
+                             parse text before it, e.g. `| @json`",
+                        )
+                        .maybe_with_span(Some(span));
+                        report_stage_diagnostic(&env_clone, &out_tx, diag).await;
+                        return;
                     }
                     // One key lookup per item, not per comparison.
                     let column = ustr::ustr(&column);
@@ -3160,8 +3178,13 @@ async fn execute_pipeline_inner(
                                     }
                                 }
                                 PipelinePayload::Bytes(b) => {
-                                    // Boundary conversion: raw bytes -> line-split string Vals.
-                                    forward_bytes_as_lines(&out_tx, &b).await;
+                                    if src_fd == 1 && dst_fd == 2 {
+                                        let _ = out_tx.send(PipelinePayload::stderr_bytes(b)).await;
+                                    } else if dst_fd == -1 {
+                                        // N>&-: close fd N -> drop the payload silently
+                                    } else {
+                                        let _ = out_tx.send(PipelinePayload::Bytes(b)).await;
+                                    }
                                 }
                                 PipelinePayload::Control(control) => {
                                     if src_fd == 2 && dst_fd == 1 {
@@ -3287,35 +3310,8 @@ async fn execute_pipeline_inner(
                             match payload {
                                 PipelinePayload::Data(val) => {
                                     if redirect_stdout {
-                                        if let Val::Blob(b) = &*val {
-                                            if let Err(e) = file.write_all(b).await {
-                                                let diag = Diagnostic::for_code(
-                                                    fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                                                    format!("redirect write error: {e}"),
-                                                );
-                                                env_clone.record_stage_failure(diag.clone());
-                                                let _ = out_tx
-                                                    .send(PipelinePayload::diagnostic(diag))
-                                                    .await;
-                                                return;
-                                            }
-                                            continue;
-                                        }
-                                        let text = val.to_text();
-                                        if let Err(e) = file.write_all(text.as_bytes()).await {
-                                            let diag = Diagnostic::for_code(
-                                                fshell_core::diagnostic::ErrorCode::RedirectionFailed,
-                                                format!("redirect write error: {e}"),
-                                            );
-                                            env_clone.record_stage_failure(diag.clone());
-                                            let _ = out_tx
-                                                .send(PipelinePayload::diagnostic(diag))
-                                                .await;
-                                            return;
-                                        }
-                                        if !text.ends_with('\n')
-                                            && let Err(e) = file.write_all(b"\n").await
-                                        {
+                                        let bytes = crate::record_bytes(&val);
+                                        if let Err(e) = file.write_all(&bytes).await {
                                             let diag = Diagnostic::for_code(
                                                 fshell_core::diagnostic::ErrorCode::RedirectionFailed,
                                                 format!("redirect write error: {e}"),
@@ -3483,23 +3479,15 @@ async fn execute_pipeline_inner(
                     Val::String(s) => s,
                     other => other.to_text(),
                 };
+                // A here-document is the bytes it holds, to the command that
+                // reads them; a stage that reads records decodes them.
                 spawn_stage!(async move {
-                    for line in text.lines() {
-                        if env_clone.pipeline_cancelled() {
-                            break;
-                        }
-                        let val = Val::String(line.to_string());
-                        if crate::send_with_backpressure(
-                            &env_clone,
-                            &out_tx,
-                            PipelinePayload::Data(Arc::new(val)),
-                        )
-                        .await
-                        .is_err()
-                        {
-                            break;
-                        }
-                    }
+                    let _ = crate::send_with_backpressure(
+                        &env_clone,
+                        &out_tx,
+                        PipelinePayload::Bytes(text.into_bytes().into()),
+                    )
+                    .await;
                 });
             }
             PipelineStage::HereString { content } => {
@@ -3519,17 +3507,16 @@ async fn execute_pipeline_inner(
                     Val::String(s) => s,
                     other => other.to_text(),
                 };
-                // Bash adds a trailing newline if not present
+                // A here-string is its text and one trailing newline, exactly
+                // as a POSIX shell hands it to the command's standard input.
                 if !text.ends_with('\n') {
                     text.push('\n');
                 }
-                // Here-string is single string (may contain newlines); send as one item without trailing \n for pipeline consistency
-                let send_text = text.trim_end_matches('\n').to_string();
                 spawn_stage!(async move {
                     let _ = crate::send_with_backpressure(
                         &env_clone,
                         &out_tx,
-                        PipelinePayload::Data(Arc::new(Val::String(send_text))),
+                        PipelinePayload::Bytes(text.into_bytes().into()),
                     )
                     .await;
                 });

@@ -131,6 +131,33 @@ compatibility_cases! {
     )
     .tree(&[("notes.txt", "plain text\n")])
     .expect_diagnostic();
+    // A stage that names a field needs records: a text line has none.
+    sort_naming_a_field_on_a_text_line_is_refused: Case::native(
+        "cat notes.txt | sort size",
+        "",
+        1,
+    )
+    .tree(&[("notes.txt", "plain text\n")])
+    .expect_diagnostic();
+    // A record has fields, and sorting records without one is not a sort.
+    sort_records_without_a_field_is_refused: Case::native(
+        "cat one.json | sort",
+        "",
+        2,
+    )
+    .tree(&[("one.json", "{\"id\": 7}\n")])
+    .expect_diagnostic();
+    // A field position is the utility's grammar, not the name of a record
+    // field, so `sort -k 2` must reach the `sort` on PATH.
+    sort_positional_key_is_the_utilitys: Case::posix("printf '%s\\n' 'b 2' 'a 1' | sort -k 2")
+        .engines(&[Engine::Native, Engine::Posix]);
+    // With a field named, the same bytes sort as records.
+    cat_sorts_json_lines_by_a_field: Case::native(
+        "cat two.ndjson | sort -k id | map id",
+        "{\"id\":1}\n{\"id\":2}\n",
+        0,
+    )
+    .tree(&[("two.ndjson", "{\"id\":2}\n{\"id\":1}\n")]);
     // `grep` over a list of strings keeps the matching items, and `@text`
     // writes each item of a list as one line.
     grep_keeps_the_matching_items_of_a_list: Case::native(

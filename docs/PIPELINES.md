@@ -115,9 +115,11 @@ pub enum PipelinePayload {
 
 a stage declares in its contract what it reads, and the engine converts at the
 edge into the stage: `Records` receives values, `Bytes` receives bytes, and
-`Either` keeps the representation it was given. nothing else converts; a
-producer writes what it writes, and the same file is the same record whoever
-read it.
+`Either` keeps the representation it was given. nothing else converts a
+stage's input; a producer writes what it writes, and the same file is the same
+record whoever read it. a redirection that writes to a file encodes what it
+writes with the same function and passes the stream it does not redirect on
+unchanged.
 
 - bytes become records line by line: a line that is a JSON object or array is
 decoded when `json_auto_parse` is on, a line that is not UTF-8 becomes a `Blob`,

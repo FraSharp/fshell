@@ -132,6 +132,15 @@ compatibility_cases! {
     native_heredoc_inside_substitution: Case::native("echo $(cat <<EOF\nhi\nEOF\n)", "hi\n", 0)
         .engines(&[Engine::Native])
         .expect_engine(Engine::Native);
+    // The body is the bytes it holds, so a stage that reads records decodes
+    // the whole document instead of one value per line.
+    native_heredoc_reaches_a_typed_stage_as_one_document: Case::native(
+        "@json <<EOF | map id\n[\n {\"id\": 1},\n {\"id\": 2}\n]\nEOF\n",
+        "{\"id\":1}\n{\"id\":2}\n",
+        0,
+    )
+    .engines(&[Engine::Native])
+    .expect_engine(Engine::Native);
     // A delimiter is one word after quote removal, and any quoted part
     // suppresses expansion in the body.
     native_heredoc_delimiter_is_a_word: Case::native("cat <<E.O.F\nbody\nE.O.F\n", "body\n", 0)

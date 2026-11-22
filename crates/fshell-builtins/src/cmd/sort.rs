@@ -27,14 +27,23 @@ fn sorts_input(args: &Arguments) -> bool {
     args.operands().is_empty()
 }
 
+/// `-k 2`, `-k 2,3`, `-k 1.2`: a field position is the `sort` utility's; the
+/// builtin's key names a record field, so an invocation that gives a position
+/// must reach the utility it shares its name with.
+fn positional_key(args: &Arguments) -> bool {
+    args.text("key")
+        .is_some_and(|key| key.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 pub static SORT: CommandSpec = CommandSpec {
     name: "sort",
     aliases: &[],
     summary: "Sort pipeline items, or a list, by value or by a field",
     description: "Collects every item of the pipeline, or of the list given, and \
-        returns them in ascending order. Records are compared by the field `-k` \
-        names; text read as bytes is sorted line by line. Options it does not \
-        implement (`-n`, `-t`) and file operands are the `sort` utility's.",
+        returns them in ascending order. A record is compared by the field `-k` \
+        names, and records with no field named are refused; anything else is \
+        compared by its own value, so text is sorted line by line. Options it \
+        does not implement (`-n`, `-t`) and file operands are the `sort` utility's.",
     signature: Signature {
         flags: &[
             Flag::switch("reverse", Some('r'), Some("reverse"), "Descending order"),
@@ -76,8 +85,9 @@ pub static SORT: CommandSpec = CommandSpec {
     ],
     related: &["uniq", "head"],
     contract: Contract {
-        input: fshell_engine::InputPreference::Either,
+        input: fshell_engine::InputPreference::Records,
         shadows: Some(Shadowing {
+            defers: Some(positional_key),
             reads_stdin: Some(sorts_input),
             ..Shadowing::NONE
         }),
@@ -105,7 +115,6 @@ pub fn sort_builtin(
     let env_clone = env.clone();
     tokio::spawn(async move {
         let mut items = Vec::new();
-        let mut byte_items: Vec<bytes::Bytes> = Vec::new();
 
         if let Some(mut rx) = in_rx {
             while let Some(payload) = rx.recv().await {
@@ -114,7 +123,7 @@ pub fn sort_builtin(
                 }
                 match payload {
                     PipelinePayload::Data(val_arc) => {
-                        if items.len() + byte_items.len() >= sort_max_items {
+                        if items.len() >= sort_max_items {
                             let diag = Diagnostic::for_code(
                                 ErrorCode::SortTooManyItems,
                                 format!("sort: too many items (limit {})", sort_max_items),
@@ -127,10 +136,17 @@ pub fn sort_builtin(
                         }
                         items.push(val_arc);
                     }
-                    PipelinePayload::Bytes(b) => {
-                        // Sort raw byte streams line-by-line rather than
-                        // silently dropping them.
-                        byte_items.extend(crate::utils::split_byte_lines(&b));
+                    PipelinePayload::Bytes(_) => {
+                        let diag = Diagnostic::for_code(
+                            ErrorCode::PipelinePlan,
+                            "sort: a byte stream reached a stage that reads records",
+                        )
+                        .with_help(
+                            "This is a defect in the shell, not in the line; please report it.",
+                        );
+                        env_clone.record_stage_failure(diag.clone());
+                        let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
+                        return;
                     }
                     PipelinePayload::Control(d) => {
                         if tx.send(PipelinePayload::Control(d)).await.is_err() {
@@ -157,6 +173,34 @@ pub fn sort_builtin(
             items = list.into_iter().map(Arc::new).collect();
         }
 
+        // A key names a field, so every item must be a record; a line of text
+        // is not one and sorting it by a field would silently sort nothing.
+        // A record with no key named cannot be ordered at all.
+        if key.is_some() {
+            if let Some(item) = items.iter().find(|item| !matches!(&***item, Val::Map(_))) {
+                let diag = Diagnostic::for_code(
+                    ErrorCode::NotARecord,
+                    format!("sort: a {} value is not a record", item.type_name()),
+                )
+                .with_help(
+                    "`sort -k` names a field, so its input must be records; \
+                     parse text before it, e.g. `| @json`",
+                );
+                env_clone.record_stage_failure(diag.clone());
+                let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
+                return;
+            }
+        } else if items.iter().any(|item| matches!(&**item, Val::Map(_))) {
+            let diag = Diagnostic::for_code(
+                ErrorCode::MissingArgument,
+                "sort: records need a field to sort by",
+            )
+            .with_help("name it with `-k FIELD`, e.g. `sort -k size`");
+            env_clone.record_stage_failure(diag.clone());
+            let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
+            return;
+        }
+
         // Perform the sort
         items.sort_by(|a, b| {
             let cmp = if let Some(ref col) = key {
@@ -181,20 +225,6 @@ pub fn sort_builtin(
                 break;
             }
             if tx.send(PipelinePayload::Data(item)).await.is_err() {
-                break;
-            }
-        }
-
-        // Raw byte lines sort lexicographically among themselves.
-        byte_items.sort();
-        if reverse {
-            byte_items.reverse();
-        }
-        for line in byte_items {
-            if env_clone.job_control.cancellation.load(Ordering::Relaxed) {
-                break;
-            }
-            if tx.send(PipelinePayload::Bytes(line)).await.is_err() {
                 break;
             }
         }

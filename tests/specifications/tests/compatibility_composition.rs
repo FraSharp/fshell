@@ -168,6 +168,18 @@ compatibility_cases! {
         "oops\n",
         0,
     );
+    // `2>&1` moves the bytes themselves, so the stage after it decodes them
+    // like any other byte stream.
+    merged_bytes_reach_a_typed_stage_as_records: Case::native(
+        "sh -c 'cat one.json' 2>&1 | map id",
+        "{\"id\":7}\n",
+        0,
+    )
+    .tree(&[("one.json", "{\"id\": 7}\n")]);
+    // `1>&2` is a stderr write, and bytes stay bytes: nothing is framed or
+    // re-rendered on the way there.
+    stdout_bytes_redirected_to_stderr_keep_their_bytes:
+        Case::posix("sh -c 'printf hi' 1>&2").engines(&[Engine::Native, Engine::Posix]);
     // `$!` is empty until a list has been run in the background.
     background_process_id_is_empty_before_any_job:
         Case::posix("emit --stdout \"P=[$!]\"").engines(&[Engine::Posix, Engine::Auto]);
