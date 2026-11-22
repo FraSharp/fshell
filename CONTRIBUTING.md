@@ -37,7 +37,7 @@ For deeper detail, see `docs/LANGUAGE.md` for language semantics, `docs/ARCHITEC
 
 ## Build on a supported platform
 
-fshell supports Unix systems: macOS and Linux. The workspace uses Rust edition 2024 and declares Rust 1.99 as its minimum version, checked by the `msrv` CI job.
+fshell supports Unix systems: macOS and Linux. The workspace uses Rust edition 2024 and declares Rust 1.100 as its minimum version, checked by the `msrv` CI job.
 
 ```sh
 git clone https://github.com/FraSharp/fshell.git
@@ -90,7 +90,7 @@ CI runs on pushes and pull requests to `main`. The root package is built, tested
 | `macos-15-intel` | `x86_64-apple-darwin` |
 | `macos-latest` | `aarch64-apple-darwin` |
 
-An `msrv` job checks the declared Rust 1.99 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
+An `msrv` job checks the declared Rust 1.100 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
 
 ## Publish to crates.io
 

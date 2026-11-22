@@ -284,7 +284,7 @@ history --exit 1 --limit 10           # the last ten failed commands
 ### requirements
 
 - Linux or macOS
-- Rust 1.99 or newer ([rustup.rs](https://rustup.rs))
+- Rust 1.100 or newer ([rustup.rs](https://rustup.rs))
 - a C compiler (on macOS, the Xcode command line tools)
 
 ### build from source
