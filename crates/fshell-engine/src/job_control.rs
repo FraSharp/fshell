@@ -92,7 +92,9 @@ impl PipelineJobContext {
         *self.launch.lock() == Some(pid)
     }
 
-    /// Called by the executor once every stage has completed.
+    /// Called by the executor once every stage has completed: each stage
+    /// has exited or stopped, so only now is it known whether the whole job
+    /// stopped.
     pub fn finish(&self, env: &crate::Env) {
         if self.owns_terminal
             && let Some(job_id) = env.foreground_job()
@@ -100,6 +102,10 @@ impl PipelineJobContext {
             let _ = env.clear_foreground(job_id);
         }
         self.release();
+        match self.job_id.load(Ordering::Acquire) {
+            0 => {}
+            id => crate::jobs::hand_over_if_stopped(env, id),
+        }
     }
 
     /// Give the terminal back and reap the leader if it has ended; a stopped

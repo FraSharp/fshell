@@ -673,11 +673,27 @@ pub(crate) fn watch(env: Env, id: usize, pgid: i32, on_finish: impl FnOnce() + S
     }
 }
 
+/// Announce job `id` and hand it to a watcher if it is stopped.
+pub(crate) fn hand_over_if_stopped(env: &Env, id: usize) {
+    let stopped = lock_jobs!(env.job_control.jobs.read())
+        .get(id)
+        .filter(|job| job.state() == JobState::Stopped)
+        .cloned();
+    if let Some(job) = stopped {
+        announce_stop(&job);
+        if let Some(pgid) = job.pgid {
+            watch(env.clone(), job.id, pgid, || {});
+        }
+    }
+}
+
 /// Wait for one foreground process until it stops or exits, and return its
 /// status: the exit status, or 128 plus the stopping or terminating signal.
 /// A stop that leaves the whole job stopped hands the job to a watcher.
 /// `clear_foreground` is false for a pipeline stage, whose executor releases
-/// the foreground once every stage has joined.
+/// the foreground and judges a stop once every stage has joined: until then
+/// the job may not hold every stage, and a watcher started early would take
+/// the stop of a stage that joins later from that stage's own waiter.
 pub(crate) fn wait_foreground_process(
     env: &Env,
     pid: i32,
@@ -713,7 +729,7 @@ pub(crate) fn wait_foreground_process(
     release();
     let status = match state {
         ProcessState::Stopped { signal } => {
-            if let Some(Change::Stopped(job)) = change {
+            if clear_foreground && let Some(Change::Stopped(job)) = change {
                 announce_stop(&job);
                 if let Some(pgid) = job.pgid {
                     watch(env.clone(), job.id, pgid, || {});
