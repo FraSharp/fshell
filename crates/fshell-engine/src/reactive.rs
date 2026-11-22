@@ -20,11 +20,6 @@ pub struct Reactivity {
     pub(crate) pending_scheduler: Arc<Mutex<Option<tokio::sync::mpsc::Receiver<ReactiveEvent>>>>,
     pub pipelines: Arc<RwLock<fxhash::FxHashMap<String, String>>>,
     pub deps: Arc<RwLock<fxhash::FxHashMap<String, fxhash::FxHashSet<String>>>>,
-    pub tracked_reads: Arc<RwLock<Option<HashSet<PathBuf>>>>,
-    pub tracked_cells: Arc<RwLock<Option<HashSet<String>>>>,
-    /// Fast check: set before reactive evaluation starts, cleared after.
-    /// Lets track_read/track_cell skip expensive lock acquisitions in the common case.
-    pub tracking_active: Arc<AtomicBool>,
     /// Fast check: set to true if any reactive cells are registered to avoid cells lock overhead.
     pub has_cells: Arc<AtomicBool>,
 }
@@ -38,9 +33,6 @@ impl Reactivity {
             pending_scheduler: Arc::new(Mutex::new(Some(rx))),
             pipelines: Arc::default(),
             deps: Arc::default(),
-            tracked_reads: Arc::default(),
-            tracked_cells: Arc::default(),
-            tracking_active: Arc::default(),
             has_cells: Arc::default(),
         }
     }
@@ -54,9 +46,6 @@ impl Clone for Reactivity {
             pending_scheduler: self.pending_scheduler.clone(),
             pipelines: self.pipelines.clone(),
             deps: self.deps.clone(),
-            tracked_reads: self.tracked_reads.clone(),
-            tracked_cells: self.tracked_cells.clone(),
-            tracking_active: self.tracking_active.clone(),
             has_cells: self.has_cells.clone(),
         }
     }
@@ -68,12 +57,18 @@ impl std::fmt::Debug for Reactivity {
             .field("cells", &self.cells)
             .field("pipelines", &self.pipelines)
             .field("deps", &self.deps)
-            .field("tracked_reads", &self.tracked_reads)
-            .field("tracked_cells", &self.tracked_cells)
-            .field("tracking_active", &self.tracking_active)
             .field("has_cells", &self.has_cells)
             .finish()
     }
+}
+
+/// What one cell's evaluation reads: the files and the other cells. It belongs
+/// to the environment that evaluates the cell and the environments derived
+/// from it, so a read anywhere else is never mistaken for the cell's.
+#[derive(Debug, Default)]
+pub(crate) struct Tracking {
+    pub(crate) reads: Mutex<HashSet<PathBuf>>,
+    pub(crate) cells: Mutex<HashSet<String>>,
 }
 
 /// The paths one cell's latest evaluation read.

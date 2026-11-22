@@ -1122,7 +1122,7 @@ shell_count_options! {
 /// 3. `fns` (functions)
 /// 4. `jobs`
 /// 5. `reactive_cells` / `reactive_pipelines` / `reactive_deps`
-/// 6. `tracked_reads` / `tracked_cells`
+/// 6. `tracking` (the reads of one reactive cell's evaluation)
 /// 7. `options` (ShellOptions — read-mostly, lowest priority)
 
 #[derive(Clone, Debug)]
@@ -1278,6 +1278,9 @@ pub struct Env {
     /// This shell execution environment's descriptor table. Clones of an `Env`
     /// share it; a subshell gets a copy (see [`Env::with_descriptors`]).
     pub descriptors: Arc<RwLock<descriptors::DescriptorTable>>,
+    /// Set while this environment evaluates a reactive cell, to record what
+    /// the evaluation reads; environments derived from it record there too.
+    pub(crate) tracking: Option<Arc<reactive::Tracking>>,
     pub theme: Arc<RwLock<Arc<fshell_core::theme::Theme>>>,
     /// Explicit trace ancestry for work launched from this environment clone.
     pub trace_context: crate::trace::SpanContext,
@@ -2172,17 +2175,12 @@ impl Env {
     }
 
     pub fn track_read(&self, path: PathBuf) {
-        if !self.reactive.tracking_active.load(Ordering::Acquire) {
+        let Some(tracking) = &self.tracking else {
             return;
-        }
+        };
         let path = self.resolve_path(path);
-        if let Some(set) = self.reactive.tracked_reads.write().as_mut() {
-            if let Ok(abs_path) = path.canonicalize() {
-                set.insert(abs_path);
-            } else {
-                set.insert(path);
-            }
-        }
+        let path = path.canonicalize().unwrap_or(path);
+        tracking.reads.lock().insert(path);
     }
 
     /// Start the cell scheduler the first time a cell needs it, so a shell
@@ -2195,11 +2193,8 @@ impl Env {
     }
 
     pub fn track_cell(&self, name: String) {
-        if !self.reactive.tracking_active.load(Ordering::Acquire) {
-            return;
-        }
-        if let Some(set) = self.reactive.tracked_cells.write().as_mut() {
-            set.insert(name);
+        if let Some(tracking) = &self.tracking {
+            tracking.cells.lock().insert(name);
         }
     }
 
@@ -2303,6 +2298,7 @@ impl Env {
             traps: Arc::new(RwLock::new(traps::Table::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::inherited())),
+            tracking: None,
             theme: Arc::new(RwLock::new(Arc::new(
                 fshell_core::theme::Theme::default_theme(),
             ))),
@@ -2456,6 +2452,7 @@ impl Env {
             traps: Arc::new(RwLock::new(traps::Table::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
             descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::inherited())),
+            tracking: None,
             theme: Arc::new(RwLock::new(Arc::new(
                 fshell_core::theme::Theme::default_theme(),
             ))),
@@ -2557,6 +2554,7 @@ impl Env {
             traps: self.traps.clone(),
             posix_fns: self.posix_fns.clone(),
             descriptors: self.descriptors.clone(),
+            tracking: self.tracking.clone(),
             theme: self.theme.clone(),
             trace_context: self.trace_context,
             trace_mode: self.trace_mode,
@@ -4235,34 +4233,16 @@ async fn trigger_eval(
         return Ok(());
     };
 
-    let env_clone = env.clone();
-    *env_clone.reactive.tracked_reads.write() = Some(std::collections::HashSet::new());
-    *env_clone.reactive.tracked_cells.write() = Some(std::collections::HashSet::new());
-    env_clone
-        .reactive
-        .tracking_active
-        .store(true, Ordering::Release);
+    let tracking = Arc::new(reactive::Tracking::default());
+    let mut evaluating = env.clone();
+    evaluating.tracking = Some(Arc::clone(&tracking));
 
-    let result = collect_pipeline(pipeline, &env_clone).await.map(|vals| {
+    let result = collect_pipeline(pipeline, &evaluating).await.map(|vals| {
         let _ = tx.send(Arc::new(vals));
     });
 
-    env_clone
-        .reactive
-        .tracking_active
-        .store(false, Ordering::Release);
-    let tracked_paths = env_clone
-        .reactive
-        .tracked_reads
-        .write()
-        .take()
-        .unwrap_or_default();
-    let tracked_cells = env_clone
-        .reactive
-        .tracked_cells
-        .write()
-        .take()
-        .unwrap_or_default();
+    let tracked_paths = std::mem::take(&mut *tracking.reads.lock());
+    let tracked_cells = std::mem::take(&mut *tracking.cells.lock());
 
     deps.insert(name.to_string(), tracked_cells);
     let _ = file_watcher.send((name.to_string(), tracked_paths));

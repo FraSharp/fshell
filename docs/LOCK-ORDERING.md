@@ -33,7 +33,7 @@ $$\text{caps (1)} \longrightarrow \text{vars (2)} \longrightarrow \text{fns (3)}
 | **4. `Jobs`** | `env.job_control.jobs` | `RwLock<JobTable>` | jobs, their processes' states, and finished statuses awaiting `wait` |
 | **5. `Reactive`** | `env.reactive.cells` | `RwLock<FxHashMap<String, ...>>` | reactive watch channels and dependency DAG |
 | **6. `Caches`** | `PATH_CACHE`, `SUGGESTION_CACHE`, etc. | `Mutex<Option<...>>` | bounded execution and path lookup caches |
-| **7. `Tracked`** | `env.reactive.tracked_cells` | `RwLock<FxHashSet<String>>` | dynamic variable access tracking registers |
+| **7. `Tracked`** | `env.tracking` (`reactive::Tracking`) | `Mutex<HashSet<...>>` | the files and cells one reactive cell's evaluation reads; set only on the environment evaluating it |
 | **8. `Options`** | `env.options` | `RwLock<ShellOptions>` | shell configuration options (read-mostly) |
 
 ---
