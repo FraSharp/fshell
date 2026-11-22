@@ -12,6 +12,25 @@
 use fshell_specifications::compatibility::{Case, Engine};
 use fshell_specifications::compatibility_cases;
 
+/// A `ps aux` table as macOS prints it, with the columns the bridge reads.
+const PS_MACOS: &[(&str, &str)] = &[(
+    "ps",
+    "#!/bin/sh\n\
+     echo 'USER PID %CPU %MEM VSZ RSS TT STAT STARTED TIME COMMAND'\n\
+     echo 'root 4242 25.5 1.2 102400 5120 ttys000 S 1:00PM 0:01.23 worker --two words'\n\
+     echo 'alice 4243 9.0 0.1 51200 1024 ttys001 S 1:00PM 0:00.01 idle'\n\
+     echo 'bob 4244 0.0 0.0 0 - ttys002 Z 1:00PM 0:00.00 zombie'\n",
+)];
+
+/// The same table with Linux's header (`TTY`, `START`).
+const PS_LINUX: &[(&str, &str)] = &[(
+    "ps",
+    "#!/bin/sh\n\
+     echo 'USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND'\n\
+     echo 'root 4242 25.5 1.2 102400 5120 pts/0 S 13:00 0:01.23 worker --two words'\n\
+     echo 'alice 4243 0.0 0.1 51200 1024 pts/1 S 13:00 0:00.01 idle'\n",
+)];
+
 compatibility_cases! {
     // `string` takes its operation's operand first and the strings after
     // it, emitting one result per string; without strings, each record or
@@ -151,6 +170,48 @@ compatibility_cases! {
         r##"sh -c 'printf "a\377b\n"' | sort | od -An -tx1"##,
     )
     .engines(&[Engine::Native, Engine::Posix]);
+    // A table's numeric columns are numbers, so a filter compares them and a
+    // field keeps the type its header names.
+    ps_macos_cpu_is_a_number: Case::native(
+        "ps aux | filter cpu > 10.0 | map pid | @json",
+        "{\"pid\":4242}\n",
+        0,
+    )
+    .stubs(PS_MACOS);
+    ps_linux_cpu_is_a_number: Case::native(
+        "ps aux | filter cpu > 10.0 | map pid | @json",
+        "{\"pid\":4242}\n",
+        0,
+    )
+    .stubs(PS_LINUX);
+    ps_pid_is_a_number: Case::native(
+        "ps aux | filter pid == 4243 | map user | @json",
+        "{\"user\":\"alice\"}\n",
+        0,
+    )
+    .stubs(PS_MACOS);
+    // Sorting by a numeric column orders numbers, not their text: 25.5 is
+    // the largest, though "9.0" sorts after it lexicographically.
+    ps_sort_by_a_numeric_column_orders_numbers: Case::native(
+        "ps aux | sort -r -k cpu | limit 1 | map pid | @json",
+        "{\"pid\":4242}\n",
+        0,
+    )
+    .stubs(PS_MACOS);
+    // A cell that is not a plain number keeps its text.
+    ps_unparseable_cell_stays_text: Case::native(
+        "ps aux | filter pid == 4244 | map rss | @json",
+        "{\"rss\":\"-\"}\n",
+        0,
+    )
+    .stubs(PS_MACOS);
+    // The last column is the command, spaces included.
+    ps_command_keeps_its_spaces: Case::native(
+        "ps aux | filter pid == 4242 | map command | @json",
+        "{\"command\":\"worker --two words\"}\n",
+        0,
+    )
+    .stubs(PS_MACOS);
     // A stage that names a field needs records: a text line has none.
     sort_naming_a_field_on_a_text_line_is_refused: Case::native(
         "cat notes.txt | sort size",

@@ -169,15 +169,33 @@ fn parse_ps_line(line: &str, state: &mut ParseState) -> ParseResult {
     let num_known = columns.len() - 1;
     let mut m = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
     for (i, col) in columns.iter().enumerate() {
-        let val = if i < num_known {
-            Val::String(parts[i].to_string())
+        // The last column joins the rest, so a command with spaces stays one
+        // field; a numeric column that happens to be last is still a number.
+        let text = if i < num_known {
+            parts[i].to_string()
         } else {
-            // Last column: everything remaining (command may contain spaces)
-            Val::String(parts[num_known..].join(" "))
+            parts[num_known..].join(" ")
         };
+        let val = ps_value(col, &text);
         m.insert(ustr::ustr(col), val);
     }
     ParseResult::Data(Val::Map(m))
+}
+
+/// The value a `ps` column holds. A numeric column is a number, so a stage
+/// that compares or sorts by it compares numbers; a value that is not a plain
+/// number (a placeholder, a column a platform formats differently) stays text.
+fn ps_value(column: &str, text: &str) -> Val {
+    match column {
+        "pid" | "ppid" | "vsz" | "rss" | "ni" | "c" | "pri" | "psr" | "sess" | "pgid" | "tpgid"
+        | "lwp" => text
+            .parse::<i64>()
+            .map_or_else(|_| Val::String(text.to_string()), Val::Int),
+        "cpu" | "mem" => text
+            .parse::<f64>()
+            .map_or_else(|_| Val::String(text.to_string()), Val::Float),
+        _ => Val::String(text.to_string()),
+    }
 }
 
 /// Parse `mount` output — pattern-based, no header.
@@ -440,7 +458,14 @@ mod tests {
             ]),
         };
         let map = assert_data_map(parse_ps_line(line, &mut state));
-        assert_eq!(map.get(&ustr("pid")), Some(&Val::String("12345".into())));
+        assert_eq!(map.get(&ustr("pid")), Some(&Val::Int(12345)));
+        assert_eq!(map.get(&ustr("cpu")), Some(&Val::Float(0.0)));
+        assert_eq!(map.get(&ustr("vsz")), Some(&Val::Int(4268000)));
+        assert_eq!(map.get(&ustr("user")), Some(&Val::String("ariel".into())));
+        assert_eq!(
+            map.get(&ustr("command")),
+            Some(&Val::String("/usr/bin/some command".into()))
+        );
     }
 
     #[test]

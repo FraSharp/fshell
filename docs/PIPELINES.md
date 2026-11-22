@@ -128,9 +128,11 @@ and the rest is its text. the last line of a stream needs no newline of its own.
 `external_text`, a `Blob` verbatim, and a newline after each record.
 - a producer that knows how to read its own text may decode it before the edge:
 the bridge parses the tables it launched (`ps`, `mount`, `ls -l`, `rg`, `grep`),
-because only it knows those grammars. a consumer that reads records still receives records, and
-one that passes bytes through (`cat`, `grep`, a boundary operator) receives the
-bytes exactly as written.
+because only it knows those grammars. a numeric column is a number there, so
+`ps aux | filter cpu > 10.0` compares instead of matching text; a cell that is
+not a plain number stays text. a consumer that
+reads records still receives records, and one that passes bytes through (`cat`,
+`grep`, a boundary operator) receives the bytes exactly as written.
 - a stage that names fields refuses a value that is not a record instead of
 filling it with `null` (`cat notes.txt | map id` reports `FSH-PIPE-006`).
 
