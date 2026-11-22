@@ -156,6 +156,16 @@ pub fn init(env: &Env) {
     env.register_async_command(&replace::REPLACE, replace::replace_builtin);
 }
 
+/// One lock for every test that moves the process environment: `HOME`,
+/// `FSH_HOME`, `FSH_CONFIG_DIR` and the working directory are global, so two
+/// locks over them let two tests interleave and see each other's state.
+#[cfg(test)]
+pub(crate) mod test_env {
+    use fshell_core::lock::Mutex;
+
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -169,7 +179,6 @@ mod tests {
         clippy::collapsible_if
     )]
     use super::*;
-    use fshell_core::lock::Mutex;
     use fshell_core::{ResourceHandle, Val};
     use fshell_core::{remove_var, set_var};
     use fshell_engine::PipeSender;
@@ -178,10 +187,10 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
-    static CD_LOCK: Mutex<()> = Mutex::new(());
+    use crate::test_env::ENV_LOCK;
 
     fn setup_with_lock() -> (impl std::ops::Deref<Target = ()>, PathBuf) {
-        let lock = CD_LOCK.lock();
+        let lock = ENV_LOCK.lock();
         let home = PathBuf::from(std::env::var("HOME").unwrap());
         (lock, home)
     }
@@ -233,13 +242,13 @@ mod tests {
 
     #[test]
     fn test_expand_tilde_absolute_path_passthrough() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         assert_eq!(expand_tilde("/usr/local"), PathBuf::from("/usr/local"));
     }
 
     #[test]
     fn test_expand_tilde_relative_path_passthrough() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         assert_eq!(
             expand_tilde("relative/path"),
             PathBuf::from("relative/path")
@@ -248,26 +257,26 @@ mod tests {
 
     #[test]
     fn test_expand_tilde_user_form_not_expanded() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         // ~user is not a recognised pattern – returned verbatim
         assert_eq!(expand_tilde("~other"), PathBuf::from("~other"));
     }
 
     #[test]
     fn test_expand_tilde_empty_string() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         assert_eq!(expand_tilde(""), PathBuf::from(""));
     }
 
     #[test]
     fn test_expand_tilde_bare_tilde_inside_path_not_expanded() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         assert_eq!(expand_tilde("foo/~/bar"), PathBuf::from("foo/~/bar"));
     }
     // ls builtin
     #[tokio::test]
     async fn test_ls_valid_directory_returns_entries() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -301,7 +310,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_non_existent_path_returns_error() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
@@ -317,7 +326,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_rejects_a_value_that_is_not_a_path() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, _rx) = mpsc::channel(100);
 
@@ -327,7 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_no_capability_returns_permission_denied() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
 
         // Revoke caps for the current directory so the builtin cannot list it.
@@ -352,7 +361,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_no_args_uses_current_dir() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -364,7 +373,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_with_tilde_expands_to_home() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let home = std::env::var("HOME").unwrap();
         // Grant caps for home because Env::new() only grants caps for cwd.
@@ -382,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_with_tilde_slash() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let home = std::env::var("HOME").unwrap();
         env.caps
@@ -399,7 +408,7 @@ mod tests {
     // ls flag tests
     #[tokio::test]
     async fn test_ls_v_flag_does_not_crash() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -411,7 +420,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_v_flag_adds_permissions_field() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -444,7 +453,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_a_flag_does_not_crash() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -456,7 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_combined_flags_does_not_crash() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -468,7 +477,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_double_dash_end_of_options() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -487,7 +496,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_v_flag_with_path() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let (tx, mut rx) = mpsc::channel(100);
 
@@ -506,7 +515,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ls_ignore_and_exclude_flags() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
 
         let temp_dir =
@@ -598,7 +607,7 @@ mod tests {
     // cd builtin
     #[tokio::test]
     async fn test_cd_valid_directory_succeeds() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
         let _config = ConfigDirGuard::new();
         let env = init_test_env();
@@ -659,7 +668,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cd_no_args_changes_to_home() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
         let _config = ConfigDirGuard::new();
         let _fsh_guard = save_fsh_home();
@@ -680,7 +689,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cd_no_capability_returns_permission_denied() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let pwd = env.cwd();
 
@@ -706,7 +715,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cd_with_tilde_expands_to_home() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
         let _config = ConfigDirGuard::new();
         let env = init_test_env();
@@ -726,7 +735,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cd_preserves_caps_after_movement() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
         let _config = ConfigDirGuard::new();
         let env = init_test_env();
@@ -764,7 +773,7 @@ mod tests {
     // Builtin function handles (dispatch via registry)
     #[tokio::test]
     async fn test_ls_dispatch_via_registry() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let env = init_test_env();
         let ls = env.get_builtin("ls").unwrap();
         let (tx, mut rx) = mpsc::channel(100);
@@ -780,7 +789,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cd_dispatch_via_registry() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let _config = ConfigDirGuard::new();
         let env = init_test_env();
         let cd = env.get_builtin("cd").unwrap();
@@ -869,7 +878,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cd_oldpwd_and_smart_fallback() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
         let _config = ConfigDirGuard::new();
         let env = init_test_env();
@@ -961,7 +970,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_z_exact_fallback_and_slash() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let _cwd_guard = CwdGuard::new();
         let _config = ConfigDirGuard::new();
         let env = init_test_env();
@@ -1517,7 +1526,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_setopt_toggle() {
-        let _lock = CD_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let original_config = std::env::var("FSH_CONFIG_DIR").ok();
         let tmp = tempfile::tempdir().unwrap();
         set_var("FSH_CONFIG_DIR", &tmp.path().to_string_lossy());

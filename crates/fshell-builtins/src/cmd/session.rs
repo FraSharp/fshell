@@ -411,13 +411,12 @@ fn format_age(age: std::time::Duration) -> String {
 )]
 mod tests {
     use super::*;
-    use fshell_core::lock::{Mutex, MutexGuard};
+    use crate::test_env::ENV_LOCK;
+    use fshell_core::lock::MutexGuard;
     use fshell_core::{remove_var, set_var};
     use fshell_engine::Env;
     use tempfile::TempDir;
     use tokio::sync::mpsc;
-
-    static SESSION_LOCK: Mutex<()> = Mutex::new(());
 
     fn init_env() -> Env {
         Env::new()
@@ -425,7 +424,7 @@ mod tests {
 
     /// Create a temp dir, set FSH_CONFIG_DIR to it, return guard.
     /// The temp dir is auto-cleaned when the guard drops.
-    /// Requires holding SESSION_LOCK.
+    /// Requires holding the environment lock.
     struct SessionDir {
         _dir: TempDir,
         _prev: Option<String>,
@@ -433,7 +432,7 @@ mod tests {
     }
 
     fn setup() -> SessionDir {
-        let _lock = SESSION_LOCK.lock();
+        let _lock = ENV_LOCK.lock();
         let dir = tempfile::tempdir().unwrap();
         let prev = std::env::var("FSH_CONFIG_DIR").ok();
         set_var("FSH_CONFIG_DIR", &dir.path().to_string_lossy());
