@@ -245,6 +245,7 @@ impl ProcessCommand {
                     started,
                 )
             })?;
+        withhold_inherited_descriptors();
         let mut command = Command::new(&self.program);
         #[cfg(target_os = "linux")]
         if let (Some(supervisor), Some(control)) = (&self.namespace_supervisor, &namespace) {
@@ -521,6 +522,32 @@ impl ProcessCommand {
             cleanup_errors,
         })
     }
+}
+
+/// The program starts with only the descriptors this transport gives it, as
+/// it starts with only the fixture's environment: whatever the test process
+/// itself inherited above 2 is made close-on-exec, once per process.
+fn withhold_inherited_descriptors() {
+    static WITHHELD: std::sync::Once = std::sync::Once::new();
+    WITHHELD.call_once(|| {
+        let Ok(listing) = std::fs::read_dir("/dev/fd") else {
+            return;
+        };
+        for fd in listing
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<RawFd>().ok())
+            .filter(|&fd| fd > 2)
+        {
+            // SAFETY: F_GETFD and F_SETFD only read and set descriptor flags;
+            // a number that is not open fails with EBADF.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
+    });
 }
 
 fn nonblocking(fd: RawFd) -> io::Result<()> {

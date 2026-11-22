@@ -94,6 +94,11 @@ compatibility_cases! {
     read_from_high_descriptor: Case::posix_only(
         "exec 4< lines.txt; read -r a <&4; read -r b <&4; emit --stdout \"$a/$b\"",
     );
+    // A subshell runs as a child shell, which must adopt the descriptors its
+    // parent hands it rather than start with only 0, 1 and 2.
+    subshell_shares_a_high_descriptor: Case::posix_only(
+        "exec 4< lines.txt; (read -r a <&4; emit --stdout \"sub=$a\"); read -r b <&4; emit --stdout \"parent=$b\"",
+    );
     closed_descriptor_fails_only_the_command:
         Case::posix_only("emit --stdout x >&9 || emit --stdout failed; emit --stdout after");
     function_definition_redirect_applies_per_call:

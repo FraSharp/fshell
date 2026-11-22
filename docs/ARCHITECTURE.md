@@ -328,7 +328,9 @@ instead, the POSIX abstract syntax tree (from `brush-parser`) executes against t
 - POSIX functions register into `env.posix_fns`, keeping the redirections written after their body.
 - I/O goes through `env.descriptors`, the environment's file-descriptor table
   (`fshell_engine::descriptors`). Every entry is a real open file description: a file, a pipe end,
-  a here-document's pipe. Redirections rebind entries in source order and are undone when the
+  a here-document's pipe. The table starts with every descriptor the shell process inherited, and
+  those leave the shell only through it, so a child shell keeps the numbers its parent handed it
+  and a number the script closes reaches no child. Redirections rebind entries in source order and are undone when the
   command finishes (`fshell_posix::redirect`); `exec` keeps them. Builtins read and write through
   the table, and children start with a copy of it, so a builtin and a child share one input and
   each consumes only what it reads.

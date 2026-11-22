@@ -27,7 +27,7 @@ use std::sync::Arc;
 /// What one descriptor number refers to.
 #[derive(Clone)]
 pub enum Descriptor {
-    /// A descriptor the shell process itself inherited (its 0, 1, 2).
+    /// A descriptor the shell process itself inherited.
     Process(RawFd),
     /// An open file description the shell owns: a file, a pipe end, a
     /// here-document. Duplicates share it, as dup(2) duplicates do.
@@ -73,6 +73,17 @@ impl DescriptorTable {
         }
     }
 
+    /// Every descriptor the shell process was started with, so a script can
+    /// use a number its caller opened (`fsh script 9>log`) and a child shell
+    /// keeps the numbers its parent handed it.
+    pub fn inherited() -> Self {
+        let mut table = Self::standard();
+        for &fd in inherited_descriptors() {
+            table.set(fd, Descriptor::Process(fd));
+        }
+        table
+    }
+
     pub fn get(&self, fd: i32) -> Option<&Descriptor> {
         self.entries.get(&fd)
     }
@@ -115,6 +126,38 @@ impl DescriptorTable {
     pub fn iter(&self) -> impl Iterator<Item = (i32, &Descriptor)> {
         self.entries.iter().map(|(fd, d)| (*fd, d))
     }
+}
+
+/// The descriptors above 2 that this process inherited, found once per
+/// process: every open number without close-on-exec, since the shell opens all
+/// of its own descriptors close-on-exec. Each is then made close-on-exec, so it
+/// reaches a child only through the table, and not after the script closes it.
+fn inherited_descriptors() -> &'static [RawFd] {
+    static INHERITED: std::sync::OnceLock<Vec<RawFd>> = std::sync::OnceLock::new();
+    INHERITED.get_or_init(|| {
+        // Not between the two calls that make a macOS pipe close-on-exec.
+        let _launch = crate::job_control::launch_guard();
+        let Ok(listing) = std::fs::read_dir("/dev/fd") else {
+            return Vec::new();
+        };
+        let mut fds: Vec<RawFd> = listing
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .filter(|&fd| fd > 2)
+            .filter(|&fd| {
+                // SAFETY: F_GETFD and F_SETFD only read and set descriptor flags;
+                // a number that is not open fails with EBADF.
+                unsafe {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    flags >= 0
+                        && flags & libc::FD_CLOEXEC == 0
+                        && libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) == 0
+                }
+            })
+            .collect();
+        fds.sort_unstable();
+        fds
+    })
 }
 
 /// A pipe, both ends close-on-exec.

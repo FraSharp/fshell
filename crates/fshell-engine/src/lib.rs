@@ -2302,7 +2302,7 @@ impl Env {
             output: None,
             traps: Arc::new(RwLock::new(traps::Table::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
-            descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
+            descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::inherited())),
             theme: Arc::new(RwLock::new(Arc::new(
                 fshell_core::theme::Theme::default_theme(),
             ))),
@@ -2455,7 +2455,7 @@ impl Env {
             output: None,
             traps: Arc::new(RwLock::new(traps::Table::default())),
             posix_fns: Arc::new(RwLock::new(FxHashMap::default())),
-            descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::standard())),
+            descriptors: Arc::new(RwLock::new(descriptors::DescriptorTable::inherited())),
             theme: Arc::new(RwLock::new(Arc::new(
                 fshell_core::theme::Theme::default_theme(),
             ))),
