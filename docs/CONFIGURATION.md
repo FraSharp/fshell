@@ -118,7 +118,7 @@ unsetopt pipefail   # disable option
 | `did_you_mean` | `true` | suggest corrections when commands are not found |
 | `expand_aliases` | `true` | expand a command-position alias in the editor when you type the space after it |
 | `ascii` | `false` | draw diagnostic frames with ASCII (the same as `--ascii`; `TERM=dumb` does it too) |
-| `json_auto_parse`| `true` | automatically parse external JSON stdout into `Val` objects when a downstream stage consumes a value |
+| `json_auto_parse`| `true` | automatically parse JSON in a byte stream into `Val` records when the stage consuming it reads records |
 | `status_bar` | `false` | display the inline status panel below the prompt and active overlays in FTUI |
 | `confirm_destructive` | `true` | require confirmation for destructive commands (`rm -rf /` etc.) |
 | `quiet_aliases` | `false` | suppress warnings when an alias shadows a builtin or user function |

@@ -1001,7 +1001,7 @@ pub static GREP: CommandSpec = CommandSpec {
     ],
     related: &["ff", "files"],
     contract: Contract {
-        input: fshell_engine::InputPreference::Bytes,
+        input: fshell_engine::InputPreference::Either,
         query: true,
         shadows: Some(Shadowing::NONE),
         word_arguments: true,

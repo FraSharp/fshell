@@ -160,15 +160,7 @@ compatibility_cases! {
     cat_passes_an_unterminated_line_through_unchanged: Case::posix(
         "sh -c 'printf x' | cat; sh -c 'printf y' | cat | cat; emit --stdout end",
     )
-    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
-    .known_failure(
-        "native-cat-frames-external-bytes",
-        "an external producer's bytes are decoded into line records for the \
-         `cat` builtin, which declares a records input preference, and each \
-         record is re-rendered with a newline; a pass-through stage has no \
-         way to inherit its consumer's preference",
-        &[Engine::Native],
-    );
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto]);
     // `2>&1` puts stderr into the pipe, where a native stage consumes it; the
     // terminal's stderr stays silent.
     merged_stderr_reaches_a_native_stage: Case::native(

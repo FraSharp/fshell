@@ -56,12 +56,15 @@ compatibility_cases! {
         0,
     )
     .tree(&[("d/a.txt", "a\n")]);
-    // A function shadowing a producer emits what it emits, unchecked.
+    // A function shadowing a producer emits what it emits, unchecked, so the
+    // field is not known before the line runs; a line that is not a record is
+    // refused rather than turned into a column of nulls.
     a_function_shadowing_a_producer_is_not_checked: Case::native(
         "fn ls { echo x }; ls | map nonsense | @json",
-        "{\"nonsense\":null}\n",
+        "",
         0,
-    );
+    )
+    .expect_diagnostic();
     // A list of records is a stream; `sort`, `filter` and `map` take their
     // fields by name.
     records_sort_filter_and_project_by_field: Case::native(

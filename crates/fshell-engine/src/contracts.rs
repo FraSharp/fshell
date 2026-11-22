@@ -6,11 +6,18 @@
 /// the shape open. A field outside the list is one no record will hold.
 pub type RecordSchema = fn(&[fshell_core::Val]) -> Option<&'static [&'static str]>;
 
-/// Preferred representation of an external producer's stdout. Native typed
-/// producers retain their records; this preference never stringifies them.
+/// Preferred representation of a stage's input. The engine converts at the
+/// edge into a stage that states a preference; a `Records` stage always
+/// receives values and a `Bytes` stage always receives bytes, whoever the
+/// producer was. This is the only place the two representations meet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InputPreference {
+    /// Values, one per record. A byte stream reaching the stage is decoded.
     #[default]
     Records,
+    /// Bytes, exactly as written. A value stream reaching the stage is encoded.
     Bytes,
+    /// Either, forwarded unchanged: the stage reads both representations and
+    /// keeps the one it was given (`cat`, `grep`, the boundary operators).
+    Either,
 }

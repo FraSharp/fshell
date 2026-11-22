@@ -2299,6 +2299,20 @@ pub fn external_text(v: &Val) -> String {
     v.to_text()
 }
 
+/// A value as the bytes an external command receives on its standard input:
+/// one record per line, a `Blob` verbatim, and a newline after the last record
+/// so two records never merge into one line.
+pub fn record_bytes(value: &Val) -> bytes::Bytes {
+    if let Val::Blob(bytes) = value {
+        return bytes.clone().into();
+    }
+    let mut bytes = external_text(value).into_bytes();
+    if bytes.last() != Some(&b'\n') {
+        bytes.push(b'\n');
+    }
+    bytes.into()
+}
+
 /// Core statement evaluator.
 pub fn eval_stmt<'a>(
     stmt: &'a Stmt,

@@ -107,14 +107,30 @@ compatibility_cases! {
         "printf '%s\\n' '{\"id\": 42, \"status\": \"Running\"}' | map id",
         "{\"id\":42}\n",
         0,
-    )
-    .known_failure(
-        "map-ignores-byte-stream-records",
-        "a builtin's byte output reaches `map` undecoded, and `map` forwards \
-         byte payloads as text lines without applying its projection, so the \
-         whole line passes through unchanged",
-        &[Engine::Native],
     );
+    // Who ran `cat` does not change what its bytes mean: the builtin frames a
+    // file exactly as the utility does, so the same line is the same record.
+    builtin_cat_frames_a_file_as_the_utility_does: Case::native(
+        "cat one.json | map id",
+        "{\"id\":7}\n",
+        0,
+    )
+    .tree(&[("one.json", "{\"id\": 7}\n")]);
+    utility_cat_frames_a_file_as_the_builtin_does: Case::native(
+        "/bin/cat one.json | map id",
+        "{\"id\":7}\n",
+        0,
+    )
+    .tree(&[("one.json", "{\"id\": 7}\n")]);
+    // A line is not a record: `map` names fields, so it says so instead of
+    // filling a column with null.
+    a_text_line_reaching_map_is_refused: Case::native(
+        "cat notes.txt | map id",
+        "",
+        1,
+    )
+    .tree(&[("notes.txt", "plain text\n")])
+    .expect_diagnostic();
     // `grep` over a list of strings keeps the matching items, and `@text`
     // writes each item of a list as one line.
     grep_keeps_the_matching_items_of_a_list: Case::native(

@@ -76,6 +76,7 @@ pub static SORT: CommandSpec = CommandSpec {
     ],
     related: &["uniq", "head"],
     contract: Contract {
+        input: fshell_engine::InputPreference::Either,
         shadows: Some(Shadowing {
             reads_stdin: Some(sorts_input),
             ..Shadowing::NONE

@@ -12,6 +12,7 @@ unlike traditional unix pipes that pass unstructured byte streams and require br
 - [architecture & channel topology](#architecture--channel-topology)
   - [streaming model & backpressure](#streaming-model--backpressure)
   - [payload representation (`PipelinePayload`)](#payload-representation-pipelinepayload)
+  - [representations at the edge](#representations-at-the-edge)
   - [pipeline lifecycles](#pipeline-lifecycles)
 - [built-in pipeline stages](#built-in-pipeline-stages)
   - [fields checked before running](#fields-checked-before-running)
@@ -107,8 +108,29 @@ pub enum PipelinePayload {
 ```
 
 - **`Data(Arc<Val>)`**: structured values wrapped in `Arc` for $O(1)$ zero-copy forwarding between stages.
-- **`Bytes(Vec<u8>)`**: raw binary chunks from external subprocess stdout pipes. when fed into structured transformers (`filter`, `map`), bytes are line-buffered into `Val::String` instances automatically.
+- **`Bytes(Vec<u8>)`**: raw binary chunks from external subprocess stdout pipes, and from the builtins that write text (`echo`, `printf`, a file read by `cat`).
 - **`Control(ControlPayload)`**: stderr text or bytes and diagnostics. control payloads bypass data-consuming stages on one ordered stream per pipeline, so a redirection decides where they go (`2>&1` renders a diagnostic as compact data) without deciding whether the stage failed.
+
+### representations at the edge
+
+a stage declares in its contract what it reads, and the engine converts at the
+edge into the stage: `Records` receives values, `Bytes` receives bytes, and
+`Either` keeps the representation it was given. nothing else converts; a
+producer writes what it writes, and the same file is the same record whoever
+read it.
+
+- bytes become records line by line: a line that is a JSON object or array is
+decoded when `json_auto_parse` is on, a line that is not UTF-8 becomes a `Blob`,
+and the rest is its text. the last line of a stream needs no newline of its own.
+- records become bytes as an external command reads them on its standard input:
+`external_text`, a `Blob` verbatim, and a newline after each record.
+- a producer that knows how to read its own text may decode it before the edge:
+the bridge parses the `ps`, `df` and `git` tables it launched, because only it
+knows those grammars. a consumer that reads records still receives records, and
+one that passes bytes through (`cat`, `grep`, a boundary operator) receives the
+bytes exactly as written.
+- a stage that names fields refuses a value that is not a record instead of
+filling it with `null` (`cat notes.txt | map id` reports `FSH-PIPE-006`).
 
 ### pipeline lifecycles
 
@@ -373,7 +395,7 @@ grep "target" <<< "{payload}"
 
 ## boundary serialization operators
 
-boundary operators convert structured `Val` streams into formatted byte streams for terminal viewing or external process consumption.
+a boundary operator makes the conversion explicit: a stage that reads bytes already receives records encoded at its edge, and these choose the format instead. text in becomes records (a JSON line, a CSV row), and records out become text in that format for the terminal or an external process.
 
 ### `@json`
 

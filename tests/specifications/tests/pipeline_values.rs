@@ -260,7 +260,7 @@ async fn map_reaches_nested_paths_and_names_computed_columns_by_position() {
 #[tokio::test]
 async fn map_projects_a_field_the_record_lacks_as_null_not_as_its_name() {
     let env = with_files().await;
-    run(r#"let modified = "outer"; let words = ["plain"]"#, &env).await;
+    run(r#"let modified = "outer""#, &env).await;
     assert_eq!(
         collect("$files | limit 1 | map name modified", &env).await,
         vec![record(&[
@@ -268,10 +268,32 @@ async fn map_projects_a_field_the_record_lacks_as_null_not_as_its_name() {
             ("modified", Val::Null)
         ])]
     );
-    assert_eq!(
-        collect("$words | map name", &env).await,
-        vec![record(&[("name", Val::Null)])]
-    );
+}
+
+#[tokio::test]
+async fn map_refuses_a_value_that_is_not_a_record() {
+    let env = with_files().await;
+    run(r#"let words = ["plain"]"#, &env).await;
+    let stmts = Parser::new("$words | map name")
+        .parse_statements()
+        .expect("valid native pipeline");
+    let Stmt::Expr(expr) = stmts[0].unpack() else {
+        unreachable!("pipeline fixture must be an expression")
+    };
+    let Expr::Pipeline(pipeline) = expr.unpack() else {
+        unreachable!("pipeline fixture must parse as a pipeline")
+    };
+    let mut payloads = fshell_engine::spawn_pipeline_stream(pipeline, &env);
+    let mut codes = Vec::new();
+    while let Some(payload) = payloads.recv().await {
+        if let fshell_engine::PipelinePayload::Control(fshell_engine::ControlPayload::Diagnostic(
+            diagnostic,
+        )) = payload
+        {
+            codes.push(diagnostic.code());
+        }
+    }
+    assert_eq!(codes, [fshell_core::diagnostic::ErrorCode::NotARecord]);
 }
 
 #[tokio::test]

@@ -36,7 +36,8 @@ pub struct CommandSpec {
 /// How the shell runs a command, beyond the arguments it takes.
 #[derive(Debug)]
 pub struct Contract {
-    /// What the command wants from an external producer upstream.
+    /// The representation the command reads; the engine converts at its input
+    /// edge into it, whatever the producer wrote.
     pub input: InputPreference,
     /// The command answers with records a downstream stage can query.
     pub query: bool,

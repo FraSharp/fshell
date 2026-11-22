@@ -1153,6 +1153,7 @@ pub static HEAD: CommandSpec = CommandSpec {
     ],
     related: &["tail", "uniq"],
     contract: Contract {
+        input: fshell_engine::InputPreference::Either,
         shadows: Some(Shadowing {
             reads_stdin: Some(files_read_stdin),
             ..Shadowing::NONE
@@ -1182,6 +1183,7 @@ pub static TAIL: CommandSpec = CommandSpec {
     ],
     related: &["head", "uniq"],
     contract: Contract {
+        input: fshell_engine::InputPreference::Either,
         shadows: Some(Shadowing {
             defers: Some(counts_from_start),
             reads_stdin: Some(files_read_stdin),
@@ -1543,6 +1545,7 @@ pub static UNIQ: CommandSpec = CommandSpec {
     ],
     related: &["sort", "head", "tail"],
     contract: Contract {
+        input: fshell_engine::InputPreference::Either,
         shadows: Some(Shadowing {
             reads_stdin: Some(uniq_reads_stdin),
             ..Shadowing::NONE
@@ -2436,6 +2439,7 @@ pub static CAT: CommandSpec = CommandSpec {
     }],
     related: &["head", "tail"],
     contract: Contract {
+        input: fshell_engine::InputPreference::Either,
         shadows: Some(Shadowing {
             reads_stdin: Some(files_read_stdin),
             ..Shadowing::NONE
@@ -2466,11 +2470,6 @@ pub fn cat_builtin(
         return Ok(());
     }
 
-    // A records consumer — a structured stage, or a collection of the
-    // pipeline's values — receives one record per line; the terminal and byte
-    // readers get the text exactly as stored.
-    let as_records = env.downstream_input() == fshell_engine::InputPreference::Records
-        && (!env.is_last_stage || env.is_captured);
     let tx_clone = tx.clone();
     let env_clone = env.clone();
 
@@ -2526,7 +2525,7 @@ pub fn cat_builtin(
                     continue;
                 }
             };
-            if let Err(e) = send_file(file, as_records, &tx_clone, &env_clone).await {
+            if let Err(e) = send_file(file, &tx_clone, &env_clone).await {
                 let diag = fail(
                     &e,
                     format!(
@@ -2542,51 +2541,21 @@ pub fn cat_builtin(
     Ok(())
 }
 
-/// Stream a file: raw chunks, or one record per line for a records consumer.
-async fn send_file(
-    file: tokio::fs::File,
-    as_records: bool,
-    tx: &PipeSender,
-    env: &Env,
-) -> std::io::Result<()> {
+/// Stream a file as the bytes it holds; a downstream stage that reads records
+/// decodes them at the edge, whoever wrote them.
+async fn send_file(file: tokio::fs::File, tx: &PipeSender, env: &Env) -> std::io::Result<()> {
     use std::sync::atomic::Ordering;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    use tokio::io::AsyncReadExt;
     let cancelled = || env.job_control.cancellation.load(Ordering::Acquire);
-    if !as_records {
-        let mut file = file;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = file.read(&mut buf).await?;
-            if n == 0 || cancelled() {
-                return Ok(());
-            }
-            if tx
-                .send(PipelinePayload::Bytes(buf[..n].to_vec().into()))
-                .await
-                .is_err()
-            {
-                return Ok(());
-            }
-        }
-    }
-    let mut reader = tokio::io::BufReader::new(file);
-    let mut line = Vec::new();
+    let mut file = file;
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line).await? == 0 || cancelled() {
+        let n = file.read(&mut buf).await?;
+        if n == 0 || cancelled() {
             return Ok(());
         }
-        let value = match std::str::from_utf8(&line) {
-            Ok(text) => Val::String(
-                text.strip_suffix("\r\n")
-                    .or_else(|| text.strip_suffix('\n'))
-                    .unwrap_or(text)
-                    .to_string(),
-            ),
-            Err(_) => Val::Blob(line.clone()),
-        };
         if tx
-            .send(PipelinePayload::Data(Arc::new(value)))
+            .send(PipelinePayload::Bytes(buf[..n].to_vec().into()))
             .await
             .is_err()
         {

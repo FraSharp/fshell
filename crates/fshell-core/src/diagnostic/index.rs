@@ -197,6 +197,10 @@ define_codes! {
     Error, (engine), "The pipeline could not be planned: its structure is not executable.",
     aliases: [], related: [PipelineError];
 
+    NotARecord, "FSH-PIPE-006", "NotARecord", "pipeline",
+    Error, (command(1)), "A stage that names fields was given a value that is not a record, such as a line of text.",
+    aliases: [], related: [UnknownField];
+
     SandboxError, "FSH-SBX-002", "SandboxError", "security",
     Error, (command(1)), "The sandbox subsystem encountered an error.",
     aliases: [], related: [];
@@ -482,6 +486,7 @@ impl Code {
             | Code::NotDirectory
             | Code::PipelineError
             | Code::SortTooManyItems
+            | Code::NotARecord
             | Code::SandboxError
             | Code::BuiltinError
             | Code::InvalidArgument

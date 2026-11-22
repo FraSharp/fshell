@@ -135,7 +135,7 @@ pub mod stdio;
 pub mod trace;
 pub mod traps;
 
-pub use eval::external_text;
+pub use eval::{external_text, record_bytes};
 pub use scope::{ConfigTuiHandler, FnDef, FnTable, Frame, LocalScope};
 pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;

@@ -101,8 +101,23 @@ fn register_source(env: &Env, payloads: Vec<PipelinePayload>) {
     });
 }
 
+/// A stage that forwards whatever arrives, both representations included.
+static FORWARD: fshell_engine::command::CommandSpec = fshell_engine::command::CommandSpec {
+    name: "forward-stage",
+    aliases: &[],
+    summary: "Forward the pipeline unchanged",
+    description: "Test stage.",
+    signature: fshell_engine::command::Signature::NONE,
+    examples: &[],
+    related: &[],
+    contract: fshell_engine::command::Contract {
+        input: fshell_engine::InputPreference::Either,
+        ..fshell_engine::command::Contract::NONE
+    },
+};
+
 fn register_forward(env: &Env) {
-    env.register_async_builtin("forward-stage", |input, _, _, tx, _| async move {
+    env.register_async_command(&FORWARD, |input, _, _, tx, _| async move {
         let mut input = input.expect("inter-stage input");
         while let Some(payload) = input.recv().await {
             assert!(

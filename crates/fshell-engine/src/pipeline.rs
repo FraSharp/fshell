@@ -181,6 +181,114 @@ async fn forward_bytes_as_lines(tx: &PipeSender, b: &[u8]) {
     }
 }
 
+/// Bytes on their way to a records stage, split into the values the edge makes
+/// of them. A line is the unit, so a payload boundary never changes a record.
+#[derive(Default)]
+struct LineDecoder {
+    partial: Vec<u8>,
+}
+
+impl LineDecoder {
+    /// The values of every complete line in `bytes`, keeping the unfinished
+    /// tail for the next payload.
+    fn push(&mut self, bytes: &[u8], json: bool) -> Vec<Val> {
+        self.partial.extend_from_slice(bytes);
+        let mut values = Vec::new();
+        let mut start = 0;
+        while let Some(end) = self.partial[start..].iter().position(|&b| b == b'\n') {
+            let line_end = start + end;
+            values.push(decode_line(&self.partial[start..line_end], json));
+            start = line_end + 1;
+        }
+        self.partial.drain(..start);
+        values
+    }
+
+    /// The last line when it carries no newline of its own.
+    fn finish(&mut self, json: bool) -> Option<Val> {
+        let line = std::mem::take(&mut self.partial);
+        (!line.is_empty()).then(|| decode_line(&line, json))
+    }
+}
+
+/// One line of a byte stream as the value it holds: JSON when the line is a
+/// JSON object or array and `json_auto_parse` admits it, a `Blob` when the
+/// bytes are not UTF-8, and the text itself otherwise. A line's own `\r`
+/// belongs to a CRLF ending, not to the value.
+fn decode_line(line: &[u8], json: bool) -> Val {
+    let Ok(text) = std::str::from_utf8(line) else {
+        return Val::Blob(line.to_vec());
+    };
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let trimmed = text.trim();
+    if json
+        && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        return json_value_to_val(value);
+    }
+    Val::String(text.to_string())
+}
+
+/// The input a stage's contract requires, converted at the edge into it.
+///
+/// This is the only place the two representations meet: a stage that reads
+/// records receives values decoded from the bytes it was fed, a stage that
+/// reads bytes receives values encoded, and a pass-through stage keeps the
+/// representation it was given. The choice belongs to the consumer; the
+/// producer only writes what it writes.
+fn adapt_input(rx: PipeStream, want: crate::InputPreference, env: &Env) -> PipeStream {
+    use crate::InputPreference;
+    if want == InputPreference::Either {
+        return rx;
+    }
+    let json = env.options.read().json_auto_parse;
+    let (tx, out) = crate::pipe_channel(pipeline_channel_size(env));
+    let mut rx = rx;
+    let inner = env.clone();
+    tokio::spawn(async move {
+        let mut lines = LineDecoder::default();
+        while let Some(payload) = rx.recv().await {
+            let sending = match (want, payload) {
+                (InputPreference::Records, PipelinePayload::Bytes(bytes)) => {
+                    for value in lines.push(&bytes, json) {
+                        if crate::send_with_backpressure(
+                            &inner,
+                            &tx,
+                            PipelinePayload::Data(Arc::new(value)),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                (InputPreference::Bytes, PipelinePayload::Data(value)) => {
+                    PipelinePayload::Bytes(crate::record_bytes(&value))
+                }
+                (_, payload) => payload,
+            };
+            if crate::send_with_backpressure(&inner, &tx, sending)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        if want == InputPreference::Records
+            && let Some(value) = lines.finish(json)
+        {
+            let _ =
+                crate::send_with_backpressure(&inner, &tx, PipelinePayload::Data(Arc::new(value)))
+                    .await;
+        }
+    });
+    out
+}
+
 /// One piece of a captured pipeline's output.
 enum CapturedOutput {
     /// A structured value from a builtin or pipeline stage.
@@ -1405,6 +1513,10 @@ async fn execute_pipeline_inner(
     let (control_tx, control_rx) = tokio::sync::mpsc::channel(pipeline_channel_size(env));
     let mut control_rx = Some(control_rx);
 
+    // What each stage needs from its input, in plan order. The engine converts
+    // at the edge into exactly this, so the entry is the stage's own
+    // requirement; the next one is also handed to a producer, for the one
+    // decode only the producer knows (the bridge's table grammars).
     let input_preferences: Vec<_> = stages
         .iter()
         .map(|stage| match stage {
@@ -1412,10 +1524,25 @@ async fn execute_pipeline_inner(
                 stage: PipelineStage::CommandCall { name, .. },
                 ..
             } => env.command_input_preference(name),
-            // A redirection moves bytes to a file or descriptor; framing a
-            // command's text into records first would add newlines.
-            PlannedStage::OutputRoute { .. } => crate::InputPreference::Bytes,
-            _ => crate::InputPreference::Records,
+            // These read values, so a byte stream reaching them is decoded.
+            // A boundary operator is the explicit conversion and reads text
+            // itself, but a producer that can type its own output may do so
+            // before it (`ps aux | @json`).
+            PlannedStage::Ast {
+                stage:
+                    PipelineStage::Filter { .. }
+                    | PipelineStage::Map { .. }
+                    | PipelineStage::Count
+                    | PipelineStage::Mark { .. }
+                    | PipelineStage::Sort { .. }
+                    | PipelineStage::Limit { .. }
+                    | PipelineStage::Traverse { .. }
+                    | PipelineStage::BoundaryOperator { .. },
+                ..
+            } => crate::InputPreference::Records,
+            // Every other stage reads both representations and forwards the
+            // one it was given, as does the presentation route.
+            _ => crate::InputPreference::Either,
         })
         .collect();
     // Ledger slots are per *command*, so they are addressed by command
@@ -1476,6 +1603,13 @@ async fn execute_pipeline_inner(
         // the redirections of the statement that contains them.
         env_clone.stdio_plan = None;
         let stage_is_output_route = matches!(&planned_stage, PlannedStage::OutputRoute { .. });
+        let stage_is_boundary = matches!(
+            &planned_stage,
+            PlannedStage::Ast {
+                stage: PipelineStage::BoundaryOperator { .. },
+                ..
+            }
+        );
         let (stage_clone, is_last) = match planned_stage {
             PlannedStage::Ast {
                 stage,
@@ -1530,6 +1664,14 @@ async fn execute_pipeline_inner(
         let stage_clone = stage_clone.expect("AST planned stage");
         if current_rx.is_none() && consumes_records(&stage_clone) {
             current_rx = crate::standard_input::stream(&env_clone, pipeline_channel_size(env));
+        }
+        // The presentation route renders records itself; every other stage is
+        // handed its input in the representation its contract names. This runs
+        // after the shell's own standard input is attached, so a stage with no
+        // producer is fed exactly like one with a producer.
+        if !stage_is_output_route && !stage_is_boundary {
+            current_rx =
+                current_rx.map(|rx| adapt_input(rx, input_preferences[stage_index], &env_clone));
         }
         env_clone.is_last_stage = is_last;
         let out_tx = if is_last { tx.clone() } else { stage_tx };
@@ -2364,41 +2506,9 @@ async fn execute_pipeline_inner(
                                         }
                                     }
                                 }
-                                PipelinePayload::Bytes(_) if cancelled => continue,
-                                PipelinePayload::Bytes(b) => {
-                                    let text = String::from_utf8_lossy(&b);
-                                    for line in text.lines() {
-                                        if line.is_empty() {
-                                            continue;
-                                        }
-                                        let val_arc = Arc::new(Val::String(line.to_string()));
-                                        sub_env.scope.local_vars = base_locals.clone();
-                                        match eval_expr(&condition, &sub_env).await {
-                                            Ok(Val::Bool(true)) => {
-                                                let _ = out_tx
-                                                    .send(PipelinePayload::Data(val_arc))
-                                                    .await;
-                                            }
-                                            Ok(Val::Bool(false)) => {}
-                                            Ok(other) => {
-                                                let diag = fshell_core::Diagnostic::for_code(
-                                                    fshell_core::diagnostic::ErrorCode::TypeError,
-                                                    format!(
-                                                        "filter predicate must evaluate to Bool, got {}",
-                                                        other.type_name()
-                                                    ),
-                                                );
-                                                report_stage_diagnostic(&env_clone, &out_tx, diag)
-                                                    .await;
-                                                break;
-                                            }
-                                            Err(e) => {
-                                                report_stage_diagnostic(&env_clone, &out_tx, e)
-                                                    .await;
-                                                break;
-                                            }
-                                        }
-                                    }
+                                PipelinePayload::Bytes(_) => {
+                                    report_unconverted_input(&env_clone, &out_tx, "filter").await;
+                                    break;
                                 }
                                 PipelinePayload::Control(d) => {
                                     let _ = out_tx.send(PipelinePayload::Control(d)).await;
@@ -2430,7 +2540,6 @@ async fn execute_pipeline_inner(
                     .collect();
                 spawn_stage!(async move {
                     if let Some(mut rx) = current_rx {
-                        let no_fields = crate::row::Record::default();
                         // Clone env once and reuse across items to avoid per-item Arc batching
                         let mut sub_env = env_clone.clone();
                         let base_locals = env_clone.local_vars.clone();
@@ -2440,16 +2549,35 @@ async fn execute_pipeline_inner(
                             }
                             match payload {
                                 PipelinePayload::Data(val_arc) => {
+                                    let Val::Map(map) = &*val_arc else {
+                                        let diag = fshell_core::Diagnostic::for_code(
+                                            fshell_core::diagnostic::ErrorCode::NotARecord,
+                                            format!(
+                                                "map: a {} value is not a record",
+                                                val_arc.type_name()
+                                            ),
+                                        )
+                                        .with_help(
+                                            "`map` names fields, so its input must be records; \
+                                             parse text before it, e.g. `| @json`",
+                                        );
+                                        report_stage_diagnostic(&env_clone, &out_tx, diag).await;
+                                        break;
+                                    };
+                                    sub_env.scope.local_vars = if needed.is_empty() {
+                                        base_locals.clone()
+                                    } else {
+                                        Some(record_scope(
+                                            record_frame(map, &needed),
+                                            base_locals.as_ref(),
+                                        ))
+                                    };
                                     let mut row = indexmap::IndexMap::with_capacity_and_hasher(
                                         columns.len(),
                                         fxhash::FxBuildHasher::default(),
                                     );
                                     let mut err = None;
                                     if let Some(compiled) = &compiled {
-                                        let map = match &*val_arc {
-                                            Val::Map(map) => map,
-                                            _ => &no_fields,
-                                        };
                                         for (column, projection) in columns.iter().zip(compiled) {
                                             match projection.eval(map, &env_clone) {
                                                 Ok(val) => {
@@ -2462,15 +2590,6 @@ async fn execute_pipeline_inner(
                                             }
                                         }
                                     } else {
-                                        sub_env.scope.local_vars = match &*val_arc {
-                                            Val::Map(map) if !needed.is_empty() => {
-                                                Some(record_scope(
-                                                    record_frame(map, &needed),
-                                                    base_locals.as_ref(),
-                                                ))
-                                            }
-                                            _ => base_locals.clone(),
-                                        };
                                         for (column, projection) in columns.iter().zip(&projections)
                                         {
                                             match eval_expr(projection, &sub_env).await {
@@ -2493,12 +2612,12 @@ async fn execute_pipeline_inner(
                                             .await;
                                     }
                                 }
-                                PipelinePayload::Bytes(b) => {
-                                    // Boundary conversion: raw bytes -> line-split string Vals.
-                                    forward_bytes_as_lines(&out_tx, &b).await;
-                                }
                                 PipelinePayload::Control(d) => {
                                     let _ = out_tx.send(PipelinePayload::Control(d)).await;
+                                }
+                                PipelinePayload::Bytes(_) => {
+                                    report_unconverted_input(&env_clone, &out_tx, "map").await;
+                                    break;
                                 }
                             }
                         }
@@ -2520,13 +2639,9 @@ async fn execute_pipeline_inner(
                         }
                         match payload {
                             PipelinePayload::Data(val_arc) => items.push(val_arc),
-                            PipelinePayload::Bytes(b) => {
-                                let text = String::from_utf8_lossy(&b);
-                                items.extend(
-                                    text.lines()
-                                        .filter(|line| !line.is_empty())
-                                        .map(|line| Arc::new(Val::String(line.to_string()))),
-                                );
+                            PipelinePayload::Bytes(_) => {
+                                report_unconverted_input(&env_clone, &out_tx, "sort").await;
+                                break;
                             }
                             PipelinePayload::Control(d) => {
                                 let _ = out_tx.send(PipelinePayload::Control(d)).await;
@@ -2615,9 +2730,9 @@ async fn execute_pipeline_inner(
                                     }
                                     let _ = out_tx.send(PipelinePayload::Data(val_arc)).await;
                                 }
-                                PipelinePayload::Bytes(b) => {
-                                    // Boundary conversion: raw bytes -> line-split string Vals.
-                                    forward_bytes_as_lines(&out_tx, &b).await;
+                                PipelinePayload::Bytes(_) => {
+                                    report_unconverted_input(&env_clone, &out_tx, "mark").await;
+                                    break;
                                 }
                                 PipelinePayload::Control(d) => {
                                     let _ = out_tx.send(PipelinePayload::Control(d)).await;
@@ -2630,11 +2745,6 @@ async fn execute_pipeline_inner(
             PipelineStage::Count => {
                 spawn_stage!(async move {
                     let mut count = 0i64;
-                    // Byte streams are line-oriented; a chunk that does not end in a
-                    // newline still contributes a final (possibly partial) line.
-                    let mut byte_newlines = 0i64;
-                    let mut byte_any = false;
-                    let mut bytes_end_in_newline = true;
                     if let Some(mut rx) = current_rx {
                         while let Some(payload) = rx.recv().await {
                             if env_clone.pipeline_cancelled() {
@@ -2644,22 +2754,15 @@ async fn execute_pipeline_inner(
                                 PipelinePayload::Data(_) => {
                                     count += 1;
                                 }
-                                PipelinePayload::Bytes(b) => {
-                                    if let Some(&last) = b.last() {
-                                        byte_any = true;
-                                        byte_newlines +=
-                                            b.iter().filter(|&&byte| byte == b'\n').count() as i64;
-                                        bytes_end_in_newline = last == b'\n';
-                                    }
+                                PipelinePayload::Bytes(_) => {
+                                    report_unconverted_input(&env_clone, &out_tx, "count").await;
+                                    break;
                                 }
                                 PipelinePayload::Control(d) => {
                                     let _ = out_tx.send(PipelinePayload::Control(d)).await;
                                 }
                             }
                         }
-                    }
-                    if byte_any {
-                        count += byte_newlines + i64::from(!bytes_end_in_newline);
                     }
                     // `count` always emits a single integer, even with no upstream.
                     let _ = out_tx
@@ -2702,25 +2805,10 @@ async fn execute_pipeline_inner(
                                         }
                                         yielded += 1;
                                     }
-                                    PipelinePayload::Bytes(b) => {
-                                        let text = String::from_utf8_lossy(&b);
-                                        for line in text.lines() {
-                                            if yielded >= limit_count {
-                                                break;
-                                            }
-                                            if !line.is_empty() {
-                                                if out_tx
-                                                    .send(PipelinePayload::Data(Arc::new(
-                                                        Val::String(line.to_string()),
-                                                    )))
-                                                    .await
-                                                    .is_err()
-                                                {
-                                                    break;
-                                                }
-                                                yielded += 1;
-                                            }
-                                        }
+                                    PipelinePayload::Bytes(_) => {
+                                        report_unconverted_input(&env_clone, &out_tx, "limit")
+                                            .await;
+                                        break;
                                     }
                                     PipelinePayload::Control(d) => {
                                         if out_tx.send(PipelinePayload::Control(d)).await.is_err() {
@@ -2809,9 +2897,9 @@ async fn execute_pipeline_inner(
                                     }
                                 },
                                 PipelinePayload::Bytes(_) if cancelled => continue,
-                                PipelinePayload::Bytes(b) => {
-                                    // Boundary conversion: raw bytes -> line-split string Vals.
-                                    forward_bytes_as_lines(&out_tx, &b).await;
+                                PipelinePayload::Bytes(_) => {
+                                    report_unconverted_input(&env_clone, &out_tx, "traverse").await;
+                                    break;
                                 }
                                 PipelinePayload::Control(d) => {
                                     let _ = out_tx.send(PipelinePayload::Control(d)).await;
@@ -3338,13 +3426,12 @@ async fn execute_pipeline_inner(
                     continue;
                 }
 
-                let wants_bytes = env_clone.downstream_input() == crate::InputPreference::Bytes;
                 spawn_stage!(async move {
-                    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+                    use tokio::io::AsyncReadExt;
                     match tokio::fs::File::open(&path_buf).await {
-                        // A byte reader (an external utility) gets the file
-                        // exactly as stored, not re-framed into lines.
-                        Ok(mut file) if wants_bytes => {
+                        // A file is the bytes it holds; the stage it feeds gets
+                        // the representation its contract asks the edge for.
+                        Ok(mut file) => {
                             let mut buf = vec![0u8; 64 * 1024];
                             loop {
                                 let n = match file.read(&mut buf).await {
@@ -3358,35 +3445,6 @@ async fn execute_pipeline_inner(
                                     &env_clone,
                                     &out_tx,
                                     PipelinePayload::Bytes(buf[..n].to_vec().into()),
-                                )
-                                .await
-                                .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                        }
-                        Ok(file) => {
-                            let mut reader = tokio::io::BufReader::new(file);
-                            let mut buf = Vec::new();
-                            while let Ok(n) = reader.read_until(b'\n', &mut buf).await {
-                                if n == 0 {
-                                    break;
-                                }
-                                if env_clone.pipeline_cancelled() {
-                                    break;
-                                }
-                                let val = match std::str::from_utf8(&buf) {
-                                    Ok(s) => Val::String(
-                                        s.trim_end_matches(&['\r', '\n'][..]).to_string(),
-                                    ),
-                                    Err(_) => Val::Blob(buf.clone()),
-                                };
-                                buf.clear();
-                                if crate::send_with_backpressure(
-                                    &env_clone,
-                                    &out_tx,
-                                    PipelinePayload::Data(Arc::new(val)),
                                 )
                                 .await
                                 .is_err()
@@ -3810,6 +3868,18 @@ pub async fn run_statements(
 async fn report_stage_diagnostic(env: &Env, out_tx: &PipeSender, diag: Diagnostic) {
     env.record_stage_failure(diag.clone());
     let _ = out_tx.send(PipelinePayload::diagnostic(diag)).await;
+}
+
+/// A records stage received bytes: the edge into it did not convert, so the
+/// plan is wrong rather than the line. Report it instead of reading the bytes
+/// as values the stage did not ask for.
+async fn report_unconverted_input(env: &Env, out_tx: &PipeSender, stage: &str) {
+    let diag = Diagnostic::for_code(
+        fshell_core::diagnostic::ErrorCode::PipelinePlan,
+        format!("{stage}: a byte stream reached a stage that reads records"),
+    )
+    .with_help("This is a defect in the shell, not in the line; please report it.");
+    report_stage_diagnostic(env, out_tx, diag).await;
 }
 
 /// Run a pipeline in statement position: stream its output to stdout, honour a

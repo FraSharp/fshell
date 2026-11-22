@@ -367,6 +367,17 @@ A pipeline stage names a field that the records reaching it never carry, so the 
 
 The pipeline could not be planned: its structure is not executable.
 
+## FSH-PIPE-006
+
+- name: `NotARecord`
+- category: `pipeline`
+- default severity: `error`
+- default class: `command`, exit status 1
+- aliases: none
+- related: `FSH-PIPE-004`
+
+A stage that names fields was given a value that is not a record, such as a line of text.
+
 ## FSH-SBX-002
 
 - name: `SandboxError`

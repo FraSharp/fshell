@@ -286,20 +286,8 @@ fn write_val_to_bytes(val: &Val, buf: &mut Vec<u8>) {
 }
 
 /// Coerces a Val into raw bytes optimized for the destination external command.
-pub fn coerce_val_to_bytes_for_cmd(val: &Val, cmd: &str) -> Vec<u8> {
-    if let Val::Blob(bytes) = val {
-        return bytes.clone();
-    }
-    let _ = cmd;
-    let text = fshell_engine::external_text(val);
-    let mut bytes = text.into_bytes();
-    // One record is one line, and an empty record is a blank line: dropping
-    // its newline merges it with the next record, so a here-document paragraph
-    // break disappears on the way to a deferred command's stdin.
-    if bytes.last() != Some(&b'\n') {
-        bytes.push(b'\n');
-    }
-    bytes
+pub fn coerce_val_to_bytes_for_cmd(val: &Val, _cmd: &str) -> Vec<u8> {
+    fshell_engine::record_bytes(val).to_vec()
 }
 
 /// Convert a Val to a string for use as an external command argument or env var.
@@ -1173,18 +1161,15 @@ pub async fn run_external(
         let tx_clone = tx.clone();
         let name_owned = name.to_string();
         let args_strs = arg_strs.clone();
-        let json_auto_parse = env.options.read().json_auto_parse;
         let env_clone = env.clone();
         let is_structured = structured::is_known_structured_command(&name_owned, &args_strs);
-        // Decoding an external command's stdout into a typed value only makes sense
-        // when a downstream stage actually consumes a value. At the terminal
-        // boundary the command's own bytes must survive verbatim: re-serialising
-        // whatever happened to parse as JSON rewrote the output (`{"a":1}` came
-        // back in fsh's tagged form and `[1,2]` became two lines), which breaks
-        // composability with every ordinary Unix tool that speaks JSON.
-        let auto_parse_json = json_auto_parse && has_next;
-        let decode_into_value = env.downstream_input() != fshell_engine::InputPreference::Bytes
-            && (is_structured || auto_parse_json);
+        // Only a table command's own grammar is read here, and only for a stage
+        // that reads records. Those bytes are not JSON and nothing downstream
+        // could recover them; any other byte stream keeps its bytes verbatim
+        // until the stage edge decodes it, so a record is the same whoever
+        // wrote it.
+        let decode_into_value =
+            env.downstream_input() == fshell_engine::InputPreference::Records && is_structured;
         let output_cancelled_clone = output_cancelled.clone();
         io_tasks.push(tokio::spawn(async move {
             use structured::{ParseResult, ParseState};
@@ -1235,23 +1220,7 @@ pub async fn run_external(
                                     buf.clear();
                                     continue;
                                 }
-                                ParseResult::Fallthrough => {
-                                    // Fall back to existing JSON detection
-                                    if auto_parse_json
-                                        && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
-                                            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
-                                    {
-                                        if let Ok(json_val) =
-                                            serde_json::from_str::<serde_json::Value>(trimmed)
-                                        {
-                                            parse_json_value(json_val)
-                                        } else {
-                                            Val::String(line.to_string())
-                                        }
-                                    } else {
-                                        Val::String(line.to_string())
-                                    }
-                                }
+                                ParseResult::Fallthrough => Val::String(line.to_string()),
                             }
                         }
                         Err(_) => {
@@ -1397,31 +1366,6 @@ pub async fn run_external(
         );
     }
     Ok(())
-}
-
-fn parse_json_value(json: serde_json::Value) -> Val {
-    match json {
-        serde_json::Value::Null => Val::Null,
-        serde_json::Value::Bool(b) => Val::Bool(b),
-        serde_json::Value::Number(num) => {
-            if let Some(i) = num.as_i64() {
-                Val::Int(i)
-            } else if let Some(f) = num.as_f64() {
-                Val::Float(f)
-            } else {
-                Val::Null
-            }
-        }
-        serde_json::Value::String(s) => Val::String(s),
-        serde_json::Value::Array(arr) => Val::List(arr.into_iter().map(parse_json_value).collect()),
-        serde_json::Value::Object(obj) => {
-            let mut map = indexmap::IndexMap::with_hasher(fxhash::FxBuildHasher::default());
-            for (k, v) in obj {
-                map.insert(ustr::ustr(&k), parse_json_value(v));
-            }
-            Val::Map(map)
-        }
-    }
 }
 
 pub fn init(env: &Env) {
@@ -1692,20 +1636,23 @@ mod tests {
         let bytes = coerce_val_to_bytes(&og);
         assert_eq!(bytes, b"ObjectGraph(0)");
     }
-    // parse_json_value (private helper)
+    // The JSON conversion the engine owns.
     #[test]
     fn test_parse_json_null() {
-        assert_eq!(super::parse_json_value(serde_json::Value::Null), Val::Null);
+        assert_eq!(
+            fshell_engine::parse_json_value(serde_json::Value::Null),
+            Val::Null
+        );
     }
 
     #[test]
     fn test_parse_json_bool() {
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Bool(true)),
+            fshell_engine::parse_json_value(serde_json::Value::Bool(true)),
             Val::Bool(true)
         );
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Bool(false)),
+            fshell_engine::parse_json_value(serde_json::Value::Bool(false)),
             Val::Bool(false)
         );
     }
@@ -1713,15 +1660,15 @@ mod tests {
     #[test]
     fn test_parse_json_int() {
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Number(42.into())),
+            fshell_engine::parse_json_value(serde_json::Value::Number(42.into())),
             Val::Int(42)
         );
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Number((-7).into())),
+            fshell_engine::parse_json_value(serde_json::Value::Number((-7).into())),
             Val::Int(-7)
         );
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Number(0.into())),
+            fshell_engine::parse_json_value(serde_json::Value::Number(0.into())),
             Val::Int(0)
         );
     }
@@ -1729,7 +1676,7 @@ mod tests {
     #[test]
     fn test_parse_json_float() {
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Number(
+            fshell_engine::parse_json_value(serde_json::Value::Number(
                 serde_json::Number::from_f64(3.14).expect("finite float must be a JSON number")
             )),
             Val::Float(3.14)
@@ -1739,11 +1686,11 @@ mod tests {
     #[test]
     fn test_parse_json_string() {
         assert_eq!(
-            super::parse_json_value(serde_json::Value::String("hello".into())),
+            fshell_engine::parse_json_value(serde_json::Value::String("hello".into())),
             Val::String("hello".into())
         );
         assert_eq!(
-            super::parse_json_value(serde_json::Value::String(String::new())),
+            fshell_engine::parse_json_value(serde_json::Value::String(String::new())),
             Val::String(String::new())
         );
     }
@@ -1760,13 +1707,13 @@ mod tests {
             Val::String("two".into()),
             Val::Bool(true),
         ]);
-        assert_eq!(super::parse_json_value(arr), expected);
+        assert_eq!(fshell_engine::parse_json_value(arr), expected);
     }
 
     #[test]
     fn test_parse_json_array_empty() {
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Array(vec![])),
+            fshell_engine::parse_json_value(serde_json::Value::Array(vec![])),
             Val::List(vec![])
         );
     }
@@ -1776,7 +1723,7 @@ mod tests {
         let mut obj = serde_json::Map::new();
         obj.insert("name".into(), serde_json::Value::String("Alice".into()));
         obj.insert("age".into(), serde_json::Value::Number(30.into()));
-        let result = super::parse_json_value(serde_json::Value::Object(obj));
+        let result = fshell_engine::parse_json_value(serde_json::Value::Object(obj));
 
         let mut expected_map = FxIndexMap::with_hasher(FxBuildHasher::default());
         expected_map.insert(ustr("name"), Val::String("Alice".into()));
@@ -1787,7 +1734,7 @@ mod tests {
     #[test]
     fn test_parse_json_object_empty() {
         assert_eq!(
-            super::parse_json_value(serde_json::Value::Object(serde_json::Map::new())),
+            fshell_engine::parse_json_value(serde_json::Value::Object(serde_json::Map::new())),
             Val::Map(FxIndexMap::with_hasher(FxBuildHasher::default()))
         );
     }
@@ -1805,7 +1752,7 @@ mod tests {
                 serde_json::Value::String("x".into()),
             ]),
         );
-        let result = super::parse_json_value(serde_json::Value::Object(outer));
+        let result = fshell_engine::parse_json_value(serde_json::Value::Object(outer));
 
         let mut inner_map = FxIndexMap::with_hasher(FxBuildHasher::default());
         inner_map.insert(ustr("b"), Val::Int(2));
@@ -1864,13 +1811,13 @@ mod tests {
     fn test_parse_json_large_number() {
         let large: i64 = 9_007_199_254_740_992; // 2^53, fits in i64
         let json_val = serde_json::Value::Number(serde_json::Number::from(large));
-        assert_eq!(super::parse_json_value(json_val), Val::Int(large));
+        assert_eq!(fshell_engine::parse_json_value(json_val), Val::Int(large));
     }
 
     #[test]
     fn test_parse_json_negative_int() {
         let json_val = serde_json::Value::Number(serde_json::Number::from(-1i64));
-        assert_eq!(super::parse_json_value(json_val), Val::Int(-1));
+        assert_eq!(fshell_engine::parse_json_value(json_val), Val::Int(-1));
     }
 
     #[test]

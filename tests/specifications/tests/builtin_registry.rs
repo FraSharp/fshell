@@ -12,13 +12,13 @@ fn registered_environment() -> Env {
 }
 
 #[test]
-fn grep_requests_bytes_and_is_a_query_while_record_queries_retain_records() {
+fn grep_passes_both_representations_through_while_record_queries_retain_records() {
     let env = registered_environment();
     assert!(env.get_builtin("grep").is_some());
     let grep = env
         .builtin_contract("grep")
         .expect("grep has a specification");
-    assert_eq!(grep.input, InputPreference::Bytes);
+    assert_eq!(grep.input, InputPreference::Either);
     assert!(grep.query);
     for name in ["ff", "ls", "pwd", "echo"] {
         assert!(
