@@ -8,6 +8,10 @@
 //! point at an *installed* shell. A development build that happens to run must
 //! never capture them: every `ls` would then spawn that build, and cleaning
 //! the build would break the utility for the whole session.
+//!
+//! A shim answers for the utility it stands in for, so a command line the
+//! in-process implementation does not take must reach the real utility rather
+//! than fail: [`exec_shadowed_utility`] replaces the process with it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -127,6 +131,36 @@ fn deploy_to(bin_dir: &Path, shell: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The utility `name` that `path` resolves, skipping every shim of this shell
+/// and the running binary itself, which would only start this shell again.
+pub fn shadowed_utility(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let running = std::env::current_exe().ok().map(|exe| canonical(&exe));
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| {
+            fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                && !is_our_shim(candidate)
+                && running.as_ref() != Some(&canonical(candidate))
+        })
+}
+
+/// Replace this process with the utility `name` from the process's `PATH`,
+/// run with `args`, so its output, exit status and signals are its own.
+/// `None` when no such utility exists; otherwise only returns on failure.
+pub fn exec_shadowed_utility(name: &str, args: &[std::ffi::OsString]) -> Option<std::io::Error> {
+    use std::os::unix::process::CommandExt;
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let program = shadowed_utility(name, &path)?;
+    Some(
+        std::process::Command::new(program)
+            .arg0(name)
+            .args(args)
+            .exec(),
+    )
+}
+
 fn is_dir_on_path(dir: &Path, path: &str) -> bool {
     std::env::split_paths(path).any(|entry| entry == dir)
 }
@@ -205,6 +239,31 @@ mod tests {
             fs::read_link(&link).expect("read link"),
             PathBuf::from("/installed/bin/fsh")
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_shadowed_utility_is_never_a_shim_of_this_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let shims = temp_dir("shims");
+        let real = temp_dir("real_utility");
+        std::os::unix::fs::symlink("/installed/bin/fsh", shims.join("ls")).expect("shim");
+        fs::write(real.join("ls"), "#!/bin/sh\n").expect("utility");
+        fs::set_permissions(real.join("ls"), fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let path = std::env::join_paths([&shims, &real]).expect("path");
+        assert_eq!(shadowed_utility("ls", &path), Some(real.join("ls")));
+        assert_eq!(shadowed_utility("ls", shims.as_os_str()), None);
+        fs::remove_dir_all(&shims).ok();
+        fs::remove_dir_all(&real).ok();
+    }
+
+    #[test]
+    fn the_running_binary_is_never_its_own_shadowed_utility() {
+        let dir = temp_dir("self");
+        let exe = std::env::current_exe().expect("current exe");
+        std::os::unix::fs::symlink(&exe, dir.join("ls")).expect("link to self");
+        assert_eq!(shadowed_utility("ls", dir.as_os_str()), None);
         fs::remove_dir_all(&dir).ok();
     }
 }

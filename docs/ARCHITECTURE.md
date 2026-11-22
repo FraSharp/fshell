@@ -108,7 +108,7 @@ fshell-core, fshell-disk, fshell-git, fshell-search, fshell-tty   (none)
 `src/main.rs` builds a single-threaded tokio runtime (`Builder::new_current_thread().enable_all()`) and enters `fshell::run()`.
 
 before initializing the shell, argv[0] is inspected for multicall routing:
-- if argv[0] is `ls` (via symlink or direct exec), `fshell::run_utility()` runs the standalone utility and terminates immediately without allocating the engine or REPL.
+- if argv[0] is `ls` (via symlink or direct exec), `fshell::run_utility()` runs the standalone utility and terminates immediately without allocating the engine or REPL. The interactive shell deploys such `ls` symlinks (`fshell_engine::multicall`), so scripts and Makefiles reach the in-process `ls` too. The in-process `ls` takes only what its `CommandSpec` admits; any other command line (`ls -F`, `ls -m`, a non-UTF-8 argument, `ls --help`) is handed to the next `ls` on `PATH` that is neither a shim of this shell nor the running binary, by `exec`, so its output, exit status and signals are the utility's. With no such `ls`, the utility reports the usage error itself.
 - otherwise, the process continues into CLI argument parsing (`src/lib.rs`).
 
 ### initialization sequence

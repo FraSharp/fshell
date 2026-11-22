@@ -6,9 +6,10 @@
 use clap::Parser;
 use fshell_test_runner::{
     AMBIENT_TARGET_VARIABLE, Arguments, BASH_VERSION_PROBE, EXECUTABLE_VARIABLE, INSTRUMENTS,
-    REFERENCE_SHELLS, Subcommand, Suite, artifact_variables, bin_artifact, build_arguments,
-    find_program, instrument_build_arguments, native_target, nextest_arguments,
-    validate_bash_version, validate_library_listing, validate_package_metadata, validate_target,
+    REFERENCE_SHELLS, REFERENCE_UTILITIES, Subcommand, Suite, artifact_variables, bin_artifact,
+    build_arguments, find_program, instrument_build_arguments, native_target, nextest_arguments,
+    reject_shell_shim, validate_bash_version, validate_library_listing, validate_package_metadata,
+    validate_target,
 };
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -115,6 +116,12 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 validate_bash_version(&probe.stdout)?;
             }
             println!("reference shell: {}", path.display());
+            artifacts.push((variable, path));
+        }
+        for (name, variable) in REFERENCE_UTILITIES {
+            let path = find_program(name, std::env::var_os("PATH").as_deref())?;
+            reject_shell_shim(name, &path)?;
+            println!("reference utility: {}", path.display());
             artifacts.push((variable, path));
         }
         let shell = cargo_build(

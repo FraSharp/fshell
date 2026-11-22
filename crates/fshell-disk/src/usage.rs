@@ -116,6 +116,8 @@ pub struct Warning {
 /// The result of measuring one root.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
+    /// Reported paths in the order `du` prints them: each directory after
+    /// the entries below it.
     pub nodes: Vec<Node>,
     pub total: u64,
     pub files: u64,
@@ -326,7 +328,8 @@ impl Walker {
             .collect();
 
         // One slot per scanned entry, in readdir order, so reported records
-        // stay in the order the filesystem listed them.
+        // stay in the order the filesystem listed them; a directory's record
+        // follows everything below it, as `du` prints them.
         enum Slot {
             Reported(Node),
             /// The resolved metadata of the directory to descend into, which is
@@ -433,17 +436,6 @@ impl Walker {
         }
 
         let mut nodes = Vec::new();
-        if depth <= self.reporting_depth() {
-            nodes.push(Node {
-                path: path.to_path_buf(),
-                depth,
-                kind: NodeKind::Directory,
-                own,
-                total,
-                files,
-                dirs,
-            });
-        }
         for (slot, subtree) in subtrees.into_iter().enumerate() {
             match slots[slot] {
                 Slot::Reported(ref node) => nodes.push(node.clone()),
@@ -454,6 +446,17 @@ impl Walker {
                 }
                 Slot::Skipped => {}
             }
+        }
+        if depth <= self.reporting_depth() {
+            nodes.push(Node {
+                path: path.to_path_buf(),
+                depth,
+                kind: NodeKind::Directory,
+                own,
+                total,
+                files,
+                dirs,
+            });
         }
 
         Measured {

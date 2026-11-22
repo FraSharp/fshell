@@ -4,7 +4,7 @@
 use crate::args::Config;
 use crate::colors::Kind;
 use crate::platform::{get_dirent_name, stat_device};
-use crate::utils::{escape_name, escape_name_cow};
+use crate::utils::written_name;
 use globset::GlobSet;
 use libc::{
     O_DIRECTORY, O_RDONLY, S_IFDIR, S_IFLNK, S_IFMT, close, closedir, dirfd, dup, fdopendir, fstat,
@@ -182,8 +182,10 @@ where
         ));
     }
 
-    let root_name = escape_name(config.path.as_os_str().as_bytes());
-    out.write_all(root_name.as_bytes())?;
+    out.write_all(&written_name(
+        config.path.as_os_str().as_bytes(),
+        config.escape_names,
+    ))?;
     out.write_all(b"\n")?;
 
     if !root_identity.is_dir || config.list_dirs || max_depth == 0 {
@@ -366,7 +368,7 @@ where
             return Ok(());
         }
         let name_bytes = &arena[start..start + len];
-        let display_name = escape_name_cow(name_bytes);
+        let written = written_name(name_bytes, config.escape_names);
         // SAFETY: start + len is within the arena, and arena[start + len] is null
         let name_ptr = unsafe { arena.as_ptr().add(start) as *const libc::c_char };
 
@@ -421,8 +423,8 @@ where
         }
 
         match &config.colors {
-            Some(palette) => palette.paint(out, name_bytes, kind, &display_name)?,
-            None => out.write_all(display_name.as_bytes())?,
+            Some(palette) => palette.paint(out, name_bytes, kind, &written)?,
+            None => out.write_all(&written)?,
         }
 
         out.write_all(b"\n")?;

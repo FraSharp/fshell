@@ -23,9 +23,11 @@ fn config(path: &Path) -> Config {
     Config {
         path: path.to_path_buf(),
         show_all: false,
+        dot_entries: false,
         list_dirs: false,
         long_listing: false,
         one_per_line: false,
+        escape_names: true,
         human_readable: false,
         raw: false,
         show_inode: false,

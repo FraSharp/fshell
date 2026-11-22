@@ -69,7 +69,7 @@ The root package contains only the command-line application and its unit tests. 
 | `cargo build` | Debug build |
 | `cargo test` | Root package unit tests |
 | `cargo test --workspace --lib --bins --exclude fshell-fuzz` | Unit tests across workspace members |
-| `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5.3+ and `dash` on `PATH`) |
+| `cargo run -p fshell-test-runner` | All specifications under nextest (needs `cargo-nextest`, plus `bash` 5.3+, `dash`, `ls`, `du` and `git` on `PATH`; an `ls` that is a symlink to `fsh` is refused as a reference) |
 | `cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibility_composition::)'` | Pipeline and composition compatibility cases |
 | `cargo run -p fshell-test-runner -- --suite containment` | PID-namespace containment (native Linux only; needs unprivileged user namespaces, which Ubuntu's AppArmor denies until `kernel.apparmor_restrict_unprivileged_userns=0`) |
 | `cargo clippy --all-targets -- -D warnings` | Clippy checks for all root-package targets |

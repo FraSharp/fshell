@@ -169,15 +169,15 @@ fn the_reporting_depth_limits_records_but_never_the_total() {
         relative(root.path(), &shallow),
         vec![
             (
-                String::new(),
-                at(&full, root.path()).own,
-                full.total,
-                NodeKind::Directory
-            ),
-            (
                 "src".to_string(),
                 at(&full, root.path().join("src")).own,
                 at(&full, root.path().join("src")).total,
+                NodeKind::Directory
+            ),
+            (
+                String::new(),
+                at(&full, root.path()).own,
+                full.total,
                 NodeKind::Directory
             ),
         ]
@@ -351,4 +351,24 @@ fn a_file_root_reports_the_file_itself() {
     assert_eq!(usage.files, 1);
     assert_eq!(usage.nodes.len(), 1);
     assert_eq!(usage.nodes[0].kind, NodeKind::File);
+}
+
+#[test]
+fn every_directory_is_reported_after_the_entries_below_it() {
+    let root = tree();
+    let usage = Walker::new(Options {
+        all: true,
+        threads: Some(1),
+        ..apparent()
+    })
+    .usage(root.path());
+    let order: Vec<_> = relative(root.path(), &usage)
+        .into_iter()
+        .map(|(path, ..)| path)
+        .collect();
+    let position = |name: &str| order.iter().position(|path| path == name);
+    assert_eq!(order.last().map(String::as_str), Some(""));
+    assert!(position("src/nested/d.txt") < position("src/nested"));
+    assert!(position("src/nested") < position("src"));
+    assert!(position("src/c.txt") < position("src"));
 }

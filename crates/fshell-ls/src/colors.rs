@@ -119,17 +119,21 @@ impl Palette {
             .filter(|sgr| !sgr.is_empty() && *sgr != "0" && *sgr != "00")
     }
 
-    /// Write `display`, the shown form of `name`, in its colour.
+    /// Write `display`, the written form of `name`, in its colour.
     pub fn paint<W: Write + ?Sized>(
         &self,
         out: &mut W,
         name: &[u8],
         kind: Kind,
-        display: &str,
+        display: &[u8],
     ) -> io::Result<()> {
         match self.sgr(name, kind) {
-            Some(sgr) => write!(out, "\x1b[{sgr}m{display}{RESET}"),
-            None => out.write_all(display.as_bytes()),
+            Some(sgr) => {
+                write!(out, "\x1b[{sgr}m")?;
+                out.write_all(display)?;
+                out.write_all(RESET.as_bytes())
+            }
+            None => out.write_all(display),
         }
     }
 }

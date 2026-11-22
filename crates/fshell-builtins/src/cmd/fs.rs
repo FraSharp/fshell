@@ -295,9 +295,11 @@ fn ls_config(args: &Arguments, env: &Env) -> fshell_ls::Config {
     fshell_ls::Config {
         path: env.cwd(),
         show_all: args.flag("all"),
+        dot_entries: env.writes_directly(),
         list_dirs: args.flag("list-dirs"),
         long_listing: long,
         one_per_line: !is_tty || args.flag("one") || args.flag("format"),
+        escape_names: is_tty,
         human_readable: args.flag("human"),
         raw: args.flag("raw"),
         show_inode: args.flag("inode"),
@@ -487,6 +489,180 @@ fn do_recursive_walk(
     Ok((entries, arena))
 }
 
+/// A directory still to be listed: how it was spelled and where it is read.
+struct Pending {
+    name: Vec<u8>,
+    path: PathBuf,
+    /// The directories above it, tracked when links are followed so a cycle
+    /// ends the descent.
+    ancestors: Vec<PathBuf>,
+}
+
+fn write_stdout_bytes(bytes: &[u8]) -> Result<(), Diagnostic> {
+    use std::io::Write;
+    match std::io::stdout().lock().write_all(bytes) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(Diagnostic::from_io(
+            "ls: cannot write to stdout".to_string(),
+            &error,
+        )),
+    }
+}
+
+/// Print the listing of `operands` the way `ls` does: files first, each
+/// directory under a `name:` heading when more than one operand or `-R` calls
+/// for headings, and an operand or directory that cannot be read reported
+/// while the rest are listed.
+fn list_directly(
+    config: &fshell_ls::Config,
+    operands: &[fshell_ls::scan::Operand],
+    env: &Env,
+) -> Result<(), Diagnostic> {
+    use fshell_ls::scan::{GitStatusCache, list_operands};
+
+    for operand in operands {
+        env.track_read(operand.path.clone());
+        env.enforce_capability("ls", CapAction::ReadDir(operand.path.clone()))?;
+    }
+
+    let mut failures: Vec<Diagnostic> = Vec::new();
+    let unreadable = |name: &[u8], error: &std::io::Error| {
+        Diagnostic::from_io(
+            format!("ls: {}", fshell_ls::utils::escape_name(name)),
+            error,
+        )
+    };
+    let mut git_status_cache = GitStatusCache::default();
+    let listing = list_operands(config, operands, &mut git_status_cache);
+    for failure in &listing.failures {
+        failures.push(unreadable(&failure.name, &failure.error));
+    }
+
+    let render = |result: &fshell_ls::ListResult, config: &fshell_ls::Config| {
+        fshell_ls::render(
+            result,
+            config,
+            |p| env.may_read_dir(p),
+            || env.pipeline_cancelled(),
+        )
+        .or_else(|error| match error.kind() {
+            std::io::ErrorKind::BrokenPipe => Ok(()),
+            _ => Err(error),
+        })
+    };
+
+    let mut printed = false;
+    if !listing.files.entries.is_empty() {
+        render(&listing.files, config).map_err(|e| Diagnostic::from_io("ls".to_string(), &e))?;
+        printed = true;
+    }
+
+    // Tree mode sets `recursive` to scan below the operands; its renderer
+    // draws the levels itself.
+    let recursive = config.recursive && !config.tree;
+    let headings = recursive || operands.len() > 1;
+    let mut pending: Vec<Pending> = listing
+        .directories
+        .into_iter()
+        .rev()
+        .map(|directory| Pending {
+            name: directory.name,
+            path: directory.scan,
+            ancestors: Vec::new(),
+        })
+        .collect();
+    while let Some(current) = pending.pop() {
+        if env.pipeline_cancelled() {
+            break;
+        }
+        if !env.may_read_dir(&current.path) {
+            continue;
+        }
+        let mut dir_config = config.clone();
+        dir_config.path = current.path.clone();
+        let result =
+            match fshell_ls::list_dir_with_git_status_cache(&dir_config, &mut git_status_cache) {
+                Ok(result) => result,
+                Err(error) => {
+                    failures.push(unreadable(&current.name, &error));
+                    continue;
+                }
+            };
+        if printed {
+            write_stdout_bytes(b"\n")?;
+        }
+        if headings {
+            let mut heading =
+                fshell_ls::utils::written_name(&current.name, config.escape_names).into_owned();
+            heading.extend_from_slice(b":\n");
+            write_stdout_bytes(&heading)?;
+        }
+        render(&result, &dir_config).map_err(|e| {
+            Diagnostic::from_io(
+                format!("ls: {}", fshell_ls::utils::escape_name(&current.name)),
+                &e,
+            )
+        })?;
+        printed = true;
+
+        if !recursive {
+            continue;
+        }
+        let mut ancestors = current.ancestors.clone();
+        if config.dereference {
+            ancestors.push(std::fs::canonicalize(&current.path).unwrap_or(current.path.clone()));
+        }
+        let mut children = Vec::new();
+        for entry in &result.entries {
+            let Some(name) = entry
+                .entry
+                .range(result.arena.len())
+                .and_then(|range| result.arena.get(range))
+            else {
+                continue;
+            };
+            if !entry.entry.is_dir() || name == b"." || name == b".." {
+                continue;
+            }
+            let path = current.path.join(OsStr::from_bytes(name));
+            if config.dereference
+                && std::fs::canonicalize(&path).is_ok_and(|real| ancestors.contains(&real))
+            {
+                failures.push(Diagnostic::for_code(
+                    ErrorCode::IoError,
+                    format!(
+                        "ls: {}: directory causes a cycle",
+                        fshell_ls::utils::escape_name(path.as_os_str().as_bytes())
+                    ),
+                ));
+                continue;
+            }
+            let mut spelled = current.name.clone();
+            if !spelled.ends_with(b"/") {
+                spelled.push(b'/');
+            }
+            spelled.extend_from_slice(name);
+            children.push(Pending {
+                name: spelled,
+                path,
+                ancestors: ancestors.clone(),
+            });
+        }
+        pending.extend(children.into_iter().rev());
+    }
+
+    // The last failure is the command's; the earlier ones are reported as
+    // they were found.
+    let Some(last) = failures.pop() else {
+        return Ok(());
+    };
+    for failure in &failures {
+        let _ = writeln!(std::io::stderr(), "{}", failure.message());
+    }
+    Err(last)
+}
+
 pub fn ls_builtin(
     _in_rx: Option<PipeStream>,
     args: Arguments,
@@ -510,14 +686,19 @@ pub fn ls_builtin(
         config.recursive = true;
     }
 
-    // Collect all target paths (expand tilde for each and resolve relative against env.cwd())
-    let targets: Vec<std::path::PathBuf> = if !path_args.is_empty() {
+    let operands: Vec<fshell_ls::scan::Operand> = if path_args.is_empty() {
+        vec![fshell_ls::scan::Operand {
+            name: b".".to_vec(),
+            path: env.cwd(),
+        }]
+    } else {
         path_args
             .iter()
-            .map(|p| resolve_user_path(p, env))
+            .map(|p| fshell_ls::scan::Operand {
+                name: p.as_bytes().to_vec(),
+                path: resolve_user_path(p, env),
+            })
             .collect()
-    } else {
-        vec![env.cwd()]
     };
 
     // Direct output mode:
@@ -526,123 +707,24 @@ pub fn ls_builtin(
     // render directly to avoid pipeline allocation overhead.
     if !env.is_captured && env.is_last_stage {
         fshell_core::debug_log!("ls_builtin: direct output mode");
-        for target in &targets {
-            let mut t_config = config.clone();
-            t_config.path = target.clone();
-            env.track_read(t_config.path.clone());
-            env.enforce_capability("ls", CapAction::ReadDir(t_config.path.clone()))?;
-
-            if targets.len() > 1 {
-                println!(
-                    "{}:",
-                    fshell_ls::utils::escape_name(target.as_os_str().as_bytes())
-                );
-            }
-
-            if config.recursive && !config.tree {
-                let mut git_status_cache = fshell_ls::scan::GitStatusCache::default();
-                let mut paths = vec![t_config.path.clone()];
-                let mut is_first = true;
-                while let Some(current_path) = paths.pop() {
-                    if env.pipeline_cancelled() {
-                        break;
-                    }
-                    if !env.may_read_dir(&current_path) {
-                        continue;
-                    }
-
-                    let mut sub_config = t_config.clone();
-                    sub_config.path = current_path.clone();
-
-                    let sub_result = fshell_ls::list_dir_with_git_status_cache(
-                        &sub_config,
-                        &mut git_status_cache,
-                    )
-                    .map_err(|e| {
-                        fshell_core::diagnostic::Diagnostic::from_io(
-                            format!("ls: {}", sub_config.path.display()),
-                            &e,
-                        )
-                    })?;
-                    if !is_first {
-                        println!();
-                    }
-                    is_first = false;
-                    println!(
-                        "{}:",
-                        fshell_ls::utils::escape_name(current_path.as_os_str().as_bytes())
-                    );
-
-                    fshell_ls::render(
-                        &sub_result,
-                        &sub_config,
-                        |p| env.may_read_dir(p),
-                        || env.pipeline_cancelled(),
-                    )
-                    .map_err(|e| {
-                        fshell_core::diagnostic::Diagnostic::from_io(
-                            format!("ls: {}", sub_config.path.display()),
-                            &e,
-                        )
-                    })?;
-
-                    let mut subdirs = Vec::new();
-                    for entry in &sub_result.entries {
-                        if entry.entry.is_dir() {
-                            let range = entry.entry.range(sub_result.arena.len()).ok_or(
-                                "ls: invalid directory entry range while walking recursively",
-                            )?;
-                            let name = sub_result.arena.get(range).ok_or(
-                                "ls: invalid directory entry range while walking recursively",
-                            )?;
-                            subdirs.push(current_path.join(OsStr::from_bytes(name)));
-                        }
-                    }
-                    subdirs.reverse();
-                    paths.extend(subdirs);
-                }
-            } else {
-                let all_entries = fshell_ls::list_dir(&t_config).map_err(|e| {
-                    fshell_core::diagnostic::Diagnostic::from_io(
-                        format!("ls: {}", t_config.path.display()),
-                        &e,
-                    )
-                })?;
-                fshell_ls::render(
-                    &all_entries,
-                    &t_config,
-                    |p| env.may_read_dir(p),
-                    || env.pipeline_cancelled(),
-                )
-                .map_err(|e| {
-                    fshell_core::diagnostic::Diagnostic::from_io(
-                        format!("ls: {}", t_config.path.display()),
-                        &e,
-                    )
-                })?;
-            }
-        }
         drop(tx);
-        return Ok(());
+        return list_directly(&config, &operands, env);
     }
 
     // Tree pipeline mode: if tree mode is active and the output is captured
     // or not the last stage, render the tree to a buffer and emit its lines.
     if config.tree {
         let mut buf = Vec::new();
-        for target in &targets {
+        for operand in &operands {
             let mut t_config = config.clone();
-            t_config.path = target.clone();
+            t_config.path = operand.path.clone();
+            t_config.escape_names = true;
             env.track_read(t_config.path.clone());
             env.enforce_capability("ls", CapAction::ReadDir(t_config.path.clone()))?;
 
-            if targets.len() > 1 {
+            if operands.len() > 1 {
                 buf.extend_from_slice(
-                    format!(
-                        "{}:\n",
-                        fshell_ls::utils::escape_name(target.as_os_str().as_bytes())
-                    )
-                    .as_bytes(),
+                    format!("{}:\n", fshell_ls::utils::escape_name(&operand.name)).as_bytes(),
                 );
             }
 
@@ -681,9 +763,9 @@ pub fn ls_builtin(
     // Structured output mode: emit Val::Map rows through the pipeline.
     // Each target path is scanned independently; entries from different
     // paths keep their original arena so name offsets remain valid.
-    for target in targets {
+    for target in operands.iter().map(|operand| operand.path.clone()) {
         let mut t_config = config.clone();
-        t_config.path = target.clone();
+        t_config.path = target;
         env.track_read(t_config.path.clone());
         env.enforce_capability("ls", CapAction::ReadDir(t_config.path.clone()))?;
 

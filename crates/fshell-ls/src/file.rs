@@ -12,6 +12,8 @@ pub struct Metadata {
     pub gid: u32,
     pub size: u64,
     pub mtime: i64,
+    /// The nanoseconds within `mtime`.
+    pub mtime_nsec: i64,
     pub blocks: i64,
     pub ino: u64,
     pub symlink_target: Option<Vec<u8>>,

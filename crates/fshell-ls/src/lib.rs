@@ -105,33 +105,14 @@ where
     if config.tree {
         tree::render_tree_with_result(config, result, out, check_read_dir, || false)
     } else if config.long_listing {
-        render::render_long_listing_to(
-            entries,
-            arena,
-            config.colors.as_ref(),
-            config.show_inode,
-            config.human_readable,
-            config.git,
-            out,
-        )
+        if result.directory_contents {
+            render::write_total(entries, out)?;
+        }
+        render::render_long_listing_to(entries, arena, config, out)
     } else if config.one_per_line {
-        render::render_one_per_line_to(
-            entries,
-            arena,
-            config.colors.as_ref(),
-            config.show_inode,
-            out,
-        )
+        render::render_one_per_line_to(entries, arena, config, out)
     } else {
         let use_icons = config.show_icons && entries.len() <= 500;
-        render::render_columns_to(
-            entries,
-            arena,
-            term_width,
-            config.colors.as_ref(),
-            config.show_inode,
-            use_icons,
-            out,
-        )
+        render::render_columns_to(entries, arena, term_width, config, use_icons, out)
     }
 }

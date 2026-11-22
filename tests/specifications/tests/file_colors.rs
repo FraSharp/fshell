@@ -54,10 +54,10 @@ fn painting_wraps_the_shown_name_in_its_colour() {
     let palette = palette();
     let mut out = Vec::new();
     palette
-        .paint(&mut out, b"d\n", Kind::Directory, "d\\n")
+        .paint(&mut out, b"d\n", Kind::Directory, b"d\\n")
         .expect("writing to memory succeeds");
     palette
-        .paint(&mut out, b"f", Kind::File, "f")
+        .paint(&mut out, b"f", Kind::File, b"f")
         .expect("writing to memory succeeds");
     assert_eq!(out, b"\x1b[34md\\n\x1b[0mf");
 }

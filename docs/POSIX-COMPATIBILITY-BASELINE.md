@@ -14,8 +14,11 @@ cargo run -p fshell-test-runner -- --suite executable --filter 'test(compatibili
 ```
 
 The runner builds `fsh` and the `argvdump`/`emit` instruments, resolves `bash` (5.3 or newer) and
-`dash` from `PATH`, and hands all five to the specifications as absolute paths. Nothing is skipped:
-a missing reference shell fails the run before anything is built.
+`dash` from `PATH`, and hands them to the specifications as absolute paths, together with the
+reference utilities (`ls`, `du`, `git`) the differential specifications in
+`tests/specifications/tests/utility_differential.rs` compare the shell's stand-ins with. Nothing is
+skipped: a missing reference shell or utility fails the run before anything is built, and so does an
+`ls` that is a symlink to `fsh`, the shim the interactive shell deploys.
 
 ## Rules the harness enforces
 

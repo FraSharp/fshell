@@ -11,6 +11,7 @@ use crate::file::{Entry, FileInfo, Metadata};
 use crate::utils::is_directory;
 use fshell_git::repo::Repository;
 use fshell_git::status::Status as FgStatus;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -31,6 +32,9 @@ pub struct ListResult {
     pub entries: Vec<FileInfo>,
     pub arena: Vec<u8>,
     pub root_identity: RootIdentity,
+    /// The entries are what a directory holds, as opposed to files named on
+    /// the command line, which a long listing does not total.
+    pub directory_contents: bool,
 }
 
 /// Identity of the filesystem object from which a listing was collected.
@@ -300,6 +304,7 @@ pub fn list_dir_with_git_status_cache(
         entries,
         arena,
         root_identity,
+        directory_contents: !list_as_single_file,
     })
 }
 
@@ -356,7 +361,8 @@ fn read_directory_entries(
         let entry = unsafe { &*entry_ptr };
         let name_bytes = crate::platform::get_dirent_name(entry);
 
-        if name_bytes == b"." || name_bytes == b".." {
+        let dot_entry = name_bytes == b"." || name_bytes == b"..";
+        if dot_entry && !(config.show_all && config.dot_entries) {
             continue;
         }
         if !config.show_all && name_bytes.starts_with(b".") {
@@ -427,21 +433,32 @@ fn collect_metadata(
     // checked above to be the C-string terminator.
     let name_ptr = unsafe { arena.as_ptr().add(range.start) as *const libc::c_char };
     let mut stat_buf = std::mem::MaybeUninit::<libc::stat>::uninit();
-
-    // SAFETY: dir_fd is a valid directory file descriptor (or AT_FDCWD), name_ptr is a valid C string from the arena, and stat_buf points to a valid MaybeUninit stat struct.
-    let res = if dereference {
-        unsafe { libc::fstatat(dir_fd, name_ptr, stat_buf.as_mut_ptr(), 0) }
+    let follow = if dereference {
+        0
     } else {
-        // SAFETY: dir_fd is a valid directory file descriptor (or AT_FDCWD), name_ptr is a valid C string from the arena, and stat_buf points to a valid MaybeUninit stat struct.
-        unsafe {
+        libc::AT_SYMLINK_NOFOLLOW
+    };
+    // SAFETY: dir_fd is a valid directory file descriptor (or AT_FDCWD), name_ptr is a valid C string from the arena, and stat_buf points to a valid MaybeUninit stat struct.
+    let mut res = unsafe { libc::fstatat(dir_fd, name_ptr, stat_buf.as_mut_ptr(), follow) };
+    // A link that cannot be followed (dangling, or a loop) is described as
+    // the link itself, the way `ls -L` does.
+    if res != 0
+        && dereference
+        && matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ENOENT | libc::ELOOP)
+        )
+    {
+        // SAFETY: as above.
+        res = unsafe {
             libc::fstatat(
                 dir_fd,
                 name_ptr,
                 stat_buf.as_mut_ptr(),
                 libc::AT_SYMLINK_NOFOLLOW,
             )
-        }
-    };
+        };
+    }
 
     if res != 0 {
         return Err(io::Error::last_os_error());
@@ -492,6 +509,11 @@ fn collect_metadata(
             0
         },
         mtime: if flags.need_mtime { stat.st_mtime } else { 0 },
+        mtime_nsec: if flags.need_mtime {
+            stat.st_mtime_nsec as i64
+        } else {
+            0
+        },
         blocks: if flags.need_blocks { stat.st_blocks } else { 0 },
         ino: if flags.need_ino { stat.st_ino } else { 0 },
         symlink_target,
@@ -501,55 +523,65 @@ fn collect_metadata(
 }
 
 fn sort_entries(entries_data: &mut [FileInfo], arena: &[u8], config: &Config) {
-    entries_data.sort_unstable_by(|a, b| {
-        if config.group_directories_first {
-            let a_is_dir = a.entry.is_dir();
-            let b_is_dir = b.entry.is_dir();
-            if a_is_dir != b_is_dir {
-                return if config.reverse_sort {
-                    a_is_dir.cmp(&b_is_dir)
-                } else {
-                    b_is_dir.cmp(&a_is_dir)
-                };
-            }
-        }
+    entries_data.sort_unstable_by(|a, b| compare_entries(a, b, arena, config));
+}
 
-        let primary_cmp = match config.sort_mode {
-            SortMode::Name => {
-                let name_a = &arena[a.entry.start()..a.entry.start() + a.entry.len()];
-                let name_b = &arena[b.entry.start()..b.entry.start() + b.entry.len()];
-                name_a.cmp(name_b)
-            }
-            SortMode::Size => {
-                let size_a = a.metadata.as_ref().map_or(0, |m| m.size);
-                let size_b = b.metadata.as_ref().map_or(0, |m| m.size);
-                size_b.cmp(&size_a)
-            }
-            SortMode::Time => {
-                let time_a = a.metadata.as_ref().map_or(0, |m| m.mtime);
-                let time_b = b.metadata.as_ref().map_or(0, |m| m.mtime);
-                time_b.cmp(&time_a)
-            }
-        };
+fn entry_bytes<'a>(item: &FileInfo, arena: &'a [u8]) -> &'a [u8] {
+    item.entry
+        .range(arena.len())
+        .and_then(|range| arena.get(range))
+        .unwrap_or_default()
+}
 
-        let primary_cmp = if config.reverse_sort {
-            primary_cmp.reverse()
-        } else {
-            primary_cmp
-        };
-        if primary_cmp != std::cmp::Ordering::Equal {
-            primary_cmp
-        } else {
-            let name_a = &arena[a.entry.start()..a.entry.start() + a.entry.len()];
-            let name_b = &arena[b.entry.start()..b.entry.start() + b.entry.len()];
-            let name_cmp = name_a.cmp(name_b);
-            if config.reverse_sort {
-                name_cmp.reverse()
+fn compare_entries(a: &FileInfo, b: &FileInfo, arena: &[u8], config: &Config) -> Ordering {
+    if config.group_directories_first {
+        let a_is_dir = a.entry.is_dir();
+        let b_is_dir = b.entry.is_dir();
+        if a_is_dir != b_is_dir {
+            return if config.reverse_sort {
+                a_is_dir.cmp(&b_is_dir)
             } else {
-                name_cmp
-            }
+                b_is_dir.cmp(&a_is_dir)
+            };
         }
-    });
+    }
+
+    let name_a = entry_bytes(a, arena);
+    let name_b = entry_bytes(b, arena);
+    let primary_cmp = match config.sort_mode {
+        SortMode::Name => name_a.cmp(name_b),
+        SortMode::Size => {
+            let size_a = a.metadata.as_ref().map_or(0, |m| m.size);
+            let size_b = b.metadata.as_ref().map_or(0, |m| m.size);
+            size_b.cmp(&size_a)
+        }
+        SortMode::Time => {
+            let time_a = a
+                .metadata
+                .as_ref()
+                .map_or((0, 0), |m| (m.mtime, m.mtime_nsec));
+            let time_b = b
+                .metadata
+                .as_ref()
+                .map_or((0, 0), |m| (m.mtime, m.mtime_nsec));
+            time_b.cmp(&time_a)
+        }
+    };
+
+    let primary_cmp = if config.reverse_sort {
+        primary_cmp.reverse()
+    } else {
+        primary_cmp
+    };
+    if primary_cmp != Ordering::Equal {
+        return primary_cmp;
+    }
+    let name_cmp = name_a.cmp(name_b);
+    if config.reverse_sort {
+        name_cmp.reverse()
+    } else {
+        name_cmp
+    }
 }
 
 fn canonical_git_path(path: &Path, dereference: bool) -> io::Result<std::path::PathBuf> {
@@ -621,6 +653,136 @@ fn apply_git_status(
     Ok(())
 }
 
+/// A path named on the command line: `name` is how it was spelled, which is
+/// what a listing prints; `path` is where it is read.
+#[derive(Debug, Clone)]
+pub struct Operand {
+    pub name: Vec<u8>,
+    pub path: std::path::PathBuf,
+}
+
+/// An operand listed by its contents.
+#[derive(Debug, Clone)]
+pub struct DirectoryOperand {
+    pub name: Vec<u8>,
+    /// The directory to read; for a symbolic link, the directory it names.
+    pub scan: std::path::PathBuf,
+}
+
+/// An operand that could not be listed.
+#[derive(Debug)]
+pub struct OperandFailure {
+    pub name: Vec<u8>,
+    pub error: io::Error,
+}
+
+/// The operands of one `ls`, divided the way it prints them.
+pub struct Operands {
+    /// The operands listed as themselves, sorted, under the names given.
+    pub files: ListResult,
+    /// The operands listed by their contents, in the order they are printed.
+    pub directories: Vec<DirectoryOperand>,
+    pub failures: Vec<OperandFailure>,
+}
+
+/// Whether an operand is listed by its contents: a directory is, unless
+/// `list_dirs` says otherwise, and so is a link to one unless the listing is
+/// long, which describes the link.
+fn operand_directory(config: &Config, path: &Path) -> io::Result<Option<std::path::PathBuf>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if config.list_dirs {
+        return Ok(None);
+    }
+    if meta.is_dir() {
+        return Ok(Some(path.to_path_buf()));
+    }
+    if !meta.file_type().is_symlink() || !(config.dereference || !config.long_listing) {
+        return Ok(None);
+    }
+    match std::fs::metadata(path) {
+        Ok(target) if target.is_dir() && config.dereference => Ok(Some(path.to_path_buf())),
+        Ok(target) if target.is_dir() => Ok(Some(std::fs::canonicalize(path)?)),
+        _ => Ok(None),
+    }
+}
+
+/// Sort and divide the operands of a command line: files first, each under
+/// the name it was given, then the directories, in one order set by the
+/// configuration. An operand that cannot be read is reported and the rest
+/// are listed.
+pub fn list_operands(
+    config: &Config,
+    operands: &[Operand],
+    git_status_cache: &mut GitStatusCache,
+) -> Operands {
+    struct Item {
+        info: FileInfo,
+        directory: Option<std::path::PathBuf>,
+    }
+
+    let mut arena = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    let mut failures = Vec::new();
+    let mut as_named = config.clone();
+    as_named.list_dirs = true;
+    as_named.recursive = false;
+
+    for operand in operands {
+        let listed = operand_directory(config, &operand.path).and_then(|directory| {
+            let mut one = as_named.clone();
+            one.path = operand.path.clone();
+            list_dir_with_git_status_cache(&one, git_status_cache).map(|result| (directory, result))
+        });
+        let (directory, result) = match listed {
+            Ok(listed) => listed,
+            Err(error) => {
+                failures.push(OperandFailure {
+                    name: operand.name.clone(),
+                    error,
+                });
+                continue;
+            }
+        };
+        let Some(mut info) = result.entries.into_iter().next() else {
+            continue;
+        };
+        let start = arena.len();
+        arena.extend_from_slice(&operand.name);
+        arena.push(0);
+        info.entry = Entry::new(start, operand.name.len(), info.entry.is_dir());
+        items.push(Item { info, directory });
+    }
+
+    items.sort_by(|a, b| compare_entries(&a.info, &b.info, &arena, config));
+
+    let mut files = Vec::new();
+    let mut directories = Vec::new();
+    for item in items {
+        match item.directory {
+            Some(scan) => directories.push(DirectoryOperand {
+                name: entry_bytes(&item.info, &arena).to_vec(),
+                scan,
+            }),
+            None => files.push(item.info),
+        }
+    }
+
+    Operands {
+        files: ListResult {
+            entries: files,
+            arena,
+            root_identity: RootIdentity {
+                device: 0,
+                inode: 0,
+                is_dir: false,
+            },
+            directory_contents: false,
+        },
+        directories,
+        failures,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,9 +793,11 @@ mod tests {
         Config {
             path,
             show_all: false,
+            dot_entries: false,
             list_dirs: false,
             long_listing: false,
             one_per_line: false,
+            escape_names: true,
             human_readable: false,
             raw: false,
             show_inode: false,

@@ -33,7 +33,7 @@ fn main() {
             span.add_attr("route", "utility");
             span.finish(fshell_engine::trace::SpanOutcome::Ok);
         }
-        let utility_args = fshell::utility_arguments(args);
+        let utility_args = fshell::utility_arguments(dispatch_name, args);
         fshell::run_utility_with_trace(dispatch_name, &utility_args, trace.clone());
     }
 

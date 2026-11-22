@@ -153,8 +153,21 @@ basename at every depth; `--exclude=<glob>` is also accepted.
 
 `ls --help` lists every option. An option `ls` does not implement, such as
 `-F` or `--sort=extension`, is handed to the `ls` on PATH with the whole
-command line. Feeding a pipeline, `ls` emits `permissions` only with `-l` or
-`-v`.
+command line; the `ls` shims the interactive shell deploys do the same, by
+replacing themselves with the next `ls` on PATH that is not a shim. Feeding a
+pipeline, `ls` emits `permissions` only with `-l` or `-v`.
+
+Read directly (at a terminal, redirected or piped to a utility), `ls` prints what
+the host's `ls` prints: operands are shown as they were spelled, files first and
+then each directory in turn, ordered by the sort options; a heading `name:` and a
+blank line separate directories when there are several operands or with `-R`
+(subdirectories are spelled `name/sub`); `-d` lists a directory itself; `-a`
+includes `.` and `..`; a symbolic link to a directory is listed by its contents
+unless `-l` or `-d` is given; `-t` orders by nanosecond mtime; and a
+long listing opens with `total` only for a directory's contents. An operand or a
+subdirectory that cannot be read is reported on stderr while the rest is listed,
+and the exit status is 1. The `-l` columns are fsh's own and differ from BSD and
+GNU. Names are escaped only at a terminal; elsewhere they are written as their bytes, as `ls` does. As records, `.` and `..` are never entries.
 
 ### `git`
 answers `status`, `branch`, `head` and `log` from the repository directly, without starting git, as records for the shell to consume: a pipeline, a capture such as `$(git log)`, or an assignment. read as they are, with nothing consuming them, `git status`, `git branch` and `git log` are git's own, full messages, colours and pager included; `git head`, which git has no counterpart for, prints its record, and `git log 5`, a count git does not accept, prints what `git log -n 5` would. every other subcommand and every flag it does not implement belongs to the `git` on PATH, so `git commit`, `git push` and `git status --porcelain` keep the utility's own output.
@@ -179,7 +192,7 @@ git branch | filter ahead > 0
 ### `du`
 measures the space each path occupies. one directory is read per scan and its entries are stat'ed through the directory descriptor, sibling directories are measured in parallel, and multiply-linked files are counted once — so a walk costs one `open` per directory and one `stat` per entry.
 
-a terminal prints `size<TAB>path` in 1K blocks — the GNU convention, where macOS `du` prints 512-byte blocks — with `-h` for `4.0K` and `-b` for exact bytes. a pipeline receives one record per directory, including entries that share an inode with another path (their `size` is 0, as with `du`):
+a terminal prints `size<TAB>path` after the entries below each directory, as `du` does, in 1K blocks — the GNU convention, where macOS `du` prints 512-byte blocks — with `-h` for `4.0K` and `-b` for exact bytes. a pipeline receives one record per directory, in the same order and including entries that share an inode with another path (their `size` is 0, as with `du`):
 
 ```
 path      String   the path as the argument spelled it

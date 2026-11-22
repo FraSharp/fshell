@@ -2825,7 +2825,7 @@ impl Env {
     /// its signature does not admit them, or admits them only for the utility
     /// to act on. `--help` describes the utility. `direct` says the output
     /// reaches no consumer in the shell.
-    fn spec_declines(
+    pub fn spec_declines(
         &self,
         spec: &'static crate::command::CommandSpec,
         args: &[Val],

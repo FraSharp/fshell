@@ -37,6 +37,19 @@ pub fn escape_name_cow(bytes: &[u8]) -> Cow<'_, str> {
     Cow::Owned(escape_lossy_name(bytes))
 }
 
+/// The bytes a name is written as: its terminal-safe form when `escape`, and
+/// otherwise the name itself, as `ls` writes it when its output is not a
+/// terminal.
+pub fn written_name(bytes: &[u8], escape: bool) -> Cow<'_, [u8]> {
+    if !escape {
+        return Cow::Borrowed(bytes);
+    }
+    match escape_name_cow(bytes) {
+        Cow::Borrowed(name) => Cow::Borrowed(name.as_bytes()),
+        Cow::Owned(name) => Cow::Owned(name.into_bytes()),
+    }
+}
+
 fn needs_escaping(ch: char) -> bool {
     matches!(ch, '\\' | '\n' | '\r' | '\t') || ch.is_control()
 }

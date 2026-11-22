@@ -179,6 +179,9 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "startup::tests::",
     // Signal names and numbers in every spelling `kill` and `trap` accept.
     "signals::tests::",
+    // The utility shims are never replaced, and the utility a shim hands a
+    // command line to is neither a shim nor the shell itself.
+    "multicall::tests::",
     // A script is trusted only by the SHA-256 digest of its exact text.
     "tests::tests::test_cryptographic_trust_profiles",
 ];
@@ -568,6 +571,16 @@ pub const REFERENCE_SHELLS: &[(&str, &str)] = &[
     ("dash", "FSHELL_REFERENCE_DASH"),
 ];
 
+/// Standard utilities the differential specifications compare the shell's
+/// in-process implementations with, as (program name, variable carrying its
+/// resolved absolute path). Mandatory like the reference shells; an `fsh`
+/// shim is refused by [`reject_shell_shim`].
+pub const REFERENCE_UTILITIES: &[(&str, &str)] = &[
+    ("ls", "FSHELL_REFERENCE_LS"),
+    ("du", "FSHELL_REFERENCE_DU"),
+    ("git", "FSHELL_REFERENCE_GIT"),
+];
+
 /// Oldest bash whose POSIX mode and extensions the corpus is written against,
 /// as (major, minor). Before 5.3 a special builtin's error does not end a
 /// shell in POSIX mode, so bash and dash disagree where POSIX does not.
@@ -579,6 +592,7 @@ pub fn artifact_variables() -> impl Iterator<Item = &'static str> {
     std::iter::once(EXECUTABLE_VARIABLE)
         .chain(INSTRUMENTS.iter().map(|(_, variable)| *variable))
         .chain(REFERENCE_SHELLS.iter().map(|(_, variable)| *variable))
+        .chain(REFERENCE_UTILITIES.iter().map(|(_, variable)| *variable))
 }
 
 pub const EXECUTABLE_VARIABLE: &str = "FSHELL_TEST_EXECUTABLE";
@@ -623,10 +637,32 @@ pub fn find_program(name: &str, path: Option<&std::ffi::OsStr>) -> io::Result<Pa
         })
         .ok_or_else(|| {
             io::Error::other(format!(
-                "{name} is required as a reference shell for executable specifications \
+                "{name} is required as a reference program for executable specifications \
                  and was not found on PATH"
             ))
         })
+}
+
+/// Refuse a reference utility that is a symbolic link to the shell itself,
+/// such as the `ls` shim the interactive shell deploys into a `PATH`
+/// directory: comparing the shell with itself proves nothing.
+pub fn reject_shell_shim(name: &str, path: &Path) -> io::Result<()> {
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let target = std::fs::canonicalize(path).or_else(|_| std::fs::read_link(path));
+    let names_the_shell = target.is_ok_and(|target| {
+        matches!(
+            target.file_name().and_then(|file| file.to_str()),
+            Some("fsh" | "fshell")
+        )
+    });
+    if is_link && names_the_shell {
+        return Err(io::Error::other(format!(
+            "reference {name} {} is a shim of the fsh shell; put the system {name} \
+             before it on PATH",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Arguments that make bash report its version as `major.minor`, from
@@ -923,7 +959,10 @@ mod tests {
         variables.sort_unstable();
         variables.dedup();
         assert_eq!(variables.len(), count);
-        assert_eq!(count, 1 + INSTRUMENTS.len() + REFERENCE_SHELLS.len());
+        assert_eq!(
+            count,
+            1 + INSTRUMENTS.len() + REFERENCE_SHELLS.len() + REFERENCE_UTILITIES.len()
+        );
     }
 
     #[test]
@@ -955,5 +994,28 @@ mod tests {
         assert!(validate_bash_version(b"3.2").is_err());
         assert!(validate_bash_version(b"5").is_err());
         assert!(validate_bash_version(b"").is_err());
+    }
+
+    #[test]
+    fn a_reference_utility_that_is_a_shell_shim_is_refused() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let shell = directory.path().join("fsh");
+        std::fs::write(&shell, b"")?;
+        let shim = directory.path().join("ls");
+        std::os::unix::fs::symlink(&shell, &shim)?;
+        let dangling = directory.path().join("du");
+        std::os::unix::fs::symlink(directory.path().join("gone/fsh"), &dangling)?;
+        let real = directory.path().join("real");
+        std::fs::write(&real, b"")?;
+        let other = directory.path().join("other");
+        std::os::unix::fs::symlink(&real, &other)?;
+
+        let refusal = reject_shell_shim("ls", &shim).expect_err("a shim of the shell");
+        assert!(refusal.to_string().contains("is a shim of the fsh shell"));
+        assert!(reject_shell_shim("du", &dangling).is_err());
+        assert!(reject_shell_shim("ls", &real).is_ok());
+        assert!(reject_shell_shim("ls", &other).is_ok());
+        assert!(reject_shell_shim("ls", &shell).is_ok());
+        Ok(())
     }
 }

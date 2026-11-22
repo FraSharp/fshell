@@ -35,9 +35,14 @@ pub enum GitStatus {
 pub struct Config {
     pub path: PathBuf,
     pub show_all: bool,
+    /// With `show_all`, list the `.` and `..` entries too.
+    pub dot_entries: bool,
     pub list_dirs: bool,
     pub long_listing: bool,
     pub one_per_line: bool,
+    /// Escape names for display, as a terminal needs. Without it a listing
+    /// writes each name's bytes.
+    pub escape_names: bool,
     pub human_readable: bool,
     pub raw: bool,
     pub show_inode: bool,

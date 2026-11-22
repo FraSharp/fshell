@@ -175,3 +175,23 @@ fn exit_leaves_with_the_status_it_was_given() -> io::Result<()> {
     assert_eq!((status.exit_code(), status.signal()), (3, None));
     fixture.close()
 }
+
+/// A terminal obeys what it is sent, so `ls` shows a name's control characters
+/// as text: neither the escape sequence in the name nor its newline takes
+/// effect.
+#[test]
+fn ls_at_a_terminal_shows_control_characters_in_names_as_text() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("d/a\u{1b}[2Jb\nc", b"")?;
+    let terminal = start(&fixture)?;
+    terminal.send_line("ls d")?;
+    terminal.wait_for_text("a\\u{1b}[2Jb\\nc", TIMEOUT)?;
+    let raw = terminal.raw_output();
+    assert!(
+        !raw.windows(b"a\x1b[2Jb".len())
+            .any(|window| window == b"a\x1b[2Jb"),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    fixture.close()
+}

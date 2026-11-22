@@ -2,11 +2,12 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 #![allow(clippy::unnecessary_cast)]
-use crate::colors::{Kind, Palette};
+use crate::args::Config;
+use crate::colors::Kind;
 use crate::file::FileInfo;
 use crate::utils::{
-    calculate_output_buffer_size, determine_buffer_size, escape_name, escape_name_cow, format_size,
-    format_time_with_now, get_group_name, get_mode_string, get_user_name,
+    calculate_output_buffer_size, determine_buffer_size, escape_name_cow, format_size,
+    format_time_with_now, get_group_name, get_mode_string, get_user_name, written_name,
 };
 use fxhash::FxHashMap;
 use libc::{S_IFLNK, S_IFMT, S_IXUSR};
@@ -49,9 +50,14 @@ fn entry_name<'a>(item: &FileInfo, arena: &'a [u8]) -> io::Result<&'a [u8]> {
     })
 }
 
-fn write_left_aligned<W: Write>(out: &mut W, value: &str, width: usize) -> io::Result<()> {
-    out.write_all(value.as_bytes())?;
-    let mut padding = width.saturating_sub(value.width());
+fn write_left_aligned<W: Write>(
+    out: &mut W,
+    value: &[u8],
+    value_width: usize,
+    width: usize,
+) -> io::Result<()> {
+    out.write_all(value)?;
+    let mut padding = width.saturating_sub(value_width);
     while padding > 0 {
         let chunk = padding.min(SPACES.len());
         out.write_all(&SPACES.as_bytes()[..chunk])?;
@@ -134,23 +140,20 @@ pub fn get_terminal_width() -> usize {
 /// * `items` - File information to display
 /// * `arena` - Arena containing filename bytes
 /// * `term_width` - Terminal width in columns
-/// * `colors` - The palette names are drawn in, or `None` for plain names
-/// * `show_inode` - Whether to display inode numbers
+/// * `config` - Supplies the palette, inode column and name escaping
+/// * `show_icons` - Whether to draw an icon before each name
 pub fn print_columns(
     items: &[FileInfo],
     arena: &[u8],
     term_width: usize,
-    colors: Option<&Palette>,
-    show_inode: bool,
+    config: &Config,
     show_icons: bool,
 ) -> io::Result<()> {
     let stdout = io::stdout();
     let capacity =
         calculate_output_buffer_size(items, arena, false).max(determine_buffer_size(items.len()));
     let mut out = BufWriter::with_capacity(capacity, stdout.lock());
-    match render_columns_to(
-        items, arena, term_width, colors, show_inode, show_icons, &mut out,
-    ) {
+    match render_columns_to(items, arena, term_width, config, show_icons, &mut out) {
         Ok(()) => out.flush(),
         Err(err) => Err(err),
     }
@@ -161,14 +164,16 @@ pub fn render_columns_to<W: Write + ?Sized>(
     items: &[FileInfo],
     arena: &[u8],
     term_width: usize,
-    colors: Option<&Palette>,
-    show_inode: bool,
+    config: &Config,
     show_icons: bool,
     mut out: &mut W,
 ) -> io::Result<()> {
     if items.is_empty() {
         return Ok(());
     }
+    let colors = config.colors.as_ref();
+    let show_inode = config.show_inode;
+    let escape = config.escape_names;
 
     let n = items.len();
 
@@ -289,11 +294,14 @@ pub fn render_columns_to<W: Write + ?Sized>(
                     }
                 }
 
+                let written = if escape {
+                    display_name.as_bytes()
+                } else {
+                    name_bytes
+                };
                 match colors {
-                    Some(palette) => {
-                        palette.paint(&mut out, name_bytes, kind_of(item), display_name)?
-                    }
-                    None => out.write_all(display_name.as_bytes())?,
+                    Some(palette) => palette.paint(&mut out, name_bytes, kind_of(item), written)?,
+                    None => out.write_all(written)?,
                 }
 
                 if col + 1 < best_cols {
@@ -322,44 +330,42 @@ pub fn render_columns_to<W: Write + ?Sized>(
 ///
 /// * `items` - File information to display
 /// * `arena` - Arena containing filename bytes
-/// * `colors` - The palette names are drawn in, or `None` for plain names
-/// * `show_inode` - Whether to display inode numbers
-/// * `human_readable` - Whether to format sizes as human-readable (e.g., 1K, 234M, 2G)
-pub fn print_long_listing(
-    items: &[FileInfo],
-    arena: &[u8],
-    colors: Option<&Palette>,
-    show_inode: bool,
-    human_readable: bool,
-    show_git: bool,
-) -> io::Result<()> {
+/// * `config` - Supplies the palette, inode and git columns, size format and name escaping
+pub fn print_long_listing(items: &[FileInfo], arena: &[u8], config: &Config) -> io::Result<()> {
     let stdout = io::stdout();
     let capacity = calculate_output_buffer_size(items, arena, true);
     let mut out = BufWriter::with_capacity(capacity, stdout.lock());
-    match render_long_listing_to(
-        items,
-        arena,
-        colors,
-        show_inode,
-        human_readable,
-        show_git,
-        &mut out,
-    ) {
+    write_total(items, &mut out)?;
+    match render_long_listing_to(items, arena, config, &mut out) {
         Ok(()) => out.flush(),
         Err(err) => Err(err),
     }
 }
 
-/// Render long-listing output to a caller-provided writer without buffering.
+/// Write the `total` line a long listing of a directory's contents opens with:
+/// the blocks its entries occupy.
+pub fn write_total<W: Write + ?Sized>(items: &[FileInfo], out: &mut W) -> io::Result<()> {
+    let blocks: i64 = items
+        .iter()
+        .filter_map(|item| item.metadata.as_ref())
+        .map(|meta| meta.blocks)
+        .sum();
+    writeln!(out, "total {blocks}")
+}
+
+/// Render the entries of a long listing to a caller-provided writer without
+/// buffering. A directory's listing opens with [`write_total`].
 pub fn render_long_listing_to<W: Write + ?Sized>(
     items: &[FileInfo],
     arena: &[u8],
-    colors: Option<&Palette>,
-    show_inode: bool,
-    human_readable: bool,
-    show_git: bool,
+    config: &Config,
     mut out: &mut W,
 ) -> io::Result<()> {
+    let colors = config.colors.as_ref();
+    let show_inode = config.show_inode;
+    let human_readable = config.human_readable;
+    let show_git = config.git;
+    let escape = config.escape_names;
     if items.iter().any(|item| item.metadata.is_none()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -371,7 +377,6 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
     let mut max_group_width = 0;
     let mut max_size_width = 0;
     let mut max_inode_width = 0;
-    let mut total_blocks = 0;
 
     let mut user_cache = FxHashMap::default();
     let mut group_cache = FxHashMap::default();
@@ -387,10 +392,10 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
             max_nlink_width = max_nlink_width.max(num_digits(meta.nlink));
 
             let user = get_user_name(meta.uid, &mut user_cache);
-            max_user_width = max_user_width.max(escape_name(user.as_bytes()).width());
+            max_user_width = max_user_width.max(escape_name_cow(user.as_bytes()).width());
 
             let group = get_group_name(meta.gid, &mut group_cache);
-            max_group_width = max_group_width.max(escape_name(group.as_bytes()).width());
+            max_group_width = max_group_width.max(escape_name_cow(group.as_bytes()).width());
 
             let size_s = format_size(meta.size, human_readable, &mut buf);
             max_size_width = max_size_width.max(size_s.len());
@@ -398,11 +403,8 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
             if show_inode {
                 max_inode_width = max_inode_width.max(num_digits(meta.ino));
             }
-            total_blocks += meta.blocks;
         }
     }
-
-    writeln!(out, "total {}", total_blocks)?;
 
     for item in items {
         if let Some(meta) = &item.metadata {
@@ -432,12 +434,22 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
 
             write!(out, "{:>width$} ", meta.nlink, width = max_nlink_width)?;
 
-            let user = escape_name(get_user_name(meta.uid, &mut user_cache).as_bytes());
-            write_left_aligned(&mut out, &user, max_user_width)?;
+            let user = get_user_name(meta.uid, &mut user_cache);
+            write_left_aligned(
+                &mut out,
+                &written_name(user.as_bytes(), escape),
+                escape_name_cow(user.as_bytes()).width(),
+                max_user_width,
+            )?;
             out.write_all(b" ")?;
 
-            let group = escape_name(get_group_name(meta.gid, &mut group_cache).as_bytes());
-            write_left_aligned(&mut out, &group, max_group_width)?;
+            let group = get_group_name(meta.gid, &mut group_cache);
+            write_left_aligned(
+                &mut out,
+                &written_name(group.as_bytes(), escape),
+                escape_name_cow(group.as_bytes()).width(),
+                max_group_width,
+            )?;
             out.write_all(b" ")?;
 
             let mut size_buf = [0u8; 64];
@@ -451,19 +463,17 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
             out.write_all(b" ")?;
 
             let name_bytes = entry_name(item, arena)?;
-            let display_name = escape_name_cow(name_bytes);
+            let written = written_name(name_bytes, escape);
 
             match colors {
-                Some(palette) => {
-                    palette.paint(&mut out, name_bytes, kind_of(item), &display_name)?
-                }
-                None => out.write_all(display_name.as_bytes())?,
+                Some(palette) => palette.paint(&mut out, name_bytes, kind_of(item), &written)?,
+                None => out.write_all(&written)?,
             }
 
             if (meta.mode & (S_IFMT as u32)) == (S_IFLNK as u32) {
                 out.write_all(b" -> ")?;
                 if let Some(target) = &meta.symlink_target {
-                    out.write_all(escape_name(target).as_bytes())?;
+                    out.write_all(&written_name(target, escape))?;
                 }
             }
 
@@ -482,19 +492,13 @@ pub fn render_long_listing_to<W: Write + ?Sized>(
 ///
 /// * `items` - File information to display
 /// * `arena` - Arena containing filename bytes
-/// * `colors` - The palette names are drawn in, or `None` for plain names
-/// * `show_inode` - Whether to display inode numbers
-pub fn print_one_per_line(
-    items: &[FileInfo],
-    arena: &[u8],
-    colors: Option<&Palette>,
-    show_inode: bool,
-) -> io::Result<()> {
+/// * `config` - Supplies the palette, inode column and name escaping
+pub fn print_one_per_line(items: &[FileInfo], arena: &[u8], config: &Config) -> io::Result<()> {
     let stdout = io::stdout();
     let capacity =
         calculate_output_buffer_size(items, arena, false).max(determine_buffer_size(items.len()));
     let mut out = BufWriter::with_capacity(capacity, stdout.lock());
-    match render_one_per_line_to(items, arena, colors, show_inode, &mut out) {
+    match render_one_per_line_to(items, arena, config, &mut out) {
         Ok(()) => out.flush(),
         Err(err) => Err(err),
     }
@@ -504,13 +508,15 @@ pub fn print_one_per_line(
 pub fn render_one_per_line_to<W: Write + ?Sized>(
     items: &[FileInfo],
     arena: &[u8],
-    colors: Option<&Palette>,
-    show_inode: bool,
+    config: &Config,
     mut out: &mut W,
 ) -> io::Result<()> {
+    let colors = config.colors.as_ref();
+    let show_inode = config.show_inode;
+    let escape = config.escape_names;
     for item in items {
         let name_bytes = entry_name(item, arena)?;
-        let display_name = escape_name_cow(name_bytes);
+        let written = written_name(name_bytes, escape);
 
         if show_inode {
             if let Some(meta) = &item.metadata {
@@ -521,8 +527,8 @@ pub fn render_one_per_line_to<W: Write + ?Sized>(
         }
 
         match colors {
-            Some(palette) => palette.paint(&mut out, name_bytes, kind_of(item), &display_name)?,
-            None => out.write_all(display_name.as_bytes())?,
+            Some(palette) => palette.paint(&mut out, name_bytes, kind_of(item), &written)?,
+            None => out.write_all(&written)?,
         }
         out.write_all(b"\n")?;
     }

@@ -44,9 +44,11 @@ fn base_config(dir: PathBuf) -> Config {
     Config {
         path: dir,
         show_all: false,
+        dot_entries: false,
         list_dirs: false,
         long_listing: false,
         one_per_line: false,
+        escape_names: true,
         human_readable: false,
         raw: false,
         show_inode: false,
@@ -253,6 +255,66 @@ fn test_list_dir_exclude_patterns() {
     assert!(names.contains(&"sub1"));
     assert!(!names.contains(&"c.tmp"));
     assert!(!names.contains(&"sub2"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn names(result: &fshell_ls::ListResult) -> Vec<String> {
+    result
+        .entries
+        .iter()
+        .map(|e| extract_name(e, &result.arena).to_string())
+        .collect()
+}
+
+#[test]
+fn dot_entries_are_listed_only_when_asked_for_with_show_all() {
+    let dir = temp_dir();
+    create_file(&dir, ".hidden");
+
+    let mut config = base_config(dir.clone());
+    config.show_all = true;
+    assert_eq!(names(&list_dir(&config).unwrap()), [".hidden"]);
+    config.dot_entries = true;
+    assert_eq!(names(&list_dir(&config).unwrap()), [".", "..", ".hidden"]);
+    config.show_all = false;
+    assert!(names(&list_dir(&config).unwrap()).is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn operands_are_divided_into_files_then_directories_under_their_spelling() {
+    use fshell_ls::scan::{Operand, list_operands};
+    let dir = temp_dir();
+    let file = create_file(&dir, "f.txt");
+    let sub = create_dir(&dir, "sub");
+    let operand = |name: &str, path: &Path| Operand {
+        name: name.as_bytes().to_vec(),
+        path: path.to_path_buf(),
+    };
+
+    let operands = list_operands(
+        &base_config(dir.clone()),
+        &[
+            operand("z/sub", &sub),
+            operand("gone", &dir.join("gone")),
+            operand("a/f.txt", &file),
+        ],
+        &mut Default::default(),
+    );
+    assert_eq!(names(&operands.files), ["a/f.txt"]);
+    assert!(!operands.files.directory_contents);
+    assert_eq!(operands.directories.len(), 1);
+    assert_eq!(operands.directories[0].name, b"z/sub");
+    assert_eq!(operands.failures.len(), 1);
+    assert_eq!(operands.failures[0].name, b"gone");
+
+    let mut as_named = base_config(dir.clone());
+    as_named.list_dirs = true;
+    let operands = list_operands(&as_named, &[operand("sub", &sub)], &mut Default::default());
+    assert!(operands.directories.is_empty());
+    assert_eq!(names(&operands.files), ["sub"]);
 
     let _ = fs::remove_dir_all(&dir);
 }

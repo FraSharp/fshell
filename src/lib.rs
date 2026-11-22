@@ -146,7 +146,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
     };
 
     if program_name != "fsh" && program_name != "fshell" {
-        let args = utility_arguments(std::env::args_os().skip(1));
+        let args = utility_arguments(&program_name, std::env::args_os().skip(1));
         // Run utility logic within the existing tokio runtime (avoid creating
         // a nested runtime, which panics).  `run_utility_inner` returns the
         // exit code — exit the process immediately.
@@ -735,17 +735,24 @@ fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff
 
 /// A utility's operands as text; an operand that is not UTF-8 ends the
 /// process with a usage error rather than being altered.
-pub fn utility_arguments(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
-    args.map(|arg| {
-        arg.into_string().unwrap_or_else(|arg| {
-            eprintln!(
-                "fsh: {}: argument is not valid UTF-8",
-                arg.to_string_lossy()
-            );
-            std::process::exit(2);
-        })
-    })
-    .collect()
+pub fn utility_arguments(
+    name: &str,
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Vec<String> {
+    let raw: Vec<std::ffi::OsString> = args.collect();
+    if raw.iter().all(|arg| arg.to_str().is_some()) {
+        return raw
+            .into_iter()
+            .filter_map(|arg| arg.into_string().ok())
+            .collect();
+    }
+    // The in-process utility takes text; the real one takes any bytes.
+    if let Some(error) = fshell_engine::multicall::exec_shadowed_utility(name, &raw) {
+        eprintln!("fsh: cannot run the {name} utility: {error}");
+        std::process::exit(126);
+    }
+    eprintln!("fsh: {name}: an argument is not valid UTF-8");
+    std::process::exit(2);
 }
 
 /// Entry point for `fsh` binary (called before any tokio runtime exists).
@@ -801,6 +808,16 @@ async fn run_ls_utility(args: &[String], trace: Arc<TraceSink>) -> i32 {
     // does not emit pipeline payloads.
     let (tx, _rx) = fshell_engine::pipe_channel(1);
     let converted: Vec<Val> = args.iter().map(|s| Val::String(s.clone())).collect();
+
+    // Shadowing never takes an interface away: what the in-process `ls` does
+    // not take is the real utility's, run with the whole command line.
+    if env.spec_declines(&fshell_builtins::cmd::fs::LS, &converted, false, true) {
+        let raw: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+        if let Some(error) = fshell_engine::multicall::exec_shadowed_utility("ls", &raw) {
+            eprintln!("fsh: cannot run the ls utility: {error}");
+            return 126;
+        }
+    }
 
     match fshell_builtins::cmd::fs::LS.parse(&converted) {
         Ok(Invocation::Run(arguments)) => {

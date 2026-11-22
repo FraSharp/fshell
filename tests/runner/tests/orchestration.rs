@@ -21,9 +21,20 @@ fn fixture(mode: &str) -> io::Result<ShellFixture> {
     if mode != "dash-missing" {
         shells.push(("dash", b"#!/bin/sh\nexit 99\n".to_vec()));
     }
+    // Reference utilities are resolved but never executed.
+    shells.push(("du", b"#!/bin/sh\nexit 99\n".to_vec()));
+    shells.push(("git", b"#!/bin/sh\nexit 99\n".to_vec()));
+    if mode != "ls-shim" {
+        shells.push(("ls", b"#!/bin/sh\nexit 99\n".to_vec()));
+    }
     for (name, script) in shells {
         let path = fixture.create_file(Path::new("tools").join(name), &script)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if mode == "ls-shim" {
+        let shell = fixture.create_file(Path::new("installed").join("fsh"), b"not executed")?;
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))?;
+        std::os::unix::fs::symlink(shell, fixture.workspace().join("tools").join("ls"))?;
     }
     Ok(fixture)
 }
@@ -201,7 +212,10 @@ fn executable_selection_uses_only_the_selected_cargo_artifact_and_host_layout() 
     for (name, variable) in fshell_test_runner::INSTRUMENTS {
         expected.insert((*variable).into(), path(Path::new(&format!("fake-{name}"))));
     }
-    for (name, variable) in fshell_test_runner::REFERENCE_SHELLS {
+    for (name, variable) in fshell_test_runner::REFERENCE_SHELLS
+        .iter()
+        .chain(fshell_test_runner::REFERENCE_UTILITIES)
+    {
         expected.insert((*variable).into(), path(&Path::new("tools").join(name)));
     }
     assert_eq!(run["artifacts"], Value::Object(expected));
@@ -390,4 +404,21 @@ fn missing_or_outdated_reference_shells_fail_before_any_build() -> io::Result<()
         fixture.close()?;
     }
     Ok(())
+}
+
+#[test]
+fn a_reference_utility_that_is_a_shell_shim_fails_before_any_build() -> io::Result<()> {
+    let fixture = fixture("ls-shim")?;
+    let output = runner(&fixture, &["--suite", "executable"]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = std::str::from_utf8(&output.capture.stderr).expect("runner stderr");
+    assert!(
+        stderr.contains("reference ls") && stderr.contains("is a shim of the fsh shell"),
+        "{stderr}"
+    );
+    assert_eq!(
+        operations(&calls(&fixture)?),
+        ["nextest --version", "-vV", "metadata"]
+    );
+    fixture.close()
 }

@@ -70,7 +70,7 @@ fn ls_options_select_and_order_the_entries() -> io::Result<()> {
     assert_stdout(&run(&fixture, "ls -1 -r --exclude '*.txt'")?, "src\n");
     assert_stdout(
         &run(&fixture, "ls -1aI notes.txt src")?,
-        ".cache\nmain.rs\n",
+        ".\n..\n.cache\nmain.rs\n",
     );
     fixture.close()
 }
@@ -217,10 +217,7 @@ fn the_ls_utility_lists_and_prunes_a_tree_without_colour_on_a_pipe() -> io::Resu
     assert_eq!(missing.capture.stdout, b"", "{missing:?}");
     assert_eq!(
         String::from_utf8_lossy(&missing.capture.stderr),
-        format!(
-            "ls: {}/absent: No such file or directory\n",
-            workspace.display()
-        ),
+        "ls: absent: No such file or directory\n",
         "{missing:?}"
     );
     fixture.close()

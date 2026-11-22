@@ -57,3 +57,4 @@ mod terminal_interfaces;
 mod text_replacement;
 mod text_search;
 mod undo_journal;
+mod utility_differential;
