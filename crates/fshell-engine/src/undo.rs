@@ -78,6 +78,10 @@ struct Entry {
     before: Before,
     /// The copy of the file's content, beside the entry in the step directory.
     data: Option<String>,
+    /// When the file was last modified before the step, put back with its
+    /// content so an older step still finds the file as it left it.
+    #[serde(default)]
+    modified: Option<std::time::SystemTime>,
     /// The file's state when the step was sealed.
     after: Option<State>,
 }
@@ -179,7 +183,9 @@ pub fn preserve(path: &Path, write: Write) -> io::Result<()> {
     if step.preserved.contains(path) {
         return Ok(());
     }
-    let before = match std::fs::metadata(path) {
+    let metadata = std::fs::metadata(path);
+    let modified = metadata.as_ref().ok().and_then(|m| m.modified().ok());
+    let before = match metadata {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Before::Absent,
         Ok(metadata) if metadata.is_file() => match write {
             Write::Append => Before::Length(metadata.len()),
@@ -199,6 +205,7 @@ pub fn preserve(path: &Path, write: Write) -> io::Result<()> {
         path: path.to_path_buf(),
         before,
         data,
+        modified,
         after: None,
     };
     std::fs::write(
@@ -313,6 +320,13 @@ fn sealed_steps() -> io::Result<Vec<PathBuf>> {
         .collect())
 }
 
+fn restore_modified(
+    file: &std::fs::File,
+    modified: Option<std::time::SystemTime>,
+) -> io::Result<()> {
+    modified.map_or(Ok(()), |time| file.set_modified(time))
+}
+
 /// The files of `record` that something changed after the step was sealed.
 fn changed_since(record: &Record) -> Vec<PathBuf> {
     record
@@ -398,16 +412,17 @@ pub fn undo() -> Result<Undone, UndoError> {
                 _ => {}
             },
             (Before::Length(len), _) => {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&entry.path)?
-                    .set_len(*len)?;
+                let file = std::fs::OpenOptions::new().write(true).open(&entry.path)?;
+                file.set_len(*len)?;
+                restore_modified(&file, entry.modified)?;
             }
             (Before::Content, data) => {
                 let data = data.as_deref().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "journal entry without its copy")
                 })?;
                 std::fs::copy(dir.join(data), &entry.path)?;
+                let file = std::fs::OpenOptions::new().write(true).open(&entry.path)?;
+                restore_modified(&file, entry.modified)?;
             }
         }
         files.push((entry.path.clone(), restoration(&entry.before)));

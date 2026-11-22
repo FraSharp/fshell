@@ -75,6 +75,20 @@ fn each_undo_reaches_one_command_further_back() -> io::Result<()> {
 }
 
 #[test]
+fn each_undo_of_an_append_reaches_one_command_further_back() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    fixture.create_file("log.txt", b"a\n")?;
+    run(&fixture, "--native", "echo b >> log.txt")?;
+    run(&fixture, "--native", "echo c >> log.txt")?;
+
+    assert_outcome(&undo(&fixture)?, 0, "truncated log.txt\n", "");
+    assert_eq!(fixture.read_file("log.txt")?, b"a\nb\n");
+    assert_outcome(&undo(&fixture)?, 0, "truncated log.txt\n", "");
+    assert_eq!(fixture.read_file("log.txt")?, b"a\n");
+    fixture.close()
+}
+
+#[test]
 fn a_file_changed_since_the_command_is_left_alone() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     fixture.create_file("a.txt", b"a\n")?;
