@@ -713,29 +713,20 @@ fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, Extend
 
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
-fn file_type_is(path: &std::path::Path, kind: u32) -> bool {
+fn file_type_is(path: &std::path::Path, kind: libc::mode_t) -> bool {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path)
-        .map(|metadata| metadata.mode() & libc::S_IFMT as u32 == kind)
+        .map(|metadata| metadata.mode() & libc::S_IFMT as u32 == kind as u32)
         .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn file_type_is(_path: &std::path::Path, _kind: u32) -> bool {
-    false
 }
 
 #[cfg(unix)]
-fn mode_is(path: &std::path::Path, bit: u32) -> bool {
+#[allow(clippy::unnecessary_cast)]
+fn mode_is(path: &std::path::Path, bit: libc::mode_t) -> bool {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path)
-        .map(|metadata| metadata.mode() & bit != 0)
+        .map(|metadata| metadata.mode() & bit as u32 != 0)
         .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn mode_is(_path: &std::path::Path, _bit: u32) -> bool {
-    false
 }
 
 fn eval_unary_extended(op: &brush_parser::ast::UnaryPredicate, val: &str, env: &Env) -> bool {
@@ -774,25 +765,21 @@ fn eval_unary_extended(op: &brush_parser::ast::UnaryPredicate, val: &str, env: &
                 .unwrap_or(false)
         }
         brush_parser::ast::UnaryPredicate::FileExistsAndIsFifo => {
-            file_type_is(&path(), libc::S_IFIFO as u32)
+            file_type_is(&path(), libc::S_IFIFO)
         }
         brush_parser::ast::UnaryPredicate::FileExistsAndIsSocket => {
-            file_type_is(&path(), libc::S_IFSOCK as u32)
+            file_type_is(&path(), libc::S_IFSOCK)
         }
         brush_parser::ast::UnaryPredicate::FileExistsAndIsBlockSpecialFile => {
-            file_type_is(&path(), libc::S_IFBLK as u32)
+            file_type_is(&path(), libc::S_IFBLK)
         }
         brush_parser::ast::UnaryPredicate::FileExistsAndIsCharSpecialFile => {
-            file_type_is(&path(), libc::S_IFCHR as u32)
+            file_type_is(&path(), libc::S_IFCHR)
         }
-        brush_parser::ast::UnaryPredicate::FileExistsAndIsSetuid => {
-            mode_is(&path(), libc::S_ISUID as u32)
-        }
-        brush_parser::ast::UnaryPredicate::FileExistsAndIsSetgid => {
-            mode_is(&path(), libc::S_ISGID as u32)
-        }
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsSetuid => mode_is(&path(), libc::S_ISUID),
+        brush_parser::ast::UnaryPredicate::FileExistsAndIsSetgid => mode_is(&path(), libc::S_ISGID),
         brush_parser::ast::UnaryPredicate::FileExistsAndHasStickyBit => {
-            mode_is(&path(), libc::S_ISVTX as u32)
+            mode_is(&path(), libc::S_ISVTX)
         }
         brush_parser::ast::UnaryPredicate::FdIsOpenTerminal => val
             .parse::<i32>()

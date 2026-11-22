@@ -225,17 +225,6 @@ pub struct DirectoryScan {
     pub vanished: usize,
 }
 
-struct FdGuard(RawFd);
-
-impl Drop for FdGuard {
-    fn drop(&mut self) {
-        if self.0 >= 0 {
-            // SAFETY: the guard owns this descriptor.
-            unsafe { libc::close(self.0) };
-        }
-    }
-}
-
 #[cfg(not(target_os = "macos"))]
 struct DirGuard(*mut libc::DIR);
 
@@ -377,6 +366,7 @@ mod dirent {
 mod bulk {
     use super::*;
     use std::cell::RefCell;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     const BUFFER_BYTES: usize = 128 * 1024;
 
@@ -398,7 +388,9 @@ mod bulk {
     }
 
     pub(super) fn scan(raw_fd: RawFd) -> io::Result<DirectoryScan> {
-        let guard = FdGuard(raw_fd);
+        // SAFETY: `open_dir` returned this descriptor and nothing else owns it.
+        let directory = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let fd = directory.as_raw_fd();
         let mut list: libc::attrlist = unsafe { std::mem::zeroed() };
         list.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
         list.commonattr = COMMON;
@@ -411,10 +403,10 @@ mod bulk {
             let mut buffer = buffer.borrow_mut();
             loop {
                 // SAFETY: the buffer is `buffer.len()` writable bytes, the list
-                // is initialized, and the descriptor is live for this guard.
+                // is initialized, and the descriptor is live while `directory` is.
                 let count = unsafe {
                     libc::getattrlistbulk(
-                        guard.0,
+                        fd,
                         &mut list as *mut libc::attrlist as *mut std::ffi::c_void,
                         buffer.as_mut_ptr().cast(),
                         buffer.len(),
@@ -449,7 +441,7 @@ mod bulk {
                     let stat = if parsed.has_file_attributes {
                         parsed.stat
                     } else {
-                        match stat_at(guard.0, name, false) {
+                        match stat_at(fd, name, false) {
                             Ok(stat) => stat,
                             Err(error) => {
                                 errors.push(EntryError {

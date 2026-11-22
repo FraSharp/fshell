@@ -204,6 +204,7 @@ fn statvfs(path: &Path) -> io::Result<Usage> {
 mod platform {
     use super::Mount;
     use std::io;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
     pub(super) fn mount_table() -> io::Result<Vec<Mount>> {

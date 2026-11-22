@@ -250,12 +250,12 @@ fn namespace_identity_mapping_preserves_uid_and_gid_and_internal_fds_do_not_esca
         output.capture.stdout,
         format!("uid={uid} gid={gid} pid=2 ppid=1\n").as_bytes()
     );
-    assert_eq!(output.capture.stderr, []);
+    assert_eq!(output.capture.stderr, b"");
     let output = make("fds").run().expect("descriptor probe");
     assert!(output.status.success());
     // /proc/self/fd's directory iterator owns the fourth descriptor.
     assert_eq!(output.capture.stdout, b"[0, 1, 2, 3]\n");
-    assert_eq!(output.capture.stderr, []);
+    assert_eq!(output.capture.stderr, b"");
     fixture.close()
 }
 
@@ -269,7 +269,7 @@ fn successful_payload_exit_removes_new_sessions_groups_and_nested_pid_namespaces
         let output = session.finish().expect("namespace payload completion");
         assert_eq!(output.status.code(), Some(37));
         assert_eq!(output.capture.stdout, b"READY\n");
-        assert_eq!(output.capture.stderr, []);
+        assert_eq!(output.capture.stderr, b"");
         all_dead(&fds)?;
     }
     Ok(())

@@ -7,7 +7,7 @@
 use fshell_disk::sys::{scan_dir, stat_at, stat_path};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, symlink};
 use tempfile::TempDir;
 
 fn fixture() -> TempDir {
@@ -86,6 +86,7 @@ fn a_scan_reports_the_metadata_the_platform_reports() {
 
     #[cfg(target_os = "macos")]
     {
+        use std::os::unix::fs::FileTypeExt;
         let pipe = scan
             .entries
             .iter()
