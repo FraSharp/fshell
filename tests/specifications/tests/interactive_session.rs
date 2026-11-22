@@ -83,6 +83,17 @@ fn a_line_is_run_when_entered_and_the_next_prompt_follows_its_output() -> io::Re
 }
 
 #[test]
+fn an_unknown_record_field_is_reported_before_the_line_is_entered() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = start(&fixture)?;
+    terminal.send_text("ls | map name | sort siz")?;
+    terminal.wait_for_text("siz", TIMEOUT)?;
+    terminal.send_text("e")?;
+    terminal.wait_for_text("has a field `size`", TIMEOUT)?;
+    fixture.close()
+}
+
+#[test]
 fn an_unfinished_loop_keeps_asking_for_lines_until_done() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let terminal = start(&fixture)?;

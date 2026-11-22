@@ -221,10 +221,11 @@ pub(crate) fn problem_ranges(problem: &Diagnostic) -> Vec<fshell_core::span::Spa
 
 /// The problems worth showing while the cursor is at `cursor` in `text`.
 ///
-/// Typing at the end of the line, the word being typed is unfinished. A
-/// problem whose mark runs up to it is about that word: `sort nam` on the way
-/// to `sort name`. A syntax error may be too, wherever it points: `for i in
-/// 1 2; d` is on its way to `do`. Both are shown once the word is left.
+/// Typing at the end of the line, the word being typed can still become the
+/// one the problem itself suggests: `sort nam` on the way to `sort name`, or
+/// `for i in 1 2; d` on its way to `do`. Those wait until the word is left.
+/// A word no correction extends, such as `sort sise` or a field an upstream
+/// `map` dropped, is already wrong as written and is reported at once.
 pub(crate) fn shown_problems<'a>(
     problems: &'a [Diagnostic],
     text: &str,
@@ -233,18 +234,42 @@ pub(crate) fn shown_problems<'a>(
 ) -> Vec<&'a Diagnostic> {
     let typing_at_end = cursor >= text.len();
     let in_a_word = typing_at_end && text.ends_with(|c: char| !c.is_whitespace());
-    if syntax_error && in_a_word {
+    if !in_a_word {
+        return problems.iter().collect();
+    }
+    // A syntax error points at the construct, not at a name it can complete:
+    // `d` may be the start of `do`. Any word could still become it.
+    if syntax_error {
         return Vec::new();
     }
     problems
         .iter()
-        .filter(|problem| {
-            !(typing_at_end
-                && problem_ranges(problem)
-                    .iter()
-                    .any(|range| range.end() >= text.len()))
-        })
+        .filter(|problem| !correction_extends_the_word(problem, text))
         .collect()
+}
+
+/// Whether the correction a problem suggests begins with the word the problem
+/// marks and is longer than it, so the line is on its way to being right.
+fn correction_extends_the_word(problem: &Diagnostic, text: &str) -> bool {
+    let word = problem
+        .labels()
+        .iter()
+        .filter(|label| label.style == LabelStyle::Primary)
+        .map(|label| label.range)
+        .find(|range| range.end() == text.len())
+        .and_then(|range| text.get(range.offset()..range.end()));
+    let Some(word) = word else {
+        return false;
+    };
+    let correction = problem
+        .fixes()
+        .iter()
+        .find_map(|fix| fix.edits.first())
+        .map(|edit| edit.replacement.as_str())
+        .or_else(|| problem.suggestions().first().map(String::as_str))
+        .map(|correction| correction.trim_matches('`'));
+    correction
+        .is_some_and(|correction| correction.starts_with(word) && correction.len() > word.len())
 }
 
 /// The row under the input that says what is wrong, and what would fix it.
@@ -649,14 +674,32 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_about_the_word_being_typed_waits_until_it_is_left() {
+    fn a_word_on_its_way_to_the_suggestion_waits_until_it_is_left() {
         let text = "ls | sort nam";
-        let problems = [problem_at(text, 10, 3)];
+        let problems = [problem_at(text, 10, 3).with_suggestion("`name`")];
         assert!(shown_problems(&problems, text, text.len(), false).is_empty());
         assert_eq!(shown_problems(&problems, text, 3, false).len(), 1);
         let left = "ls | sort nam ";
-        let problems = [problem_at(left, 10, 3)];
+        let problems = [problem_at(left, 10, 3).with_suggestion("`name`")];
         assert_eq!(shown_problems(&problems, left, left.len(), false).len(), 1);
+    }
+
+    #[test]
+    fn a_word_a_fix_extends_waits_until_it_is_left() {
+        let text = "ls | sort nam";
+        let problems = [fixable(text, 10, 3, "name")];
+        assert!(shown_problems(&problems, text, text.len(), false).is_empty());
+    }
+
+    #[test]
+    fn a_finished_word_that_no_correction_extends_is_shown_at_once() {
+        let text = "ls | map name | sort size";
+        let problems = [problem_at(text, 21, 4)];
+        assert_eq!(shown_problems(&problems, text, text.len(), false).len(), 1);
+        // A mistyped word is not on its way to the correction it suggests.
+        let text = "ls | sort nmae";
+        let problems = [problem_at(text, 10, 4).with_suggestion("`name`")];
+        assert_eq!(shown_problems(&problems, text, text.len(), false).len(), 1);
     }
 
     #[test]
