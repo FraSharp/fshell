@@ -131,6 +131,26 @@ compatibility_cases! {
     )
     .tree(&[("notes.txt", "plain text\n")])
     .expect_diagnostic();
+    // An alias expands into stages of its own and converts nothing at its
+    // edge, so an unterminated line stays unterminated through it.
+    an_alias_stage_keeps_bytes_unconverted: Case::native(
+        "alias c='cat'; sh -c 'printf x' | c | cat",
+        "x",
+        0,
+    )
+    .engines(&[Engine::Native]);
+    // A builtin that hands the call to its utility passes the bytes it was
+    // given, not a re-encoding of them: CRLF stays CRLF.
+    a_declined_builtin_passes_the_bytes_to_its_utility: Case::posix(
+        "printf '2\\r\\n1\\r\\n' | sort -n",
+    )
+    .engines(&[Engine::Native, Engine::Posix]);
+    // A line that is not UTF-8 keeps its terminator through a records stage,
+    // so the bytes the next stage reads are the bytes that were written.
+    non_utf8_line_keeps_its_terminator_through_a_records_stage: Case::posix(
+        r##"sh -c 'printf "a\377b\n"' | sort | od -An -tx1"##,
+    )
+    .engines(&[Engine::Native, Engine::Posix]);
     // A stage that names a field needs records: a text line has none.
     sort_naming_a_field_on_a_text_line_is_refused: Case::native(
         "cat notes.txt | sort size",

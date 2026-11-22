@@ -299,9 +299,9 @@ before a pipeline that produces its own input starts, `shape::check` (`crates/fs
 
 a redirection that writes to a file calls `undo::preserve` (`crates/fshell-engine/src/undo.rs`) before opening it, in both engines. the REPL and `-c` bracket each command line with `undo::begin_step`/`finish_step`; a child shell joins its parent's step through the handoff's `undo_step`, and the shell that began the step seals it with each file's state at the end, which `undo` checks before restoring.
 
-each stage receives its input in the representation its contract names. the engine converts at the edge into the stage (`adapt_input` in `crates/fshell-engine/src/pipeline.rs`): bytes are decoded line by line for a stage that reads records, records are encoded for a stage that reads bytes, and a stage that declares `Either` keeps what arrived. this is the only conversion point; producers write what they write, and a producer that can read its own text (the bridge's `ps`/`df`/`git` grammars) decodes before the edge only for a stage that reads records.
+each stage receives its input in the representation its contract names. the engine converts at the edge into the stage (`adapt_input` in `crates/fshell-engine/src/pipeline.rs`): bytes are decoded line by line for a stage that reads records, records are encoded for a stage that reads bytes, and a stage that declares `Either` keeps what arrived. this is the only conversion point; producers write what they write, and a producer that can read its own text (the bridge's table grammars for `ps`, `mount`, `ls -l`, `rg` and `grep`) decodes before the edge only for a stage that reads records.
 
-pipeline keywords (`filter`, `map`, `sort`, `grep`, `mark`, `count`, `limit`, `traverse`) run as native streaming transformers inside the engine. `filter`, `map` and `count` read records; the rest read either representation and forward the one they were given.
+pipeline keywords (`filter`, `map`, `sort`, `mark`, `count`, `limit`, `traverse`) run as native streaming transformers inside the engine and read records. `grep` is a builtin, not a keyword stage: it reads either representation and matches text lines or record fields.
 
 when a keyword is followed by a command-line flag (`sort -u`), the parser escapes keyword handling and delegates the call to external binary execution.
 

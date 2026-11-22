@@ -76,15 +76,6 @@ async fn expand_words(args: &[Expr], env: &Env) -> Result<Vec<Val>, Diagnostic> 
     }
 }
 
-/// What `sort` orders an item by: a record's `column` (null when absent), or
-/// the item itself when it is not a record.
-fn sort_key<'a>(item: &'a Val, column: &ustr::Ustr) -> &'a Val {
-    match item {
-        Val::Map(map) => map.get(column).unwrap_or(&Val::Null),
-        other => other,
-    }
-}
-
 /// The names a record expression reads, each with its interned field key.
 fn record_names(expr: &Expr) -> Vec<(String, ustr::Ustr)> {
     referenced_idents(expr)
@@ -197,7 +188,7 @@ impl LineDecoder {
         let mut start = 0;
         while let Some(end) = self.partial[start..].iter().position(|&b| b == b'\n') {
             let line_end = start + end;
-            values.push(decode_line(&self.partial[start..line_end], json));
+            values.push(decode_line(&self.partial[start..line_end], json, true));
             start = line_end + 1;
         }
         self.partial.drain(..start);
@@ -207,7 +198,7 @@ impl LineDecoder {
     /// The last line when it carries no newline of its own.
     fn finish(&mut self, json: bool) -> Option<Val> {
         let line = std::mem::take(&mut self.partial);
-        (!line.is_empty()).then(|| decode_line(&line, json))
+        (!line.is_empty()).then(|| decode_line(&line, json, false))
     }
 }
 
@@ -215,9 +206,15 @@ impl LineDecoder {
 /// JSON object or array and `json_auto_parse` admits it, a `Blob` when the
 /// bytes are not UTF-8, and the text itself otherwise. A line's own `\r`
 /// belongs to a CRLF ending, not to the value.
-fn decode_line(line: &[u8], json: bool) -> Val {
+fn decode_line(line: &[u8], json: bool, terminated: bool) -> Val {
     let Ok(text) = std::str::from_utf8(line) else {
-        return Val::Blob(line.to_vec());
+        // Bytes a reader cannot read as text keep their terminator: a Blob is
+        // written back verbatim, so without it two lines would merge.
+        let mut blob = line.to_vec();
+        if terminated {
+            blob.push(b'\n');
+        }
+        return Val::Blob(blob);
     };
     let text = text.strip_suffix('\r').unwrap_or(text);
     let trimmed = text.trim();
@@ -1603,6 +1600,13 @@ async fn execute_pipeline_inner(
         // the redirections of the statement that contains them.
         env_clone.stdio_plan = None;
         let stage_is_output_route = matches!(&planned_stage, PlannedStage::OutputRoute { .. });
+        let stage_is_command = matches!(
+            &planned_stage,
+            PlannedStage::Ast {
+                stage: PipelineStage::CommandCall { .. },
+                ..
+            }
+        );
         let stage_is_boundary = matches!(
             &planned_stage,
             PlannedStage::Ast {
@@ -1669,7 +1673,9 @@ async fn execute_pipeline_inner(
         // handed its input in the representation its contract names. This runs
         // after the shell's own standard input is attached, so a stage with no
         // producer is fed exactly like one with a producer.
-        if !stage_is_output_route && !stage_is_boundary {
+        // A command converts after dispatch has decided which implementation
+        // runs; every other stage knows its representation here.
+        if !stage_is_output_route && !stage_is_boundary && !stage_is_command {
             current_rx =
                 current_rx.map(|rx| adapt_input(rx, input_preferences[stage_index], &env_clone));
         }
@@ -1965,6 +1971,15 @@ async fn execute_pipeline_inner(
                             &evaluated_args,
                             current_rx.is_some(),
                         );
+                        // The invocation that actually runs decides the input
+                        // representation: the builtin's contract, or bytes for
+                        // the utility it hands a declined call to.
+                        let input = if builtin_declines {
+                            crate::InputPreference::Bytes
+                        } else {
+                            env_clone.command_input_preference(&name)
+                        };
+                        let current_rx = current_rx.map(|rx| adapt_input(rx, input, &env_clone));
                         // Helper to restore env values after command execution
                         fn restore_inline_env(
                             env: &Env,
@@ -2668,24 +2683,26 @@ async fn execute_pipeline_inner(
                     }
                     // The stage names a field, so every item must be a record;
                     // a line of text has no `size` and sorting it by the field
-                    // would silently sort the lines instead.
-                    if let Some(item) = items.iter().find(|item| !matches!(&***item, Val::Map(_))) {
-                        let diag = fshell_core::Diagnostic::for_code(
-                            fshell_core::diagnostic::ErrorCode::NotARecord,
-                            format!("sort: a {} value is not a record", item.type_name()),
-                        )
-                        .with_help(
-                            "`sort FIELD` names a field, so its input must be records; \
-                             parse text before it, e.g. `| @json`",
-                        )
-                        .maybe_with_span(Some(span));
-                        report_stage_diagnostic(&env_clone, &out_tx, diag).await;
-                        return;
-                    }
-                    // One key lookup per item, not per comparison.
+                    // would silently sort the lines instead. One key lookup per
+                    // item, not per comparison.
                     let column = ustr::ustr(&column);
-                    let keys: Vec<&Val> =
-                        items.iter().map(|item| sort_key(item, &column)).collect();
+                    let mut keys: Vec<&Val> = Vec::with_capacity(items.len());
+                    for item in &items {
+                        let Val::Map(map) = &**item else {
+                            let diag = fshell_core::Diagnostic::for_code(
+                                fshell_core::diagnostic::ErrorCode::NotARecord,
+                                format!("sort: a {} value is not a record", item.type_name()),
+                            )
+                            .with_help(
+                                "`sort FIELD` names a field, so its input must be records; \
+                                 parse text before it, e.g. `| @json`",
+                            )
+                            .maybe_with_span(Some(span));
+                            report_stage_diagnostic(&env_clone, &out_tx, diag).await;
+                            return;
+                        };
+                        keys.push(map.get(&column).unwrap_or(&Val::Null));
+                    }
                     let mut order: Vec<usize> = (0..items.len()).collect();
                     order.sort_by(|&a, &b| {
                         let order = cmp_vals(keys[a], keys[b]);

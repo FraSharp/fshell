@@ -108,7 +108,7 @@ pub enum PipelinePayload {
 ```
 
 - **`Data(Arc<Val>)`**: structured values wrapped in `Arc` for $O(1)$ zero-copy forwarding between stages.
-- **`Bytes(Vec<u8>)`**: raw binary chunks from external subprocess stdout pipes, and from the builtins that write text (`echo`, `printf`, a file read by `cat`).
+- **`Bytes(Vec<u8>)`**: raw binary chunks from external subprocess stdout pipes, and from the builtins that write bytes (`printf`, a file read by `cat`, a here-document). A builtin that answers with a line (`echo`, `pwd`) emits a `String` value instead; the two are not interchangeable, and only the bytes form is decoded at an edge.
 - **`Control(ControlPayload)`**: stderr text or bytes and diagnostics. control payloads bypass data-consuming stages on one ordered stream per pipeline, so a redirection decides where they go (`2>&1` renders a diagnostic as compact data) without deciding whether the stage failed.
 
 ### representations at the edge
@@ -127,8 +127,8 @@ and the rest is its text. the last line of a stream needs no newline of its own.
 - records become bytes as an external command reads them on its standard input:
 `external_text`, a `Blob` verbatim, and a newline after each record.
 - a producer that knows how to read its own text may decode it before the edge:
-the bridge parses the `ps`, `df` and `git` tables it launched, because only it
-knows those grammars. a consumer that reads records still receives records, and
+the bridge parses the tables it launched (`ps`, `mount`, `ls -l`, `rg`, `grep`),
+because only it knows those grammars. a consumer that reads records still receives records, and
 one that passes bytes through (`cat`, `grep`, a boundary operator) receives the
 bytes exactly as written.
 - a stage that names fields refuses a value that is not a record instead of

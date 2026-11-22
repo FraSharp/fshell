@@ -2849,21 +2849,30 @@ impl Env {
             || (direct && holds(shadowing.utility_presents))
     }
 
-    /// What the command `name` wants as input. A native command declares it in
-    /// its contract; an external utility — and a POSIX function, which reads
-    /// like one — reads bytes, so text must reach it exactly as written rather
-    /// than framed into records and re-serialized.
+    /// The representation the command `name` reads, in dispatch order.
+    ///
+    /// An alias that does not shadow a command expands into stages of its own,
+    /// and a function produces its body's output: their edges convert nothing,
+    /// and the stages they expand into declare what they read. A builtin
+    /// declares it in its contract; anything else is an external utility, which
+    /// reads bytes exactly as written.
     pub fn command_input_preference(&self, name: &str) -> InputPreference {
-        let native = self.fns.read().contains_key(name)
-            || self.get_alias(name).is_some()
-            || self.get_builtin(name).is_some()
-            || self.get_async_builtin(name).is_some();
-        if native {
-            self.builtin_contract(name)
-                .map_or(InputPreference::Records, |contract| contract.input)
-        } else {
-            InputPreference::Bytes
+        let is_function =
+            self.fns.read().contains_key(name) || self.posix_fns.read().contains_key(name);
+        let is_builtin = self.get_builtin(name).is_some() || self.get_async_builtin(name).is_some();
+        if self.get_alias(name).is_some() && !is_builtin && !is_function {
+            return InputPreference::Either;
         }
+        if is_function {
+            return InputPreference::Either;
+        }
+        if let Some(contract) = self.builtin_contract(name) {
+            return contract.input;
+        }
+        if is_builtin {
+            return InputPreference::Records;
+        }
+        InputPreference::Bytes
     }
 
     /// The contract of the builtin `name` would run: its specification's.
