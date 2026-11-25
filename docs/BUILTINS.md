@@ -46,7 +46,7 @@ builtins are registered into the environment at startup via `fshell_builtins::in
 
 ### command specifications
 
-a builtin registered with `env.register_command(&SPEC, handler)`, or `env.register_async_command` for a handler that is a future, is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its name and aliases, summary, description, examples, signature (flags, operands, subcommands, and whether a subcommand may be left out) and runtime contract (whether it reads records, bytes or either, whether it is a query, the record schema it emits, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `Env::command_specs` lists the ones that have one.
+a builtin registered with `env.register_command(&SPEC, handler)`, or `env.register_async_command` for a handler that is a future, is described by a `CommandSpec` (`crates/fshell-engine/src/command/`): its name and aliases, summary, description, examples, signature (flags, operands, subcommands, and whether a subcommand may be left out) and runtime contract (whether it reads records, bytes or either, whether it is a query, the record fields it emits with the kind of value each holds, and which invocations stay with a utility it shares its name with). the shell parses the arguments by the signature before the handler runs, so the handler receives `Arguments` instead of `Vec<Val>`, `--help` prints the specification, and arguments the signature does not admit fail with its usage. a builtin that shadows a utility hands every invocation its signature does not admit to the utility. builtins are moving to specifications command by command; `Env::command_specs` lists the ones that have one.
 
 ---
 
@@ -136,7 +136,7 @@ config tui                          # browse and change options interactively
 ## filesystem & file inspection
 
 ### `ls`
-git-aware directory listing emitting `Val::Map` records with typed fields (`name: String`, `type: String` ("file"/"dir"), `size: Int`, `last_modified: DateTime`, `git_status: String`, `is_executable: Bool`, `is_symlink: Bool`). `git_status` is `clean`, `modified`, `new`, `deleted`, `renamed`, `untracked`, `ignored` or `conflicted`, and `null` outside a repository:
+git-aware directory listing emitting `Val::Map` records with typed fields (`name: String`, `type: String` ("file"/"dir"), `size: Int`, `last_modified: DateTime`, `git_status: String`, `is_executable: Bool`, `is_symlink: Bool`). with `-l` or `-v`, a symbolic link also carries its `target: String`. with `-i` every record also carries `inode: Int`. a listing of several operands, `-R` or `--tree` also carries `directory: String`, the operand spelling an entry is listed under, and `--tree` a `depth: Int`, how far below the operand root the entry was found (the root's own entries are 0). `git_status` is `clean`, `modified`, `new`, `deleted`, `renamed`, `untracked`, `ignored` or `conflicted`, and `null` outside a repository:
 
 ```fsh
 ls
@@ -155,19 +155,67 @@ basename at every depth; `--exclude=<glob>` is also accepted.
 `-F` or `--sort=extension`, is handed to the `ls` on PATH with the whole
 command line; the `ls` shims the interactive shell deploys do the same, by
 replacing themselves with the next `ls` on PATH that is not a shim. Feeding a
-pipeline, `ls` emits `permissions` only with `-l` or `-v`.
+pipeline, `ls` emits `permissions` only with `-l` or `-v`, and the same options
+add `links`, `owner`, `group` and a symbolic link's `target`. At a terminal a
+`sort` on another field forces the long form, so the records it draws carry
+those fields even without `-l`; a pipeline that ends in text or JSON — `@table`,
+`@csv`, `@text`, a redirection, another command — orders nothing by that form
+and gets them only from those options.
 
-Read directly (at a terminal, redirected or piped to a utility), `ls` prints what
-the host's `ls` prints: operands are shown as they were spelled, files first and
-then each directory in turn, ordered by the sort options; a heading `name:` and a
-blank line separate directories when there are several operands or with `-R`
-(subdirectories are spelled `name/sub`); `-d` lists a directory itself; `-a`
-includes `.` and `..`; a symbolic link to a directory is listed by its contents
-unless `-l` or `-d` is given; `-t` orders by nanosecond mtime; and a
-long listing opens with `total` only for a directory's contents. An operand or a
-subdirectory that cannot be read is reported on stderr while the rest is listed,
-and the exit status is 1. The `-l` columns are fsh's own and differ from BSD and
-GNU. Names are escaped only at a terminal; elsewhere they are written as their bytes, as `ls` does. As records, `.` and `..` are never entries.
+At a terminal every listing is drawn from those records. A simple listing is a
+grid filled down each column, then one blank line and a summary of the
+directories, files and total size; a listing already ordered directories first
+(`--group-directories-first`) is drawn as the directories' grid, one blank
+line, then the files' grid. `-1`, `--format=single-column` and `-i` show
+one entry per line with the same summary, and `-i` writes the inode before the
+name, in the long form too. `ls -l` and `ls -v`, and any pipeline in
+which every record carries `permissions`, use the long form instead: the type
+character and permissions, the link count, owner and group, the humanised size,
+the time, the git code and the name with `-> target` for a symbolic link.
+`limit` and `filter` keep either form, `sort name` keeps it too, and a `sort` on
+another field always uses the long form so the column it ordered by stays
+visible; those records carry no link count, owner or group, so the long form
+leaves those columns out. `map`, `mark`, `count`, `traverse` and a boundary
+operator leave the records to the generic record table.
+
+Several operands are listed in the order they were given, one group per
+operand under a heading naming the operand (`one:`) and one blank line between
+groups; each group takes the grid, the one-per-line form or the long form its
+words ask for, and the summary appears once, after the last group. `-R` lists
+the whole walk one entry per line, named relative to the operand (`sub/file`),
+and groups it under those headings when more than one operand is given; a
+heading for a single operand is left out, as the operand is the only group
+there is. `--tree` shows the operand spelling once as the root, then every entry
+of the walk in the order the walk reads it — each directory's entries straight
+after it, before the next of its siblings — indented two spaces for each level
+`depth` counts, with the markers of the one-per-line form and no box glyphs,
+then the summary. It
+descends the `--depth` levels it is given, 20 by default and never more than
+128. A link to a directory operand is listed by its contents, as it is when read
+directly, unless `-l` or `-d` describes the link itself; `-d` lists the operand
+itself instead of what it holds, so `-Rd` prints the operand once. An operand
+that cannot be read is reported while the rest are still listed, and the exit
+status is nonzero.
+
+Read directly — piped to a utility, redirected, or in a shell that does not
+present records (the POSIX contract) — `ls` writes what the host's `ls` prints:
+operands are shown as they were spelled, files first and then each directory in
+turn, ordered by the sort options; a simple listing going to a terminal is drawn
+in columns fitted to the terminal's width, with `--icons` marking each entry,
+and one going to a pipe is one entry per line; `-i` puts the inode before the
+name; a heading `name:` and a blank line separate
+directories when there are several operands or with `-R` (subdirectories are
+spelled `name/sub`); `--tree` is drawn as the host draws it, with the `├──` and
+`└──` box glyphs; `-d` lists a directory itself; `-a` includes `.` and `..`; a
+symbolic link to a directory is listed by its contents unless `-l` or `-d` is
+given; `-t` orders by nanosecond mtime; and a long listing opens with `total`
+only for a directory's contents. An operand or a subdirectory that cannot be
+read is reported on stderr while the rest is listed, and the exit status is 1.
+The long form follows the host's column order, with the git code after the
+permissions and before the link count.
+Names are escaped only at a terminal; elsewhere they are written as their bytes,
+as `ls` does. As records feeding a pipeline, `.` and `..` are never entries; at
+a terminal `-a` lists them, as the direct listing does.
 
 ### `git`
 answers `status`, `branch`, `head` and `log` from the repository directly, without starting git, as records for the shell to consume: a pipeline, a capture such as `$(git log)`, or an assignment. read as they are, with nothing consuming them, `git status`, `git branch` and `git log` are git's own, full messages, colours and pager included; `git head`, which git has no counterpart for, prints its record, and `git log 5`, a count git does not accept, prints what `git log -n 5` would. every other subcommand and every flag it does not implement belongs to the `git` on PATH, so `git commit`, `git push` and `git status --porcelain` keep the utility's own output.
@@ -192,7 +240,7 @@ git branch | filter ahead > 0
 ### `du`
 measures the space each path occupies. one directory is read per scan and its entries are stat'ed through the directory descriptor, sibling directories are measured in parallel, and multiply-linked files are counted once — so a walk costs one `open` per directory and one `stat` per entry.
 
-a terminal prints `size<TAB>path` after the entries below each directory, as `du` does, in 1K blocks — the GNU convention, where macOS `du` prints 512-byte blocks — with `-h` for `4.0K` and `-b` for exact bytes. a pipeline receives one record per directory, in the same order and including entries that share an inode with another path (their `size` is 0, as with `du`):
+at a terminal it shows those records as a table, every field in its column and sizes humanised; `-k` and `-b` name the unit their numbers are in, so the table keeps those byte counts exact. read directly — redirected, or in a shell that does not present records — it prints `size<TAB>path` after the entries below each directory, as `du` does, in 1K blocks — the GNU convention, where macOS `du` prints 512-byte blocks — with `-h` for `4.0K` and `-b` for exact bytes. a pipeline receives one record per directory, in the same order and including entries that share an inode with another path (their `size` is 0, as with `du`):
 
 ```
 path      String   the path as the argument spelled it
@@ -215,7 +263,7 @@ du -c .                               # final total record
 `-a` reports files too, `-s` only the paths given, `-d N` limits what is reported (the total still covers the whole subtree), `-x` stays on one filesystem, `-L` follows symlinks (cycles are reported, never looped), and `--exclude <glob>` matches a whole path or an entry's own name. A path that cannot be read is reported on stderr and makes the exit status 1; everything readable is still measured.
 
 ### `df`
-reports total, used and available space and inode counts. with no paths it lists every mount; with paths it reports the filesystem each one lives on. a terminal prints an aligned table (`-h`, `-i`, `-T` shape it); a pipeline receives one record per filesystem:
+reports total, used and available space and inode counts. with no paths it lists every mount; with paths it reports the filesystem each one lives on. at a terminal it shows the records as a table, every field in its column, sizes humanised and percentages marked. read directly — redirected, or in a shell that does not present records — it prints an aligned table (`-h`, `-i`, `-T` shape it); a pipeline receives one record per filesystem:
 
 ```
 filesystem     String  device or server
@@ -291,7 +339,7 @@ undo --list | filter changed != [] | map command changed   # the steps something
 ## process management & job control
 
 ### `ps`
-lists your processes as records (`pid`, `ppid`, `user`, `cpu` as a percentage, `rss` and `vsize` in KiB, `state`, `command`, `args`, `comm`, `nice`). `-a`, `-A` or `-u` lists every user's and `-p PID` only those named; any other form, such as `ps aux` or `ps -o`, is the `ps` utility's:
+lists your processes as records (`pid`, `ppid`, `user`, `cpu` as a percentage, `rss` in kibibytes, `vsize` in bytes, `state`, `command`, `args`, `comm`, `nice`). `-a`, `-A` or `-u` lists every user's and `-p PID` only those named; any other form, such as `ps aux` or `ps -o`, is the `ps` utility's:
 
 ```fsh
 ps | filter cpu > 10.0 | sort cpu desc | @table
@@ -373,7 +421,7 @@ echo "a,b" | string split ,           # the input's records are the strings
 ## shell introspection & assistance
 
 ### `help`
-displays documentation for built-in commands and syntax topics. a command is documented by its specification, so `help setopt`, `help setopt -v` and `help setopt --examples` print what `setopt --help` prints; pipeline stages, language constructs and concepts have topics of their own. every listing (`-q`, `-t`, `-a`, `--category`, `--search`) and the structured output cover both:
+displays documentation for built-in commands and syntax topics. a command is documented by its specification, so `help setopt`, `help setopt -v` and `help setopt --examples` print what `setopt --help` prints; pipeline stages, language constructs and concepts have topics of their own. a command's help reads as its name and summary, its `Usage:`, its examples, its description, its `Arguments:` and its `Commands:`. a command whose output is records declares at least one example, and the example shows the line to type and what it teaches; the specification suite runs every one of them except `out --back 2`, which only an interactive shell has because it reaches the session's kept results, so an example help prints is one the shell accepts. `help` and `--help` wrap the text to the terminal's width on word boundaries at a terminal, and at 80 columns anywhere else; only `help` opens it in the pager, and only when it is taller than the screen. every listing (`-q`, `-t`, `-a`, `--category`, `--search`) and the structured output cover both:
 
 ```fsh
 help

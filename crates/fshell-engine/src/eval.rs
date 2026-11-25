@@ -3724,8 +3724,24 @@ pub(crate) fn decode_yaml_documents(input: &str) -> Result<Vec<Val>, String> {
     Ok(values)
 }
 
-/// Render a list of Val::Map items as an ASCII table fitted to the terminal.
-pub(crate) fn render_table(items: &[Val]) -> String {
+/// The number of columns a table may occupy when its own standard output is a
+/// terminal. `None` when it is not, so the table takes its natural width
+/// instead.
+///
+/// The width is the shell's standard output, measured behind the session log
+/// rather than the descriptor the log sits on, so the two agree about the
+/// terminal they both write to.
+pub(crate) fn table_width_bound(env: &Env) -> Option<usize> {
+    if !env.writes_directly() || !crate::is_stdout_a_tty() {
+        return None;
+    }
+    Some(crate::presentation::stdout_size().0)
+}
+
+/// Render a list of Val::Map items as a table. With `max_width` the columns are
+/// fitted to that many terminal columns; without it every column is as wide as
+/// its widest cell.
+pub(crate) fn render_table(items: &[Val], max_width: Option<usize>) -> String {
     use crate::table;
 
     if items.is_empty() {
@@ -3751,15 +3767,6 @@ pub(crate) fn render_table(items: &[Val]) -> String {
             .join("\n");
     }
 
-    // Prefer the terminal's own size (works in raw + kitty); 120 when there is
-    // no terminal to measure.
-    let term_width = fshell_tty::size()
-        .ok()
-        .filter(|&(columns, _)| columns >= 20)
-        .or_else(fshell_tty::standard_stream_size)
-        .map_or(0, |(columns, _)| usize::from(columns));
-    let term_width = if term_width < 20 { 120 } else { term_width };
-
     let headers: Vec<usize> = columns.iter().map(|c| table::width(c)).collect();
     let mut natural = headers.clone();
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -3781,7 +3788,10 @@ pub(crate) fn render_table(items: &[Val]) -> String {
     }
 
     // Cells are joined by " | " and the line framed by "| " and " |".
-    let widths = table::fit_columns(&natural, &headers, term_width.saturating_sub(4), 3);
+    let widths = match max_width {
+        Some(max_width) => table::fit_columns(&natural, &headers, max_width.saturating_sub(4), 3),
+        None => natural,
+    };
     let dropped = widths.len() < columns.len();
     let line = |cells: &mut dyn Iterator<Item = &str>, marker: &str| {
         let mut out = String::from("|");

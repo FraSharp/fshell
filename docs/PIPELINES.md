@@ -155,7 +155,7 @@ a stage or boundary operator with nothing before it reads the shell's standard i
 
 ### fields checked before running
 
-a builtin that answers with records (`ls`, `ps`, `du`, `df`, `files`, `doctor`, `git status`/`branch`/`head`/`log`) declares every field its records may carry. the shell follows those fields through the stages of a pipeline (`map` replaces them with its columns, `filter`, `sort`, `mark` and `limit` pass them on) and, before any stage starts, rejects a stage that names a field none of the records reaching it carries:
+a builtin that answers with records (`ls`, `ps`, `du`, `df`, `files`, `doctor`, `git status`/`branch`/`head`/`log`) declares every field its records may carry, and the kind of value each holds: a quantity of bytes or kibibytes, a count, a percentage (or a percentage of a finite resource, which a display marks as it fills), a date, a flag, a path or text. the shell follows those fields through the stages of a pipeline (`map` replaces them with its columns, `filter`, `sort`, `mark` and `limit` pass them on) and, before any stage starts, rejects a stage that names a field none of the records reaching it carries:
 
 ```console
 $ ls | sort sise
@@ -165,13 +165,23 @@ error[FSH-PIPE-004]: no record reaching this stage has a field `sise`
 1 │ ls | sort sise
   │           ━━━━
   │
-  ╰ note: the records carry `name`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
+  ╰ note: the records carry `directory`, `inode`, `name`, `depth`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
 help: did you mean `size`?
   ╭╴
 1 - ls | sort sise
 1 + ls | sort size
   ╰╴
 ```
+
+the engine writes each cell the way its kind asks, so a field a producer declares as a quantity of bytes is shown humanised whatever it is called, one it declares in kibibytes is shown as the bytes it adds up to, and one it declares as text stays as it is. a timestamp reads as how long ago it was — `just now`, `5m ago`, `3h ago`, `2d ago`, and the date itself beyond a month — and a nested list or record is a marker (`[2 items]`, `{1 field}`) rather than its JSON. a record set whose producer is not one of those builtins is drawn as it always was, where only a field named `size` was a quantity of bytes.
+
+a contract also declares the form its records take at a terminal. `ls` declares a listing, read from its literal words: a grid, the long form with `-l` or `-v`, one entry per line with `-1`, `--format=single-column`, `-i` or `-R`, or the indented tree of `--tree`; every other command defaults to the generic record table, which repeats its header and the rule under it at every screenful of a table taller than the terminal. the listing is followed by a summary of the directories, files and total size, and the long form shows the link count, owner and group when the records carry them, and the inode `-i` reports before the name in its one-per-line form. records that name the `directory` they belong to are grouped under a heading naming the operand (`one:`) when there is more than one such group, and the tree heads its root once and indents each entry by its `depth`. `limit` and `filter` keep the form, `sort name` keeps it, and `sort` on another field forces the long form, without those ownership columns because the records were not asked for `-l` or `-v`. `map`, `mark`, `count`, `traverse` and a boundary operator take the presentation away, so the generic record table renders them as before. a word that only running something can produce leaves the producer's form at its own default. at a terminal `ls` always writes records; a redirected shell that does not present records still receives the bytes the command writes.
+
+the generic record table fits itself to the terminal in three shapes: a box while its columns fit, then the same columns with a rule under the header but no box, and finally one record to a line of its values alone, unlabelled and separated by `·`, where the fields past the last that fits collapse into a trailing `…`. it writes each cell the way the field's kind says, and closes with a caption: how many records the table holds, or, when every record names a `type` its kind counts, how many files and directories and the room they take (`2 files · 1 directory · 3B`). the caption sits under the closing glyph of the box, two columns in, and on a line of its own after the ruled and the stacked shapes.
+
+a single record is drawn on its own as a box of its fields, one field to a row with its name right-aligned and its value left-aligned, and no header band, because the names are the labels. a listing of one entry is a lookup rather than a listing, so no summary follows it.
+
+`@table` is not this rendering: it is a boundary operator that serializes the records as text, and it is described below.
 
 the error is `FSH-PIPE-004`, an engine error: the statement fails with status 1 and a script stops. without the check, such a `sort` orders nothing, such a `map` fills its column with nulls, and such a `filter` drops every record (see step 5 below), so `ls | filter type == dir` would print nothing; the text is written `"dir"`.
 
@@ -468,12 +478,13 @@ ps | map pid command | @text
 
 ### `@table`
 
-renders records as an ASCII/Unicode terminal table with auto-sized columns.
-an empty stream renders `(no results)`:
+serializes records as a table framed by `|`, with a `-` rule under the header. an empty stream renders `(no results)`:
 
 ```fsh
 ps | sort cpu desc | limit 10 | @table
 ```
+
+`@table` is a serialization operator, not the table a person is shown: its output is text a later stage can grep, write to a file or feed to an external command. every cell is the value's own text, so a size stays its byte count and a date its timestamp, the header is the field's name, nothing is coloured, and no caption follows the rows. the layout is the simplest that fits: a column that does not fit is dropped and marked `…` rather than the fields being laid out as bare values. at a terminal the table is fitted to the terminal's width, measured behind the session log; redirected or piped it has no width bound and keeps every cell whole. the record table the shell presents a person, by contrast, is drawn from the fields' kinds in a box, a ruled table or the stacked values, and is coloured (see [the presentation of records](#fields-checked-before-running)).
 
 ### `@bar`
 

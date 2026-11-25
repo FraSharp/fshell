@@ -18,7 +18,6 @@ pub struct Prompt {
     pub last_error: Arc<RwLock<Option<Diagnostic>>>,
     pub alias_suppressed: Arc<AtomicBool>,
     pub pending_suggestion: Arc<RwLock<Option<PendingSuggestion>>>,
-    pub suggestion_deferred: Arc<AtomicBool>,
     pub edit_suggestion: Arc<RwLock<Option<String>>>,
 }
 
@@ -31,7 +30,6 @@ impl Clone for Prompt {
             last_error: self.last_error.clone(),
             alias_suppressed: self.alias_suppressed.clone(),
             pending_suggestion: self.pending_suggestion.clone(),
-            suggestion_deferred: self.suggestion_deferred.clone(),
             edit_suggestion: self.edit_suggestion.clone(),
         }
     }

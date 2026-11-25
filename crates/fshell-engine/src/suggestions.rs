@@ -55,20 +55,48 @@ pub(crate) fn distance_within(
         .filter(|distance| *distance <= limit)
 }
 
+/// What a candidate is, for the only tie that needs a rule: the user's own
+/// definitions must never lose to a builtin or a program on `PATH` at the
+/// same edit distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Tier {
+    /// An alias, a native function or a POSIX function.
+    User,
+    /// A builtin of either kind.
+    Builtin,
+    /// An executable on `PATH`.
+    Path,
+}
+
 /// The candidate nearest to what was typed, when one is near enough.
-pub(crate) fn closest<'a>(
+///
+/// Candidates rank by edit distance, then `tier`, then a shorter name, then
+/// lexicographic order, so equal-distance ties are decided the same way on
+/// every run whatever order the candidates arrive in.
+pub(crate) fn nearest<'a, T: Ord + Copy>(
     typed: &str,
-    candidates: impl Iterator<Item = &'a str>,
+    candidates: impl Iterator<Item = (&'a str, T)>,
 ) -> Option<String> {
     let target: Vec<char> = typed.chars().collect();
     let mut rows = Default::default();
     candidates
-        .filter_map(|candidate| {
+        .filter_map(|(candidate, tier)| {
             distance_within(&target, candidate, MAX_SUGGESTION_DISTANCE, &mut rows)
-                .map(|distance| (distance, candidate))
+                .map(|distance| (tier, distance, candidate))
         })
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, candidate)| candidate.to_string())
+        .min_by_key(|(tier, distance, candidate)| {
+            (*distance, *tier, candidate.chars().count(), *candidate)
+        })
+        .map(|(_, _, candidate)| candidate.to_string())
+}
+
+/// The candidate nearest to what was typed, when one is near enough. A field
+/// or a flag has no tiers: every candidate competes on distance alone.
+pub(crate) fn closest<'a>(
+    typed: &str,
+    candidates: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    nearest(typed, candidates.map(|candidate| (candidate, ())))
 }
 
 pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> Option<String> {
@@ -81,119 +109,55 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
         );
     }
     let start = std::time::Instant::now();
-    let mut best_cmd = None;
-    let mut best_dist = usize::MAX;
-    // Priority tiers: 0=builtins, 1=fns, 2=aliases, 3=PATH
-    let mut best_priority: u8 = 4;
-    let target: Vec<char> = name.chars().collect();
-    let mut rows = Default::default();
+    let mut candidates: Vec<(String, Tier)> = Vec::new();
 
-    /// Update best candidate if `dist` is strictly better, or equal but from
-    /// a higher-priority (lower number) category, or equal same-category but shorter name.
-    fn update_best(
-        candidate: &str,
-        dist: usize,
-        priority: u8,
-        best_cmd: &mut Option<String>,
-        best_dist: &mut usize,
-        best_priority: &mut u8,
-    ) {
-        if dist < *best_dist || (dist == *best_dist && priority < *best_priority) {
-            *best_dist = dist;
-            *best_priority = priority;
-            *best_cmd = Some(candidate.to_string());
-        } else if dist == *best_dist
-            && priority == *best_priority
-            && let Some(ref best) = *best_cmd
-            && candidate.len() < best.len()
-        {
-            *best_cmd = Some(candidate.to_string());
-        }
-    }
-
-    // 1. Check builtins of either kind (priority 0)
+    // 1. Builtins of either kind, except those the shell is told not to run.
     let builtin_count;
     {
+        let disabled = env.options.read().disabled_builtins.clone();
         let sync_guard = env.builtins.read();
         let async_guard = env.async_builtins.read();
-        builtin_count = sync_guard.len() + async_guard.len();
-        for builtin in sync_guard.keys().chain(async_guard.keys()) {
-            let Some(dist) = distance_within(&target, builtin, MAX_SUGGESTION_DISTANCE, &mut rows)
-            else {
-                continue;
-            };
-            update_best(
-                builtin,
-                dist,
-                0,
-                &mut best_cmd,
-                &mut best_dist,
-                &mut best_priority,
-            );
-        }
+        let visible = sync_guard
+            .keys()
+            .chain(async_guard.keys())
+            .filter(|builtin| !disabled.contains(*builtin));
+        builtin_count = visible.clone().count();
+        candidates.extend(visible.map(|builtin| (builtin.clone(), Tier::Builtin)));
     }
 
-    // 2. Check functions (priority 1)
+    // 2. Native and POSIX functions
     let fn_count;
     {
         let fns_guard = env.fns.read();
         fn_count = fns_guard.len();
-        for func in fns_guard.keys() {
-            let Some(dist) = distance_within(&target, func, MAX_SUGGESTION_DISTANCE, &mut rows)
-            else {
-                continue;
-            };
-            update_best(
-                func,
-                dist,
-                1,
-                &mut best_cmd,
-                &mut best_dist,
-                &mut best_priority,
-            );
-        }
+        candidates.extend(
+            fns_guard
+                .keys()
+                .map(|function| (function.clone(), Tier::User)),
+        );
     }
     {
         let posix_fns_guard = env.posix_fns.read();
-        for func in posix_fns_guard.keys() {
-            let Some(dist) = distance_within(&target, func, MAX_SUGGESTION_DISTANCE, &mut rows)
-            else {
-                continue;
-            };
-            update_best(
-                func,
-                dist,
-                1,
-                &mut best_cmd,
-                &mut best_dist,
-                &mut best_priority,
-            );
-        }
+        candidates.extend(
+            posix_fns_guard
+                .keys()
+                .map(|function| (function.clone(), Tier::User)),
+        );
     }
 
-    // 3. Check aliases (priority 2)
+    // 3. Aliases
     let alias_count;
     {
         let reg_guard = env.aliases.read();
         alias_count = reg_guard.len();
-        for alias_name in reg_guard.keys() {
-            let Some(dist) =
-                distance_within(&target, alias_name, MAX_SUGGESTION_DISTANCE, &mut rows)
-            else {
-                continue;
-            };
-            update_best(
-                alias_name,
-                dist,
-                2,
-                &mut best_cmd,
-                &mut best_dist,
-                &mut best_priority,
-            );
-        }
+        candidates.extend(
+            reg_guard
+                .keys()
+                .map(|alias_name| (alias_name.clone(), Tier::User)),
+        );
     }
 
-    // 4. Check executables in PATH (priority 3; use the shell's env.PATH, falling back to global)
+    // 4. Executables in PATH (use the shell's env.PATH, falling back to global)
     let mut path_checked = 0;
     let current_path = env_path
         .map(|p| p.to_string())
@@ -218,22 +182,17 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
                     continue;
                 }
                 path_checked += 1;
-                let Some(dist) =
-                    distance_within(&target, exe_name, MAX_SUGGESTION_DISTANCE, &mut rows)
-                else {
-                    continue;
-                };
-                update_best(
-                    exe_name,
-                    dist,
-                    3,
-                    &mut best_cmd,
-                    &mut best_dist,
-                    &mut best_priority,
-                );
+                candidates.push((exe_name.clone(), Tier::Path));
             }
         }
     }
+
+    let best_cmd = nearest(
+        name,
+        candidates
+            .iter()
+            .map(|(candidate, tier)| (candidate.as_str(), *tier)),
+    );
 
     if std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1") {
         eprintln!(

@@ -47,12 +47,12 @@ const SUGGESTION_MODES: &[Choice] = &[
     Choice {
         value: "blocking",
         aliases: &[],
-        description: "Wait for the suggestion before the next prompt",
+        description: "Wait for confirmation before running the correction",
     },
     Choice {
         value: "deferred",
         aliases: &[],
-        description: "Show the suggestion when it is ready",
+        description: "Report the correction and offer `e` to edit it",
     },
 ];
 
@@ -272,7 +272,7 @@ impl Cli {
         let values: Vec<Val> = arguments.into_iter().map(Val::String).collect();
         let parsed = match FSH.parse(&values) {
             Ok(Invocation::Run(parsed)) => parsed,
-            Ok(Invocation::Help(spec)) => return Err(Exit::Print(spec.help_text())),
+            Ok(Invocation::Help(spec)) => return Err(Exit::Print(spec.help_text_for_stdout())),
             Err(error) => {
                 let shell_error = fshell_core::Diagnostic::from(error);
                 let mut message = shell_error.message().to_string();
@@ -287,7 +287,7 @@ impl Cli {
             }
         };
         if parsed.flag("help") {
-            return Err(Exit::Print(FSH.help_text()));
+            return Err(Exit::Print(FSH.help_text_for_stdout()));
         }
         if parsed.flag("version") {
             return Err(Exit::Print(format!("fsh {}\n", env!("FSH_FULL_VERSION"))));

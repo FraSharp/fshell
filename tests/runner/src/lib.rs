@@ -184,11 +184,22 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "multicall::tests::",
     // A script is trusted only by the SHA-256 digest of its exact text.
     "tests::tests::test_cryptographic_trust_profiles",
+    // How a table's columns are fitted, and the renderer's bounded and natural
+    // widths.
+    "table::tests::",
+    // How a value, a single record, a record table and a listing are written:
+    // the shapes a table gives way through, the size, count and percentage
+    // cells it writes, and the form a listing keeps through the stages after
+    // it.
+    "presentation::tests::",
+    // How help and usage are laid out at a width: the reading order, the
+    // wrapping that never splits a word, and the column a row starts at.
+    "command::tests::",
 ];
 /// The line editor's own models: what a keystroke does to a list whose rows the
 /// widget windows, how a scroll offset is clamped, what a click on the prompt
-/// points at, and how terminal output is highlighted, styled and captured as
-/// text.
+/// points at, how terminal output is highlighted, styled and captured as text,
+/// how text measures and truncates, and what a command's signature hint shows.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "autocomplete::custom::tests::",
     "fixes::",
@@ -199,7 +210,9 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "ftui::click::tests::",
     "ftui::history_explorer::tests::",
     "ftui::render::tests::",
+    "ftui::width::tests::",
     "highlighter::tests::",
+    "hinter::tests::",
     "tui::lens::tests::",
     "tui::components::scrollable_pane::tests::",
 ];
@@ -209,9 +222,17 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
 /// `cli::tests::` too.
 const SHELL_LIBRARY_FAMILIES: &[&str] = &["tests::"];
 
-/// Text operations' character counting and line framing; the frecency database's
-/// ranking, filtering and capacity.
-const BUILTINS_LIBRARY_FAMILIES: &[&str] = &["string_ops::tests::", "cmd::frecency::tests::"];
+/// The record fields each query builtin declares; text operations' character
+/// counting and line framing; the frecency database's ranking, filtering and
+/// capacity.
+const BUILTINS_LIBRARY_FAMILIES: &[&str] = &[
+    "schema::tests::",
+    "string_ops::tests::",
+    "cmd::frecency::tests::",
+    "cmd::fs::tests::",
+    // A command's help rendered from its specification, and when it pages.
+    "help::tests::",
+];
 
 /// The ledger's schema, migration, connection settings and queries.
 const HISTORY_LIBRARY_FAMILIES: &[&str] = &["store::tests::"];

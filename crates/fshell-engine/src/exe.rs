@@ -88,6 +88,11 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Target triple the binary was built for, set by build.rs.
+pub fn target() -> Option<&'static str> {
+    option_env!("FSH_BUILD_TARGET")
+}
+
 /// Build datetime in compact form `YYYYMMDD-HHMM` (UTC), set by build.rs.
 /// Falls back to `None` if the build script did not run (e.g. `cargo check` with no rebuild).
 pub fn build_datetime() -> Option<&'static str> {

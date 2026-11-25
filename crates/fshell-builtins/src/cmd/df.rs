@@ -49,9 +49,11 @@ pub static DF: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Report file system space",
     description: "Reports the size, use and free space of the file system each PATH \
-        is on, or of every mounted one. Read directly it prints a table; in a \
-        pipeline it emits a record per file system with every field, sizes in \
-        bytes, whatever the flags, which only shape the table.",
+        is on, or of every mounted one. At a terminal it shows those records as a \
+        table; read directly (redirected, or in a shell that does not present \
+        records) it prints its own table; in a pipeline it emits a record per file \
+        system with every field, sizes in bytes, whatever the flags, which only \
+        shape the table.",
     signature: Signature {
         flags: &[
             Flag::switch(
@@ -334,7 +336,7 @@ pub async fn df_builtin(
         spaces.into_iter().filter(|space| space.total > 0).collect()
     };
 
-    if env.writes_directly() {
+    if env.writes_directly() && !env.presents_records() {
         crate::utils::write_stdout(&table(&spaces, &parsed).render())?;
     } else {
         for space in &spaces {

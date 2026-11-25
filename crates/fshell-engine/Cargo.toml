@@ -29,6 +29,7 @@ sha2 = { workspace = true }
 csv-core = { workspace = true }
 tempfile = { workspace = true }
 unicode-width = { workspace = true }
+nu-ansi-term = { workspace = true }
 getrandom = { workspace = true }
 regex = { workspace = true }
 bytes = { workspace = true }

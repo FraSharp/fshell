@@ -14,6 +14,11 @@ use std::ffi::{CString, OsStr};
 use std::io::{self, BufWriter, Write};
 use std::os::unix::ffi::OsStrExt;
 
+/// How deep a tree listing descends without `--depth`, and the most levels it
+/// ever descends.
+pub const DEFAULT_TREE_DEPTH: usize = 20;
+pub const MAX_TREE_DEPTH: usize = 128;
+
 fn tree_exclude_matcher(config: &Config) -> io::Result<GlobSet> {
     crate::scan::build_exclude_matcher(&config.tree_exclude)
 }
@@ -136,14 +141,14 @@ where
         ));
     }
 
-    // Default tree depth is bounded (20 levels) to avoid runaway recursion on
+    // Default tree depth is bounded to avoid runaway recursion on
     // pathological/deep structures; users can override with `ls tree --depth N`.
-    let max_depth = config.tree_depth.unwrap_or(20);
+    let max_depth = config.tree_depth.unwrap_or(DEFAULT_TREE_DEPTH);
     let exclude = tree_exclude_matcher(config)?;
-    if max_depth > 128 {
+    if max_depth > MAX_TREE_DEPTH {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "tree depth exceeds the safe maximum of 128",
+            format!("tree depth exceeds the safe maximum of {MAX_TREE_DEPTH}"),
         ));
     }
     let c_path = CString::new(config.path.as_os_str().as_bytes()).map_err(|_| {

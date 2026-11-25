@@ -213,7 +213,7 @@ impl OptionItem {
             OptionItem {
                 key: "suggestion_mode",
                 label: "Suggestion Mode",
-                description: "Interactive suggestion timing in REPL (blocking vs background deferred)",
+                description: "`blocking` asks before running the correction, `deferred` offers `e` to edit it",
                 section: "REPL & Editing",
                 kind: OptionKind::Choice {
                     current: suggestion_mode_str.to_string(),
@@ -249,6 +249,13 @@ impl OptionItem {
                 description: "Suppress warnings when an alias shadows a builtin or executable",
                 section: "REPL & Editing",
                 kind: OptionKind::Bool(opts.quiet_aliases),
+            },
+            OptionItem {
+                key: "welcome",
+                label: "Welcome Banner",
+                description: "Print the gradient fshell banner when an interactive shell starts",
+                section: "REPL & Editing",
+                kind: OptionKind::Bool(opts.welcome),
             },
             // --- Display, Styling & Output ---
             OptionItem {

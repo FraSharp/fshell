@@ -41,6 +41,23 @@ pub fn check_with_bindings(
     walk(pipeline, env, bound).map(|_| ())
 }
 
+/// The fields of the records `pipeline` sends on, when its producer declares
+/// them: what a display needs to write each field the way its kind asks.
+/// `None` when the first stage names no builtin whose fields are known, as a
+/// reader of standard input or a call the shadowed utility answers do.
+pub fn producer_fields(
+    pipeline: &Pipeline,
+    env: &Env,
+) -> Option<&'static [crate::contracts::Field]> {
+    match pipeline.stages.first()? {
+        PipelineStage::CommandCall { name, args, .. } => {
+            let words = literal_words(args, env)?;
+            env.emitted_fields(name, &words)
+        }
+        _ => None,
+    }
+}
+
 /// The record fields after every stage, `None` once they are unknown.
 fn walk(
     pipeline: &Pipeline,
@@ -59,7 +76,7 @@ fn walk(
                 fields = if producer {
                     literal_words(args, env)
                         .and_then(|words| env.emitted_fields(name, &words))
-                        .map(|names| names.iter().map(|name| (*name).to_string()).collect())
+                        .map(|fields| fields.iter().map(|field| field.name.to_string()).collect())
                 } else {
                     None
                 };
@@ -102,7 +119,7 @@ fn walk(
 
 /// The producer's words, when reading them cannot run anything: literals and
 /// bound variables. Anything else leaves the producer's shape unknown.
-fn literal_words(args: &[Expr], env: &Env) -> Option<Vec<Val>> {
+pub(crate) fn literal_words(args: &[Expr], env: &Env) -> Option<Vec<Val>> {
     args.iter()
         .map(|arg| match arg.unpack() {
             Expr::Ident(word) => Some(Val::String(word.clone())),

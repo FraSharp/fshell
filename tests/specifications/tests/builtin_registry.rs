@@ -84,7 +84,7 @@ fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
         let schema = contract.schema.expect("the builtin declares its fields");
         let fields = schema(&words).expect("the words fix the fields");
         assert!(
-            fields.contains(&field),
+            fields.iter().any(|declared| declared.name == field),
             "{name} does not offer {field}: {fields:?}"
         );
     }
@@ -96,8 +96,9 @@ fn a_record_producing_builtin_declares_the_fields_a_downstream_stage_offers() {
         .and_then(|contract| contract.schema)
         .expect("git declares per-subcommand fields");
     let branch = git(&[word("branch")]).expect("git branch has fields");
-    assert!(branch.contains(&"ahead"), "{branch:?}");
-    assert!(!branch.contains(&"path"), "{branch:?}");
+    let names: Vec<&str> = branch.iter().map(|field| field.name).collect();
+    assert!(names.contains(&"ahead"), "{names:?}");
+    assert!(!names.contains(&"path"), "{names:?}");
     assert_eq!(git(&[word("commit")]), None);
 
     // A command whose output is not a fixed record set declares nothing.

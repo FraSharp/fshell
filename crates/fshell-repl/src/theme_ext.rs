@@ -3,39 +3,15 @@
 
 //! Extension traits for converting `ThemeColor` to UI-specific color types.
 //!
-//! These conversions live in fshell-repl because that's where `nu_ansi_term`
-//! and `ratatui` are available. fshell-core's `ThemeColor` stays pure data.
+//! The `nu_ansi_term` half paints the text the engine renders, so it lives in
+//! fshell-engine's presentation module. The `ratatui` half stays in fshell-repl
+//! because the terminal UI is the REPL's. fshell-core's `ThemeColor` stays pure
+//! data.
+
+pub use fshell_engine::presentation::ThemeColorNu;
 
 use fshell_core::theme::ThemeColor;
-use nu_ansi_term::{Color as NuColor, Style};
 use ratatui::style::{Color as RatatuiColor, Modifier, Style as RatatuiStyle};
-
-/// Extension trait for ThemeColor → nu_ansi_term conversions.
-pub trait ThemeColorNu {
-    fn to_nu_color(&self) -> NuColor;
-    fn to_style(&self) -> Style;
-    fn to_style_bold(&self) -> Style;
-    fn to_style_italic(&self) -> Style;
-}
-
-impl ThemeColorNu for ThemeColor {
-    fn to_nu_color(&self) -> NuColor {
-        let (r, g, b) = self.to_rgb();
-        NuColor::Rgb(r, g, b)
-    }
-
-    fn to_style(&self) -> Style {
-        Style::new().fg(self.to_nu_color())
-    }
-
-    fn to_style_bold(&self) -> Style {
-        Style::new().fg(self.to_nu_color()).bold()
-    }
-
-    fn to_style_italic(&self) -> Style {
-        Style::new().fg(self.to_nu_color()).italic()
-    }
-}
 
 /// Extension trait for ThemeColor → ratatui conversions.
 pub trait ThemeColorRatatui {

@@ -11,6 +11,7 @@ mod boundary_serialization;
 mod builtin_registry;
 mod capability_registry;
 mod capability_values;
+mod command_suggestions;
 mod completion_sources;
 mod diagnostics_flow;
 mod evaluation_effects;
@@ -38,6 +39,7 @@ mod shell_integrations;
 mod shell_options;
 mod source_writing;
 mod terminal_output;
+mod welcome_banner;
 mod working_directory;
 
 /// `autotests = false` means Cargo no longer discovers `tests/*.rs` itself.

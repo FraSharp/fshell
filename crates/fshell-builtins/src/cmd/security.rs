@@ -258,8 +258,8 @@ pub static CAPS_AUDIT: CommandSpec = CommandSpec {
             explanation: "The capabilities held, numbered.",
         },
         Example {
-            input: "caps-audit revoke 2",
-            explanation: "Revoke the second one.",
+            input: "caps-audit revoke 1",
+            explanation: "Revoke the capability `caps-audit list` numbers first.",
         },
     ],
     related: &["strict", "caps-profile"],

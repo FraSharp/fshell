@@ -353,18 +353,6 @@ mod tests {
         assert_eq!(suggestion_fn, Some("my_custom_func".to_string()));
     }
 
-    #[test]
-    fn test_deferred_dym_stores_pending() {
-        let env = Env::new();
-        env.register_builtin("cd", Arc::new(|_, _, _, _, _| Ok(())));
-        // get_suggested_command should still find suggestions
-        let suggestion = get_suggested_command("cdd", &env, None);
-        assert_eq!(suggestion, Some("cd".to_string()));
-        // Pending should be empty initially
-        assert!(env.prompt.pending_suggestion.read().is_none());
-        assert!(!env.prompt.suggestion_deferred.load(Ordering::Acquire));
-    }
-
     #[tokio::test]
     async fn test_cryptographic_trust_profiles() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2018,7 +2006,7 @@ mod tests {
             m.insert(ustr("size"), Val::Int(100));
             m
         })];
-        let table = super::render_table(&items);
+        let table = super::render_table(&items, None);
         assert!(table.contains("name"));
         assert!(table.contains("foo"));
         assert!(table.contains("100"));
@@ -2027,7 +2015,20 @@ mod tests {
 
     #[test]
     fn test_render_table_empty() {
-        assert_eq!(super::render_table(&[]), "(no results)");
+        assert_eq!(super::render_table(&[], None), "(no results)");
+    }
+
+    /// A table is fitted to a terminal only as the statement's own output: a
+    /// captured table, or one whose records still feed a later stage, is data
+    /// for that consumer and keeps its natural width.
+    #[test]
+    fn a_table_is_unbounded_outside_the_statement_output() {
+        assert_eq!(crate::eval::table_width_bound(&Env::new()), None);
+
+        let mut captured = Env::new();
+        captured.is_last_stage = true;
+        captured.is_captured = true;
+        assert_eq!(crate::eval::table_width_bound(&captured), None);
     }
 
     #[test]
@@ -2044,7 +2045,7 @@ mod tests {
                 m
             }),
         ];
-        let table = super::render_table(&items);
+        let table = super::render_table(&items, None);
         assert_eq!(table.lines().count(), 4); // header + separator + 2 data rows
     }
 

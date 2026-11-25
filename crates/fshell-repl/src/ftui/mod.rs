@@ -758,6 +758,26 @@ pub async fn run_ftui_repl(
                             text_line_spans.push(Span::styled(hint, theme.status.muted.to_style()));
                         } else {
                             current_hint.clear();
+                            // Shown after the line, never inserted: `current_hint`
+                            // stays empty so Right and Tab cannot accept it.
+                            let last_line = display_text.rsplit('\n').next().unwrap_or("");
+                            let left_offset = if multi_line_count > 1 {
+                                gutter_prefix_width
+                            } else {
+                                left_width
+                            };
+                            let available = usize::from(term_w)
+                                .saturating_sub(left_offset)
+                                .saturating_sub(width::text_width(last_line));
+                            if available > 0
+                                && let Some(signature) =
+                                    hinter.signature_hint(&current_text, current_text.len())
+                            {
+                                text_line_spans.push(Span::styled(
+                                    width::truncate_to_width(&signature, available),
+                                    theme.status.muted.to_style_dim(),
+                                ));
+                            }
                         }
                     } else {
                         current_hint.clear();

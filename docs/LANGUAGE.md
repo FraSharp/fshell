@@ -997,7 +997,7 @@ supported formats:
 - `@msgpack`: binary messagepack encoding
 - `@text`: raw plain text extraction
 - `@csv`: comma-separated values
-- `@table`: terminal ascii/unicode table
+- `@table`: a table of the records framed by `|`, as text
 - `@bar`: terminal horizontal bar chart
 - `@inspect`: the interactive table inspector at a terminal (see `docs/WIDGETS.md`), a table elsewhere
 

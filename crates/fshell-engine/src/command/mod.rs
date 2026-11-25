@@ -12,6 +12,7 @@ mod parse;
 mod usage;
 
 pub use parse::{ArgumentError, ArgumentErrorKind, Arguments, Invocation};
+pub use usage::{DEFAULT_HELP_WIDTH, wrap_lines};
 
 use crate::{InputPreference, contracts::RecordSchema};
 use fshell_core::Val;
@@ -50,6 +51,9 @@ pub struct Contract {
     /// The record fields the command emits, given its arguments, so a
     /// downstream stage can offer them (`ls | filter <TAB>`).
     pub schema: Option<RecordSchema>,
+    /// The form the command's records take at a terminal, given the words it
+    /// was invoked with, as a listing's flags decide its layout.
+    pub presentation: PresentationHint,
 }
 
 impl Contract {
@@ -60,7 +64,14 @@ impl Contract {
         shadows: None,
         word_arguments: false,
         schema: None,
+        presentation: table,
     };
+}
+
+/// The generic record table, for a command that names no presentation of its
+/// own.
+pub const fn table(_words: &[Val]) -> Presentation {
+    Presentation::Table
 }
 
 /// How a command that shares its name with a standard utility divides the
@@ -244,6 +255,21 @@ pub struct Example {
     pub explanation: &'static str,
 }
 
+/// Resolves a command's presentation from the words it was given, as its
+/// flags decide a listing's layout.
+pub type PresentationHint = fn(&[Val]) -> Presentation;
+
+/// How a command presents the records it produces at a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presentation {
+    /// The generic record table.
+    Table,
+    /// A directory listing: a grid, the long form when every record carries
+    /// its details, one entry per line when the words ask for a single
+    /// column, or the indented tree of a walk.
+    Listing { one_per_line: bool, tree: bool },
+}
+
 impl CommandSpec {
     /// The command's name followed by its aliases.
     pub fn names(&self) -> impl Iterator<Item = &'static str> {
@@ -259,6 +285,11 @@ impl CommandSpec {
     }
 
     fn collect_problems(&self, path: &str, problems: &mut Vec<String>) {
+        if self.examples.is_empty() && (self.contract.query || self.contract.schema.is_some()) {
+            problems.push(format!(
+                "{path}: a command with structured output needs an example"
+            ));
+        }
         let signature = &self.signature;
         let mut shorts = Vec::new();
         let mut longs = Vec::new();

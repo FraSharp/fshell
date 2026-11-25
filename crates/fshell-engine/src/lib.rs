@@ -120,6 +120,7 @@ mod function;
 pub mod hooks;
 pub mod job_control;
 pub mod json;
+pub mod locale;
 pub mod multicall;
 mod patterns;
 pub mod profiler;
@@ -875,8 +876,7 @@ pub enum SuggestionMode {
 
 #[derive(Debug, Clone)]
 pub struct PendingSuggestion {
-    pub corrected: String,
-    pub args: Vec<String>,
+    pub command_line: String,
 }
 
 /// Named shell options that control fshell behavior. They are set with
@@ -888,6 +888,9 @@ pub struct ShellOptions {
     pub pipefail: bool,
     pub notify: bool,
     pub status_bar: bool,
+    /// Print the welcome banner when an interactive shell starts.
+    #[serde(default = "welcome_default")]
+    pub welcome: bool,
     pub notify_threshold: u64,
     pub json_auto_parse: bool,
     pub sandbox_mode: String,
@@ -947,6 +950,10 @@ pub struct ShellOptions {
     pub interactive: bool,
 }
 
+fn welcome_default() -> bool {
+    true
+}
+
 impl Default for ShellOptions {
     fn default() -> Self {
         Self {
@@ -957,6 +964,7 @@ impl Default for ShellOptions {
                 std::env::var("FSH_STATUS_BAR").as_deref(),
                 Ok("1") | Ok("true") | Ok("yes") | Ok("ON") | Ok("on")
             ),
+            welcome: true,
             notify_threshold: 10,
             json_auto_parse: true,
             sandbox_mode: "prompt".into(),
@@ -1036,6 +1044,7 @@ shell_bool_options! {
     pipefail,
     notify,
     status_bar,
+    welcome,
     json_auto_parse,
     ascii,
     did_you_mean,
@@ -1238,6 +1247,9 @@ pub struct Env {
     /// the command finishes; see [`Env::take_prompt_customizer_request`].
     prompt_customizer_requested: Arc<AtomicBool>,
     pub is_last_stage: bool,
+    /// A later stage orders this stage's listing by a field other than
+    /// `name`, so the listing is shown long whatever its records carry.
+    pub presents_long: bool,
     /// Where the command this stage runs was written. A failure the stage
     /// records without a location of its own is located there.
     pub stage_span: Option<fshell_core::span::Span>,
@@ -2276,7 +2288,6 @@ impl Env {
                 last_error: Arc::new(RwLock::new(None)),
                 alias_suppressed: Arc::new(AtomicBool::new(false)),
                 pending_suggestion: Arc::new(RwLock::new(None)),
-                suggestion_deferred: Arc::new(AtomicBool::new(false)),
                 edit_suggestion: Arc::new(RwLock::new(None)),
             },
             execution: Arc::new(execution::ExecutionState::new(0)),
@@ -2285,6 +2296,7 @@ impl Env {
             options: Arc::new(RwLock::new(ShellOptions::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            presents_long: false,
             stage_span: None,
             stdio_plan: None,
             confinement: None,
@@ -2430,7 +2442,6 @@ impl Env {
                 last_error: Arc::new(RwLock::new(None)),
                 alias_suppressed: Arc::new(AtomicBool::new(false)),
                 pending_suggestion: Arc::new(RwLock::new(None)),
-                suggestion_deferred: Arc::new(AtomicBool::new(false)),
                 edit_suggestion: Arc::new(RwLock::new(None)),
             },
             execution: Arc::new(execution::ExecutionState::new(0)),
@@ -2439,6 +2450,7 @@ impl Env {
             options: Arc::new(RwLock::new(ShellOptions::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            presents_long: false,
             stage_span: None,
             stdio_plan: None,
             confinement: None,
@@ -2541,6 +2553,7 @@ impl Env {
             options: self.options.clone(),
             prompt_customizer_requested: self.prompt_customizer_requested.clone(),
             is_last_stage: self.is_last_stage,
+            presents_long: self.presents_long,
             stage_span: self.stage_span.clone(),
             stdio_plan: self.stdio_plan.clone(),
             confinement: self.confinement.clone(),
@@ -2727,7 +2740,7 @@ impl Env {
         spec: &crate::command::CommandSpec,
         output: PipeSender,
     ) -> Result<(), Diagnostic> {
-        let text = spec.help_text();
+        let text = spec.help_text_for_stdout();
         if self.writes_directly() {
             use std::io::Write;
             return match std::io::stdout().lock().write_all(text.as_bytes()) {
@@ -2790,6 +2803,13 @@ impl Env {
         !self.is_captured && self.is_last_stage
     }
 
+    /// Whether records written directly at the shell's standard output are
+    /// rendered for the person reading them, rather than written as the bytes
+    /// the command produced ([`crate::presentation::to_person`]).
+    pub fn presents_records(&self) -> bool {
+        self.writes_directly() && crate::presentation::to_person(self)
+    }
+
     /// Whether the builtin `name` declines this invocation in favour of the
     /// standard utility it shadows, which must exist on the shell's PATH: the
     /// builtin does not implement the arguments, they read standard input and
@@ -2810,7 +2830,11 @@ impl Env {
     /// when it starts a pipeline with `args`: `None` when no builtin with a
     /// schema runs (an alias, a function or the shadowed utility takes the
     /// call) or its schema leaves the shape open.
-    pub fn emitted_fields(&self, name: &str, args: &[Val]) -> Option<&'static [&'static str]> {
+    pub fn emitted_fields(
+        &self,
+        name: &str,
+        args: &[Val],
+    ) -> Option<&'static [crate::contracts::Field]> {
         let schema = self.builtin_contract(name)?.schema?;
         let args = self.builtin_arguments(name, args.to_vec());
         if let Some(spec) = self.command_spec(name)
@@ -3960,13 +3984,14 @@ pub mod command;
 pub mod compat;
 pub mod contracts;
 pub mod csv;
-pub use contracts::InputPreference;
+pub use contracts::{Field, InputPreference, Kind};
 pub mod eval;
 pub mod glob;
 pub mod handoff;
 pub mod jobs;
 pub mod ordering;
 pub mod pipeline;
+pub mod presentation;
 pub mod shape;
 pub mod suggestions;
 pub mod table;
@@ -3990,6 +4015,7 @@ pub use suggestions::{get_suggested_command, is_script_trusted, parse_json_value
 
 pub(crate) use eval::{
     PATH_CACHE, expand_alias_with_args, render_bar_chart, render_table, run_boundary_operator,
+    table_width_bound,
 };
 
 impl Env {

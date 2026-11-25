@@ -38,6 +38,27 @@ fn a_pipe_gets_the_compact_form() -> io::Result<()> {
 }
 
 #[test]
+fn a_missing_command_through_a_pipe_is_one_plain_line() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    // A near miss with "did you mean" left enabled: the suggestion belongs to
+    // an interactive terminal and must not reach a pipe.
+    let output = fixture
+        .command(shell_executable()?)
+        .args(["--no-color", "--native", "-c", "echoo hi"])
+        .run()
+        .map_err(io::Error::other)?;
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert_eq!(
+        stderr(&output),
+        "<command-line>:1:1: error[FSH-EXEC-001]: echoo: command not found\n",
+        "{output:?}"
+    );
+    assert!(!output.capture.stderr.contains(&0x1b), "{output:?}");
+    assert!(!stderr(&output).contains("did you mean"), "{output:?}");
+    fixture.close()
+}
+
+#[test]
 fn an_explicit_human_format_draws_the_frame() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = run(

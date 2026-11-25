@@ -6,7 +6,10 @@ use fshell_core::{Expr, Parser, Pipeline, Stmt, Val};
 use fshell_engine::{EngineError, Env, collect_pipeline, shape};
 
 const LS: &[&str] = &[
+    "directory",
+    "inode",
     "name",
+    "depth",
     "type",
     "size",
     "last_modified",
@@ -244,4 +247,76 @@ async fn every_producer_emits_only_the_fields_it_declares() {
             }
         }
     }
+}
+
+/// A display writes each field of the records a pipeline emits the way the
+/// producer's declared kind says, so the fields and their kinds come from the
+/// same declaration the shape check reads.
+#[test]
+fn a_producer_hands_a_display_the_kinds_of_its_fields() {
+    let env = environment();
+    let kinds = |source: &str| -> Option<Vec<(&'static str, fshell_engine::Kind)>> {
+        shape::producer_fields(&pipeline(source), &env).map(|fields| {
+            fields
+                .iter()
+                .map(|field| (field.name, field.kind))
+                .collect()
+        })
+    };
+
+    let ls = kinds("ls -a").expect("ls declares its fields");
+    assert!(ls.contains(&("size", fshell_engine::Kind::Bytes)), "{ls:?}");
+    assert!(
+        ls.contains(&("last_modified", fshell_engine::Kind::DateTime)),
+        "{ls:?}"
+    );
+    assert!(
+        ls.contains(&("is_symlink", fshell_engine::Kind::Bool)),
+        "{ls:?}"
+    );
+
+    let ps = kinds("ps | sort cpu desc | limit 5").expect("ps declares its fields");
+    assert!(
+        ps.contains(&("rss", fshell_engine::Kind::Kibibytes)),
+        "{ps:?}"
+    );
+    assert!(
+        ps.contains(&("cpu", fshell_engine::Kind::Percent)),
+        "{ps:?}"
+    );
+    assert!(ps.contains(&("pid", fshell_engine::Kind::Count)), "{ps:?}");
+
+    let df = kinds("df").expect("df declares its fields");
+    assert!(
+        df.contains(&("use_percent", fshell_engine::Kind::CapacityPercent)),
+        "{df:?}"
+    );
+    assert!(
+        df.contains(&("inode_percent", fshell_engine::Kind::CapacityPercent)),
+        "{df:?}"
+    );
+
+    // The words choose the subcommand, and with it the fields.
+    let status = kinds("git status").expect("git status declares its fields");
+    assert!(
+        status.contains(&("path", fshell_engine::Kind::Path)),
+        "{status:?}"
+    );
+    let log = kinds("git log 3").expect("git log declares its fields");
+    assert!(
+        log.contains(&("time", fshell_engine::Kind::DateTime)),
+        "{log:?}"
+    );
+
+    // Nothing declares the fields of a reader, a utility that answers, or a
+    // word only running something could produce.
+    assert_eq!(kinds("cat | map anything"), None);
+    assert_eq!(kinds("git commit"), None);
+    assert_eq!(kinds("git $(echo status)"), None);
+    let shadowed = environment();
+    shadowed.fns.write().insert("ls".into(), Default::default());
+    assert_eq!(
+        shape::producer_fields(&pipeline("ls"), &shadowed).map(<[fshell_engine::Field]>::len),
+        None
+    );
 }

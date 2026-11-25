@@ -102,10 +102,12 @@ pub static DU: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Measure the disk space paths use",
     description: "Walks each PATH, the current directory by default, and reports \
-        the space each directory and the files under it occupy. Read directly it \
-        prints the utility's `SIZE<TAB>PATH` lines; in a pipeline it emits a record \
-        per path with `size` and `own` in bytes. A path that cannot be read is \
-        reported and the command fails once the rest are measured.",
+        the space each directory and the files under it occupy. At a terminal it \
+        shows those records as a table; read directly (redirected, or in a shell \
+        that does not present records) it prints the utility's `SIZE<TAB>PATH` \
+        lines; in a pipeline it emits a record per path with `size` and `own` in \
+        bytes. A path that cannot be read is reported and the command fails once \
+        the rest are measured.",
     signature: Signature {
         flags: &[
             Flag::switch(
@@ -345,7 +347,7 @@ pub async fn du_builtin(
         }
     }
 
-    if env.writes_directly() {
+    if env.writes_directly() && !env.presents_records() {
         crate::utils::write_stdout(&render_text(&roots, &measured, parsed.units, parsed.total))?;
     } else {
         for (root, usage) in roots.iter().zip(&measured) {

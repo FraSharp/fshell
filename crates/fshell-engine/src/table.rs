@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-//! Layout of records as a terminal table, shared by the REPL's display and
-//! the `@table` operator so both lay out the same data the same way.
+//! Layout primitives shared by the two tables the shell draws from records:
+//! the record table it presents a person and the text the `@table` operator
+//! serializes.
 //!
-//! A table row is one terminal line: every cell is reduced to a single line,
-//! measured in display columns, and the columns are fitted to the width the
-//! table may occupy.
+//! What they share is here: a table row is one terminal line, every cell is
+//! reduced to a single line ([`cell_text`]) and measured in display columns
+//! ([`width`]), text is cut to its column ending in [`ELLIPSIS`] ([`truncate`]),
+//! and the columns are fitted to the width the table may occupy
+//! ([`fit_columns`]) — the widest giving way first down to a floor, then the
+//! rightmost columns dropped with [`ELLIPSIS`] standing in for them.
+//!
+//! They differ in everything the primitives do not decide. `@table` is a
+//! serialization operator: its header is the field's name, each cell the
+//! value's own text whatever the field holds, its frame is `|` on every line,
+//! and it is neither coloured nor captioned. The presented record table writes
+//! each cell the way the field's kind says, in a box, a ruled table or the
+//! stacked values of a record too wide for its terminal, coloured and closed by
+//! the caption of what it lists. See `docs/PIPELINES.md`.
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -114,6 +126,17 @@ pub fn fit_columns(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::render_table;
+    use fshell_core::{FxIndexMap, Val};
+    use ustr::ustr;
+
+    fn record(fields: &[(&str, Val)]) -> Val {
+        let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
+        for (name, value) in fields {
+            map.insert(ustr(name), value.clone());
+        }
+        Val::Map(map)
+    }
 
     #[test]
     fn a_cell_is_one_line_without_control_characters() {
@@ -157,5 +180,59 @@ mod tests {
     #[test]
     fn a_lone_column_shrinks_below_its_floor() {
         assert_eq!(fit_columns(&[40], &[20], 8, 2), vec![8]);
+    }
+
+    #[test]
+    fn an_unbounded_table_keeps_every_cell_whole() {
+        let cell = "x".repeat(200);
+        let items = vec![record(&[
+            ("name", Val::String(cell.clone())),
+            ("size", Val::Int(1)),
+        ])];
+
+        let table = render_table(&items, None);
+
+        assert_eq!(
+            table,
+            format!(
+                "| {header:<width$} | size |\n|{rule}|{size_rule}|\n| {cell} | 1    |\n",
+                header = "name",
+                width = cell.len(),
+                rule = "-".repeat(cell.len() + 2),
+                size_rule = "-".repeat(6),
+                cell = cell,
+            )
+        );
+        assert!(!table.contains(ELLIPSIS));
+    }
+
+    #[test]
+    fn a_terminal_bound_truncates_cells_and_marks_the_columns_it_drops() {
+        let cell = "x".repeat(40);
+        let items = vec![record(&[
+            ("a", Val::String(cell.clone())),
+            ("b", Val::String(cell.clone())),
+            ("c", Val::String(cell)),
+        ])];
+
+        let table = render_table(&items, Some(20));
+        let cut = format!("{}{ELLIPSIS}", "x".repeat(11));
+
+        assert_eq!(
+            table,
+            format!(
+                "| {header:<width$} | {ELLIPSIS} |\n|{rule}|---|\n| {cut} | {ELLIPSIS} |\n",
+                header = "a",
+                width = 12,
+                rule = "-".repeat(14),
+                cut = cut,
+            )
+        );
+    }
+
+    #[test]
+    fn an_empty_stream_has_no_table() {
+        assert_eq!(render_table(&[], None), "(no results)");
+        assert_eq!(render_table(&[], Some(20)), "(no results)");
     }
 }

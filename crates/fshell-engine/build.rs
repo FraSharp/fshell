@@ -9,6 +9,10 @@ fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     println!("cargo:rerun-if-env-changed=FSH_BUILD_DATETIME");
+    println!("cargo:rerun-if-env-changed=TARGET");
+    if let Ok(target) = std::env::var("TARGET") {
+        println!("cargo:rustc-env=FSH_BUILD_TARGET={target}");
+    }
 
     if let Ok(override_dt) = std::env::var("FSH_BUILD_DATETIME") {
         let full = format!(

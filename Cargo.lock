@@ -1310,6 +1310,7 @@ dependencies = [
  "indexmap",
  "libc",
  "notify",
+ "nu-ansi-term",
  "proptest",
  "regex",
  "rmp-serde",

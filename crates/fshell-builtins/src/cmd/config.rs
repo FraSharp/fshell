@@ -115,6 +115,7 @@ pub fn setopt_builtin(
             ("did_you_mean", opts.did_you_mean),
             ("confirm_destructive", opts.confirm_destructive),
             ("sandbox_all", opts.sandbox_all),
+            ("welcome    ", opts.welcome),
         ] {
             out.push_str(&format!("{name} {}\n", on_off(on)));
         }

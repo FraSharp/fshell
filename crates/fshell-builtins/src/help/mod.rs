@@ -5,8 +5,8 @@ use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::span::Span;
 use fshell_engine::command::{
-    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature,
-    Value, ValueKind,
+    Arguments, Choice, CommandSpec, Contract, DEFAULT_HELP_WIDTH, Example, Flag, FlagValue,
+    Positional, Signature, Value, ValueKind, wrap_lines,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use std::io::Write;
@@ -96,48 +96,61 @@ fn entries_of(env: &Env, category: HelpCategory) -> Vec<Entry> {
 
 // Rendering
 
-/// Horizontal rule used in rendered help output.
-const RULE: &str = "────────────────────────────────────────────────";
-
 /// Full detail view: `help <name> -v`. A command's is its specification's.
 pub fn render_full(entry: Entry, color: bool) -> String {
+    render_full_at(entry, color, DEFAULT_HELP_WIDTH)
+}
+
+/// [`render_full`] wrapped at `width` columns.
+pub fn render_full_at(entry: Entry, color: bool, width: usize) -> String {
     let topic = match entry {
-        Entry::Command(spec) => return spec.help_text(),
+        Entry::Command(spec) => return spec.help_text_at(width),
         Entry::Topic(topic) => topic,
     };
     let mut buf = String::new();
 
     // Title bar
-    buf.push_str(&green(RULE, color));
+    let rule = "─".repeat(width);
+    buf.push_str(&green(&rule, color));
     buf.push('\n');
-    buf.push_str("  ");
-    buf.push_str(&cyan(&format!("{} — {}", topic.name, topic.summary), color));
-    buf.push('\n');
-    buf.push_str(&green(RULE, color));
+    for line in wrap_lines(
+        "  ",
+        &format!("{} — {}", topic.name, topic.summary),
+        2,
+        width,
+    ) {
+        buf.push_str(&cyan(&line, color));
+        buf.push('\n');
+    }
+    buf.push_str(&green(&rule, color));
     buf.push('\n');
 
     // Category tag
-    buf.push_str("  ");
-    buf.push_str(&dim(topic.category.label(), color));
-    buf.push('\n');
+    for line in wrap_lines("  ", topic.category.label(), 2, width) {
+        buf.push_str(&dim(&line, color));
+        buf.push('\n');
+    }
     buf.push('\n');
 
     // Syntax
     if !topic.syntax.is_empty() {
         buf.push_str(&yellow("SYNTAX", color));
         buf.push('\n');
-        buf.push_str("  ");
-        buf.push_str(topic.syntax);
-        buf.push_str("\n\n");
+        for line in wrap_lines("  ", topic.syntax, 2, width) {
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        buf.push('\n');
     }
 
     // Description
     buf.push_str(&yellow("DESCRIPTION", color));
     buf.push('\n');
-    for line in topic.description.lines() {
-        buf.push_str("  ");
-        buf.push_str(line);
-        buf.push('\n');
+    if !topic.description.is_empty() {
+        for line in wrap_lines("  ", topic.description.trim_end(), 2, width) {
+            buf.push_str(&line);
+            buf.push('\n');
+        }
     }
     buf.push('\n');
 
@@ -146,12 +159,14 @@ pub fn render_full(entry: Entry, color: bool) -> String {
         buf.push_str(&yellow("EXAMPLES", color));
         buf.push('\n');
         for ex in topic.examples {
-            buf.push_str("  ");
-            buf.push_str(&cyan(ex.input, color));
-            buf.push('\n');
-            buf.push_str("    ");
-            buf.push_str(&dim(ex.explanation, color));
-            buf.push('\n');
+            for line in wrap_lines("  ", ex.input, 4, width) {
+                buf.push_str(&cyan(&line, color));
+                buf.push('\n');
+            }
+            for line in wrap_lines("    ", ex.explanation, 4, width) {
+                buf.push_str(&dim(&line, color));
+                buf.push('\n');
+            }
         }
         buf.push('\n');
     }
@@ -160,10 +175,11 @@ pub fn render_full(entry: Entry, color: bool) -> String {
     if !topic.related.is_empty() {
         buf.push_str(&yellow("RELATED", color));
         buf.push('\n');
-        buf.push_str("  ");
-        let related: Vec<String> = topic.related.iter().map(|r| cyan(r, color)).collect();
-        buf.push_str(&related.join(", "));
-        buf.push_str("\n\n");
+        for line in wrap_lines("  ", &topic.related.join(", "), 2, width) {
+            buf.push_str(&cyan(&line, color));
+            buf.push('\n');
+        }
+        buf.push('\n');
     }
 
     buf
@@ -192,9 +208,14 @@ pub fn render_names_only(env: &Env) -> String {
 
 /// All entries in full: `help --all`
 pub fn render_all(env: &Env, color: bool) -> String {
+    render_all_at(env, color, DEFAULT_HELP_WIDTH)
+}
+
+/// [`render_all`] wrapped at `width` columns.
+pub fn render_all_at(env: &Env, color: bool, width: usize) -> String {
     let mut buf = String::new();
     for entry in entries(env) {
-        buf.push_str(&render_full(entry, color));
+        buf.push_str(&render_full_at(entry, color, width));
         if matches!(entry, Entry::Command(_)) {
             buf.push('\n');
         }
@@ -204,6 +225,11 @@ pub fn render_all(env: &Env, color: bool) -> String {
 
 /// Examples-only for an entry: `help <name> --examples`
 pub fn render_examples(entry: Entry, color: bool) -> String {
+    render_examples_at(entry, color, DEFAULT_HELP_WIDTH)
+}
+
+/// [`render_examples`] wrapped at `width` columns.
+pub fn render_examples_at(entry: Entry, color: bool, width: usize) -> String {
     let mut buf = String::new();
     buf.push_str(&cyan(
         &format!("{} — {}", entry.name(), entry.summary()),
@@ -211,8 +237,14 @@ pub fn render_examples(entry: Entry, color: bool) -> String {
     ));
     buf.push('\n');
     for ex in entry.examples() {
-        buf.push_str(&format!("  {}\n", cyan(ex.input, color)));
-        buf.push_str(&format!("    {}\n", dim(ex.explanation, color)));
+        for line in wrap_lines("  ", ex.input, 4, width) {
+            buf.push_str(&cyan(&line, color));
+            buf.push('\n');
+        }
+        for line in wrap_lines("    ", ex.explanation, 4, width) {
+            buf.push_str(&dim(&line, color));
+            buf.push('\n');
+        }
     }
     buf
 }
@@ -301,8 +333,13 @@ pub fn category_from_str(s: &str) -> Option<HelpCategory> {
 /// Compact card view: `help <name>` (without -v). A command's is its
 /// specification's.
 pub fn render_compact(entry: Entry, color: bool) -> String {
+    render_compact_at(entry, color, DEFAULT_HELP_WIDTH)
+}
+
+/// [`render_compact`] with a command's help wrapped at `width` columns.
+pub fn render_compact_at(entry: Entry, color: bool, width: usize) -> String {
     let topic = match entry {
-        Entry::Command(spec) => return spec.help_text(),
+        Entry::Command(spec) => return spec.help_text_at(width),
         Entry::Topic(topic) => topic,
     };
     let mut buf = String::new();
@@ -402,15 +439,17 @@ pub fn render_search_results(env: &Env, text: &str, color: bool) -> (String, boo
 
 // Terminal detection & pager
 
-fn terminal_height() -> u16 {
-    if let Ok((_, h)) = fshell_terminal::size() {
-        h
+/// The columns and rows help is laid out for: the terminal it is printed to,
+/// or a plain document's when it is not a terminal.
+fn help_frame() -> (usize, usize) {
+    if fshell_engine::is_stdout_a_tty() {
+        fshell_engine::presentation::stdout_size()
     } else {
-        24
+        (DEFAULT_HELP_WIDTH, 24)
     }
 }
 
-fn needs_pager(text: &str, in_rx: &Option<PipeStream>, env: &Env) -> bool {
+fn needs_pager(text: &str, in_rx: &Option<PipeStream>, env: &Env, height: usize) -> bool {
     if !fshell_engine::is_interactive_terminal()
         || !fshell_engine::term_supports_ui()
         || !fshell_engine::is_stdout_a_tty()
@@ -421,7 +460,6 @@ fn needs_pager(text: &str, in_rx: &Option<PipeStream>, env: &Env) -> bool {
         return false;
     }
     let line_count = text.lines().count() + 1;
-    let height = terminal_height() as usize;
     line_count > height.saturating_sub(3)
 }
 
@@ -665,8 +703,9 @@ pub fn help_builtin(
 
     let unknown =
         |name: &str| format!("No help entry for '{name}'. Try 'help' for available topics.\n");
+    let (width, height) = help_frame();
     let help_text = if flags.all {
-        render_all(env, color)
+        render_all_at(env, color, width)
     } else if flags.topics {
         match flags.category {
             Some(category) => entries_of(env, category)
@@ -693,12 +732,18 @@ pub fn help_builtin(
         render_search_results(env, search_text, color).0
     } else if let Some(ref name) = flags.topic {
         if flags.examples {
-            find(env, name).map_or_else(|| unknown(name), |entry| render_examples(entry, color))
+            find(env, name).map_or_else(
+                || unknown(name),
+                |entry| render_examples_at(entry, color, width),
+            )
         } else if flags.verbose {
-            find(env, name).map_or_else(|| unknown(name), |entry| render_full(entry, color))
+            find(env, name).map_or_else(
+                || unknown(name),
+                |entry| render_full_at(entry, color, width),
+            )
         } else {
             match find(env, name) {
-                Some(entry) => render_compact(entry, color),
+                Some(entry) => render_compact_at(entry, color, width),
                 None => match category_from_str(name) {
                     Some(category) => render_category_topics(env, category, color),
                     None => {
@@ -718,8 +763,8 @@ pub fn help_builtin(
         render_category_index(env, color)
     };
 
-    // Decide on pager vs direct output
-    if needs_pager(&help_text, &_in_rx, env) {
+    // Decide on pager vs direct output, from the text and width that are printed.
+    if needs_pager(&help_text, &_in_rx, env, height) {
         pipe_to_pager(&help_text);
         drop(tx);
     } else {
@@ -769,6 +814,19 @@ mod tests {
         let names: Vec<&str> = matches.iter().map(|entry| entry.name()).collect();
         assert!(names.contains(&"filter"), "Should contain 'filter'");
         assert_eq!(names[0], "filter");
+    }
+
+    #[test]
+    fn a_topic_is_wrapped_to_the_width_it_is_given() {
+        let env = registered();
+        let entry = find(&env, "filter").unwrap();
+        for width in [40, 80] {
+            let rendered = render_full_at(entry, false, width);
+            assert!(!rendered.contains('\x1b'), "{rendered}");
+            for line in rendered.lines() {
+                assert!(line.chars().count() <= width, "{line:?} in:\n{rendered}");
+            }
+        }
     }
 
     #[test]
@@ -842,6 +900,6 @@ mod tests {
     fn test_needs_pager_in_test_mode() {
         let env = Env::new();
         let long_text = "line\n".repeat(100);
-        assert!(!needs_pager(&long_text, &None, &env));
+        assert!(!needs_pager(&long_text, &None, &env, 24));
     }
 }

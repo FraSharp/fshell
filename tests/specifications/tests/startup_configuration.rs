@@ -149,6 +149,27 @@ fn an_option_saved_at_its_default_leaves_the_file() -> io::Result<()> {
 }
 
 #[test]
+fn saving_the_welcome_option_off_writes_it_and_saving_the_default_removes_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    assert_output(
+        &fsh(&fixture, &["--native", "-c", "unsetopt --save welcome"])?,
+        0,
+        "",
+        "",
+    );
+    assert_eq!(settings(&fixture)?, "[options]\nwelcome = false\n");
+
+    assert_output(
+        &fsh(&fixture, &["--native", "-c", "setopt --save welcome"])?,
+        0,
+        "",
+        "",
+    );
+    assert_eq!(settings(&fixture)?, "");
+    fixture.close()
+}
+
+#[test]
 fn an_option_of_one_session_cannot_be_saved() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     for program in [

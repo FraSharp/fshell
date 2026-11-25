@@ -60,10 +60,9 @@ pub fn init_session_logger() {
     });
 }
 
-use ustr::ustr;
-
 pub mod alias_expansion;
 pub mod autocomplete;
+pub mod banner;
 pub mod config_tui;
 pub mod format;
 pub mod ftui;
@@ -998,6 +997,8 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         init_done.notify_one();
     }
 
+    banner::print(&env, is_interactive);
+
     // FTUI is the interactive REPL path
     let first_prompt_span = env.trace.span(
         env.trace_context,
@@ -1407,6 +1408,14 @@ async fn leave(env: &Env, code: i32) -> Result<(), ()> {
     Err(())
 }
 
+/// Show the records a pipeline produced: the engine's rendering, or the values
+/// themselves when no person is reading.
+async fn display_pipeline_records(pipeline: &fshell_core::Pipeline, rows: Vec<Val>, env: &Env) {
+    if let Err(error) = print_records_async(pipeline.clone(), rows, env.clone()).await {
+        crate::output::report_formatter_error(env, error);
+    }
+}
+
 async fn handle_line_generic_inner(
     env: &Env,
     line: &str,
@@ -1507,9 +1516,8 @@ async fn handle_line_generic_inner(
         serde_json::Map::new(),
     );
     let line_trimmed = line.trim();
-    let mut dym_substitution: Option<String> = None;
 
-    // DYM deferred: intercept 'd' to run suggested command or 'e' to edit
+    // DYM deferred: intercept `e` to edit the suggested command.
     {
         // Clear any stale FTUI edit suggestion from a prior call
         *env.prompt.edit_suggestion.write() = None;
@@ -1524,9 +1532,7 @@ async fn handle_line_generic_inner(
                     None
                 }
             });
-            let is_d = first_token == "d";
-            let is_e = first_token == "e";
-            if (is_d || is_e)
+            if first_token == "e"
                 && env.get_builtin(first_token).is_none()
                 && !env.fns.read().contains_key(first_token)
                 && !fshell_engine::is_external_command_at(
@@ -1537,28 +1543,13 @@ async fn handle_line_generic_inner(
                 && !first_token.contains('/')
                 && !std::path::Path::new(first_token).exists()
             {
-                let mut pending = env.prompt.pending_suggestion.write();
-                if let Some(pdym) = pending.take() {
-                    if is_e {
-                        let suggestion = format!("{} {}", pdym.corrected, pdym.args.join(" "))
-                            .trim()
-                            .to_string();
-                        // FTUI mode: store suggestion for the caller to pick up
-                        *env.prompt.edit_suggestion.write() = Some(suggestion);
-                        if let Some(span) = prep_span.take() {
-                            span.finish(fshell_engine::trace::SpanOutcome::Ok);
-                        }
-                        return Ok(());
-                    } else {
-                        let rest = line_trimmed.split_once(char::is_whitespace).map(|x| x.1);
-                        dym_substitution = Some(if let Some(user_args) = rest {
-                            format!("{} {}", pdym.corrected, user_args)
-                        } else if !pdym.args.is_empty() {
-                            format!("{} {}", pdym.corrected, pdym.args.join(" "))
-                        } else {
-                            pdym.corrected
-                        });
+                if let Some(pdym) = env.prompt.pending_suggestion.write().take() {
+                    // FTUI mode: store suggestion for the caller to pick up
+                    *env.prompt.edit_suggestion.write() = Some(pdym.command_line);
+                    if let Some(span) = prep_span.take() {
+                        span.finish(fshell_engine::trace::SpanOutcome::Ok);
                     }
+                    return Ok(());
                 }
             } else {
                 env.prompt.pending_suggestion.write().take();
@@ -1569,7 +1560,6 @@ async fn handle_line_generic_inner(
     if let Some(span) = prep_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
     }
-    let line_trimmed: &str = dym_substitution.as_deref().unwrap_or(line_trimmed);
 
     // Fish-style alias expansion: pre-resolve aliases in command position so
     // the parser sees the full command and execute_pipeline takes the fast
@@ -1807,25 +1797,7 @@ async fn handle_line_generic_inner(
                             let output_item_count = output.item_count;
                             let output_byte_count = output.byte_count;
                             if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Map(_))) {
-                                let has_permissions = vals.iter().any(|v| {
-                                    matches!(v, Val::Map(map) if map.contains_key(&ustr("permissions")))
-                                });
-                                let has_name_key = vals.iter().any(|v| {
-                                    matches!(v, Val::Map(map) if map.contains_key(&ustr("name")))
-                                });
-                                let theme = env.active_theme();
-                                if pipeline.stages.len() == 1 && !has_permissions && has_name_key {
-                                    print_compact_names(&vals, &theme);
-                                } else {
-                                    if let Err(error) = print_value_beautifully_async(
-                                        Val::List(vals),
-                                        theme.clone(),
-                                    )
-                                    .await
-                                    {
-                                        crate::output::report_formatter_error(env, error);
-                                    }
-                                }
+                                display_pipeline_records(pipeline, vals, env).await;
                             }
                             // `$?` is what the pipeline reported. A stage can
                             // print an error without the executor recording a
@@ -1833,11 +1805,7 @@ async fn handle_line_generic_inner(
                             // fails, and a clean run keeps the status it
                             // returned instead of being flattened to zero.
                             let last_ec = env.exit_code();
-                            let reported_error = has_errors
-                                || env
-                                    .prompt
-                                    .suggestion_deferred
-                                    .swap(false, Ordering::Acquire);
+                            let reported_error = has_errors;
                             exit_code = Some(if reported_error && last_ec == 0 {
                                 1
                             } else {
@@ -1862,12 +1830,22 @@ async fn handle_line_generic_inner(
                                             if line_trimmed.len() > 5 {
                                                 println!("{} =", line_trimmed);
                                             }
-                                            let theme = env.active_theme();
-                                            if let Err(error) =
-                                                print_value_beautifully_async(val, theme.clone())
-                                                    .await
-                                            {
-                                                crate::output::report_formatter_error(env, error);
+                                            if fshell_engine::presentation::to_person(env) {
+                                                let theme = env.active_theme();
+                                                if let Err(error) = print_value_beautifully_async(
+                                                    val,
+                                                    None,
+                                                    theme.clone(),
+                                                    env.render_settings(),
+                                                )
+                                                .await
+                                                {
+                                                    crate::output::report_formatter_error(
+                                                        env, error,
+                                                    );
+                                                }
+                                            } else {
+                                                println!("{}", fshell_engine::external_text(&val));
                                             }
                                         } else {
                                             let theme = env.active_theme();
@@ -2080,20 +2058,7 @@ fn repl_display_stmt<'a>(
                     let vals = output.rows;
                     let has_errors = output.has_errors;
                     if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Map(_))) {
-                        let has_permissions = vals.iter().any(|v| {
-                            matches!(v, Val::Map(map)
-                                if map.contains_key(&ustr("permissions")))
-                        });
-                        let theme = env.active_theme();
-                        if pipeline.stages.len() == 1 && !has_permissions {
-                            print_compact_names(&vals, &theme);
-                        } else {
-                            if let Err(error) =
-                                print_value_beautifully_async(Val::List(vals), theme.clone()).await
-                            {
-                                crate::output::report_formatter_error(env, error);
-                            }
-                        }
+                        display_pipeline_records(pipeline, vals, env).await;
                     }
                     let last_ec = env.exit_code();
                     let exit_code = if has_errors && pipefail && last_ec == 0 {

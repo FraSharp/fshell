@@ -33,6 +33,7 @@ fn every_kind_of_option_reads_back_what_it_was_set_to() {
         ("error_format", text("compact")),
         ("error_color", text("always")),
         ("ascii", Val::Bool(true)),
+        ("welcome", Val::Bool(false)),
         ("suggestion_mode", text("blocking")),
         ("clear_on_reload", text("never")),
         ("session_restore", text("auto")),

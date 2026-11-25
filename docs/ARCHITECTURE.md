@@ -92,7 +92,7 @@ fshell-core, fshell-disk, fshell-git, fshell-search, fshell-tty   (none)
 | `fshell-sandbox` | landlock (Linux) and SBPL (macOS) confinement for external commands | `libc` |
 | `fshell-semantic` | the shell-independent semantic action layer | `serde` |
 | `fshell-ls` | directory listing, file colours, metadata formatting, tree layout | `rayon` |
-| `fshell-engine` | evaluator, pipeline executor, reactive streams, `Env`, CSV and command specifications | `tokio`, `notify`, `csv-core` |
+| `fshell-engine` | evaluator, pipeline executor, reactive streams, `Env`, CSV and command specifications, and the terminal presentation of values | `tokio`, `notify`, `csv-core`, `nu-ansi-term` |
 | `fshell-history` | the command ledger: SQLite schema, recording, queries and stats | `rusqlite` |
 | `fshell-bridge` | external commands: resolution, launch, confinement and byte streams | `tokio` |
 | `fshell-builtins` | the built-in commands registered into `Env` | `ratatui`, `nucleo-matcher` |
@@ -295,7 +295,7 @@ when executing a command stage in a pipeline, resolution follows this order:
 
 ### stage execution
 
-before a pipeline that produces its own input starts, `shape::check` (`crates/fshell-engine/src/shape.rs`) follows the fields the producer's contract schema declares through the stages and rejects a stage naming a field none of its records carry (`FSH-PIPE-004`). completion reads the same inference (`shape::output_fields`).
+before a pipeline that produces its own input starts, `shape::check` (`crates/fshell-engine/src/shape.rs`) follows the fields the producer's contract schema declares through the stages and rejects a stage naming a field none of its records carry (`FSH-PIPE-004`). completion reads the same inference (`shape::output_fields`). a declared field also carries a `Kind` (`crates/fshell-engine/src/contracts.rs`), and the engine's display resolves the schema of the pipeline it writes (`shape::producer_fields`) into the kinds each cell is written with (`presentation::write_records`), so what a value means decides how it is written rather than what its field happens to be called.
 
 a redirection that writes to a file calls `undo::preserve` (`crates/fshell-engine/src/undo.rs`) before opening it, in both engines. the REPL and `-c` bracket each command line with `undo::begin_step`/`finish_step`; a child shell joins its parent's step through the handoff's `undo_step`, and the shell that began the step seals it with each file's state at the end, which `undo` checks before restoring.
 
@@ -313,7 +313,7 @@ when a stage that reads bytes follows one that produces records, the stage edge 
 - `@msgpack`: writes binary MessagePack streams.
 - `@text`: writes the plain text of each value.
 - `@csv`: emits comma-separated rows.
-- `@table`: formats records as Unicode/ASCII terminal tables.
+- `@table`: serializes records as a table framed by `|`, a text form rather than the table a person is shown.
 - `@bar`: renders terminal horizontal distribution charts.
 - `@inspect`: opens the interactive table inspector at a terminal, and a table elsewhere.
 
@@ -385,13 +385,13 @@ the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, D
 registers the shell's built-in commands: navigation and listing, the record queries (`ls`, `ps`, `du`, `df`, `git`, `history`, `doctor`), the structured text tools (`json`, `csv`, `diff`, `string`), and the capability, sandbox and replace commands. a builtin registered with a `CommandSpec` (`fshell_engine::command`) has its arguments parsed by the spec's signature before its handler runs, and the same spec is its help and its contract.
 
 ### fshell-bridge
-handles external subprocess execution, process IO pipes, argument globbing, and the "did you mean?" command suggestion engine.
+handles external subprocess execution, process IO pipes, argument globbing, and the "install it with ..." lookup for a program `PATH` lacks; the "did you mean?" ranking lives in `crates/fshell-engine/src/suggestions.rs` and the prompt that uses it in the engine's pipeline.
 
 ### fshell-posix
 contains the POSIX grammar lexer, parser, and interpreter that operates directly on `fshell_engine::Env`.
 
 ### fshell-ls
-high-performance file listing library. inspects filesystem metadata, queries `fshell-git` for repo status, formats human-readable file sizes, and renders tree or grid layouts.
+high-performance file listing library. inspects filesystem metadata, queries `fshell-git` for repo status, formats human-readable file sizes, and renders the column grid, long, one-per-line and tree layouts a listing writes when its output is not presented from records.
 
 ### fshell-git
 fshell-owned Git domain API backed by gitoxide. Repository discovery, objects,

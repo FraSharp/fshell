@@ -22,10 +22,13 @@ pub(crate) struct OutputSummary {
 pub(crate) async fn run(pipeline: &Pipeline, env: &Env) -> OutputSummary {
     let (tx, mut rx) = fshell_engine::pipe_channel(fshell_engine::pipeline_channel_size(env));
     let producer_env = env.clone();
-    let pipeline = pipeline.clone();
+    let display_pipeline = pipeline.clone();
+    let producer_pipeline = pipeline.clone();
     let producer = tokio::spawn(async move {
         let tx_error = tx.clone();
-        if let Err(error) = fshell_engine::execute_pipeline(&pipeline, &producer_env, tx).await {
+        if let Err(error) =
+            fshell_engine::execute_pipeline(&producer_pipeline, &producer_env, tx).await
+        {
             let _ = fshell_engine::send_with_backpressure(
                 &producer_env,
                 &tx_error,
@@ -39,7 +42,14 @@ pub(crate) async fn run(pipeline: &Pipeline, env: &Env) -> OutputSummary {
     let result = if let Some(first) = rx.recv().await {
         let worker_env = env.clone();
         tokio::task::spawn_blocking(move || {
-            drain(rx, first, &worker_env, io::stdout(), io::stderr())
+            drain(
+                rx,
+                first,
+                &display_pipeline,
+                &worker_env,
+                io::stdout(),
+                io::stderr(),
+            )
         })
         .await
         .map_err(|error| error.to_string())
@@ -71,11 +81,14 @@ pub(crate) async fn run(pipeline: &Pipeline, env: &Env) -> OutputSummary {
 fn drain<W: Write, E: Write>(
     mut rx: mpsc::Receiver<PipelinePayload>,
     first: PipelinePayload,
+    pipeline: &Pipeline,
     env: &Env,
     output: W,
     mut errors: E,
 ) -> io::Result<OutputSummary> {
     let theme = env.active_theme();
+    let settings = env.render_settings();
+    let person = fshell_engine::presentation::to_person(env);
     let mut output = BufWriter::with_capacity(64 * 1024, output);
     let mut summary = OutputSummary::default();
     let mut table_only = true;
@@ -85,23 +98,24 @@ fn drain<W: Write, E: Write>(
         match payload {
             PipelinePayload::Data(value) => {
                 summary.item_count = summary.item_count.saturating_add(1);
-                if table_only && matches!(&*value, Val::Map(_)) {
+                if matches!(&*value, Val::Map(_)) {
                     summary.rows.push(Arc::unwrap_or_clone(value));
                 } else {
-                    if table_only {
-                        table_only = false;
-                        for row in summary.rows.drain(..) {
-                            crate::format::write_item_streaming(&mut output, &row, &theme)?;
+                    table_only = false;
+                    flush_rows(&mut output, pipeline, &mut summary.rows, env, person)?;
+                    if person {
+                        if matches!(&*value, Val::List(_)) {
+                            // Lists may open the fullscreen pager. Flush
+                            // buffered records before it takes terminal
+                            // ownership.
+                            output.flush()?;
+                            crate::format::print_value_beautifully(&value, None, &theme, &settings);
+                            fshell_tty::mark_cursor_state_unknown();
+                        } else {
+                            fshell_engine::presentation::write_value(&mut output, &value, env)?;
                         }
-                    }
-                    if matches!(&*value, Val::List(_)) {
-                        // Lists may open the fullscreen pager. Flush buffered
-                        // records before it takes terminal ownership.
-                        output.flush()?;
-                        crate::format::print_item_streaming(&value, &theme);
-                        fshell_tty::mark_cursor_state_unknown();
                     } else {
-                        crate::format::write_item_streaming(&mut output, &value, &theme)?;
+                        write_faithful(&mut output, &value)?;
                     }
                     last_stdout_byte = match &*value {
                         Val::Blob(bytes) => bytes.last().copied().or(last_stdout_byte),
@@ -111,16 +125,15 @@ fn drain<W: Write, E: Write>(
             }
             PipelinePayload::Bytes(bytes) => {
                 summary.byte_count = summary.byte_count.saturating_add(bytes.len());
-                if table_only {
-                    table_only = false;
-                    for row in summary.rows.drain(..) {
-                        crate::format::write_item_streaming(&mut output, &row, &theme)?;
-                    }
-                }
+                table_only = false;
+                flush_rows(&mut output, pipeline, &mut summary.rows, env, person)?;
                 output.write_all(&bytes)?;
                 last_stdout_byte = bytes.last().copied().or(last_stdout_byte);
             }
             PipelinePayload::Control(control) => {
+                // A report must not interleave with a table: the buffered
+                // records go out first.
+                flush_rows(&mut output, pipeline, &mut summary.rows, env, person)?;
                 output.flush()?;
                 match control {
                     fshell_engine::ControlPayload::Stderr(fshell_engine::StderrPayload::Bytes(
@@ -163,11 +176,52 @@ fn drain<W: Write, E: Write>(
             Err(mpsc::error::TryRecvError::Disconnected) => None,
         };
     }
+    // A pipeline that wrote nothing but records leaves them to the caller: it
+    // shows them with the pipeline's own aggregate formatting and remembers
+    // them as the last result.
+    if !table_only {
+        flush_rows(&mut output, pipeline, &mut summary.rows, env, person)?;
+    }
     output.flush()?;
     if let Some(byte) = last_stdout_byte {
         fshell_tty::mark_cursor_state_unknown_for_stdout_output(&[byte]);
     }
     Ok(summary)
+}
+
+/// Write a run of records the display buffered: one table for a person, the
+/// values themselves otherwise.
+fn flush_rows<W: Write>(
+    output: &mut W,
+    pipeline: &Pipeline,
+    rows: &mut Vec<Val>,
+    env: &Env,
+    person: bool,
+) -> io::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    if person {
+        fshell_engine::presentation::write_records(output, pipeline, rows, env)?;
+    } else {
+        for row in rows.iter() {
+            write_faithful(output, row)?;
+        }
+    }
+    rows.clear();
+    Ok(())
+}
+
+/// A value as the bytes the engine writes when no person is reading: a blob as
+/// its bytes, everything else as its external text and a newline.
+fn write_faithful(writer: &mut impl Write, value: &Val) -> io::Result<()> {
+    match value {
+        Val::Blob(bytes) => writer.write_all(bytes),
+        other => {
+            writer.write_all(fshell_engine::external_text(other).as_bytes())?;
+            writer.write_all(b"\n")
+        }
+    }
 }
 
 fn write_stderr_record(writer: &mut impl Write, text: &str) -> io::Result<()> {
@@ -192,16 +246,28 @@ pub(crate) fn report_formatter_error(env: &Env, error: impl std::fmt::Display) {
 mod tests {
     use super::*;
 
+    /// The display with a captured environment, so the faithful path is what
+    /// the test observes whatever terminal runs it.
     fn collect(payloads: Vec<PipelinePayload>) -> (OutputSummary, Vec<u8>, Vec<u8>) {
         let (tx, mut rx) = mpsc::channel(payloads.len().max(1));
         for payload in payloads {
             tx.try_send(payload).unwrap();
         }
         drop(tx);
+        let mut env = Env::new();
+        env.is_captured = true;
         let mut output = Vec::new();
         let mut errors = Vec::new();
         let summary = match rx.blocking_recv() {
-            Some(first) => drain(rx, first, &Env::new(), &mut output, &mut errors).unwrap(),
+            Some(first) => drain(
+                rx,
+                first,
+                &Pipeline::new(Vec::new()),
+                &env,
+                &mut output,
+                &mut errors,
+            )
+            .unwrap(),
             None => OutputSummary::default(),
         };
         (summary, output, errors)
@@ -260,10 +326,13 @@ mod tests {
             bytes: Vec::new(),
             written,
         };
+        let mut env = Env::new();
+        env.is_captured = true;
         drain(
             rx,
             PipelinePayload::Bytes(b"early".as_slice().into()),
-            &Env::new(),
+            &Pipeline::new(Vec::new()),
+            &env,
             &mut output,
             Vec::new(),
         )
@@ -301,7 +370,6 @@ mod tests {
             PipelinePayload::Data(Arc::new(Val::String("tail".into()))),
         ]);
         assert!(summary.rows.is_empty());
-        assert!(output.ends_with(b"tail\n"));
-        assert!(output.starts_with(b"{ "));
+        assert_eq!(output, b"{}\ntail\n");
     }
 }

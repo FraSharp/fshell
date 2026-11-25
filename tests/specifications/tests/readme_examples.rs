@@ -3,7 +3,8 @@
 
 //! The examples in `README.md`, executed.
 //!
-//! Every block in the README that runs a command is pinned here, so the prose
+//! Every block in the README that runs a command through `-c` is pinned here,
+//! and an interactive-only block by the pty specifications, so the prose
 //! cannot describe a pipeline the shell does not run or an output it does not
 //! print. Where the README quotes output that depends on this repository's own
 //! files or history, the fixture rebuilds the same shape and the test pins the
@@ -584,7 +585,7 @@ error[FSH-PIPE-004]: no record reaching this stage has a field `sise`
 1 │ ls | sort sise
   │           ━━━━
   │
-  ╰ note: the records carry `name`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
+  ╰ note: the records carry `directory`, `inode`, `name`, `depth`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
 help: did you mean `size`?
   ╭╴
 1 - ls | sort sise

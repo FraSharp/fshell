@@ -52,7 +52,7 @@ ps | filter cpu > 20.0 | sort cpu desc | @table                      # list the 
 
 ### built-in commands that emit records
 
-the common commands are built in. when their output goes into a pipeline they send records instead of formatted text; at the terminal they print the usual output.
+the common commands are built in. when their output goes into a pipeline they send records instead of formatted text; at a terminal the shell draws those records — a listing's grid or long form, or the record table — from the same values.
 
 | command | what it emits |
 |---|---|
@@ -80,7 +80,7 @@ error[FSH-PIPE-004]: no record reaching this stage has a field `sise`
 1 │ ls | sort sise
   │           ━━━━
   │
-  ╰ note: the records carry `name`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
+  ╰ note: the records carry `directory`, `inode`, `name`, `depth`, `type`, `size`, `last_modified`, `permissions`, `git_status`, `is_executable`, `is_symlink`
 help: did you mean `size`?
   ╭╴
 1 - ls | sort sise
@@ -172,6 +172,7 @@ every 5s { ps | sort cpu desc | limit 10 | @table }
 
 - **completion menu:** <kbd>Tab</kbd> opens a fuzzy, multi-column menu for files, commands, flags, variables, jobs and fields.
 - **suggestions:** grey text from your history and the filesystem while you type; <kbd>Right</kbd> accepts it.
+- **welcome banner:** a locale-aware wordmark at start-up, with an ASCII fallback; `unsetopt --save welcome` keeps it off.
 - **history:** <kbd>Ctrl+R</kbd> searches inline and <kbd>Alt+H</kbd> opens a full-screen explorer. `history` is also a command, so `history --exit 1 --limit 10` lists your last ten failed commands as records.
 - **alias expansion:** an alias expands when you type the space after it, so you see the real command before running it. one <kbd>Backspace</kbd> turns it back into the alias.
 - **git prompt:** branch, changes and ahead/behind, read from the repository without running `git status`.
@@ -189,12 +190,18 @@ the keybindings and widgets are documented in [docs/WIDGETS.md](docs/WIDGETS.md)
 
 ### did you mean
 
-in the interactive shell, a mistyped command gets a suggestion you can run or edit straight away:
+in the interactive shell, a mistyped command is reported like any other failure, and the correction can be edited straight away:
 
 ```console
 $ gti status
-gti: command not found
-help: did you mean `git status`? press `d` to run it, `e` to edit it
+error[FSH-EXEC-001]: gti: command not found
+  ╭▸ <repl:1>:1:1
+  │
+1 │ gti status
+  │ ━━━━━━━━━━
+  │
+  ╰ help: did you mean `git`?
+press `e` to edit `git status`
 ```
 
 ### errors you can read

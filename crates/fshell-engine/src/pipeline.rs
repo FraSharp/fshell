@@ -10,6 +10,7 @@ use crate::{
     PipeSender, PipeStream, PipelinePayload, StderrPayload, SuggestionMode, cmp_vals, eval_expr,
     eval_expr_flow, eval_stmt, expand_alias_with_args, get_suggested_command,
     pipeline_channel_size, render_bar_chart, render_table, run_boundary_operator,
+    table_width_bound,
 };
 use fshell_core::diagnostic::Diagnostic;
 use fshell_core::lock::{Mutex, RwLock};
@@ -76,6 +77,143 @@ async fn expand_words(args: &[Expr], env: &Env) -> Result<Vec<Val>, Diagnostic> 
     }
 }
 
+/// The expansion of the alias `name`, when dispatch would expand it: an alias
+/// that shadows a builtin or a function does not.
+fn expandable_alias(env: &Env, name: &str) -> Option<String> {
+    if env.prompt.alias_suppressed.load(Ordering::Relaxed) {
+        return None;
+    }
+    let expansion = env.get_alias(name)?;
+    if env.get_builtin(name).is_some() || function_exists(env, name) {
+        return None;
+    }
+    Some(expansion)
+}
+
+/// One alias expansion to run as a pipeline stage.
+struct AliasStage {
+    name: String,
+    expansion: String,
+    extra_args: Vec<Val>,
+    env: Env,
+    out_tx: PipeSender,
+    input: Option<PipeStream>,
+    cancel_tx: tokio::sync::watch::Sender<bool>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+}
+
+/// Clears the alias-expansion suppression when the expansion ends, however it
+/// ends: a parse or evaluation error must not disable aliases for the session.
+struct AliasSuppressed(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for AliasSuppressed {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Run an alias expansion as one pipeline stage: the expansion re-parses and
+/// evaluates in the caller's environment, forwarding the stage's input to its
+/// first command and its output to the rest of the pipeline.
+async fn run_alias_stage(stage: AliasStage) {
+    let AliasStage {
+        name,
+        expansion,
+        extra_args,
+        env,
+        out_tx,
+        input,
+        cancel_tx,
+        cancel_rx,
+    } = stage;
+    if *cancel_rx.borrow() {
+        return;
+    }
+    // Suppress alias expansion during recursive eval to prevent infinite recursion.
+    env.prompt.alias_suppressed.store(true, Ordering::Relaxed);
+    let _suppressed = AliasSuppressed(env.prompt.alias_suppressed.clone());
+    let full_src = expand_alias_with_args(&expansion, &extra_args);
+    // Forward piped input by executing the expansion in the same pipeline
+    // executor used by the outer command. The first pipeline statement
+    // consumes the receiver; later statements in a multi-statement alias have
+    // no implicit stdin.
+    let mut alias_input = input;
+    let mut parser = fshell_core::Parser::new(&full_src).with_source(std::sync::Arc::new(
+        fshell_core::span::SourceFile::alias(&name, full_src.as_str()),
+    ));
+    let stmts = match parser.parse_statements() {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = out_tx
+                .send(PipelinePayload::diagnostic(Diagnostic::engine(
+                    fshell_core::diagnostic::ErrorCode::PipelineError,
+                    format!("alias '{name}' expansion error: {e}"),
+                )))
+                .await;
+            return;
+        }
+    };
+    for stmt in stmts {
+        if let Stmt::Expr(expr) = stmt.unpack() {
+            match expr.unpack() {
+                Expr::Pipeline(pipeline) | Expr::InlinePipeline(pipeline) => {
+                    let handle = tokio::spawn(execute_pipeline_owned_with_input_and_cancellation(
+                        pipeline.clone(),
+                        env.clone(),
+                        out_tx.clone(),
+                        alias_input.take(),
+                        cancel_tx.clone(),
+                        cancel_rx.clone(),
+                    ));
+                    match handle.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            let _ = out_tx.send(PipelinePayload::diagnostic(error)).await;
+                            return;
+                        }
+                        Err(join_error) => {
+                            let _ = out_tx
+                                .send(PipelinePayload::diagnostic(Diagnostic::engine(
+                                    fshell_core::diagnostic::ErrorCode::PipelineError,
+                                    format!("alias '{name}' pipeline task failed: {join_error}"),
+                                )))
+                                .await;
+                            return;
+                        }
+                    }
+                }
+                _ => match eval_expr(expr, &env).await {
+                    Ok(Val::List(items)) => {
+                        for item in items {
+                            if out_tx
+                                .send(PipelinePayload::Data(Arc::new(item)))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(other) if other != Val::Null => {
+                        let _ = out_tx.send(PipelinePayload::Data(Arc::new(other))).await;
+                    }
+                    Err(e) => {
+                        let _ = out_tx.send(PipelinePayload::diagnostic(e)).await;
+                        return;
+                    }
+                    _ => {}
+                },
+            }
+        } else {
+            if let Err(e) = eval_stmt(&stmt, &env, false).await {
+                let _ = out_tx.send(PipelinePayload::diagnostic(e)).await;
+                return;
+            }
+        }
+    }
+    drop(cancel_tx);
+}
+
 /// The names a record expression reads, each with its interned field key.
 fn record_names(expr: &Expr) -> Vec<(String, ustr::Ustr)> {
     referenced_idents(expr)
@@ -138,6 +276,26 @@ fn resolves_to_command(env: &Env, name: &str) -> bool {
         crate::line::command_kind(name, env),
         crate::line::CommandKind::Missing
     ) || (name.contains('/') && env.resolve_path(name).exists())
+}
+
+/// The command a confirmation would run, with each word quoted so the line
+/// reads back as the same words it was built from.
+pub fn quoted_command_line(name: &str, args: &[String]) -> String {
+    std::iter::once(name)
+        .chain(args.iter().map(String::as_str))
+        .map(|word| {
+            if !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_./-:,+@%^".contains(c))
+            {
+                word.to_string()
+            } else {
+                format!("'{}'", word.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Build the per-record local scope for `filter`/`map`, chained onto the
@@ -1433,6 +1591,7 @@ async fn execute_pipeline_inner(
         return Ok(());
     }
     let stages = build_pipeline_plan(pipeline, env).await?;
+    let presents_long = crate::presentation::orders_listing_long(pipeline, env);
     // A multi-stage foreground pipeline is one terminal job. Every external
     // process launched by its stages shares this context, and its final owner
     // returns the terminal after all stage tasks have joined.
@@ -1570,6 +1729,7 @@ async fn execute_pipeline_inner(
             .span(env.trace_context, "pipeline.stage", env.trace_mode, attrs);
         let (stage_tx, mut stage_rx) = crate::pipe_channel(pipeline_channel_size(env));
         let mut env_clone = env.clone();
+        env_clone.presents_long = presents_long;
         env_clone.pipeline_job = stage_pipeline_job.clone();
         // Every command records into its own slot. A redirection route belongs
         // to the command it follows; only the route after the last command is
@@ -1772,139 +1932,23 @@ async fn execute_pipeline_inner(
                     // Skip aliases that shadow a builtin, user function, or
                     // variable — they would just cause confusion or infinite
                     // recursion through eval_expr → collect_pipeline.
-                    if !env_clone.prompt.alias_suppressed.load(Ordering::Relaxed)
-                        && let Some(expansion) = env_clone.get_alias(&name)
-                        && env_clone.get_builtin(&name).is_none()
-                        && !function_exists(&env_clone, &name)
-                    {
-                        let env_for_alias = env_clone.clone();
-                        let out_tx_alias = out_tx.clone();
-                        let in_rx_alias = current_rx;
-                        let cancel_alias = cancel_rx.clone();
-                        let cancel_tx_alias = cancel_tx.clone();
-
+                    if let Some(expansion) = expandable_alias(&env_clone, &name) {
                         // Evaluate extra args so variables are resolved before
                         // we serialize them back into source form.
                         let mut extra_args = Vec::new();
                         for arg in args {
                             extra_args.push(eval_expr(&arg, &env_clone).await?);
                         }
-
-                        spawn_stage!(async move {
-                            if *cancel_alias.borrow() {
-                                return;
-                            }
-                            // Suppress alias expansion during recursive eval to prevent infinite recursion.
-                            env_for_alias
-                                .prompt
-                                .alias_suppressed
-                                .store(true, Ordering::Relaxed);
-                            let full_src = expand_alias_with_args(&expansion, &extra_args);
-                            // Forward piped input by executing the expansion in
-                            // the same pipeline executor used by the outer
-                            // command. The first pipeline statement consumes
-                            // the receiver; later statements in a multi-
-                            // statement alias have no implicit stdin.
-                            let mut alias_input = in_rx_alias;
-                            let mut parser = fshell_core::Parser::new(&full_src).with_source(
-                                std::sync::Arc::new(fshell_core::span::SourceFile::alias(
-                                    &name,
-                                    full_src.as_str(),
-                                )),
-                            );
-                            let stmts = match parser.parse_statements() {
-                                Ok(s) => s,
-                                Err(e) => {
-                                    let _ = out_tx_alias
-                                        .send(PipelinePayload::diagnostic(Diagnostic::engine(
-                                            fshell_core::diagnostic::ErrorCode::PipelineError,
-                                            format!("alias '{name}' expansion error: {e}"),
-                                        )))
-                                        .await;
-                                    return;
-                                }
-                            };
-                            for stmt in stmts {
-                                if let Stmt::Expr(expr) = stmt.unpack() {
-                                    match expr.unpack() {
-                                        Expr::Pipeline(pipeline)
-                                        | Expr::InlinePipeline(pipeline) => {
-                                            let pipeline_clone = pipeline.clone();
-                                            let env_exec = env_for_alias.clone();
-                                            let out_tx_exec = out_tx_alias.clone();
-                                            let handle = tokio::spawn(
-                                                execute_pipeline_owned_with_input_and_cancellation(
-                                                    pipeline_clone,
-                                                    env_exec,
-                                                    out_tx_exec,
-                                                    alias_input.take(),
-                                                    cancel_tx_alias.clone(),
-                                                    cancel_alias.clone(),
-                                                ),
-                                            );
-                                            match handle.await {
-                                                Ok(Ok(())) => {}
-                                                Ok(Err(error)) => {
-                                                    let _ = out_tx_alias
-                                                        .send(PipelinePayload::diagnostic(error))
-                                                        .await;
-                                                    return;
-                                                }
-                                                Err(join_error) => {
-                                                    let _ = out_tx_alias
-                                                        .send(PipelinePayload::diagnostic(
-                                                            Diagnostic::engine(
-                                                                fshell_core::diagnostic::ErrorCode::PipelineError,
-                                                                format!(
-                                                                    "alias '{name}' pipeline task failed: {join_error}"
-                                                                ),
-                                                            ),
-                                                        ))
-                                                        .await;
-                                                    return;
-                                                }
-                                            }
-                                        }
-                                        _ => match eval_expr(expr, &env_for_alias).await {
-                                            Ok(Val::List(items)) => {
-                                                for item in items {
-                                                    if out_tx_alias
-                                                        .send(PipelinePayload::Data(Arc::new(item)))
-                                                        .await
-                                                        .is_err()
-                                                    {
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                            Ok(other) if other != Val::Null => {
-                                                let _ = out_tx_alias
-                                                    .send(PipelinePayload::Data(Arc::new(other)))
-                                                    .await;
-                                            }
-                                            Err(e) => {
-                                                let _ = out_tx_alias
-                                                    .send(PipelinePayload::diagnostic(e))
-                                                    .await;
-                                                return;
-                                            }
-                                            _ => {}
-                                        },
-                                    }
-                                } else {
-                                    if let Err(e) = eval_stmt(&stmt, &env_for_alias, false).await {
-                                        let _ =
-                                            out_tx_alias.send(PipelinePayload::diagnostic(e)).await;
-                                        return;
-                                    }
-                                }
-                            }
-                            env_for_alias
-                                .prompt
-                                .alias_suppressed
-                                .store(false, Ordering::Relaxed);
-                            drop(cancel_tx_alias);
-                        });
+                        spawn_stage!(run_alias_stage(AliasStage {
+                            name,
+                            expansion,
+                            extra_args,
+                            env: env_clone,
+                            out_tx,
+                            input: current_rx.take(),
+                            cancel_tx: cancel_tx.clone(),
+                            cancel_rx: cancel_rx.clone(),
+                        }));
                     } else {
                         // Alias shadows builtin/function — surface a diagnostic unless silenced.
                         if !env_clone.options.read().quiet_aliases
@@ -1960,68 +2004,15 @@ async fn execute_pipeline_inner(
                             }
                         }
 
-                        let evaluated_args = env_clone.builtin_arguments(
-                            &name,
-                            expand_command_args(&args, &env_clone).await?,
-                        );
-                        // A builtin shadowing a standard utility hands the
-                        // utility every invocation it does not implement.
-                        let builtin_declines = env_clone.builtin_declines(
-                            &name,
-                            &evaluated_args,
-                            current_rx.is_some(),
-                        );
-                        // The invocation that actually runs decides the input
-                        // representation: the builtin's contract, or bytes for
-                        // the utility it hands a declined call to.
-                        let input = if builtin_declines {
-                            crate::InputPreference::Bytes
-                        } else {
-                            env_clone.command_input_preference(&name)
-                        };
-                        let current_rx = current_rx.map(|rx| adapt_input(rx, input, &env_clone));
-                        // Helper to restore env values after command execution
-                        fn restore_inline_env(
-                            env: &Env,
-                            saved_env: Vec<(ustr::Ustr, Option<Val>)>,
-                            saved_top: Vec<(String, Option<Val>)>,
-                        ) {
-                            {
-                                let mut vars = env.vars.write(); // Restore env map entries
-                                if let Some(Val::Map(map)) = vars.get_mut("env") {
-                                    for (key, orig_val) in saved_env {
-                                        match orig_val {
-                                            Some(v) => {
-                                                map.insert(key, v);
-                                            }
-                                            None => {
-                                                map.swap_remove(&key);
-                                            }
-                                        }
-                                    }
-                                }
-                                // Restore top-level entries
-                                for (key, orig_val) in saved_top {
-                                    match orig_val {
-                                        Some(v) => {
-                                            vars.insert(key, v);
-                                        }
-                                        None => {
-                                            vars.remove(&key);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
                         let mut name = name;
+                        let mut corrected = false;
                         let is_interactive = unsafe {
                             current_rx.is_none()
                                 && is_last
                                 && libc::isatty(0) == 1
                                 && crate::is_stdout_a_tty()
                         };
-
+                        let raw_args = expand_command_args(&args, &env_clone).await?;
                         let cnf_debug = std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1");
                         if is_interactive && env_clone.options.read().did_you_mean {
                             let env_path = Some(env_clone.vars.read()).and_then(|vars| {
@@ -2066,14 +2057,29 @@ async fn execute_pipeline_inner(
                                     get_suggested_command(&name, &env_clone, env_path.as_deref())
                             {
                                 use std::io::Write;
+                                let arg_strs: Vec<String> =
+                                    raw_args.iter().map(|v| v.to_text()).collect();
+                                let command_line = quoted_command_line(&corr, &arg_strs);
+                                let diagnostic =
+                                    Diagnostic::command_not_found(&name, Some(span.clone()))
+                                        .with_suggestion(format!("`{corr}`"));
+                                // A policy that allows the code, or a `try --status`
+                                // that catches command failures, owns the report.
+                                let silent = env_clone.classify(&diagnostic).suppressed
+                                    || env_clone.catch_command_failures;
+                                let report_failure = |env: &Env| {
+                                    env.record_stage_failure(diagnostic.clone());
+                                    env.record_diagnostic(&diagnostic);
+                                    env.report_stage_error_code(127);
+                                    env.set_exit_code(127);
+                                };
+                                if !silent {
+                                    env_clone.render_diagnostic(&diagnostic);
+                                }
                                 let suggestion_mode = env_clone.options.read().suggestion_mode;
                                 match suggestion_mode {
-                                    SuggestionMode::Blocking => {
-                                        eprintln!(
-                                            "{}: command not found\n\x1b[1;36mhelp\x1b[0m: did you mean `{}`? [y/N]",
-                                            name, corr
-                                        );
-                                        eprint!("> ");
+                                    SuggestionMode::Blocking if !silent => {
+                                        eprint!("run `{command_line}`? [y/N] > ");
                                         let _ = std::io::stderr().flush();
                                         let mut ans = String::new();
                                         'read: loop {
@@ -2086,7 +2092,7 @@ async fn execute_pipeline_inner(
                                                     .job_control
                                                     .sigint_pending
                                                     .store(false, Ordering::SeqCst);
-                                                env_clone.report_stage_error_code(127);
+                                                report_failure(&env_clone);
                                                 return join_pipeline_stages(
                                                     stage_tasks,
                                                     env,
@@ -2124,51 +2130,100 @@ async fn execute_pipeline_inner(
                                         let choice = ans.trim().to_lowercase();
                                         if choice == "y" || choice == "yes" {
                                             name = corr;
+                                            corrected = true;
+                                        } else {
+                                            // The report above is the failure; running the
+                                            // missing name would report it a second time.
+                                            report_failure(&env_clone);
+                                            return join_pipeline_stages(
+                                                stage_tasks,
+                                                env,
+                                                pipeline_job.as_ref(),
+                                            )
+                                            .await;
                                         }
                                     }
-                                    SuggestionMode::Deferred => {
-                                        let arg_strs: Vec<String> =
-                                            evaluated_args.iter().map(|v| v.to_text()).collect();
-                                        let full_suggestion = if arg_strs.is_empty() {
-                                            corr.clone()
-                                        } else {
-                                            let quoted: Vec<String> = arg_strs
-                                                .iter()
-                                                .map(|s| {
-                                                    if s.contains(' ')
-                                                        || s.contains('\'')
-                                                        || s.contains('"')
-                                                        || s.is_empty()
-                                                    {
-                                                        let escaped = s.replace('\'', "'\\''");
-                                                        format!("'{}'", escaped)
-                                                    } else {
-                                                        s.clone()
-                                                    }
-                                                })
-                                                .collect();
-                                            format!("{} {}", corr, quoted.join(" "))
-                                        };
-                                        eprintln!(
-                                            "{}: command not found\n\x1b[1;36mhelp\x1b[0m: did you mean `{}`? press `d` to run it, `e` to edit it",
-                                            name, full_suggestion
-                                        );
-                                        env_clone.report_stage_error_code(127);
-                                        *env_clone.prompt.pending_suggestion.write() =
-                                            Some(PendingSuggestion {
-                                                corrected: corr,
-                                                args: arg_strs,
-                                            });
-                                        env_clone
-                                            .prompt
-                                            .suggestion_deferred
-                                            .store(true, Ordering::Release);
+                                    SuggestionMode::Blocking => {
+                                        report_failure(&env_clone);
                                         return join_pipeline_stages(
                                             stage_tasks,
                                             env,
                                             pipeline_job.as_ref(),
                                         )
                                         .await;
+                                    }
+                                    SuggestionMode::Deferred if !silent => {
+                                        eprintln!("press `e` to edit `{command_line}`");
+                                        report_failure(&env_clone);
+                                        *env_clone.prompt.pending_suggestion.write() =
+                                            Some(PendingSuggestion { command_line });
+                                        return join_pipeline_stages(
+                                            stage_tasks,
+                                            env,
+                                            pipeline_job.as_ref(),
+                                        )
+                                        .await;
+                                    }
+                                    SuggestionMode::Deferred => {
+                                        report_failure(&env_clone);
+                                        return join_pipeline_stages(
+                                            stage_tasks,
+                                            env,
+                                            pipeline_job.as_ref(),
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+
+                        let evaluated_args = env_clone.builtin_arguments(&name, raw_args);
+                        // A builtin shadowing a standard utility hands the
+                        // utility every invocation it does not implement.
+                        let builtin_declines = env_clone.builtin_declines(
+                            &name,
+                            &evaluated_args,
+                            current_rx.is_some(),
+                        );
+                        // The invocation that actually runs decides the input
+                        // representation: the builtin's contract, or bytes for
+                        // the utility it hands a declined call to.
+                        let input = if builtin_declines {
+                            crate::InputPreference::Bytes
+                        } else {
+                            env_clone.command_input_preference(&name)
+                        };
+                        let mut current_rx =
+                            current_rx.map(|rx| adapt_input(rx, input, &env_clone));
+                        // Helper to restore env values after command execution
+                        fn restore_inline_env(
+                            env: &Env,
+                            saved_env: Vec<(ustr::Ustr, Option<Val>)>,
+                            saved_top: Vec<(String, Option<Val>)>,
+                        ) {
+                            {
+                                let mut vars = env.vars.write(); // Restore env map entries
+                                if let Some(Val::Map(map)) = vars.get_mut("env") {
+                                    for (key, orig_val) in saved_env {
+                                        match orig_val {
+                                            Some(v) => {
+                                                map.insert(key, v);
+                                            }
+                                            None => {
+                                                map.swap_remove(&key);
+                                            }
+                                        }
+                                    }
+                                }
+                                // Restore top-level entries
+                                for (key, orig_val) in saved_top {
+                                    match orig_val {
+                                        Some(v) => {
+                                            vars.insert(key, v);
+                                        }
+                                        None => {
+                                            vars.remove(&key);
+                                        }
                                     }
                                 }
                             }
@@ -2185,7 +2240,31 @@ async fn execute_pipeline_inner(
                         // Native functions are looked up in one read, so the
                         // body captured is the one found.
                         let user_fn = env_clone.fns.read().get(&name).cloned();
-                        if let Some(handler) = posix_fn_handler {
+                        // A correction can name an alias, which dispatch
+                        // resolves before the prompt; expand it now, exactly as
+                        // if it had been typed.
+                        if corrected && let Some(expansion) = expandable_alias(&env_clone, &name) {
+                            let env_for_alias = env_clone.clone();
+                            let saved_env = std::mem::take(&mut saved_env_values);
+                            let saved_top = std::mem::take(&mut saved_top_values);
+                            let alias_cancel_tx = cancel_tx.clone();
+                            let alias_cancel_rx = cancel_rx.clone();
+                            let alias_input = current_rx.take();
+                            spawn_stage!(async move {
+                                run_alias_stage(AliasStage {
+                                    name,
+                                    expansion,
+                                    extra_args: evaluated_args,
+                                    env: env_for_alias.clone(),
+                                    out_tx,
+                                    input: alias_input,
+                                    cancel_tx: alias_cancel_tx,
+                                    cancel_rx: alias_cancel_rx,
+                                })
+                                .await;
+                                restore_inline_env(&env_for_alias, saved_env, saved_top);
+                            });
+                        } else if let Some(handler) = posix_fn_handler {
                             spawn_stage!(async move {
                                 let evaluated_arg_strs: Vec<String> = evaluated_args
                                     .iter()
@@ -3052,7 +3131,7 @@ async fn execute_pipeline_inner(
                         if items.len() >= 100_000 {
                             eprintln!("warning: @table capped at 100,000 records");
                         }
-                        let mut rendered = render_table(&items);
+                        let mut rendered = render_table(&items, table_width_bound(&env_clone));
                         if items.len() >= 100_000 {
                             rendered.push_str(
                                 "\n[warning: @table output truncated at 100,000 records]\n",
@@ -3159,7 +3238,8 @@ async fn execute_pipeline_inner(
                                 env_for_inspect.record_stage_failure(e);
                             }
                         } else {
-                            let rendered = render_table(&items);
+                            let rendered =
+                                render_table(&items, table_width_bound(&env_for_inspect));
                             let _ = out_tx
                                 .send(PipelinePayload::Data(Arc::new(Val::String(rendered))))
                                 .await;
@@ -3909,12 +3989,60 @@ pub(crate) async fn run_pipeline_statement(
     let mut pipeline_env = env.clone();
     pipeline_env.attach_stage(outcomes.clone(), crate::execution::Slot::Boundary);
 
+    let person = crate::presentation::to_person(env);
+    // The consecutive records of one table: they are written together so the
+    // table's columns and caption cover all of them. A non-record value ends
+    // the table it was buffered in.
+    let mut rows: Vec<Val> = Vec::new();
     let mut rx = spawn_pipeline_stream(pipeline, &pipeline_env);
     while let Some(payload) = rx.recv().await {
         // With a sink set, the output belongs to the caller (a captured
         // substitution): forward it there instead of writing to stdout.
         if let Some(sink) = &env.output {
             let _ = sink.send(payload);
+            continue;
+        }
+        if person {
+            match payload {
+                PipelinePayload::Data(value) => {
+                    if matches!(&*value, Val::Map(_)) {
+                        rows.push(Arc::unwrap_or_clone(value));
+                        continue;
+                    }
+                    write_record_rows(pipeline, &mut rows, env);
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    let _ = crate::presentation::write_value(&mut out, &value, env);
+                    let _ = out.flush();
+                    drop(out);
+                    if let Val::Blob(bytes) = &*value {
+                        fshell_tty::mark_cursor_state_unknown_for_stdout_output(bytes);
+                    }
+                }
+                PipelinePayload::Bytes(bytes) => {
+                    write_record_rows(pipeline, &mut rows, env);
+                    use std::io::Write;
+                    fshell_tty::mark_cursor_state_unknown_for_stdout_output(&bytes);
+                    let _ = std::io::stdout().write_all(&bytes);
+                }
+                PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Bytes(bytes))) => {
+                    // The table goes out before the report so the two cannot
+                    // interleave.
+                    write_record_rows(pipeline, &mut rows, env);
+                    crate::write_stderr_bytes(&bytes);
+                }
+                PipelinePayload::Control(ControlPayload::Stderr(StderrPayload::Text(text))) => {
+                    write_record_rows(pipeline, &mut rows, env);
+                    crate::write_stderr_stream(&text);
+                }
+                PipelinePayload::Control(ControlPayload::Diagnostic(diag)) => {
+                    write_record_rows(pipeline, &mut rows, env);
+                    crate::render_stage_diag(env, &diag);
+                    if let Some(failure) = crate::classify_diag(&diag, env) {
+                        failures.push(failure);
+                    }
+                }
+            }
             continue;
         }
         match payload {
@@ -3939,7 +4067,20 @@ pub(crate) async fn run_pipeline_statement(
             }
         }
     }
+    write_record_rows(pipeline, &mut rows, env);
     finish_pipeline_statement(env, &outcomes, failures)
+}
+
+/// Write the records buffered for a person as the one table they form.
+fn write_record_rows(pipeline: &Pipeline, rows: &mut Vec<Val>, env: &Env) {
+    if rows.is_empty() {
+        return;
+    }
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = crate::presentation::write_records(&mut out, pipeline, rows, env);
+    let _ = out.flush();
+    rows.clear();
 }
 
 /// Commit a statement pipeline's outcome: its status, how it failed, and any
@@ -4099,7 +4240,14 @@ pub(crate) fn run_script_stmt<'a>(
                     };
                     crate::eval::remember_result(env, &val);
                     if val != Val::Null && !matches!(val, Val::Bool(_)) {
-                        println!("{}", val.to_text());
+                        if crate::presentation::to_person(env) {
+                            use std::io::Write;
+                            let mut out = std::io::stdout().lock();
+                            let _ = crate::presentation::write_value(&mut out, &val, env);
+                            let _ = out.flush();
+                        } else {
+                            println!("{}", val.to_text());
+                        }
                     }
                     let exit_code = match &val {
                         Val::Bool(false) => 1,

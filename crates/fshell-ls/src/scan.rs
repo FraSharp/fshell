@@ -687,8 +687,8 @@ pub struct Operands {
 
 /// Whether an operand is listed by its contents: a directory is, unless
 /// `list_dirs` says otherwise, and so is a link to one unless the listing is
-/// long, which describes the link.
-fn operand_directory(config: &Config, path: &Path) -> io::Result<Option<std::path::PathBuf>> {
+/// long, which describes the link. The path returned is the one to read.
+pub fn operand_directory(config: &Config, path: &Path) -> io::Result<Option<std::path::PathBuf>> {
     let meta = std::fs::symlink_metadata(path)?;
     if config.list_dirs {
         return Ok(None);

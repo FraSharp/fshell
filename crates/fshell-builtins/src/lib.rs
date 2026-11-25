@@ -206,6 +206,43 @@ mod tests {
         handler(None, args, env, tx, None)
     }
 
+    /// The records `ls` sends for `args`, and whether it failed. The handler
+    /// writes from the thread it runs on, as the engine runs a blocking
+    /// builtin, so it is driven there while the records are drained.
+    async fn ls(
+        env: &Env,
+        args: Vec<Val>,
+    ) -> (Result<(), fshell_core::Diagnostic>, Vec<PipelinePayload>) {
+        let (tx, mut rx) = mpsc::channel(4);
+        let listing = env.clone();
+        let draining = tokio::spawn(async move {
+            let mut payloads = Vec::new();
+            while let Some(payload) = rx.recv().await {
+                payloads.push(payload);
+            }
+            payloads
+        });
+        let result = tokio::task::spawn_blocking(move || call(&listing, "ls", args, tx.into()))
+            .await
+            .expect("the listing runs on its own thread");
+        let payloads = draining.await.expect("the records are drained");
+        (result, payloads)
+    }
+
+    /// The name of every record in `payloads`.
+    fn names(payloads: &[PipelinePayload]) -> Vec<String> {
+        payloads
+            .iter()
+            .filter_map(|payload| match payload {
+                PipelinePayload::Data(value) => match &**value {
+                    Val::Map(map) => map.get(&ustr::ustr("name")).map(Val::to_text),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     fn init_test_env() -> Env {
         let env = Env::new();
         init(&env);
@@ -278,33 +315,24 @@ mod tests {
     async fn test_ls_valid_directory_returns_entries() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
-        call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![Val::String("-v".into()), Val::String(".".into())],
-            tx.into(),
         )
-        .unwrap();
+        .await;
+        result.unwrap();
 
-        let payload = rx.recv().await;
-        assert!(
-            payload.is_some(),
-            "expected at least one entry from ls -v ."
-        );
-
-        if let PipelinePayload::Data(val) = payload.unwrap() {
-            match val.as_ref() {
-                Val::Map(m) => {
-                    assert!(m.contains_key(&ustr::ustr("name")));
-                    assert!(m.contains_key(&ustr::ustr("type")));
-                    assert!(m.contains_key(&ustr::ustr("size")));
-                }
-                other => panic!("expected Val::Map, got {other:?}"),
+        let Some(PipelinePayload::Data(val)) = payloads.first() else {
+            panic!("expected at least one entry from ls -v .");
+        };
+        match val.as_ref() {
+            Val::Map(m) => {
+                assert!(m.contains_key(&ustr::ustr("name")));
+                assert!(m.contains_key(&ustr::ustr("type")));
+                assert!(m.contains_key(&ustr::ustr("size")));
             }
-        } else {
-            panic!("expected PipelinePayload::Data");
+            other => panic!("expected Val::Map, got {other:?}"),
         }
     }
 
@@ -312,16 +340,41 @@ mod tests {
     async fn test_ls_non_existent_path_returns_error() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, _rx) = mpsc::channel(100);
 
-        let err = call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![Val::String("/fshell_test_nonexistent_dir_abc".into())],
-            tx.into(),
         )
-        .unwrap_err();
+        .await;
+        let err = result.unwrap_err();
         assert!(err.message().contains("No such file"), "got: {err}");
+        assert!(payloads.is_empty(), "a failed operand lists nothing");
+    }
+
+    #[tokio::test]
+    async fn test_ls_reports_every_unreadable_operand() {
+        let _lock = ENV_LOCK.lock();
+        let env = init_test_env();
+        let temp_dir =
+            std::env::temp_dir().join(format!("fshell_ls_operands_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        std::fs::write(temp_dir.join("listed.txt"), b"x").unwrap();
+        let absent = temp_dir.join("absent");
+
+        let (result, payloads) = ls(
+            &env,
+            vec![
+                Val::String(absent.to_string_lossy().to_string()),
+                Val::String(temp_dir.to_string_lossy().to_string()),
+            ],
+        )
+        .await;
+        let err = result.unwrap_err();
+        assert!(err.message().contains("No such file"), "got: {err}");
+        assert_eq!(names(&payloads), ["listed.txt"]);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[tokio::test]
@@ -350,8 +403,8 @@ mod tests {
             caps.revoke(&ResourceHandle::WriteFile(pwd));
         }
 
-        let (tx, _rx) = mpsc::channel(100);
-        let err = call(&env, "ls", vec![Val::String(".".into())], tx.into()).unwrap_err();
+        let (result, _payloads) = ls(&env, vec![Val::String(".".into())]).await;
+        let err = result.unwrap_err();
         assert_eq!(
             err.code(),
             fshell_core::diagnostic::ErrorCode::CapabilityDenied,
@@ -363,12 +416,10 @@ mod tests {
     async fn test_ls_no_args_uses_current_dir() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![], tx.into()).unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries from default cwd");
+        let (result, payloads) = ls(&env, vec![]).await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries from default cwd");
     }
 
     #[tokio::test]
@@ -382,11 +433,9 @@ mod tests {
             .write()
             .grant(ResourceHandle::ReadDir(PathBuf::from(&home)));
 
-        let (tx, mut rx) = mpsc::channel(100);
-        call(&env, "ls", vec![Val::String("~".into())], tx.into()).unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries from ~");
+        let (result, payloads) = ls(&env, vec![Val::String("~".into())]).await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries from ~");
     }
 
     #[tokio::test]
@@ -399,55 +448,45 @@ mod tests {
             .write()
             .grant(ResourceHandle::ReadDir(PathBuf::from(&home)));
 
-        let (tx, mut rx) = mpsc::channel(100);
-        call(&env, "ls", vec![Val::String("~/".into())], tx.into()).unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries from ~/");
+        let (result, payloads) = ls(&env, vec![Val::String("~/".into())]).await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries from ~/");
     }
     // ls flag tests
     #[tokio::test]
     async fn test_ls_v_flag_does_not_crash() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![Val::String("-v".into())], tx.into()).unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries with -v flag");
+        let (result, payloads) = ls(&env, vec![Val::String("-v".into())]).await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries with -v flag");
     }
 
     #[tokio::test]
     async fn test_ls_v_flag_adds_permissions_field() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
-        call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![Val::String("-v".into()), Val::String(".".into())],
-            tx.into(),
         )
-        .unwrap();
+        .await;
+        result.unwrap();
 
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected at least one entry");
-
-        if let PipelinePayload::Data(val) = payload.unwrap() {
-            match val.as_ref() {
-                Val::Map(m) => {
-                    assert!(m.contains_key(&ustr::ustr("name")));
-                    assert!(
-                        m.contains_key(&ustr::ustr("permissions")),
-                        "expected permissions field in verbose mode"
-                    );
-                }
-                other => panic!("expected Val::Map, got {other:?}"),
+        let Some(PipelinePayload::Data(val)) = payloads.first() else {
+            panic!("expected at least one entry");
+        };
+        match val.as_ref() {
+            Val::Map(m) => {
+                assert!(m.contains_key(&ustr::ustr("name")));
+                assert!(
+                    m.contains_key(&ustr::ustr("permissions")),
+                    "expected permissions field in verbose mode"
+                );
             }
-        } else {
-            panic!("expected PipelinePayload::Data");
+            other => panic!("expected Val::Map, got {other:?}"),
         }
     }
 
@@ -455,62 +494,50 @@ mod tests {
     async fn test_ls_a_flag_does_not_crash() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![Val::String("-a".into())], tx.into()).unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries with -a flag");
+        let (result, payloads) = ls(&env, vec![Val::String("-a".into())]).await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries with -a flag");
     }
 
     #[tokio::test]
     async fn test_ls_combined_flags_does_not_crash() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
-        call(&env, "ls", vec![Val::String("-va".into())], tx.into()).unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries with -va flags");
+        let (result, payloads) = ls(&env, vec![Val::String("-va".into())]).await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries with -va flags");
     }
 
     #[tokio::test]
     async fn test_ls_double_dash_end_of_options() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
         // `ls -- .` should treat `.` as a path, not a flag
-        call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![Val::String("--".into()), Val::String(".".into())],
-            tx.into(),
         )
-        .unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries with -- path");
+        .await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries with -- path");
     }
 
     #[tokio::test]
     async fn test_ls_v_flag_with_path() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let (tx, mut rx) = mpsc::channel(100);
 
         // `ls -v .` should list the current directory with verbose info
-        call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![Val::String("-v".into()), Val::String(".".into())],
-            tx.into(),
         )
-        .unwrap();
-
-        let payload = rx.recv().await;
-        assert!(payload.is_some(), "expected entries from ls -v .");
+        .await;
+        result.unwrap();
+        assert!(!payloads.is_empty(), "expected entries from ls -v .");
     }
 
     #[tokio::test]
@@ -528,79 +555,49 @@ mod tests {
         std::fs::write(temp_dir.join("sub").join(".git").join("HEAD"), b"ref").unwrap();
 
         // 1. Direct listing with --ignore=*.tmp
-        let (tx1, mut rx1) = mpsc::channel(100);
-        call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![
                 Val::String("--ignore=*.tmp".into()),
-                Val::String(temp_dir.to_str().unwrap().into()),
+                Val::String(temp_dir.to_string_lossy().to_string()),
             ],
-            tx1.into(),
         )
-        .unwrap();
-
-        let mut names1 = Vec::new();
-        while let Some(PipelinePayload::Data(val)) = rx1.recv().await {
-            if let Val::Map(map) = &*val {
-                if let Some(Val::String(name)) = map.get(&ustr::ustr("name")) {
-                    names1.push(name.clone());
-                }
-            }
-        }
-        assert!(names1.contains(&"test_a.txt".to_string()));
-        assert!(!names1.contains(&"test_b.tmp".to_string()));
+        .await;
+        result.unwrap();
+        let listed = names(&payloads);
+        assert!(listed.contains(&"test_a.txt".to_string()));
+        assert!(!listed.contains(&"test_b.tmp".to_string()));
 
         // 2. Direct listing with -I *.tmp
-        let (tx2, mut rx2) = mpsc::channel(100);
-        call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![
                 Val::String("-I".into()),
                 Val::String("*.tmp".into()),
-                Val::String(temp_dir.to_str().unwrap().into()),
+                Val::String(temp_dir.to_string_lossy().to_string()),
             ],
-            tx2.into(),
         )
-        .unwrap();
-
-        let mut names2 = Vec::new();
-        while let Some(PipelinePayload::Data(val)) = rx2.recv().await {
-            if let Val::Map(map) = &*val {
-                if let Some(Val::String(name)) = map.get(&ustr::ustr("name")) {
-                    names2.push(name.clone());
-                }
-            }
-        }
-        assert!(names2.contains(&"test_a.txt".to_string()));
-        assert!(!names2.contains(&"test_b.tmp".to_string()));
+        .await;
+        result.unwrap();
+        let listed = names(&payloads);
+        assert!(listed.contains(&"test_a.txt".to_string()));
+        assert!(!listed.contains(&"test_b.tmp".to_string()));
 
         // 3. Recursive listing with -R --ignore=.git
-        let (tx3, mut rx3) = mpsc::channel(100);
-        call(
+        let (result, payloads) = ls(
             &env,
-            "ls",
             vec![
                 Val::String("-R".into()),
                 Val::String("--ignore=.git".into()),
-                Val::String(temp_dir.to_str().unwrap().into()),
+                Val::String(temp_dir.to_string_lossy().to_string()),
             ],
-            tx3.into(),
         )
-        .unwrap();
-
-        let mut names3 = Vec::new();
-        while let Some(PipelinePayload::Data(val)) = rx3.recv().await {
-            if let Val::Map(map) = &*val {
-                if let Some(Val::String(name)) = map.get(&ustr::ustr("name")) {
-                    names3.push(name.clone());
-                }
-            }
-        }
-        assert!(names3.iter().any(|n| n.contains("code.rs")));
-        assert!(!names3.iter().any(|n| n.contains(".git")));
-        assert!(!names3.iter().any(|n| n.contains("HEAD")));
+        .await;
+        result.unwrap();
+        let listed = names(&payloads);
+        assert!(listed.iter().any(|n| n.contains("code.rs")));
+        assert!(!listed.iter().any(|n| n.contains(".git")));
+        assert!(!listed.iter().any(|n| n.contains("HEAD")));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -775,16 +772,13 @@ mod tests {
     async fn test_ls_dispatch_via_registry() {
         let _lock = ENV_LOCK.lock();
         let env = init_test_env();
-        let ls = env.get_builtin("ls").unwrap();
-        let (tx, mut rx) = mpsc::channel(100);
 
-        ls(None, vec![Val::String(".".into())], &env, tx.into(), None).unwrap();
-
-        let mut count = 0;
-        while let Some(_) = rx.recv().await {
-            count += 1;
-        }
-        assert!(count > 0, "ls via registry should produce entries");
+        let (result, payloads) = ls(&env, vec![Val::String(".".into())]).await;
+        result.unwrap();
+        assert!(
+            !payloads.is_empty(),
+            "ls via registry should produce entries"
+        );
     }
 
     #[tokio::test]
@@ -1522,6 +1516,7 @@ mod tests {
             output_str.contains("json_auto_parse"),
             "output should list json_auto_parse"
         );
+        assert!(output_str.contains("welcome"), "output should list welcome");
         assert!(output_str.contains("on"), "default should be on");
     }
 

@@ -11,8 +11,8 @@ use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
 use fshell_engine::command::{
-    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
-    Shadowing, Signature, Value, ValueKind,
+    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Invocation, OptionSyntax,
+    Positional, Presentation, Shadowing, Signature, Value, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use std::collections::{HashMap, HashSet};
@@ -96,11 +96,16 @@ pub static LS: CommandSpec = CommandSpec {
     name: "ls",
     aliases: &[],
     summary: "List directory contents",
-    description: "Lists each DIRECTORY, the current one by default. At a terminal it \
-        prints names in columns, or a table with `-l`; feeding a pipeline it emits \
-        one record per entry with its `name`, `type`, `size`, `last_modified`, \
-        `git_status`, `is_executable` and `is_symlink`, and its `permissions` with \
-        `-l` or `-v`. Options it does not implement belong to the `ls` on PATH.",
+    description: "Lists each DIRECTORY, the current one by default. At a terminal \
+        every listing is drawn from these records: a grid, one entry per line with \
+        `-1`, `--format=single-column` or `-i`, the long form with `-l` or `-v`, an \
+        indented tree with `--tree`, and one `name:` group per operand when several \
+        are given. Records carry \
+        `name`, `type`, `size`, `last_modified`, `git_status`, `is_executable` and \
+        `is_symlink`, `directory` under several operands or `-R`, `depth` with \
+        `--tree`, `inode` with `-i`, and with `-l` or `-v` also `permissions`, \
+        `links`, `owner`, `group` and a symbolic link's `target`. Options it does \
+        not implement belong to the `ls` on PATH.",
     signature: Signature {
         flags: &[
             Flag::switch(
@@ -225,7 +230,7 @@ pub static LS: CommandSpec = CommandSpec {
                 "verbose",
                 Some('v'),
                 Some("verbose"),
-                "Include permissions in records",
+                "Include permissions and ownership in records",
             ),
         ],
         rest: Some(Positional {
@@ -256,9 +261,30 @@ pub static LS: CommandSpec = CommandSpec {
         shadows: Some(Shadowing::NONE),
         word_arguments: true,
         schema: Some(crate::schema::ls_schema),
+        presentation: ls_presentation,
         ..Contract::NONE
     },
 };
+
+/// The listing layout these words ask for; a word only running something can
+/// produce leaves the layout to its default.
+fn ls_presentation(args: &[Val]) -> Presentation {
+    let arguments = match LS.parse(args) {
+        Ok(Invocation::Run(arguments)) => Some(arguments),
+        _ => None,
+    };
+    let flag = |id: &str| {
+        arguments
+            .as_ref()
+            .is_some_and(|arguments| arguments.flag(id))
+    };
+    let tree = flag("tree");
+    Presentation::Listing {
+        one_per_line: !tree
+            && (flag("one") || flag("format") || flag("recursive") || flag("inode")),
+        tree,
+    }
+}
 
 /// Whether `id`, an option taking WHEN, holds on a terminal or not.
 fn when_given(args: &Arguments, id: &str, is_tty: bool) -> bool {
@@ -322,22 +348,52 @@ fn ls_config(args: &Arguments, env: &Env) -> fshell_ls::Config {
     }
 }
 
+/// What each record of a listing carries, and the ownership lookups it reuses.
+struct RecordFields<'a> {
+    verbose: bool,
+    inode: bool,
+    raw: bool,
+    with_target: bool,
+    with_ownership: bool,
+    escape_name: bool,
+    /// The operand spelling the entries are listed under, when the listing
+    /// names one.
+    directory: Option<&'a str>,
+    user_cache: &'a mut fxhash::FxHashMap<u32, String>,
+    group_cache: &'a mut fxhash::FxHashMap<u32, String>,
+}
+
 fn fileinfo_to_val_map(
     info: &fshell_ls::FileInfo,
     arena: &[u8],
-    verbose: bool,
-    raw: bool,
+    depth: Option<usize>,
+    fields: &mut RecordFields<'_>,
 ) -> fshell_core::FxIndexMap<ustr::Ustr, Val> {
     let name_bytes = info
         .entry
         .range(arena.len())
         .and_then(|range| arena.get(range))
         .unwrap_or_default();
-    let name_str = String::from_utf8_lossy(name_bytes);
+    let name_str = if fields.escape_name {
+        fshell_ls::utils::escape_name(name_bytes)
+    } else {
+        String::from_utf8_lossy(name_bytes).into_owned()
+    };
 
     let is_dir = info.entry.is_dir();
     let mut map = fshell_core::FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
-    map.insert(ustr::ustr("name"), Val::String(name_str.into_owned()));
+    if let Some(directory) = fields.directory {
+        map.insert(ustr::ustr("directory"), Val::String(directory.to_string()));
+    }
+    if fields.inode
+        && let Some(meta) = &info.metadata
+    {
+        map.insert(ustr::ustr("inode"), Val::Int(meta.ino as i64));
+    }
+    map.insert(ustr::ustr("name"), Val::String(name_str));
+    if let Some(depth) = depth {
+        map.insert(ustr::ustr("depth"), Val::Int(depth as i64));
+    }
     map.insert(
         ustr::ustr("type"),
         Val::String(if is_dir {
@@ -354,7 +410,7 @@ fn fileinfo_to_val_map(
         is_exec = (meta.mode & ((libc::S_IXUSR | libc::S_IXGRP | libc::S_IXOTH) as u32)) != 0;
         is_link = (meta.mode & (libc::S_IFMT as u32)) == (libc::S_IFLNK as u32);
 
-        if raw {
+        if fields.raw {
             map.insert(ustr::ustr("size"), Val::String(meta.size.to_string()));
         } else {
             map.insert(ustr::ustr("size"), Val::Int(meta.size as i64));
@@ -362,10 +418,35 @@ fn fileinfo_to_val_map(
         if let Some(dt) = chrono::DateTime::from_timestamp(meta.mtime, 0) {
             map.insert(ustr::ustr("last_modified"), Val::DateTime(dt));
         }
-        if verbose {
+        if fields.verbose {
             map.insert(
                 ustr::ustr("permissions"),
                 Val::String(format_permissions_from_mode(meta.mode)),
+            );
+        }
+        if fields.with_target
+            && let Some(target) = &meta.symlink_target
+        {
+            let target = if fields.escape_name {
+                fshell_ls::utils::escape_name(target)
+            } else {
+                String::from_utf8_lossy(target).into_owned()
+            };
+            map.insert(ustr::ustr("target"), Val::String(target));
+        }
+        if fields.with_ownership {
+            map.insert(ustr::ustr("links"), Val::Int(meta.nlink as i64));
+            map.insert(
+                ustr::ustr("owner"),
+                Val::String(
+                    fshell_ls::utils::get_user_name(meta.uid, fields.user_cache).to_string(),
+                ),
+            );
+            map.insert(
+                ustr::ustr("group"),
+                Val::String(
+                    fshell_ls::utils::get_group_name(meta.gid, fields.group_cache).to_string(),
+                ),
             );
         }
 
@@ -403,90 +484,176 @@ fn canonicalize_cached(
         .clone()
 }
 
-fn do_recursive_walk(
-    initial: &fshell_ls::ListResult,
-    config: &fshell_ls::Config,
-    env: &Env,
-    root: &std::path::Path,
-    canonical_cache: &mut HashMap<std::path::PathBuf, std::path::PathBuf>,
-    git_status_cache: &mut fshell_ls::scan::GitStatusCache,
+const INVALID_ENTRY_RANGE: &str = "ls: invalid directory entry range while walking recursively";
+
+/// How far below its root a tree listing descends: `--depth` when given, and
+/// never more than the direct renderer accepts.
+fn tree_depth_limit(config: &fshell_ls::Config) -> Result<usize, Diagnostic> {
+    let limit = config
+        .tree_depth
+        .unwrap_or(fshell_ls::tree::DEFAULT_TREE_DEPTH);
+    if limit > fshell_ls::tree::MAX_TREE_DEPTH {
+        return Err(Diagnostic::for_code(
+            ErrorCode::IoError,
+            format!(
+                "ls: {}: tree depth exceeds the safe maximum of {}",
+                fshell_ls::utils::escape_name(config.path.as_os_str().as_bytes()),
+                fshell_ls::tree::MAX_TREE_DEPTH
+            ),
+        ));
+    }
+    Ok(limit)
+}
+
+/// The entries of `result`, the listing of the directory `below` names relative
+/// to the walk's root, renamed by their path below the root, so a walk names a
+/// descendant the way a person finds it.
+fn named_below_root(
+    result: &fshell_ls::ListResult,
+    below: &std::path::Path,
 ) -> Result<(Vec<fshell_ls::FileInfo>, Vec<u8>), String> {
-    let mut visited = HashSet::new();
-    visited.insert(canonicalize_cached(root, canonical_cache));
-
-    fn is_dir_entry(
-        entry: &fshell_ls::FileInfo,
-        arena: &[u8],
-        base: &std::path::Path,
-    ) -> Result<Option<std::path::PathBuf>, String> {
-        if entry.entry.is_dir() {
-            let range = entry.entry.range(arena.len()).ok_or_else(|| {
-                "ls: invalid directory entry range while walking recursively".to_owned()
-            })?;
-            let name = arena.get(range).ok_or_else(|| {
-                "ls: invalid directory entry range while walking recursively".to_owned()
-            })?;
-            Ok(Some(base.join(OsStr::from_bytes(name))))
-        } else {
-            Ok(None)
-        }
+    let mut entries = Vec::with_capacity(result.entries.len());
+    let mut arena = Vec::with_capacity(result.arena.len());
+    for entry in &result.entries {
+        let range = entry
+            .entry
+            .range(result.arena.len())
+            .ok_or(INVALID_ENTRY_RANGE)?;
+        let name = result.arena.get(range).ok_or(INVALID_ENTRY_RANGE)?;
+        let path = below.join(OsStr::from_bytes(name));
+        let bytes = path.as_os_str().as_bytes();
+        let offset = arena.len();
+        arena.extend_from_slice(bytes);
+        let mut named = entry.clone();
+        named.entry = fshell_ls::Entry::new(offset, bytes.len(), entry.entry.is_dir());
+        entries.push(named);
     }
-
-    let mut dirs_to_visit = Vec::new();
-    for entry in &initial.entries {
-        if let Some(path) = is_dir_entry(entry, &initial.arena, root)? {
-            dirs_to_visit.push(path);
-        }
-    }
-
-    let mut entries = initial.entries.clone();
-    let mut arena = initial.arena.clone();
-
-    while let Some(dir) = dirs_to_visit.pop() {
-        let canonical = canonicalize_cached(&dir, canonical_cache);
-        if visited.contains(&canonical) {
-            continue;
-        }
-
-        let mut sub_config = config.clone();
-        sub_config.path = dir.clone();
-
-        let allowed = env.may_read_dir(&sub_config.path);
-        if allowed {
-            visited.insert(canonical);
-            let sub_result =
-                fshell_ls::list_dir_with_git_status_cache(&sub_config, git_status_cache)
-                    .map_err(|err| format!("{}: {err}", sub_config.path.display()))?;
-            for entry in &sub_result.entries {
-                if let Some(subdir_path) = is_dir_entry(entry, &sub_result.arena, &dir)? {
-                    dirs_to_visit.push(subdir_path);
-                }
-            }
-            for entry in sub_result.entries {
-                let Some(range) = entry.entry.range(sub_result.arena.len()) else {
-                    return Err("ls: invalid entry range while walking recursively".into());
-                };
-                let name = sub_result
-                    .arena
-                    .get(range)
-                    .ok_or("ls: invalid entry range while walking recursively")?;
-                let full_entry_path = dir.join(OsStr::from_bytes(name));
-                let rel_path = full_entry_path
-                    .strip_prefix(root)
-                    .unwrap_or(&full_entry_path)
-                    .as_os_str()
-                    .as_bytes();
-                let offset = arena.len();
-                arena.extend_from_slice(rel_path);
-                let mut entry_clone = entry.clone();
-                entry_clone.entry =
-                    fshell_ls::Entry::new(offset, rel_path.len(), entry.entry.is_dir());
-                entries.push(entry_clone);
-            }
-        }
-    }
-
     Ok((entries, arena))
+}
+
+/// Whether a walk names the directory it read, or its parent, rather than an
+/// entry below the root: those are listed but never descended into.
+fn is_dot_entry(name: &[u8]) -> bool {
+    name == b"." || name == b".." || name.ends_with(b"/.") || name.ends_with(b"/..")
+}
+
+/// One directory the walk has read and not finished: its entries, named below
+/// the walk's root, and how far below the root they sit.
+struct WalkFrame {
+    entries: Vec<fshell_ls::FileInfo>,
+    arena: Vec<u8>,
+    depth: usize,
+    /// How many of `entries` were already sent.
+    next: usize,
+}
+
+/// A walk below the root of one operand: what it shares between the directories
+/// it reads, and what it could not read.
+struct Walk<'a> {
+    config: &'a fshell_ls::Config,
+    env: &'a Env,
+    root: &'a std::path::Path,
+    /// How far below the root, whose own entries are depth 0, the walk descends.
+    max_depth: usize,
+    canonical_cache: HashMap<PathBuf, PathBuf>,
+    /// The directories already walked, so a cycle ends the descent.
+    walked: HashSet<PathBuf>,
+    git_status_cache: &'a mut fshell_ls::scan::GitStatusCache,
+    failures: &'a mut Vec<Diagnostic>,
+}
+
+impl Walk<'_> {
+    /// Send the entries below the root in the order a tree is read: each entry,
+    /// then the entries of the directory it names, before its next sibling. A
+    /// directory the walk cannot read is reported and the rest of the walk goes
+    /// on; a cancelled pipeline stops it. Returns `false` when `emit` stopped
+    /// taking entries.
+    fn send<F>(&mut self, initial: fshell_ls::ListResult, emit: &mut F) -> Result<bool, String>
+    where
+        F: FnMut(&fshell_ls::FileInfo, &[u8], usize) -> bool,
+    {
+        let root = self.root.to_path_buf();
+        self.walked
+            .insert(canonicalize_cached(&root, &mut self.canonical_cache));
+        let (entries, arena) = named_below_root(&initial, std::path::Path::new(""))?;
+        let mut frames = vec![WalkFrame {
+            entries,
+            arena,
+            depth: 0,
+            next: 0,
+        }];
+        while let Some(mut frame) = frames.pop() {
+            if self.env.pipeline_cancelled() {
+                return Ok(true);
+            }
+            let Some(entry) = frame.entries.get(frame.next) else {
+                continue;
+            };
+            frame.next += 1;
+            let depth = frame.depth;
+            let range = entry
+                .entry
+                .range(frame.arena.len())
+                .ok_or(INVALID_ENTRY_RANGE)?;
+            let name = frame.arena.get(range).ok_or(INVALID_ENTRY_RANGE)?;
+            let child = (entry.entry.is_dir() && depth + 1 < self.max_depth && !is_dot_entry(name))
+                .then(|| {
+                    // The directory's path, and how the walk names it below the root.
+                    (
+                        self.root.join(OsStr::from_bytes(name)),
+                        PathBuf::from(OsStr::from_bytes(name)),
+                    )
+                });
+            if !emit(entry, &frame.arena, depth) {
+                return Ok(false);
+            }
+            // The siblings still to come wait until the directory is walked.
+            if frame.next < frame.entries.len() {
+                frames.push(frame);
+            }
+            let Some((directory, below)) = child else {
+                continue;
+            };
+            if let Some(descended) = self.descend(&directory, &below, depth + 1)? {
+                frames.push(descended);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The entries of `directory`, `depth` levels below the root, or `None` when
+    /// it was already walked, may not be read, or cannot be read.
+    fn descend(
+        &mut self,
+        directory: &std::path::Path,
+        below: &std::path::Path,
+        depth: usize,
+    ) -> Result<Option<WalkFrame>, String> {
+        let canonical = canonicalize_cached(directory, &mut self.canonical_cache);
+        if !self.walked.insert(canonical) || !self.env.may_read_dir(directory) {
+            return Ok(None);
+        }
+        let mut sub_config = self.config.clone();
+        sub_config.path = directory.to_path_buf();
+        let listed =
+            match fshell_ls::list_dir_with_git_status_cache(&sub_config, self.git_status_cache) {
+                Ok(listed) => listed,
+                Err(error) => {
+                    self.failures.push(Diagnostic::from_io(
+                        format!("ls: {}", sub_config.path.display()),
+                        &error,
+                    ));
+                    return Ok(None);
+                }
+            };
+        let (entries, arena) = named_below_root(&listed, below)?;
+        Ok(Some(WalkFrame {
+            entries,
+            arena,
+            depth,
+            next: 0,
+        }))
+    }
 }
 
 /// A directory still to be listed: how it was spelled and where it is read.
@@ -521,10 +688,7 @@ fn list_directly(
 ) -> Result<(), Diagnostic> {
     use fshell_ls::scan::{GitStatusCache, list_operands};
 
-    for operand in operands {
-        env.track_read(operand.path.clone());
-        env.enforce_capability("ls", CapAction::ReadDir(operand.path.clone()))?;
-    }
+    admit_operands(operands, env)?;
 
     let mut failures: Vec<Diagnostic> = Vec::new();
     let unreadable = |name: &[u8], error: &std::io::Error| {
@@ -671,7 +835,11 @@ pub fn ls_builtin(
     _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
     let mut config = ls_config(&args, env);
-    let verbose = config.verbose;
+    let escape_records = env.presents_records();
+    let with_target = config.verbose;
+    let with_ownership = config.verbose;
+    config.long_listing |= env.presents_long;
+    let verbose = config.verbose || env.presents_long;
     let path_args: Vec<String> = args.rest().iter().map(Val::to_text).collect();
 
     // Records carry size, mode, mtime and git status, so collect them all when
@@ -701,19 +869,26 @@ pub fn ls_builtin(
             .collect()
     };
 
-    // Direct output mode:
-    // If we are executing a pipeline and this is the last stage
-    // and the output is not captured (e.g. redirected or written to stdout),
-    // render directly to avoid pipeline allocation overhead.
-    if !env.is_captured && env.is_last_stage {
+    // Direct output mode: the bytes `ls` writes when nothing in the shell
+    // renders them, for a pipe or a shell that does not present records.
+    if env.writes_directly() && !env.presents_records() {
         fshell_core::debug_log!("ls_builtin: direct output mode");
         drop(tx);
         return list_directly(&config, &operands, env);
     }
 
-    // Tree pipeline mode: if tree mode is active and the output is captured
-    // or not the last stage, render the tree to a buffer and emit its lines.
-    if config.tree {
+    // A long or verbose listing carries the metadata its columns show, and
+    // the grid's summary needs the bytes each entry holds.
+    if with_ownership {
+        config.long_listing = true;
+    }
+    if !env.is_captured && env.is_last_stage {
+        config.verbose = true;
+    }
+
+    // Tree pipeline mode: a consumer that reads text gets the tree's lines;
+    // a person gets the records of the walk, like any other listing.
+    if config.tree && !env.presents_records() {
         let mut buf = Vec::new();
         for operand in &operands {
             let mut t_config = config.clone();
@@ -760,68 +935,143 @@ pub fn ls_builtin(
         return Ok(());
     }
 
-    // Structured output mode: emit Val::Map rows through the pipeline.
-    // Each target path is scanned independently; entries from different
-    // paths keep their original arena so name offsets remain valid.
-    for target in operands.iter().map(|operand| operand.path.clone()) {
+    // Structured output mode: the records of every operand, in the order the
+    // operands were given, then a report for each that could not be listed.
+    // The last failure is the command's own error; the engine reports it after
+    // the records, so it is not sent again in the stream. Each record is sent as
+    // it is found, so a large tree starts listing before it is walked.
+    admit_operands(&operands, env)?;
+    let named = operands.len() > 1 || config.recursive;
+    let mut failures: Vec<Diagnostic> = Vec::new();
+    let mut git_status_cache = fshell_ls::scan::GitStatusCache::default();
+    let mut user_cache = fxhash::FxHashMap::default();
+    let mut group_cache = fxhash::FxHashMap::default();
+    for operand in &operands {
+        if env.pipeline_cancelled() {
+            break;
+        }
         let mut t_config = config.clone();
-        t_config.path = target;
-        env.track_read(t_config.path.clone());
-        env.enforce_capability("ls", CapAction::ReadDir(t_config.path.clone()))?;
-
-        let mut git_status_cache = fshell_ls::scan::GitStatusCache::default();
+        // A link to a directory is listed by what its target holds, as the
+        // direct listing lists it, unless the words describe the link itself.
+        t_config.path = match fshell_ls::scan::operand_directory(&t_config, &operand.path) {
+            Ok(Some(directory)) => directory,
+            Ok(None) => operand.path.clone(),
+            Err(error) => {
+                failures.push(Diagnostic::from_io(
+                    format!("ls: {}", operand.path.display()),
+                    &error,
+                ));
+                continue;
+            }
+        };
+        let max_depth = if config.tree {
+            tree_depth_limit(&t_config)?
+        } else {
+            usize::MAX
+        };
         let result = if config.recursive {
             fshell_ls::list_dir_with_git_status_cache(&t_config, &mut git_status_cache)
         } else {
             fshell_ls::list_dir(&t_config)
-        }
-        .map_err(|e| {
-            fshell_core::diagnostic::Diagnostic::from_io(
-                format!("ls: {}", t_config.path.display()),
-                &e,
-            )
-        })?;
-        let do_raw = config.raw;
-
-        if config.recursive {
-            let mut canonical_cache = HashMap::new();
-            let walk = do_recursive_walk(
-                &result,
-                &t_config,
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                failures.push(Diagnostic::from_io(
+                    format!("ls: {}", t_config.path.display()),
+                    &error,
+                ));
+                continue;
+            }
+        };
+        let listed_itself = !result.directory_contents;
+        // An operand listed as itself is the entry, not the group it heads.
+        let directory = (named && !listed_itself).then(|| {
+            if escape_records {
+                fshell_ls::utils::escape_name(&operand.name)
+            } else {
+                String::from_utf8_lossy(&operand.name).into_owned()
+            }
+        });
+        let mut fields = RecordFields {
+            verbose,
+            inode: config.show_inode,
+            raw: config.raw,
+            with_target,
+            with_ownership,
+            escape_name: escape_records,
+            directory: directory.as_deref(),
+            user_cache: &mut user_cache,
+            group_cache: &mut group_cache,
+        };
+        let mut emit = |info: &fshell_ls::FileInfo, arena: &[u8], depth: usize| {
+            let record = Val::Map(fileinfo_to_val_map(
+                info,
+                arena,
+                config.tree.then_some(depth),
+                &mut fields,
+            ));
+            tx.blocking_send(PipelinePayload::Data(Arc::new(record)))
+                .is_ok()
+        };
+        let whole = if config.recursive && !listed_itself {
+            let mut walk = Walk {
+                config: &t_config,
                 env,
-                &t_config.path,
-                &mut canonical_cache,
-                &mut git_status_cache,
-            )?;
-            let entries_local = walk.0;
-            let arena_local = walk.1;
-            let tx_clone = tx.clone();
-            tokio::spawn(async move {
-                for info in &entries_local {
-                    let map = fileinfo_to_val_map(info, &arena_local, verbose, do_raw);
-                    let payload = PipelinePayload::Data(std::sync::Arc::new(Val::Map(map)));
-                    if tx_clone.send(payload).await.is_err() {
-                        break;
-                    }
-                }
-            });
+                root: &t_config.path,
+                max_depth,
+                canonical_cache: HashMap::new(),
+                walked: HashSet::new(),
+                git_status_cache: &mut git_status_cache,
+                failures: &mut failures,
+            };
+            walk.send(result, &mut emit)?
         } else {
-            let entries_local = result.entries;
-            let arena_local = result.arena;
-            let tx_clone = tx.clone();
-            tokio::spawn(async move {
-                for info in &entries_local {
-                    let map = fileinfo_to_val_map(info, &arena_local, verbose, do_raw);
-                    let payload = PipelinePayload::Data(Arc::new(Val::Map(map)));
-                    if tx_clone.send(payload).await.is_err() {
-                        break;
-                    }
-                }
-            });
+            let mut entries = result.entries;
+            let mut arena = result.arena;
+            if listed_itself {
+                name_after_operand(&mut entries, &mut arena, &operand.name);
+            }
+            entries.iter().all(|info| emit(info, &arena, 0))
+        };
+        if !whole {
+            return Ok(());
         }
     }
 
+    let Some(last) = failures.pop() else {
+        return Ok(());
+    };
+    for failure in failures {
+        if tx
+            .blocking_send(PipelinePayload::diagnostic(failure))
+            .is_err()
+        {
+            break;
+        }
+    }
+    Err(last)
+}
+
+/// Track every operand for the capabilities it needs, refusing the listing when
+/// the sandbox does not allow reading one of them.
+fn admit_operands(operands: &[fshell_ls::scan::Operand], env: &Env) -> Result<(), Diagnostic> {
+    for operand in operands {
+        env.track_read(operand.path.clone());
+        env.enforce_capability("ls", CapAction::ReadDir(operand.path.clone()))?;
+    }
     Ok(())
+}
+
+/// Name the entry a listing read as itself carries after the operand the user
+/// wrote: the path an operand resolves to is not what `ls` prints for it.
+fn name_after_operand(entries: &mut [fshell_ls::FileInfo], arena: &mut Vec<u8>, name: &[u8]) {
+    let Some(entry) = entries.first_mut() else {
+        return;
+    };
+    let start = arena.len();
+    arena.extend_from_slice(name);
+    entry.entry = fshell_ls::Entry::new(start, name.len(), entry.entry.is_dir());
 }
 
 fn cd_change_dir(target: &std::path::Path, env: &Env) -> Result<(), Diagnostic> {
@@ -2643,5 +2893,108 @@ async fn send_file(file: tokio::fs::File, tx: &PipeSender, env: &Env) -> std::io
         {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LS, Presentation, Walk, ls_config, ls_presentation};
+    use fshell_core::Val;
+    use fshell_engine::Env;
+    use fshell_engine::command::Invocation;
+    use std::collections::{HashMap, HashSet};
+
+    fn words(args: &[&str]) -> Vec<Val> {
+        args.iter()
+            .map(|arg| Val::String((*arg).to_string()))
+            .collect()
+    }
+
+    /// The configuration the listing's own words ask for.
+    fn listing_config(args: &[&str], env: &Env) -> fshell_ls::Config {
+        match LS
+            .parse(&words(args))
+            .expect("the words are the listing's own")
+        {
+            Invocation::Run(arguments) => ls_config(&arguments, env),
+            Invocation::Help(_) => unreachable!("the listing's own words ask for no help"),
+        }
+    }
+
+    /// A pipeline that is cancelled stops the walk where it is: nothing more is
+    /// sent and stopping early is not reported as a failure.
+    #[test]
+    fn a_cancelled_walk_stops_without_a_failure() {
+        let directory = tempfile::tempdir().expect("create the walk fixture");
+        std::fs::write(directory.path().join("one.txt"), b"one").expect("write the walk fixture");
+        std::fs::create_dir(directory.path().join("two")).expect("create the nested directory");
+        let env = Env::for_command();
+        let mut config = listing_config(&["--tree"], &env);
+        config.path = directory.path().to_path_buf();
+        let initial = fshell_ls::list_dir(&config).expect("list the walk's root");
+        env.request_shell_cancellation();
+
+        let mut git_status_cache = fshell_ls::scan::GitStatusCache::default();
+        let mut failures = Vec::new();
+        let mut sent = 0;
+        let mut emit = |_: &fshell_ls::FileInfo, _: &[u8], _: usize| {
+            sent += 1;
+            true
+        };
+        let mut walk = Walk {
+            config: &config,
+            env: &env,
+            root: directory.path(),
+            max_depth: config
+                .tree_depth
+                .unwrap_or(fshell_ls::tree::DEFAULT_TREE_DEPTH),
+            canonical_cache: HashMap::new(),
+            walked: HashSet::new(),
+            git_status_cache: &mut git_status_cache,
+            failures: &mut failures,
+        };
+        let whole = walk
+            .send(initial, &mut emit)
+            .expect("a cancelled walk is not an error");
+        assert!(whole, "the caller may go on to its next operand");
+        assert_eq!(sent, 0, "a cancelled walk sends no entry");
+        assert!(failures.is_empty(), "stopping early is no failure");
+    }
+
+    /// The presentation hint reads the words `ls` was given: a single-column
+    /// flag or a recursive listing asks for one entry per line, `--tree` for
+    /// the indented tree whatever else was given, and a command line the
+    /// signature does not admit leaves the default grid.
+    #[test]
+    fn the_listing_form_comes_from_the_listing_flags() {
+        let one_per_line = Presentation::Listing {
+            one_per_line: true,
+            tree: false,
+        };
+        let grid = Presentation::Listing {
+            one_per_line: false,
+            tree: false,
+        };
+        let tree = Presentation::Listing {
+            one_per_line: false,
+            tree: true,
+        };
+        assert_eq!(ls_presentation(&words(&["-1"])), one_per_line);
+        assert_eq!(ls_presentation(&words(&["-1a"])), one_per_line);
+        assert_eq!(ls_presentation(&words(&["-R"])), one_per_line);
+        assert_eq!(
+            ls_presentation(&words(&["--format=single-column"])),
+            one_per_line
+        );
+        assert_eq!(
+            ls_presentation(&words(&["--format", "single-column"])),
+            one_per_line
+        );
+        assert_eq!(ls_presentation(&words(&["--tree"])), tree);
+        assert_eq!(ls_presentation(&words(&["--tree", "-1"])), tree);
+        assert_eq!(ls_presentation(&words(&["--tree", "-R"])), tree);
+        assert_eq!(ls_presentation(&[]), grid);
+        assert_eq!(ls_presentation(&words(&["-a"])), grid);
+        assert_eq!(ls_presentation(&words(&["-F"])), grid);
     }
 }

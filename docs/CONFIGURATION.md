@@ -61,10 +61,10 @@ fshell resolves its configuration directory in the following order of precedence
 | `--resume[=ID]` | `-r` | `ID`, attached | resume the saved session ID; alone, show the session picker |
 | `--explain` | | `CODE` | describe an error code and exit; runs nothing, so it takes no `-c` or `SCRIPT` |
 | `--error-format` | | `auto`, `human`, `compact`, `explain`, `json` or `posix` | how errors are written |
-| `--no-color` | | | write errors without colour (sets `error_color` to `never`) |
-| `--ascii` | | | draw diagnostic frames with ASCII instead of Unicode box characters |
+| `--no-color` | | | write errors and record tables without colour (sets `error_color` to `never`) |
+| `--ascii` | | | draw diagnostic frames and record tables with ASCII instead of Unicode box characters |
 | `--no-dym` | | | disable "did you mean" typo suggestions |
-| `--suggestion-mode` | | `blocking` or `deferred` | when a typo suggestion is shown |
+| `--suggestion-mode` | | `blocking` or `deferred` | `blocking` asks before running the corrected command, `deferred` offers `e` to edit it |
 | `--help` | `-h` | | show the options |
 | `--version` | `-V` | | show the version |
 
@@ -117,11 +117,12 @@ unsetopt pipefail   # disable option
 | `nounset` | `true` | treat unset variable references as errors (`set -u`) |
 | `did_you_mean` | `true` | suggest corrections when commands are not found |
 | `expand_aliases` | `true` | expand a command-position alias in the editor when you type the space after it |
-| `ascii` | `false` | draw diagnostic frames with ASCII (the same as `--ascii`; `TERM=dumb` does it too) |
+| `ascii` | `false` | draw diagnostic frames and record tables with ASCII (the same as `--ascii`; `TERM=dumb` does it too) |
 | `json_auto_parse`| `true` | automatically parse JSON in a byte stream into `Val` records when the stage consuming it reads records |
 | `status_bar` | `false` | display the inline status panel below the prompt and active overlays in FTUI |
 | `confirm_destructive` | `true` | require confirmation for destructive commands (`rm -rf /` etc.) |
 | `quiet_aliases` | `false` | suppress warnings when an alias shadows a builtin or user function |
+| `welcome` | `true` | print the welcome banner in interactive sessions |
 | `nullglob` | `false` | glob patterns matching nothing expand to empty rather than literal pattern |
 | `noglob` | `false` | disable pathname expansion for unquoted command arguments |
 | `nocaseglob` | `false` | case-insensitive pathname expansion |
@@ -155,7 +156,7 @@ config list          # every option, in the form settings.toml takes
 | `error_format` | `"auto"`| `String` | error display style (`auto`, `human`, `compact`, `explain`, `json`, `posix`; `graphical` is an alias of `human`) |
 | `error_color` | `"auto"` | `auto`, `always`, `never` | colour diagnostics: `auto` on a terminal, `always` even through a pipe, `never` (the earlier `true` and `false` are read as `auto` and `never`) |
 | `error_policy` | `{}` | record | the level of each advisory code: `allow` (silent), `warn`, or `deny` (a command failure with status 1) |
-| `suggestion_mode` | `"deferred"` | `String` | suggestion engine behavior (`blocking`, `deferred`) |
+| `suggestion_mode` | `"deferred"` | `String` | suggestion behavior (`blocking` asks before running the correction, `deferred` offers `e` to edit it) |
 | `clear_on_reload` | `"ask"` | `String` | clear screen on reload (`ask`, `always`, `never`) |
 | `session_restore` | `"none"` | `String` | resume a saved session at startup (`none`, `auto`, `picker`, `ask`) |
 | `theme` | `"default"` | `String` | active syntax highlighting and terminal UI theme |
@@ -175,7 +176,7 @@ fsh --error-format human build.fsh     # the framed report, even through a pipe
 config set --save error_format compact # scripts and CI stay one line per failure
 ```
 
-`error_color` is `auto` by default: colour only on a terminal, never when `NO_COLOR` is set, and never on a terminal whose `TERM` is `dumb`. `ascii` (or `--ascii`) selects ASCII box drawing for reports that need it, and `TERM=dumb` selects it too. `always` colours a pipe too, but `NO_COLOR` still wins; `never` is `--no-color`. the saved spelling accepts the earlier booleans: `true` is `auto`, `false` is `never`.
+`error_color` is `auto` by default: colour only on a terminal, never when `NO_COLOR` is set, and never on a terminal whose `TERM` is `dumb`. it colours diagnostics and the record tables the shell presents. `ascii` (or `--ascii`) selects ASCII box drawing for reports and record tables that need it, and `TERM=dumb` selects it too. `always` colours a pipe too, but `NO_COLOR` still wins; `never` is `--no-color`. the saved spelling accepts the earlier booleans: `true` is `auto`, `false` is `never`.
 
 the human report trims a source line wider than the terminal around its label, keeping the marker under the text it points at; messages and help are never wrapped. the width comes from `COLUMNS`, then the terminal's own width, then 100 columns. JSON output does not depend on any of it: it is one line per diagnostic, always with `schema_version`, the record and a deterministic `rendered` report at width 100.
 

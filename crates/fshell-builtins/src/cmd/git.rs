@@ -116,8 +116,8 @@ pub static GIT: CommandSpec = CommandSpec {
     },
     examples: &[
         Example {
-            input: "git status | filter staged | map path",
-            explanation: "The staged paths.",
+            input: "git status | filter staged != \"\" | map path",
+            explanation: "The paths staged for the next commit.",
         },
         Example {
             input: "git log 5 | map short subject",

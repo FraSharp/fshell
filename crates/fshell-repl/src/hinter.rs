@@ -96,6 +96,38 @@ impl FshellHinter {
         None
     }
 
+    /// The signature of the command the line starts with, as a hint shown after
+    /// it: the line remains what the person typed and no key accepts the hint.
+    pub fn signature_hint(&self, line: &str, pos: usize) -> Option<String> {
+        if pos != line.len()
+            || line.contains('\n')
+            || line.contains('|')
+            || line.contains(';')
+            || line.contains('&')
+            || !line.ends_with(char::is_whitespace)
+            || !fshell_engine::term_supports_ui()
+        {
+            return None;
+        }
+        let name = line.split_whitespace().next()?;
+        let spec = self.env.as_ref()?.command_spec(name)?;
+        let synopsis = spec.synopsis();
+        let tail = synopsis
+            .strip_prefix(spec.name)
+            .unwrap_or(&synopsis)
+            .trim_start();
+        let kind = if spec.contract.query || spec.contract.schema.is_some() {
+            "records"
+        } else {
+            "text"
+        };
+        Some(if tail.is_empty() {
+            format!("  ·  {kind}")
+        } else {
+            format!("  ·  {tail}  ·  {kind}")
+        })
+    }
+
     pub fn handle(&mut self, line: &str, pos: usize, use_ansi_coloring: bool) -> String {
         if pos != line.len() {
             self.current_hint.clear();
@@ -237,5 +269,50 @@ mod tests {
         let h = FshellHinter::default();
         let hint = h.history_hint("git ch");
         assert_eq!(hint.as_deref(), Some("eckout main"));
+    }
+
+    #[test]
+    fn signature_hint_describes_the_typed_command() {
+        fshell_core::env_utils::set_var("TERM", "xterm-256color");
+        let env = Env::new();
+        fshell_builtins::init(&env);
+        let h = FshellHinter::default().with_env(env);
+
+        let listing = h.signature_hint("ls ", 3).expect("ls has a signature");
+        assert!(listing.starts_with("  ·  "), "{listing}");
+        assert!(listing.contains("[OPTION]..."), "{listing}");
+        assert!(listing.contains("DIRECTORY"), "{listing}");
+        assert!(listing.ends_with("records"), "{listing}");
+
+        // A command with no flags or operands shows only its output kind.
+        assert_eq!(h.signature_hint("pwd ", 4).as_deref(), Some("  ·  records"));
+
+        let printf = h
+            .signature_hint("printf ", 7)
+            .expect("printf has a signature");
+        assert!(printf.contains("FORMAT"), "{printf}");
+        assert!(printf.ends_with("text"), "{printf}");
+
+        assert_eq!(h.signature_hint("ls", 2), None);
+        assert_eq!(h.signature_hint("ls", 1), None);
+        assert_eq!(h.signature_hint("ls ", 2), None);
+        assert_eq!(h.signature_hint("nosuch ", 7), None);
+        assert_eq!(h.signature_hint("ls | ", 5), None);
+        assert_eq!(h.signature_hint("ls && ", 6), None);
+        assert_eq!(h.signature_hint("ls || ", 6), None);
+        assert_eq!(h.signature_hint("ls foo\n", 7), None);
+    }
+
+    #[test]
+    fn a_signature_hint_is_never_accepted_by_handle() {
+        fshell_core::env_utils::set_var("TERM", "xterm-256color");
+        let env = Env::new();
+        fshell_builtins::init(&env);
+        let mut h = FshellHinter::default().with_env(env);
+
+        assert!(h.signature_hint("ls ", 3).is_some());
+        assert!(h.complete_hint().is_empty());
+        assert!(h.handle("ls ", 3, false).is_empty());
+        assert!(h.complete_hint().is_empty());
     }
 }

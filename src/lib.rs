@@ -564,22 +564,7 @@ fn record_invocation(
 /// The invocation line a script run is recorded as: its path and arguments,
 /// quoted the way a shell would need them to run it again.
 fn script_invocation(script: &str, args: &[String]) -> String {
-    let mut line = script.to_string();
-    for arg in args {
-        line.push(' ');
-        let needs_quotes = arg.is_empty()
-            || arg
-                .chars()
-                .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '$' | '`'));
-        if needs_quotes {
-            line.push('\'');
-            line.push_str(&arg.replace('\'', "'\\''"));
-            line.push('\'');
-        } else {
-            line.push_str(arg);
-        }
-    }
-    line
+    fshell_engine::pipeline::quoted_command_line(script, args)
 }
 
 fn set_fsh_login_flag(env: &fshell_engine::Env, is_login: bool) {
@@ -830,7 +815,7 @@ async fn run_ls_utility(args: &[String], trace: Arc<TraceSink>) -> i32 {
             }
         }
         Ok(Invocation::Help(spec)) => {
-            print!("{}", spec.help_text());
+            print!("{}", spec.help_text_for_stdout());
             0
         }
         Err(error) => {
