@@ -162,6 +162,7 @@ const CORE_LIBRARY_FAMILIES: &[&str] = &[
     "diagnostic::model::tests::",
     "linter::tests::",
     "parser::stmt::command_locations::",
+    "prompt_config::tests::",
 ];
 const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "pipeline_completion::",
@@ -199,7 +200,12 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
 /// The line editor's own models: what a keystroke does to a list whose rows the
 /// widget windows, how a scroll offset is clamped, what a click on the prompt
 /// points at, how terminal output is highlighted, styled and captured as text,
-/// how text measures and truncates, and what a command's signature hint shows.
+/// how text measures and truncates, what a command's signature hint shows, how
+/// the prompt renders (its segments and which ones it hides, the jobs count and
+/// cargo-run badge, the git-status service and watcher, and the `ftui::prompt`
+/// widget that the same `prompt::tests::` substring selects), and the prompt
+/// customizer's model: its undo history, moving a selected segment, and its
+/// style toggles.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "autocomplete::custom::tests::",
     "fixes::",
@@ -213,6 +219,8 @@ const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "ftui::width::tests::",
     "highlighter::tests::",
     "hinter::tests::",
+    "prompt::tests::",
+    "prompt_customizer::tests::",
     "tui::lens::tests::",
     "tui::components::scrollable_pane::tests::",
 ];

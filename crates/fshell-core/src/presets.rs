@@ -62,7 +62,7 @@ fn minimal() -> PromptConfig {
         right: vec![
             {
                 let mut s = segment_config(SegmentType::ExitCode, Some("error"), None, true);
-                s.hide_on_zero = true;
+                s.hide_on_success = true;
                 s
             },
             {
@@ -70,11 +70,7 @@ fn minimal() -> PromptConfig {
                 s.hide_under_ms = 1000;
                 s
             },
-            {
-                let mut s = segment_config(SegmentType::Jobs, Some("builtin"), None, false);
-                s.hide_on_zero = true;
-                s
-            },
+            segment_config(SegmentType::Jobs, Some("builtin"), None, false),
         ],
         ..Default::default()
     }
@@ -106,7 +102,7 @@ fn powerline() -> PromptConfig {
             {
                 let mut s =
                     segment_config(SegmentType::ExitCode, Some("white"), Some("error"), true);
-                s.hide_on_zero = true;
+                s.hide_on_success = true;
                 s
             },
             {
@@ -166,7 +162,7 @@ fn nerd() -> PromptConfig {
         right: vec![
             {
                 let mut s = segment_config(SegmentType::ExitCode, Some("error"), None, true);
-                s.hide_on_zero = true;
+                s.hide_on_success = true;
                 s
             },
             {

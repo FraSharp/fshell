@@ -502,13 +502,11 @@ fn compute_segment_value(
             }
         }
         SegmentType::Duration => Some(format_duration(duration)),
-        SegmentType::Jobs => {
-            if job_count > 0 {
-                Some(format!("{} jobs", job_count))
-            } else {
-                None
-            }
-        }
+        SegmentType::Jobs => match job_count {
+            0 => None,
+            1 => Some("1 job".to_string()),
+            count => Some(format!("{count} jobs")),
+        },
         SegmentType::CargoRun => {
             let is_cargo = std::env::var("CARGO_MANIFEST_DIR").is_ok()
                 || std::env::var("CARGO_PKG_NAME").is_ok()
@@ -754,7 +752,7 @@ fn resolve_one(
     job_count: usize,
     theme: &fshell_core::theme::Theme,
 ) -> Option<ResolvedSegment> {
-    if seg_cfg.hide_on_zero && exit_code == 0 {
+    if seg_cfg.hide_on_success && exit_code == 0 {
         return None;
     }
     if seg_cfg.hide_when_clean {
@@ -1032,7 +1030,7 @@ pub fn resolve_segment(
     job_count: usize,
     theme: &fshell_core::theme::Theme,
 ) -> Option<PromptSegment> {
-    if seg_cfg.hide_on_zero && exit_code == 0 {
+    if seg_cfg.hide_on_success && exit_code == 0 {
         return None;
     }
     if seg_cfg.hide_when_clean {
@@ -1228,6 +1226,120 @@ mod tests {
         );
         assert!(result.contains('\n'));
         assert!(result.len() > 1);
+    }
+
+    fn default_and_presets() -> impl Iterator<Item = PromptConfig> {
+        std::iter::once(PromptConfig::default()).chain(
+            fshell_core::presets::available()
+                .iter()
+                .map(|name| fshell_core::presets::by_name(name).expect("available() names load")),
+        )
+    }
+
+    #[test]
+    fn a_running_job_shows_the_same_way_in_the_default_prompt_and_every_preset() {
+        let theme = fshell_core::theme::Theme::default_theme();
+        for config in default_and_presets() {
+            let mut right = config.right.clone();
+            if !right.iter().any(|s| s.r#type == SegmentType::Jobs) {
+                right.push(SegmentConfig::new(SegmentType::Jobs, None, false));
+            }
+            assert!(
+                right
+                    .iter()
+                    .filter(|s| s.r#type == SegmentType::Jobs)
+                    .all(|s| !s.hide_on_success),
+                "{:?} hides the jobs segment on a successful command",
+                config.preset
+            );
+            let render = |job_count| {
+                render_segment_list(
+                    &right,
+                    &config,
+                    "/home/user",
+                    &None,
+                    0,
+                    Duration::ZERO,
+                    job_count,
+                    false,
+                    &theme,
+                )
+            };
+            assert!(
+                render(2).contains("2 jobs"),
+                "{:?}: {}",
+                config.preset,
+                render(2)
+            );
+            assert!(
+                render(1).contains("1 job") && !render(1).contains("1 jobs"),
+                "{:?}: {}",
+                config.preset,
+                render(1)
+            );
+            assert!(
+                !render(0).contains("job"),
+                "{:?}: {}",
+                config.preset,
+                render(0)
+            );
+        }
+    }
+
+    #[test]
+    fn hide_on_success_and_hide_under_ms_apply_to_any_segment() {
+        let theme = fshell_core::theme::Theme::default_theme();
+        let segments = vec![
+            SegmentConfig {
+                text: Some("success-only".into()),
+                hide_on_success: true,
+                ..SegmentConfig::new(SegmentType::Text, None, false)
+            },
+            SegmentConfig {
+                text: Some("slow-only".into()),
+                hide_under_ms: 500,
+                ..SegmentConfig::new(SegmentType::Text, None, false)
+            },
+        ];
+        for config in default_and_presets() {
+            let render = |exit_code, elapsed| {
+                render_segment_list(
+                    &segments,
+                    &config,
+                    "/home/user",
+                    &None,
+                    exit_code,
+                    elapsed,
+                    0,
+                    false,
+                    &theme,
+                )
+            };
+            assert!(
+                !render(0, Duration::from_millis(600)).contains("success-only"),
+                "{:?} keeps a hide_on_success segment after a successful command: {}",
+                config.preset,
+                render(0, Duration::from_millis(600))
+            );
+            assert!(
+                render(1, Duration::from_millis(600)).contains("success-only"),
+                "{:?} hides a hide_on_success segment after a failed command: {}",
+                config.preset,
+                render(1, Duration::from_millis(600))
+            );
+            assert!(
+                !render(1, Duration::from_millis(400)).contains("slow-only"),
+                "{:?} keeps a hide_under_ms segment under the threshold: {}",
+                config.preset,
+                render(1, Duration::from_millis(400))
+            );
+            assert!(
+                render(1, Duration::from_millis(600)).contains("slow-only"),
+                "{:?} hides a hide_under_ms segment over the threshold: {}",
+                config.preset,
+                render(1, Duration::from_millis(600))
+            );
+        }
     }
 
     #[test]

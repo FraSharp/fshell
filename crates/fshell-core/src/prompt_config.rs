@@ -77,7 +77,7 @@ impl Default for PromptConfig {
             ],
             right: vec![
                 SegmentConfig {
-                    hide_on_zero: true,
+                    hide_on_success: true,
                     ..SegmentConfig::new(
                         SegmentType::ExitCode,
                         Some(ColorSpec::Named("error".into())),
@@ -92,14 +92,11 @@ impl Default for PromptConfig {
                         false,
                     )
                 },
-                SegmentConfig {
-                    hide_on_zero: true,
-                    ..SegmentConfig::new(
-                        SegmentType::Jobs,
-                        Some(ColorSpec::Named("builtin".into())),
-                        false,
-                    )
-                },
+                SegmentConfig::new(
+                    SegmentType::Jobs,
+                    Some(ColorSpec::Named("builtin".into())),
+                    false,
+                ),
             ],
             separator_style: SeparatorStyle::None,
             preset: None,
@@ -235,19 +232,29 @@ impl SegmentType {
     }
 
     pub fn fields_for_type(&self) -> &'static [&'static str] {
+        macro_rules! fields {
+            ($($extra:literal),* $(,)?) => {
+                &[
+                    "fg",
+                    "bg",
+                    "bold",
+                    "italic",
+                    "prefix",
+                    "suffix",
+                    "show_only_in_repo",
+                    "hide_on_success",
+                    "hide_when_clean",
+                    "hide_under_ms",
+                    "separator_style",
+                    $($extra,)*
+                ]
+            };
+        }
         match self {
-            Self::Char => &["fg", "bg", "bold"],
-            Self::Pwd => &["fg", "bg", "shorten", "prefix", "suffix"],
-            Self::GitBranch => &["fg", "bg", "show_only_in_repo", "prefix", "suffix"],
-            Self::GitStatus => &["fg", "bg", "hide_when_clean", "prefix", "suffix"],
-            Self::Text => &["fg", "bg", "bold", "italic", "text", "prefix", "suffix"],
-            Self::Custom => &["fg", "bg", "prefix", "suffix"],
-            Self::Separator => &["fg", "bg", "separator_style"],
-            Self::Newline => &[],
-            Self::ExitCode | Self::Duration | Self::Jobs => {
-                &["fg", "bg", "bold", "hide_on_zero", "prefix", "suffix"]
-            }
-            _ => &["fg", "bg", "bold", "italic", "prefix", "suffix"],
+            Self::Pwd => fields!["shorten"],
+            Self::Text | Self::Separator => fields!["text"],
+            Self::Custom => fields!["command"],
+            _ => fields![],
         }
     }
 
@@ -299,8 +306,8 @@ pub struct SegmentConfig {
     pub suffix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub separator: Option<String>,
-    #[serde(default)]
-    pub hide_on_zero: bool,
+    #[serde(default, alias = "hide_on_zero")]
+    pub hide_on_success: bool,
     #[serde(default)]
     pub hide_when_clean: bool,
     #[serde(default)]
@@ -340,7 +347,7 @@ impl Default for SegmentConfig {
             prefix: String::new(),
             suffix: String::new(),
             separator: None,
-            hide_on_zero: false,
+            hide_on_success: false,
             hide_when_clean: false,
             hide_under_ms: 0,
             show_only_in_repo: false,
@@ -389,6 +396,68 @@ mod tests {
         }
         assert_eq!(SegmentType::from_name("crun"), Some(SegmentType::CargoRun));
         assert_eq!(SegmentType::from_name("Pwd"), None);
+    }
+
+    #[test]
+    fn every_segment_type_advertises_the_fields_the_renderer_applies() {
+        let every_type = SegmentType::all()
+            .into_iter()
+            .map(|(name, _, _)| SegmentType::from_name(name).expect("all() names a segment type"))
+            .chain([SegmentType::CargoRun, SegmentType::Custom]);
+        for segment_type in every_type {
+            let fields = segment_type.fields_for_type();
+            let name = segment_type.name();
+            for field in [
+                "fg",
+                "bg",
+                "bold",
+                "italic",
+                "prefix",
+                "suffix",
+                "show_only_in_repo",
+                "hide_on_success",
+                "hide_when_clean",
+                "hide_under_ms",
+                "separator_style",
+            ] {
+                assert!(
+                    fields.contains(&field),
+                    "{name} accepts {field} but does not advertise it: {fields:?}"
+                );
+            }
+            for (field, applies) in [
+                (
+                    "text",
+                    matches!(segment_type, SegmentType::Text | SegmentType::Separator),
+                ),
+                ("command", segment_type == SegmentType::Custom),
+                ("shorten", segment_type == SegmentType::Pwd),
+            ] {
+                assert_eq!(
+                    fields.contains(&field),
+                    applies,
+                    "{name} advertises {field} when applies is {applies}: {fields:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_segment_that_says_hide_on_zero_loads_as_hide_on_success() {
+        let segment: SegmentConfig =
+            toml_edit::de::from_str("type = \"exit_code\"\nhide_on_zero = true\n")
+                .expect("a segment that still says hide_on_zero deserializes");
+        assert!(segment.hide_on_success);
+
+        let written = toml_edit::ser::to_string(&segment).expect("a segment serializes");
+        assert!(
+            written.contains("hide_on_success = true"),
+            "the segment is written under its new name: {written}"
+        );
+        assert!(
+            !written.contains("hide_on_zero"),
+            "the segment is not written under its old name: {written}"
+        );
     }
 
     #[test]

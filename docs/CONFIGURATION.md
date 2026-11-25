@@ -239,7 +239,7 @@ segments can be arranged across left, right, or multi-line prompts:
 |---|---|
 | `User` | current user login name |
 | `Host` | the machine's name: `HOSTNAME` from the environment, or the system's own |
-| `Pwd` | current working directory (supports truncation and git-root relative paths) |
+| `Pwd` | current working directory (`shorten` writes a leading `HOME` path as `~`) |
 | `GitBranch` | active git branch name or detached HEAD SHA |
 | `GitStatus` | git worktree indicators (dirty, staged, ahead, behind, stash) |
 | `ExitCode` | status code of previous command (shown conditionally on failure) |
@@ -256,7 +256,9 @@ segments can be arranged across left, right, or multi-line prompts:
 
 segments support powerline glyphs and color styling:
 - **separator styles**: `Arrow`, `Chevron`, `Flame`, `Pipe`, `Slash`, `Dots`, `None`, `Custom(String)`
-- **styling fields**: `fg`, `bg`, `bold`, `italic`, `prefix`, `suffix`, `hide_on_zero`, `hide_when_clean`, `show_only_in_repo`
+- **fields every segment accepts**: `fg`, `bg`, `bold`, `italic`, `prefix`, `suffix`, `separator_style`, `show_only_in_repo`, `hide_on_success`, `hide_when_clean`, `hide_under_ms`
+- **fields particular to a type**: `text` (`Text`, and `Separator` for its glyph), `shorten` (`Pwd`, writing a leading `HOME` path as `~`), `command` (`Custom`, the command whose output the segment renders)
+- **hiding**: `hide_on_success` hides the segment after a successful command, `hide_when_clean` when the worktree is clean, `hide_under_ms` when the last command took fewer than that many milliseconds, and `show_only_in_repo` outside a repository. A `prompt.toml` that still says `hide_on_zero` loads with that name as `hide_on_success`.
 
 ### sample configuration
 
@@ -290,7 +292,7 @@ bg = "None"
 type = "ExitCode"
 fg = "#ef4444"
 bg = "None"
-hide_on_zero = true
+hide_on_success = true
 ```
 
 ---

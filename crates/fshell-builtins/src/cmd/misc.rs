@@ -1153,6 +1153,36 @@ fn spec_display_short(spec: &fshell_core::ColorSpec) -> String {
     }
 }
 
+fn prompt_segment_attributes(seg: &fshell_core::SegmentConfig) -> String {
+    let mut attrs: Vec<String> = vec![];
+    if seg.bold {
+        attrs.push("bold".to_string());
+    }
+    if seg.italic {
+        attrs.push("italic".to_string());
+    }
+    if seg.shorten {
+        attrs.push("shorten".to_string());
+    }
+    if seg.hide_on_success {
+        attrs.push("hide_on_success".to_string());
+    }
+    if seg.hide_when_clean {
+        attrs.push("hide_when_clean".to_string());
+    }
+    if seg.hide_under_ms > 0 {
+        attrs.push(format!("hide_under_ms={}", seg.hide_under_ms));
+    }
+    if seg.show_only_in_repo {
+        attrs.push("repo_only".to_string());
+    }
+    if attrs.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", attrs.join(","))
+    }
+}
+
 const SIDE: Positional = Positional {
     name: "SIDE",
     kind: ValueKind::Choice(&[
@@ -1337,96 +1367,39 @@ pub fn prompt_builtin(
         }
         Some("show") => {
             let config = env.prompt_config.read();
-            let mut lines = vec![];
-            lines.push(format!("Separator: {:?}", config.separator_style));
+            let mut lines = vec![format!("Separator: {:?}", config.separator_style)];
             if let Some(ref p) = config.preset {
                 lines.push(format!("Preset: {}", p));
             }
-            lines.push("".to_string());
-            lines.push("Left:".to_string());
-            if config.left.is_empty() {
-                lines.push("  (empty)".to_string());
-            }
-            for (i, seg) in config.left.iter().enumerate() {
-                let fg = seg
-                    .fg
-                    .as_ref()
-                    .map(spec_display_short)
-                    .unwrap_or_else(|| "-".into());
-                let bg = seg
-                    .bg
-                    .as_ref()
-                    .map(spec_display_short)
-                    .unwrap_or_else(|| "-".into());
-                let mut attrs = vec![];
-                if seg.bold {
-                    attrs.push("bold");
+            for (side, segments) in [
+                ("Left", config.left.as_slice()),
+                ("Right", config.right.as_slice()),
+            ] {
+                lines.push("".to_string());
+                lines.push(format!("{side}:"));
+                if segments.is_empty() {
+                    lines.push("  (empty)".to_string());
                 }
-                if seg.italic {
-                    attrs.push("italic");
+                for (i, seg) in segments.iter().enumerate() {
+                    let fg = seg
+                        .fg
+                        .as_ref()
+                        .map(spec_display_short)
+                        .unwrap_or_else(|| "-".into());
+                    let bg = seg
+                        .bg
+                        .as_ref()
+                        .map(spec_display_short)
+                        .unwrap_or_else(|| "-".into());
+                    lines.push(format!(
+                        "  {}. {} fg={} bg={}{}",
+                        i + 1,
+                        seg.r#type.display_name(),
+                        fg,
+                        bg,
+                        prompt_segment_attributes(seg),
+                    ));
                 }
-                if seg.shorten {
-                    attrs.push("shorten");
-                }
-                if seg.hide_on_zero {
-                    attrs.push("hide_on_zero");
-                }
-                if seg.hide_when_clean {
-                    attrs.push("hide_when_clean");
-                }
-                if seg.show_only_in_repo {
-                    attrs.push("repo_only");
-                }
-                let attr_str = if attrs.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [{}]", attrs.join(","))
-                };
-                lines.push(format!(
-                    "  {}. {} fg={} bg={}{}",
-                    i + 1,
-                    seg.r#type.display_name(),
-                    fg,
-                    bg,
-                    attr_str,
-                ));
-            }
-            lines.push("".to_string());
-            lines.push("Right:".to_string());
-            if config.right.is_empty() {
-                lines.push("  (empty)".to_string());
-            }
-            for (i, seg) in config.right.iter().enumerate() {
-                let fg = seg
-                    .fg
-                    .as_ref()
-                    .map(spec_display_short)
-                    .unwrap_or_else(|| "-".into());
-                let bg = seg
-                    .bg
-                    .as_ref()
-                    .map(spec_display_short)
-                    .unwrap_or_else(|| "-".into());
-                let mut attrs = vec![];
-                if seg.bold {
-                    attrs.push("bold");
-                }
-                if seg.hide_on_zero {
-                    attrs.push("hide_on_zero");
-                }
-                let attr_str = if attrs.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [{}]", attrs.join(","))
-                };
-                lines.push(format!(
-                    "  {}. {} fg={} bg={}{}",
-                    i + 1,
-                    seg.r#type.display_name(),
-                    fg,
-                    bg,
-                    attr_str,
-                ));
             }
             let result = lines.join("\n");
             tokio::spawn(async move {

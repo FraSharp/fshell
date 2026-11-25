@@ -63,7 +63,7 @@ enum InspectorField {
     Bold,
     Italic,
     Shorten,
-    HideOnZero,
+    HideOnSuccess,
     HideWhenClean,
     ShowOnlyInRepo,
 }
@@ -81,7 +81,7 @@ impl InspectorField {
             Self::Bold => "Bold Font",
             Self::Italic => "Italic Font",
             Self::Shorten => "Shorten PWD",
-            Self::HideOnZero => "Hide on Success",
+            Self::HideOnSuccess => "Hide on Success",
             Self::HideWhenClean => "Hide on Clean Git",
             Self::ShowOnlyInRepo => "Repo Only",
         }
@@ -101,10 +101,10 @@ impl InspectorField {
             Self::Bold => "Render segment text with bold typography (Enter/Space to toggle)",
             Self::Italic => "Render segment text with italic typography (Enter/Space to toggle)",
             Self::Shorten => {
-                "Truncate parent directories (~/d/f instead of ~/dev/fshell) (Enter/Space to toggle)"
+                "Write a leading HOME path as ~ instead of the absolute path (Enter/Space to toggle)"
             }
-            Self::HideOnZero => {
-                "Only render exit code when previous command failed (Enter/Space to toggle)"
+            Self::HideOnSuccess => {
+                "Hide the segment when the previous command succeeded (Enter/Space to toggle)"
             }
             Self::HideWhenClean => {
                 "Hide git dirty counter when repository has no changes (Enter/Space to toggle)"
@@ -127,7 +127,7 @@ impl InspectorField {
             "bold" => Some(InspectorField::Bold),
             "italic" => Some(InspectorField::Italic),
             "shorten" => Some(InspectorField::Shorten),
-            "hide_on_zero" => Some(InspectorField::HideOnZero),
+            "hide_on_success" => Some(InspectorField::HideOnSuccess),
             "hide_when_clean" => Some(InspectorField::HideWhenClean),
             "show_only_in_repo" => Some(InspectorField::ShowOnlyInRepo),
             _ => None,
@@ -912,7 +912,7 @@ fn draw_inspector_card_pane(f: &mut ratatui::Frame, area: Rect, app: &App) {
             InspectorField::Bold
                 | InspectorField::Italic
                 | InspectorField::Shorten
-                | InspectorField::HideOnZero
+                | InspectorField::HideOnSuccess
                 | InspectorField::HideWhenClean
                 | InspectorField::ShowOnlyInRepo
         );
@@ -1704,7 +1704,7 @@ fn field_value(seg: &SegmentConfig, field: &InspectorField) -> String {
         InspectorField::Bold => if seg.bold { "+" } else { " " }.to_string(),
         InspectorField::Italic => if seg.italic { "+" } else { " " }.to_string(),
         InspectorField::Shorten => if seg.shorten { "+" } else { " " }.to_string(),
-        InspectorField::HideOnZero => if seg.hide_on_zero { "+" } else { " " }.to_string(),
+        InspectorField::HideOnSuccess => if seg.hide_on_success { "+" } else { " " }.to_string(),
         InspectorField::HideWhenClean => if seg.hide_when_clean { "+" } else { " " }.to_string(),
         InspectorField::ShowOnlyInRepo => if seg.show_only_in_repo { "+" } else { " " }.to_string(),
     }
@@ -1957,7 +1957,7 @@ fn handle_inspector_input(app: &mut App, key: KeyEvent) {
             InspectorField::Bold => toggle_segment_bool(app, |s| &mut s.bold),
             InspectorField::Italic => toggle_segment_bool(app, |s| &mut s.italic),
             InspectorField::Shorten => toggle_segment_bool(app, |s| &mut s.shorten),
-            InspectorField::HideOnZero => toggle_segment_bool(app, |s| &mut s.hide_on_zero),
+            InspectorField::HideOnSuccess => toggle_segment_bool(app, |s| &mut s.hide_on_success),
             InspectorField::HideWhenClean => toggle_segment_bool(app, |s| &mut s.hide_when_clean),
             InspectorField::ShowOnlyInRepo => {
                 toggle_segment_bool(app, |s| &mut s.show_only_in_repo)
