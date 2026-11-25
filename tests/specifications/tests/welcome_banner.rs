@@ -4,10 +4,12 @@
 //! The welcome banner's pure decisions: when it is shown, which wordmark it
 //! uses, and what it writes to a terminal.
 
+use fshell_core::theme::Theme;
 use fshell_engine::locale::is_utf8_from;
 use fshell_repl::banner::{
     ASCII_BANNER, BannerInfo, BannerStyle, UNICODE_ART, render, should_print, style,
 };
+use fshell_repl::theme_ext::ThemeColorNu;
 
 const TEST_INFO: BannerInfo<'static> = BannerInfo {
     version: "9.9.9",
@@ -17,25 +19,25 @@ const TEST_INFO: BannerInfo<'static> = BannerInfo {
 
 fn expected_unicode() -> String {
     let right = [
-        "help    list commands and topics",
-        "config  set --save / forget / tui",
-        "init    ~/.config/fsh/init.fsh",
+        "help      <topic/command>  read one topic or command",
+        "config    tui -> edit settings; set -> set an option",
+        "          set --save -> set it and keep it for later shells",
+        "          forget -> remove saved entry; session unchanged",
+        "init      ~/.config/fsh/init.fsh",
     ];
     let mut out = String::new();
-    for (index, row) in UNICODE_ART.iter().enumerate() {
+    for (row, text) in UNICODE_ART.iter().zip(right) {
         out.push_str(row);
-        if let Some(text) = index.checked_sub(1).and_then(|index| right.get(index)) {
-            for _ in row.chars().count()..30 {
-                out.push(' ');
-            }
-            out.push_str("    ");
-            out.push_str(text);
+        for _ in row.chars().count()..30 {
+            out.push(' ');
         }
+        out.push_str("    ");
+        out.push_str(text);
         out.push('\n');
     }
-    out.push_str("\nversion 9.9.9 (aarch64-apple-darwin)\n");
-    out.push_str("source  https://github.com/FraSharp/fshell\n");
-    out.push_str("disable unsetopt --save welcome\n");
+    out.push_str("\nversion   9.9.9 (aarch64-apple-darwin)\n");
+    out.push_str("source    https://github.com/FraSharp/fshell\n");
+    out.push_str("disable   config set --save welcome false\n");
     out
 }
 
@@ -77,42 +79,75 @@ fn style_falls_back_for_ascii_locale_and_dumb_terminal() {
 
 #[test]
 fn plain_render_has_no_escape_sequences() {
-    let text = render(BannerStyle::Unicode, &TEST_INFO);
+    let text = render(
+        BannerStyle::Unicode,
+        &TEST_INFO,
+        false,
+        &Theme::default_theme(),
+    );
     assert!(!text.contains('\x1b'), "{text:?}");
     assert_eq!(text, expected_unicode());
 }
 
 #[test]
+fn colour_uses_the_active_theme_roles() {
+    let theme = Theme::default_theme();
+    let text = render(BannerStyle::Unicode, &TEST_INFO, true, &theme);
+    for (style, token) in [
+        (theme.syntax.keyword.to_style_bold(), "help"),
+        (theme.syntax.builtin.to_style_bold(), "tui"),
+        (theme.syntax.variable.to_style_bold(), "--save"),
+        (theme.syntax.string.to_style(), "<topic/command>"),
+        (theme.syntax.number.to_style(), "9.9.9"),
+    ] {
+        let painted = style.paint(token).to_string();
+        assert!(text.contains(&painted), "missing {token}: {painted:?}");
+    }
+}
+
+#[test]
 fn ascii_render_is_plain() {
-    let text = render(BannerStyle::Ascii, &TEST_INFO);
-    assert!(!text.contains('\x1b'), "{text:?}");
-    assert_eq!(
-        text,
-        "fshell\n\
-         help    list commands and topics\n\
-         config  set --save / forget / tui\n\
-         init    ~/.config/fsh/init.fsh\n\
-         \n\
-         version 9.9.9 (aarch64-apple-darwin)\n\
-         source  https://github.com/FraSharp/fshell\n\
-         disable unsetopt --save welcome\n"
+    let text = render(
+        BannerStyle::Ascii,
+        &TEST_INFO,
+        false,
+        &Theme::default_theme(),
     );
+    assert!(!text.contains('\x1b'), "{text:?}");
+    let expected = concat!(
+        "fshell\n",
+        "help      <topic/command>  read one topic or command\n",
+        "config    tui -> edit settings; set -> set an option\n",
+        "          set --save -> set it and keep it for later shells\n",
+        "          forget -> remove saved entry; session unchanged\n",
+        "init      ~/.config/fsh/init.fsh\n",
+        "\n",
+        "version   9.9.9 (aarch64-apple-darwin)\n",
+        "source    https://github.com/FraSharp/fshell\n",
+        "disable   config set --save welcome false\n",
+    );
+    assert_eq!(text, expected);
 }
 
 #[test]
 fn metadata_follows_the_art() {
-    let text = render(BannerStyle::Unicode, &TEST_INFO);
-    assert!(
-        text.lines()
-            .any(|line| line == "version 9.9.9 (aarch64-apple-darwin)")
+    let text = render(
+        BannerStyle::Unicode,
+        &TEST_INFO,
+        false,
+        &Theme::default_theme(),
     );
     assert!(
         text.lines()
-            .any(|line| line == "source  https://github.com/FraSharp/fshell")
+            .any(|line| line == "version   9.9.9 (aarch64-apple-darwin)")
     );
     assert!(
         text.lines()
-            .any(|line| line == "disable unsetopt --save welcome")
+            .any(|line| line == "source    https://github.com/FraSharp/fshell")
+    );
+    assert!(
+        text.lines()
+            .any(|line| line == "disable   config set --save welcome false")
     );
     assert_eq!(text.lines().count(), 5 + 1 + 3);
 }

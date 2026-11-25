@@ -5,6 +5,7 @@
 //! terminal, never for a command, a script or piped input, and plain on a
 //! non-UTF-8 locale or a dumb terminal.
 
+use fshell_core::theme::Theme;
 use fshell_engine::exe;
 use fshell_repl::banner::{ASCII_BANNER, BannerInfo, BannerStyle, UNICODE_ART, render};
 use fshell_specifications::shell_executable;
@@ -134,7 +135,7 @@ fn the_banner_is_drawn_before_the_first_prompt() -> io::Result<()> {
         );
     }
     let target = exe::target().unwrap_or("unknown");
-    assert!(screen.contains(&format!("version {} ({target})", exe::version())));
+    assert!(screen.contains(&format!("version   {} ({target})", exe::version())));
     fixture.close()
 }
 
@@ -147,7 +148,7 @@ fn the_banner_names_the_running_version() -> io::Result<()> {
         &prompt(&fixture),
     )?;
     let target = exe::target().unwrap_or("unknown");
-    let version = format!("version {} ({target})", exe::version());
+    let version = format!("version   {} ({target})", exe::version());
     assert!(terminal.screen_text().lines().any(|line| line == version));
     fixture.close()
 }
@@ -189,7 +190,7 @@ fn no_color_keeps_the_banner_and_drops_sgr() -> io::Result<()> {
         target: exe::target().unwrap_or("unknown"),
         config_dir: &config_dir,
     };
-    let plain = render(BannerStyle::Unicode, &info);
+    let plain = render(BannerStyle::Unicode, &info, false, &Theme::default_theme());
     let raw: Vec<u8> = terminal
         .raw_output()
         .into_iter()
@@ -209,7 +210,7 @@ fn a_dumb_terminal_gets_the_ascii_banner() -> io::Result<()> {
     let screen = terminal.screen_text();
     assert!(screen.lines().any(|line| line == ASCII_BANNER), "{screen}");
     let target = exe::target().unwrap_or("unknown");
-    let version = format!("version {} ({target})", exe::version());
+    let version = format!("version   {} ({target})", exe::version());
     assert!(screen.lines().any(|line| line == version), "{screen}");
     for row in UNICODE_ART {
         assert!(!screen.lines().any(|line| line == row), "{screen}");
@@ -228,7 +229,7 @@ fn a_non_utf8_locale_gets_the_ascii_banner() -> io::Result<()> {
     let screen = terminal.screen_text();
     assert!(screen.lines().any(|line| line == ASCII_BANNER), "{screen}");
     let target = exe::target().unwrap_or("unknown");
-    let version = format!("version {} ({target})", exe::version());
+    let version = format!("version   {} ({target})", exe::version());
     assert!(screen.lines().any(|line| line == version), "{screen}");
     for row in UNICODE_ART {
         assert!(!screen.lines().any(|line| line == row), "{screen}");
