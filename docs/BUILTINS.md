@@ -520,7 +520,7 @@ arranges the segments of the left and right prompt. `prompt` alone, or `prompt t
 
 ```fsh
 prompt show                     # each side's segments and their style
-prompt list                     # separators and every segment's settings
+prompt list                     # each segment's type, colours and emphasis
 prompt export                   # the configuration as TOML
 prompt add time right           # append a segment (side: left/l or right/r, left by default)
 prompt remove 2                 # remove by position from 1, or by type: prompt remove git_status

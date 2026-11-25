@@ -258,7 +258,7 @@ segments support powerline glyphs and color styling:
 - **separator styles**: `Arrow`, `Chevron`, `Flame`, `Pipe`, `Slash`, `Dots`, `None`, `Custom(String)`
 - **fields every segment accepts**: `fg`, `bg`, `bold`, `italic`, `prefix`, `suffix`, `separator_style`, `show_only_in_repo`, `hide_on_success`, `hide_when_clean`, `hide_under_ms`
 - **fields particular to a type**: `text` (`Text`, and `Separator` for its glyph), `shorten` (`Pwd`, writing a leading `HOME` path as `~`), `command` (`Custom`, the command whose output the segment renders)
-- **hiding**: `hide_on_success` hides the segment after a successful command, `hide_when_clean` when the worktree is clean, `hide_under_ms` when the last command took fewer than that many milliseconds, and `show_only_in_repo` outside a repository. A `prompt.toml` that still says `hide_on_zero` loads with that name as `hide_on_success`.
+- **hiding**: `hide_on_success` hides the segment after a successful command, `hide_when_clean` when the worktree is clean, `hide_under_ms` when the last command took fewer than that many milliseconds, and `show_only_in_repo` outside a repository. A `prompt.toml` that still says `hide_on_zero` loads with that name as `hide_on_success`; `left_separator`, `right_separator`, a segment's `separator` and `refresh_ms` are read and ignored, because no part of the prompt ever used them.
 
 ### sample configuration
 

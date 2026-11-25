@@ -5,10 +5,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptConfig {
-    #[serde(default = "default_left_separator")]
-    pub left_separator: String,
-    #[serde(default = "default_right_separator")]
-    pub right_separator: String,
     #[serde(default)]
     pub left: Vec<SegmentConfig>,
     #[serde(default)]
@@ -19,19 +15,9 @@ pub struct PromptConfig {
     pub preset: Option<String>,
 }
 
-fn default_left_separator() -> String {
-    " ".to_string()
-}
-
-fn default_right_separator() -> String {
-    " ".to_string()
-}
-
 impl Default for PromptConfig {
     fn default() -> Self {
         Self {
-            left_separator: " ".to_string(),
-            right_separator: " ".to_string(),
             left: vec![
                 SegmentConfig::new(
                     SegmentType::CargoRun,
@@ -304,8 +290,6 @@ pub struct SegmentConfig {
     pub prefix: String,
     #[serde(default)]
     pub suffix: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub separator: Option<String>,
     #[serde(default, alias = "hide_on_zero")]
     pub hide_on_success: bool,
     #[serde(default)]
@@ -318,8 +302,6 @@ pub struct SegmentConfig {
     pub shorten: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    #[serde(default)]
-    pub refresh_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub separator_style: Option<SeparatorStyle>,
 }
@@ -346,14 +328,12 @@ impl Default for SegmentConfig {
             italic: false,
             prefix: String::new(),
             suffix: String::new(),
-            separator: None,
             hide_on_success: false,
             hide_when_clean: false,
             hide_under_ms: 0,
             show_only_in_repo: false,
             shorten: false,
             command: None,
-            refresh_ms: 0,
             separator_style: None,
         }
     }
@@ -457,6 +437,39 @@ mod tests {
         assert!(
             !written.contains("hide_on_zero"),
             "the segment is not written under its old name: {written}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_still_says_a_retired_key_loads_the_same_segments() {
+        let retired: PromptConfig = toml_edit::de::from_str(
+            "left_separator = \"│\"\n\
+             right_separator = \"│\"\n\
+             \n\
+             [[left]]\n\
+             type = \"pwd\"\n\
+             separator = \"│\"\n\
+             refresh_ms = 5000\n\
+             \n\
+             [[right]]\n\
+             type = \"custom\"\n\
+             command = \"date\"\n\
+             refresh_ms = 1000\n",
+        )
+        .expect("a prompt.toml that still names a retired key deserializes");
+        let current: PromptConfig = toml_edit::de::from_str(
+            "[[left]]\ntype = \"pwd\"\n\n[[right]]\ntype = \"custom\"\ncommand = \"date\"\n",
+        )
+        .expect("the segments the renderer reads deserialize");
+
+        assert_eq!(retired.left.len(), 1, "the left segment loads");
+        assert_eq!(retired.right.len(), 1, "the right segment loads");
+        assert_eq!(retired.left[0].r#type, SegmentType::Pwd);
+        assert_eq!(retired.right[0].r#type, SegmentType::Custom);
+        assert_eq!(
+            toml_edit::ser::to_string_pretty(&retired).expect("the loaded prompt serializes"),
+            toml_edit::ser::to_string_pretty(&current).expect("the current prompt serializes"),
+            "the retired keys leave the prompt the renderer reads unchanged"
         );
     }
 

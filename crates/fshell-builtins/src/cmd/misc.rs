@@ -1243,7 +1243,7 @@ pub static PROMPT: CommandSpec = CommandSpec {
         subcommands: &[
             prompt_subcommand("tui", "Open the interactive customizer", &[]),
             prompt_subcommand("show", "The segments of each side, with their style", &[]),
-            prompt_subcommand("list", "The separators and every segment's settings", &[]),
+            prompt_subcommand("list", "Each segment's type, colours and emphasis", &[]),
             prompt_subcommand("export", "The configuration as TOML", &[]),
             prompt_subcommand(
                 "add",
@@ -1318,10 +1318,7 @@ pub fn prompt_builtin(
         }
         Some("list") => {
             let config = env.prompt_config.read();
-            let mut lines = vec![format!("Left separator: {:?}", config.left_separator)];
-            lines.push(format!("Right separator: {:?}", config.right_separator));
-            lines.push("".to_string());
-            lines.push("Left segments:".to_string());
+            let mut lines = vec!["Left segments:".to_string()];
             for (i, seg) in config.left.iter().enumerate() {
                 lines.push(format!(
                     "  {}. type={} fg={:?} bg={:?} bold={} italic={}",

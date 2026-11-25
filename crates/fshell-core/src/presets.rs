@@ -72,7 +72,6 @@ fn minimal() -> PromptConfig {
             },
             segment_config(SegmentType::Jobs, Some("builtin"), None, false),
         ],
-        ..Default::default()
     }
 }
 
@@ -112,7 +111,6 @@ fn powerline() -> PromptConfig {
                 s
             },
         ],
-        ..Default::default()
     }
 }
 
@@ -171,7 +169,6 @@ fn nerd() -> PromptConfig {
                 s
             },
         ],
-        ..Default::default()
     }
 }
 
@@ -210,7 +207,6 @@ fn classic() -> PromptConfig {
             segment_config(SegmentType::Char, None, None, false),
         ],
         right: vec![],
-        ..Default::default()
     }
 }
 
