@@ -4587,26 +4587,11 @@ pub(crate) fn expand_alias_with_args(expansion: &str, args: &[Val]) -> String {
     if !result.ends_with(' ') {
         result.push(' ');
     }
-    for (i, arg) in args.iter().enumerate() {
-        if i > 0 {
-            result.push(' ');
-        }
-        match arg {
-            Val::String(s) => {
-                if s.contains(' ') || s.contains('\t') || s.contains('"') || s.contains('\\') {
-                    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-                    result.push_str(&format!("\"{}\"", escaped));
-                } else {
-                    result.push_str(s);
-                }
-            }
-            Val::Int(i) => result.push_str(&i.to_string()),
-            Val::Float(f) => result.push_str(&f.to_string()),
-            Val::Bool(b) => result.push_str(&b.to_string()),
-            Val::Null => result.push_str("null"),
-            other => result.push_str(&serde_json::to_string(other).unwrap_or_default()),
-        }
-    }
+    let words: Vec<String> = args
+        .iter()
+        .map(|arg| fshell_core::source::word(&arg.to_text()))
+        .collect();
+    result.push_str(&words.join(" "));
     result
 }
 

@@ -709,6 +709,8 @@ pub static ALIAS: CommandSpec = CommandSpec {
         `NAME = WORDS` or `NAME WORDS`, in this shell, and with `--save` in later \
         interactive shells too; `--save NAME` alone saves an alias already defined. \
         A lone NAME shows its expansion; without arguments every alias is listed. \
+        A call's arguments follow the expansion, one word each, quoted so each keeps \
+        exactly its text. \
         An alias never replaces a builtin or a function of the same name.",
     signature: Signature {
         flags: &[

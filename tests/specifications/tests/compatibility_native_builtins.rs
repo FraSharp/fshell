@@ -101,6 +101,43 @@ compatibility_cases! {
     )
     .expect_diagnostic();
     alias_expands_to_its_command: Case::native("alias l \"echo listed\"; l", "listed\n", 0);
+    // A quoted word is data: the expansion writes each argument as one literal
+    // word, never as syntax the caller avoided.
+    alias_argument_command_substitution_stays_text: Case::native(
+        "alias x = echo PRE; x 'a$(echo SUB)'",
+        "PRE a$(echo SUB)\n",
+        0,
+    );
+    alias_argument_backticks_stay_text: Case::native(
+        "alias x = echo PRE; x 'a`echo SUB`'",
+        "PRE a`echo SUB`\n",
+        0,
+    );
+    alias_argument_glob_stays_text: Case::native(
+        "alias x = echo PRE; x '*'",
+        "PRE *\n",
+        0,
+    );
+    alias_argument_separator_stays_text: Case::native(
+        "alias x = echo PRE; x 'a;echo'",
+        "PRE a;echo\n",
+        0,
+    );
+    alias_argument_with_a_space_stays_one_argument: Case::native(
+        "alias x = printf %s\\n; x 'a b'",
+        "a b\n",
+        0,
+    );
+    alias_empty_argument_reaches_the_expansion: Case::native(
+        "alias x = test -n; x ''",
+        "",
+        1,
+    );
+    alias_number_argument_reaches_the_expansion: Case::native(
+        "alias x = echo PRE; let n = 42; x $n",
+        "PRE 42\n",
+        0,
+    );
     // An alias used as a stage receives the stream before it, and the
     // capture of the pipeline holds what it produced.
     alias_as_a_pipeline_stage_receives_upstream_data: Case::native(

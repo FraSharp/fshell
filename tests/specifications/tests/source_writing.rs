@@ -2,7 +2,7 @@
 //! language baseline, and every `fsh` example in the language reference,
 //! reads back from its written source as the tree it was parsed into.
 
-use fshell_core::{Parser, Stmt};
+use fshell_core::{Parser, QuoteKind, Stmt};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -55,6 +55,79 @@ fn native(sources: Vec<(String, String)>) -> Vec<(String, String)> {
         .into_iter()
         .filter(|(_, source)| Parser::new(source).parse_statements().is_ok())
         .collect()
+}
+
+/// The text of the one argument `source` runs its command with, and the
+/// quoting it was written in (`None` for an empty word, which has no
+/// fragment).
+fn argument_of(name: &str, source: &str) -> (String, Option<QuoteKind>) {
+    let stmts = Parser::new(source)
+        .parse_statements()
+        .unwrap_or_else(|error| unreachable!("{name} does not parse: {error}"));
+    let [stmt] = stmts.as_slice() else {
+        unreachable!("{name} is one statement")
+    };
+    let Stmt::Expr(expr) = stmt.unpack() else {
+        unreachable!("{name} is an expression statement")
+    };
+    let fshell_core::Expr::Pipeline(pipeline) = expr.unpack() else {
+        unreachable!("{name} is a command")
+    };
+    let [fshell_core::PipelineStage::CommandCall { args, .. }] = pipeline.stages.as_slice() else {
+        unreachable!("{name} is one command with arguments")
+    };
+    let [arg] = args.as_slice() else {
+        unreachable!("{name} has one word")
+    };
+    let fshell_core::Expr::String(parts) = arg.unpack() else {
+        unreachable!("{name} has one word")
+    };
+    match parts.as_slice() {
+        [] => (String::new(), None),
+        [fshell_core::StringPart::Lit { text, quote }] => (text.clone(), Some(*quote)),
+        _ => unreachable!("{name} has one literal word"),
+    }
+}
+
+#[test]
+fn a_written_word_reads_back_as_its_text() {
+    let cases = [
+        ("a bare word", "ls"),
+        ("a flag", "-la"),
+        ("a number", "42"),
+        ("a value word", "null"),
+        ("an empty word", ""),
+        ("a word with a space", "two words"),
+        ("a command substitution", "a$(echo sub)"),
+        ("backticks", "a`echo sub`"),
+        ("a glob character", "a*"),
+        ("a statement separator", "a;echo b"),
+        ("a quote", "\""),
+        ("a backslash", "\\"),
+        ("a word containing a quote", "a\"b'c"),
+        ("an opening brace", "a{b"),
+        ("a closing brace", "a}b"),
+        ("a newline", "a\nb"),
+        ("a path-like word", "a.b/c-d:e,f+g@h%i^j_k"),
+    ];
+    for (name, text) in cases {
+        let written = fshell_core::source::word(text);
+        let (read_back, quote) = argument_of(name, &format!("echo {written}"));
+        assert_eq!(
+            read_back, text,
+            "{name}: {written} reads back as {read_back:?}"
+        );
+        let literal = quote.is_none_or(QuoteKind::is_literal);
+        assert_eq!(
+            literal,
+            written != text,
+            "{name}: {written} is not the literal text it was written from"
+        );
+    }
+    // An ordinary word stays as it was written, so an expanded alias remains
+    // readable.
+    assert_eq!(fshell_core::source::word("ls"), "ls");
+    assert_eq!(fshell_core::source::word("-la"), "-la");
 }
 
 #[test]

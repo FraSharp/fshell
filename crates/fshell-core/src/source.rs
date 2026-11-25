@@ -3,9 +3,10 @@
 
 //! Native fsh source text for a syntax tree: the inverse of [`crate::Parser`].
 //!
-//! Parsing what this module writes yields the tree it was given, spans aside.
-//! Every word fragment is written in the quoting it was parsed from, so text
-//! that was data stays data and text that was a pattern stays a pattern.
+//! Parsing what this module writes yields the tree it was given, spans aside,
+//! and [`word`] writes a fabricated word the parser never saw. Every word
+//! fragment is written in the quoting it was parsed from, so text that was
+//! data stays data and text that was a pattern stays a pattern.
 
 use crate::ast::*;
 use crate::parser::stmt::brace_iterable;
@@ -32,6 +33,33 @@ pub fn pipeline(pipeline: &Pipeline) -> String {
     let mut writer = Writer::default();
     writer.pipeline(pipeline);
     writer.finish()
+}
+
+/// One string written as one word that reads back as exactly that text in
+/// argument position, after a command word, and as data rather than a pattern
+/// or an expansion. It is not written for command position, where a word shaped
+/// like a keyword would be read as syntax.
+pub fn word(text: &str) -> String {
+    if is_bare_word(text) {
+        return text.to_string();
+    }
+    let mut writer = Writer::default();
+    writer.word_parts(&[StringPart::Lit {
+        text: text.to_string(),
+        quote: QuoteKind::Double,
+    }]);
+    writer.finish()
+}
+
+/// Whether `text` can be written bare and still be exactly that one word: it
+/// holds no character that separates words, quotes, expands or matches, and
+/// is not retyped as a value.
+fn is_bare_word(text: &str) -> bool {
+    !text.is_empty()
+        && !reads_as_value(text)
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_./-:,+@%^".contains(c))
 }
 
 /// A function definition as a script line.

@@ -476,6 +476,8 @@ the POSIX frontend reads the same alias table: `alias name=value` there defines 
 
 a command-position alias also expands in the line editor when you type the space after it, so you can see the real command before running it (see `expand_aliases` to turn it off).
 
+a call's arguments reach the expansion as one word each, holding exactly their text and quoted so no expansion, glob or word splitting applies; a structured value arrives as its text.
+
 ### `hook`
 runs a function on a shell event: `precmd`, `preexec`, `chpwd`, `exit`, or a signal such as `INT` or `SIGWINCH` (case-insensitive, with or without `SIG`). `hook` lists every hook and `hook -d EVENT FUNCTION` removes one. `--save` keeps the registration (or the removal) for later interactive shells, whose startup needs the function from `funcsave` or `init.fsh`:
 
