@@ -14,6 +14,7 @@ mod capability_values;
 mod command_suggestions;
 mod completion_sources;
 mod diagnostics_flow;
+mod diagnostics_sinks;
 mod evaluation_effects;
 mod evaluation_properties;
 mod file_colors;

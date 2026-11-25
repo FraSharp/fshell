@@ -237,6 +237,39 @@ fn a_suggested_command_keeps_the_frame_and_offers_an_edit() -> io::Result<()> {
     fixture.close()
 }
 
+/// The offer to edit is part of the report, not a line written beside it: the
+/// text the shell records for the failure ends with it, so a repaint cannot
+/// leave the report behind without the offer.
+#[test]
+fn the_deferred_offer_is_part_of_the_recorded_report() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.config().join("init.fsh"),
+        "alias ll = echo corrected\n",
+    )?;
+    let terminal = start(&fixture)?;
+    terminal.send_line("llll one")?;
+    terminal.wait_for_text("did you mean `ll`?", TIMEOUT)?;
+    terminal.send_line("echo $last_error.rendered > rendered.txt")?;
+    let written = fixture.workspace().join("rendered.txt");
+    terminal.wait_for(
+        |_| std::fs::read(&written).is_ok_and(|text| !text.is_empty()),
+        TIMEOUT,
+    )?;
+    let rendered = String::from_utf8_lossy(&fixture.read_file("rendered.txt")?).into_owned();
+    let recorded = rendered.trim_end();
+    assert!(
+        recorded.ends_with("press `e` to edit `ll one`"),
+        "{recorded}"
+    );
+    assert_eq!(
+        recorded.matches("press `e` to edit `ll one`").count(),
+        1,
+        "{recorded}"
+    );
+    fixture.close()
+}
+
 /// The blocking form shows the whole line it would run, and running it goes
 /// through the shell's dispatch, so an alias correction expands like a typed
 /// alias.

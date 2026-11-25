@@ -32,6 +32,7 @@ fshell-bridge.workspace = true
 fshell-capabilities.workspace = true
 fxhash.workspace = true
 fshell-ls.workspace = true
+fshell-render.workspace = true
 fshell-search.workspace = true
 fshell-semantic.workspace = true
 fshell-tty.workspace = true

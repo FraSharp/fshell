@@ -8,18 +8,18 @@ use crate::context::RenderContext;
 use fshell_core::diagnostic::{Diagnostic, PolicyLookup};
 
 pub(crate) fn render(diag: &Diagnostic, policy: &dyn PolicyLookup) -> String {
-    let rendered = crate::human::render(
+    let rendered = crate::sink::with_trailing_line(
         diag,
-        diag.classify(policy).severity,
-        RenderContext::deterministic(),
-        policy,
+        &crate::human::render(
+            diag,
+            diag.classify(policy).severity,
+            RenderContext::deterministic(),
+            policy,
+        ),
     );
     let mut record = diag.record_json(policy);
     if let Some(object) = record.as_object_mut() {
-        object.insert(
-            "rendered".into(),
-            serde_json::Value::String(rendered.trim_end_matches('\n').to_string()),
-        );
+        object.insert("rendered".into(), serde_json::Value::String(rendered));
     }
     record.to_string()
 }

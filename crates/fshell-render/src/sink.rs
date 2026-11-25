@@ -57,7 +57,10 @@ impl Sink {
     }
 
     /// The diagnostic as this destination writes it, without a trailing
-    /// newline. `None` when the destination or the policy writes nothing.
+    /// newline, followed by the shell's own trailing line when it carries one.
+    /// The `json` record carries that line inside its `rendered` text instead,
+    /// so a record stays one object on one line.
+    /// `None` when the destination or the policy writes nothing.
     pub fn render(&self, diag: &Diagnostic, policy: &dyn PolicyLookup) -> Option<String> {
         if self.destination == Destination::Null {
             return None;
@@ -74,7 +77,10 @@ impl Sink {
                 crate::compact::render(diag, effective.severity, self.context, policy)
             }
             RenderFormat::Explain => crate::explain::render(diag, self.context, policy),
-            RenderFormat::Json => crate::json::render(diag, policy),
+            // `json`'s record already ends its `rendered` text with the
+            // trailing line: composing it again would append a bare second
+            // line after the object and break NDJSON.
+            RenderFormat::Json => return Some(crate::json::render(diag, policy)),
             RenderFormat::Posix => match diag.code().posix_presentation() {
                 PosixPresentation::Exact => diag.message().to_string(),
                 PosixPresentation::Plain => format!("fsh: {}", diag.message()),
@@ -89,8 +95,19 @@ impl Sink {
                 crate::compact::render(diag, effective.severity, self.context, policy)
             }
         };
-        Some(text.trim_end_matches('\n').to_string())
+        Some(with_trailing_line(diag, &text))
     }
+}
+
+/// `report` without its trailing newlines, then the diagnostic's own trailing
+/// line when it carries one.
+pub(crate) fn with_trailing_line(diag: &Diagnostic, report: &str) -> String {
+    let mut text = report.trim_end_matches('\n').to_string();
+    if let Some(line) = diag.trailing_line() {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
 }
 
 /// `NAME: line N: message`, the way a POSIX shell locates a syntax error.

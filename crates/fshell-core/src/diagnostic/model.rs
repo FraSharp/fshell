@@ -355,6 +355,7 @@ struct DiagnosticInner {
     fixes: Vec<Fix>,
     related: Vec<Diagnostic>,
     cause: Option<Diagnostic>,
+    trailing_line: Option<String>,
 }
 
 /// The only failure type that crosses a crate, stage or process boundary.
@@ -403,6 +404,7 @@ impl Diagnostic {
             fixes: Vec::new(),
             related: Vec::new(),
             cause: None,
+            trailing_line: None,
         })
     }
 
@@ -488,6 +490,12 @@ impl Diagnostic {
         self.0.cause.as_ref()
     }
 
+    /// The shell's own line after the report: not part of the diagnosis, but
+    /// part of what the report says (the edit a correction offers).
+    pub fn trailing_line(&self) -> Option<&str> {
+        self.0.trailing_line.as_deref()
+    }
+
     /// The human-readable action: the first machine-applicable fix, else the
     /// first fix, else nothing.
     pub fn fix(&self) -> Option<&str> {
@@ -554,6 +562,12 @@ impl Diagnostic {
 
     pub fn with_suggestions(mut self, suggestions: Vec<String>) -> Self {
         Arc::make_mut(&mut self.0).suggestions = suggestions;
+        self
+    }
+
+    /// Say what the shell offers after the report, on its own line beneath it.
+    pub fn with_trailing_line(mut self, line: impl Into<String>) -> Self {
+        Arc::make_mut(&mut self.0).trailing_line = Some(line.into());
         self
     }
 
@@ -821,6 +835,7 @@ impl Diagnostic {
                 .cause
                 .as_ref()
                 .map(|cause| Box::new(cause.serialized())),
+            trailing_line: self.0.trailing_line.clone(),
         }
     }
 }
@@ -848,6 +863,8 @@ pub struct SerializedDiagnostic {
     pub fixes: Vec<Fix>,
     pub related: Vec<SerializedDiagnostic>,
     pub cause: Option<Box<SerializedDiagnostic>>,
+    #[serde(default)]
+    pub trailing_line: Option<String>,
 }
 
 impl From<SerializedDiagnostic> for Diagnostic {
@@ -869,6 +886,7 @@ impl From<SerializedDiagnostic> for Diagnostic {
                 .map(Diagnostic::from)
                 .collect(),
             cause: serialized.cause.map(|cause| Diagnostic::from(*cause)),
+            trailing_line: serialized.trailing_line,
         })
     }
 }
@@ -1062,6 +1080,37 @@ mod tests {
         );
         assert_eq!(restored.labels()[0].range, SpanRange::new(9, 3));
         assert_eq!(restored.serialized(), serialized);
+    }
+
+    #[test]
+    fn a_trailing_line_survives_the_transport_form() {
+        let diagnostic = Diagnostic::engine(Code::General, "missing")
+            .with_trailing_line("press `e` to edit `ll one`");
+        let restored = Diagnostic::from(diagnostic.serialized());
+        assert_eq!(restored.trailing_line(), Some("press `e` to edit `ll one`"));
+    }
+
+    /// A payload written before the field existed still restores: an absent
+    /// trailing line is no line, not a failure.
+    #[test]
+    fn a_payload_without_the_trailing_line_restores_without_one() {
+        let diagnostic = Diagnostic::engine(Code::General, "missing")
+            .with_trailing_line("press `e` to edit `ll one`");
+        let mut payload =
+            serde_json::to_value(diagnostic.serialized()).expect("the transport form serializes");
+        let object = payload
+            .as_object_mut()
+            .expect("a transport payload is an object");
+        assert!(object.remove("trailing_line").is_some(), "{object:?}");
+        let restored = Diagnostic::from(
+            serde_json::from_value::<SerializedDiagnostic>(payload)
+                .expect("a payload without the line deserializes"),
+        );
+        assert!(restored.trailing_line().is_none());
+        assert_eq!(
+            restored.record_json(&()),
+            Diagnostic::engine(Code::General, "missing").record_json(&())
+        );
     }
 
     #[test]

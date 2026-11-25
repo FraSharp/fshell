@@ -406,6 +406,8 @@ renders every `Diagnostic` through one `Sink`. A sink resolves the configured fo
 
 `Auto` is human on a terminal and compact everywhere else, so a redirected stderr is grep-able and an interactive shell still draws the excerpt. `ColorChoice` resolves colour for the same destination, `NO_COLOR` and `TERM=dumb` are honoured through one resolver, and the width comes from `COLUMNS`, then the terminal, then 100. A record's `rendered` text is always human, colourless, width 100 and unicode, so it does not depend on where the record was printed.
 
+A diagnostic can also carry the shell's own trailing line, which belongs to the report rather than to the diagnosis: every text format ends with it, and `json` carries it inside the record's `rendered` text rather than after the object, so a record is still one object on one line. The deferred command correction uses it for the edit it offers, so the offer and the report cannot be separated by a repaint.
+
 `annotate-snippets` draws the framed report, and is used only here. `Code::posix_presentation` is exhaustive, so a new code cannot reach a POSIX run without deciding whether it is written exactly, plainly, or through the rich report. The explain format prints a code's metadata, related codes and `docs_url`, which anchors its section in the generated `docs/ERRORS.md`; human and compact reports stay terse and do not print the link.
 
 ### fshell-sandbox

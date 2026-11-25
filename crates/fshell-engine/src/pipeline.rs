@@ -2067,6 +2067,16 @@ async fn execute_pipeline_inner(
                                 // that catches command failures, owns the report.
                                 let silent = env_clone.classify(&diagnostic).suppressed
                                     || env_clone.catch_command_failures;
+                                let suggestion_mode = env_clone.options.read().suggestion_mode;
+                                // The edit a deferred correction offers belongs to
+                                // the report: it is drawn and recorded with it.
+                                let diagnostic = match suggestion_mode {
+                                    SuggestionMode::Deferred if !silent => diagnostic
+                                        .with_trailing_line(format!(
+                                            "press `e` to edit `{command_line}`"
+                                        )),
+                                    _ => diagnostic,
+                                };
                                 let report_failure = |env: &Env| {
                                     env.record_stage_failure(diagnostic.clone());
                                     env.record_diagnostic(&diagnostic);
@@ -2076,7 +2086,6 @@ async fn execute_pipeline_inner(
                                 if !silent {
                                     env_clone.render_diagnostic(&diagnostic);
                                 }
-                                let suggestion_mode = env_clone.options.read().suggestion_mode;
                                 match suggestion_mode {
                                     SuggestionMode::Blocking if !silent => {
                                         eprint!("run `{command_line}`? [y/N] > ");
@@ -2153,7 +2162,6 @@ async fn execute_pipeline_inner(
                                         .await;
                                     }
                                     SuggestionMode::Deferred if !silent => {
-                                        eprintln!("press `e` to edit `{command_line}`");
                                         report_failure(&env_clone);
                                         *env_clone.prompt.pending_suggestion.write() =
                                             Some(PendingSuggestion { command_line });
