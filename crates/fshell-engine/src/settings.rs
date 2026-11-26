@@ -5,11 +5,12 @@
 //! interactive shells — options, aliases and hooks — and `functions/`, the
 //! functions saved with `funcsave`.
 //!
-//! The shell writes these files and nothing else in the configuration
-//! directory; `init.fsh` is the user's own. Every change is a read, a change of
-//! the named entries and an atomic replacement, made under an exclusive lock,
-//! so two shells saving at once both keep their change and a reader never sees
-//! a half-written file. Comments and layout a person adds to the file survive.
+//! The shell writes these files and `prompt.toml` in the configuration
+//! directory and nothing else; `init.fsh` is the user's own. Every change is a
+//! read, a change of the named entries and an atomic replacement, made under an
+//! exclusive lock, so two shells saving at once both keep their change and a
+//! reader never sees a half-written file. Comments and layout a person adds to
+//! the file survive.
 
 use fshell_core::{FxIndexMap, Val};
 use std::fs::{self, File, OpenOptions};

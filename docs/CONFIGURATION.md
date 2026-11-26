@@ -229,7 +229,7 @@ an option saved at its default value is removed from the file, so it follows the
 
 ## prompt customization (`prompt.toml`)
 
-fshell features a modular, segment-based prompt engine configured in `~/.config/fsh/prompt.toml`.
+fshell features a modular, segment-based prompt engine configured in `~/.config/fsh/prompt.toml`. With no file there the layout is the default one, which is what a session starts with. A file that cannot be read or does not parse is named at startup, which then uses the default layout; `prompt reload` names it too, keeps the segments the session already has and exits 2.
 
 ### segment types
 

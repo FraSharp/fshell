@@ -30,7 +30,6 @@ unicode-width = { workspace = true }
 unicode-segmentation = { workspace = true }
 chrono = { workspace = true }
 libc = { workspace = true }
-toml_edit = { workspace = true }
 fshell-ls = { workspace = true }
 notify = { workspace = true }
 regex = { workspace = true }

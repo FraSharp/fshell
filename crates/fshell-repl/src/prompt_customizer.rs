@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use crate::prompt::{get_rich_git_status, render_segment_list_to_ratatui_lines};
-use crate::prompt_config;
 use crate::terminal_mode::FullscreenTerminalGuard;
 use fshell_core::prompt_config::{
     ColorSpec, PromptConfig, SegmentConfig, SegmentType, SeparatorStyle,
 };
 use fshell_core::theme::Theme;
 use fshell_engine::Env;
+use fshell_engine::prompt_layout;
 use fshell_terminal::FshellBackend;
 use fshell_terminal::input::{
     InputError, InputEvent, InputPoll, Key, KeyAction, KeyEvent, Modifiers, UnixEventSource,
@@ -1867,7 +1867,7 @@ fn handle_segment_list_input(app: &mut App, key: KeyEvent) -> bool {
                 right: app.right_segments.clone(),
                 ..app.config.clone()
             };
-            match prompt_config::save_config(&new_config) {
+            match prompt_layout::save(&new_config) {
                 Ok(()) => {
                     {
                         let mut cfg = app.env.prompt_config.write();

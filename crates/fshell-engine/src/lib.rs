@@ -110,6 +110,7 @@ pub mod frontend;
 pub mod line;
 pub mod login;
 pub mod options;
+pub mod prompt_layout;
 pub mod settings;
 pub mod startup;
 pub use completions::{load_completions, save_completions};

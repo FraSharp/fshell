@@ -1141,10 +1141,6 @@ pub async fn lint_builtin(
     Ok(())
 }
 
-fn prompt_config_path() -> Option<PathBuf> {
-    fshell_engine::resolve_config_dir().map(|p| p.join("prompt.toml"))
-}
-
 fn spec_display_short(spec: &fshell_core::ColorSpec) -> String {
     match spec {
         fshell_core::ColorSpec::Named(n) => n.clone(),
@@ -1502,13 +1498,9 @@ pub fn prompt_builtin(
             Ok(())
         }
         Some("reload") => {
-            let path = prompt_config_path();
-            let new_config = path
-                .and_then(|p| std::fs::read_to_string(&p).ok())
-                .and_then(|s| toml_edit::de::from_str(&s).ok())
-                .unwrap_or_default();
-            let mut config = env.prompt_config.write();
-            *config = new_config;
+            let config = fshell_engine::prompt_layout::load()
+                .map_err(|e| Diagnostic::for_code(ErrorCode::ConfigurationError, e.to_string()))?;
+            *env.prompt_config.write() = config;
             let msg = "Prompt config reloaded from disk".to_string();
             tokio::spawn(async move {
                 let _ = tx

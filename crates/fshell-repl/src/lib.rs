@@ -73,7 +73,6 @@ pub mod history;
 mod output;
 pub mod picker;
 pub mod prompt;
-pub mod prompt_config;
 pub mod prompt_customizer;
 pub mod terminal_mode;
 pub mod text;
@@ -619,7 +618,10 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         env.trace_mode,
         serde_json::Map::new(),
     );
-    let loaded_prompt = crate::prompt_config::load_config();
+    let loaded_prompt = fshell_engine::prompt_layout::load().unwrap_or_else(|e| {
+        eprintln!("fsh: {e}");
+        fshell_core::PromptConfig::default()
+    });
     {
         let mut w = env.prompt_config.write();
         *w = loaded_prompt;
@@ -1992,7 +1994,10 @@ async fn handle_line_generic_inner(
     }
 
     if env.take_prompt_customizer_request() {
-        let config = crate::prompt_config::load_config();
+        let config = fshell_engine::prompt_layout::load().unwrap_or_else(|e| {
+            eprintln!("fsh: {e}");
+            fshell_core::PromptConfig::default()
+        });
         {
             let mut w = env.prompt_config.write();
             *w = config;

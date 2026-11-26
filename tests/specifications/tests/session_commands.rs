@@ -98,6 +98,38 @@ fn prompt_adds_and_removes_segments_on_either_side() -> io::Result<()> {
 }
 
 #[test]
+fn prompt_reload_names_a_file_it_cannot_parse_and_keeps_the_layout() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let layout = fixture.config().join("prompt.toml");
+    std::fs::write(&layout, "[[left]]\ntype = \"time\"\n")?;
+    let script = format!(
+        "prompt reload\nprompt add date right\necho before\nprompt show\n\
+         printf '[[left]\\n' > '{}'\nprompt reload\necho \"rc=$?\"\nprompt show",
+        layout.display()
+    );
+    let output = run(&fixture, &script)?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.capture.stderr);
+    let report = format!("error[FSH-CFG-001]: {}: TOML parse error", layout.display());
+    assert!(stderr.contains(&report), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.capture.stdout);
+    let unmarked = |what: &str| io::Error::other(format!("no {what} marker: {stdout}"));
+    let (_, rest) = stdout
+        .split_once("before\n")
+        .ok_or_else(|| unmarked("before"))?;
+    let (before, after) = rest
+        .split_once("\nrc=2\n")
+        .ok_or_else(|| unmarked("rc=2"))?;
+    assert_eq!(before.trim_end(), after.trim_end(), "{stdout}");
+    assert!(
+        before.contains("1. Time") && before.contains("1. Date"),
+        "{stdout}"
+    );
+    assert_eq!(std::fs::read(&layout)?, b"[[left]\n");
+    fixture.close()
+}
+
+#[test]
 fn session_save_names_this_session() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     assert_prints(
