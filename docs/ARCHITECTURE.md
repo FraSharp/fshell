@@ -251,7 +251,7 @@ all internal synchronization uses `parking_lot::RwLock` (re-exported via `fshell
 
 to guarantee deadlock freedom across concurrent pipeline stages and background tasks, the engine enforces a strict lock acquisition hierarchy (`docs/LOCK-ORDERING.md`):
 
-$$\text{caps} \longrightarrow \text{vars} \longrightarrow \text{fns} \longrightarrow \text{jobs} \longrightarrow \text{reactive} \longrightarrow \text{tracked} \longrightarrow \text{options}$$
+$$\text{caps} \longrightarrow \text{vars} \longrightarrow \text{fns} \longrightarrow \text{jobs} \longrightarrow \text{reactive} \longrightarrow \text{caches} \longrightarrow \text{tracked} \longrightarrow \text{options}$$
 
 in debug builds, acquiring locks out of order panics immediately via runtime instrumentation macros (`lock_caps!`, `lock_vars!`, `lock_fns!`, etc.). locks are never held across `.await` yield points or subprocess spawns.
 
