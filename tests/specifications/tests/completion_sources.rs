@@ -168,6 +168,25 @@ fn only_the_stages_that_take_a_field_complete_one() {
     }
 }
 
+/// A stage that is a command takes its own arguments once its name is
+/// complete: its options come from its specification, and a word that names
+/// no field is offered no field.
+#[test]
+fn a_command_stage_offers_only_the_options_of_its_specification() {
+    let mut completer = completer();
+    for line in ["ls | grep ", "ls | grep foo "] {
+        assert_eq!(completer.complete(line, line.len()), Vec::new(), "`{line}`");
+    }
+    let grep = completer
+        .env
+        .command_spec("grep")
+        .expect("grep has a specification");
+    assert_eq!(
+        flags_offered(completer.complete("ls | grep -", 11)),
+        spellings(grep)
+    );
+}
+
 /// A stage name typed after a pipe is replaced by the candidate, not
 /// appended to.
 #[test]

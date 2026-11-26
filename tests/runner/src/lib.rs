@@ -208,6 +208,7 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
 /// style toggles.
 const REPL_LIBRARY_FAMILIES: &[&str] = &[
     "autocomplete::custom::tests::",
+    "autocomplete::field_completion_tests::",
     "fixes::",
     "format::tests::",
     "ftui::ansi::tests::",

@@ -366,17 +366,22 @@ impl FshellCompleter {
                     .collect();
             }
 
-            // Only some stages name a record field: `filter` tests one, `map`
-            // projects some and `sort` orders by one. The others take a pattern,
-            // a number or an edge, which have no candidates to offer, and
-            // falling through would suggest command names in the middle of a
-            // pipeline.
-            if let Some((stage, suffix)) = StageKeyword::ALL.iter().find_map(|stage| {
+            // A stage's name is complete once a space follows it, and from
+            // there the cursor is in the stage's own arguments, never a
+            // command position. Only some stages name a record field: `filter`
+            // tests one, `map` projects some and `sort` orders by one. The
+            // others take a pattern, a number or an edge, and a stage that is
+            // a command or a boundary format has a grammar of its own; for
+            // them only the command's options have candidates, which the
+            // general path below completes from its specification.
+            let keyword = StageKeyword::ALL.iter().find_map(|stage| {
                 downstream_trimmed
                     .strip_prefix(stage.name())
+                    .filter(|suffix| suffix.is_empty() || suffix.starts_with(' '))
                     .map(|suffix| (*stage, suffix))
-            }) {
-                if stage.takes_field() && (suffix.is_empty() || suffix.starts_with(' ')) {
+            });
+            if let Some((stage, suffix)) = keyword {
+                if stage.takes_field() {
                     let typed = if starting_new_arg { "" } else { last_word };
                     let word_start = pos.saturating_sub(typed.len());
                     let stage = stage.name();
@@ -393,7 +398,12 @@ impl FshellCompleter {
                         })
                         .collect();
                 }
-                if !stage.takes_field() && suffix.starts_with(' ') {
+                if suffix.starts_with(' ') {
+                    return Vec::new();
+                }
+            } else if let Some((command, _)) = downstream_trimmed.split_once(' ') {
+                let option = last_word.starts_with('-') && self.env.command_spec(command).is_some();
+                if !option {
                     return Vec::new();
                 }
             }
