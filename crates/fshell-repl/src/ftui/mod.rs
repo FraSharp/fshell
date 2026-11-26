@@ -278,6 +278,8 @@ pub async fn run_ftui_repl(
     let event_source: Arc<std::sync::Mutex<dyn EventSource>> =
         Arc::new(std::sync::Mutex::new(source));
 
+    env.prompt.line_editor.store(true, Ordering::Release);
+
     // Wait for deferred initialization (login shell env, PATH cache warmup) to finish
     init_done.notified().await;
     drop(init_done);
@@ -3227,7 +3229,7 @@ pub async fn run_ftui_repl(
                 }
             }
 
-            // Check for DYM deferred 'e' edit suggestion (FTUI path with line_editor=None)
+            // The deferred offer's `e` opens the next prompt with the edit it names.
             if let Some(suggestion) = env.prompt.edit_suggestion.write().take() {
                 text_buf.replace_content(&suggestion);
                 text_buf.move_to_end();

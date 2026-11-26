@@ -19,6 +19,9 @@ pub struct Prompt {
     pub alias_suppressed: Arc<AtomicBool>,
     pub pending_suggestion: Arc<RwLock<Option<PendingSuggestion>>>,
     pub edit_suggestion: Arc<RwLock<Option<String>>>,
+    /// Set while the line editor runs, which opens the next prompt with a
+    /// command line the shell offers to edit.
+    pub line_editor: Arc<AtomicBool>,
 }
 
 impl Clone for Prompt {
@@ -31,6 +34,7 @@ impl Clone for Prompt {
             alias_suppressed: self.alias_suppressed.clone(),
             pending_suggestion: self.pending_suggestion.clone(),
             edit_suggestion: self.edit_suggestion.clone(),
+            line_editor: self.line_editor.clone(),
         }
     }
 }
@@ -45,6 +49,7 @@ impl std::fmt::Debug for Prompt {
             .field("alias_suppressed", &self.alias_suppressed)
             .field("pending_suggestion", &self.pending_suggestion)
             .field("edit_suggestion", &self.edit_suggestion)
+            .field("line_editor", &self.line_editor)
             .finish()
     }
 }

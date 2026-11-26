@@ -2069,13 +2069,18 @@ async fn execute_pipeline_inner(
                                     || env_clone.catch_command_failures;
                                 let suggestion_mode = env_clone.options.read().suggestion_mode;
                                 // The edit a deferred correction offers belongs to
-                                // the report: it is drawn and recorded with it.
-                                let diagnostic = match suggestion_mode {
-                                    SuggestionMode::Deferred if !silent => diagnostic
-                                        .with_trailing_line(format!(
-                                            "press `e` to edit `{command_line}`"
-                                        )),
-                                    _ => diagnostic,
+                                // the report: it is drawn and recorded with it, and
+                                // only the line editor reads the `e` it offers.
+                                let offers_edit =
+                                    matches!(suggestion_mode, SuggestionMode::Deferred)
+                                        && !silent
+                                        && env_clone.prompt.line_editor.load(Ordering::Acquire);
+                                let diagnostic = if offers_edit {
+                                    diagnostic.with_trailing_line(format!(
+                                        "press `e` to edit `{command_line}`"
+                                    ))
+                                } else {
+                                    diagnostic
                                 };
                                 let report_failure = |env: &Env| {
                                     env.record_stage_failure(diagnostic.clone());
@@ -2161,19 +2166,12 @@ async fn execute_pipeline_inner(
                                         )
                                         .await;
                                     }
-                                    SuggestionMode::Deferred if !silent => {
-                                        report_failure(&env_clone);
-                                        *env_clone.prompt.pending_suggestion.write() =
-                                            Some(PendingSuggestion { command_line });
-                                        return join_pipeline_stages(
-                                            stage_tasks,
-                                            env,
-                                            pipeline_job.as_ref(),
-                                        )
-                                        .await;
-                                    }
                                     SuggestionMode::Deferred => {
                                         report_failure(&env_clone);
+                                        if offers_edit {
+                                            *env_clone.prompt.pending_suggestion.write() =
+                                                Some(PendingSuggestion { command_line });
+                                        }
                                         return join_pipeline_stages(
                                             stage_tasks,
                                             env,

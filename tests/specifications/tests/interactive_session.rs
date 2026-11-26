@@ -270,6 +270,57 @@ fn the_deferred_offer_is_part_of_the_recorded_report() -> io::Result<()> {
     fixture.close()
 }
 
+/// A terminal is not enough for the offer: the shell that runs a command from
+/// `-c` exits without a prompt, so nothing would read the `e` it names.
+#[test]
+fn a_command_at_a_terminal_reports_the_correction_without_offering_an_edit() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "-c", "lss"])
+        .size(ROWS, COLUMNS)
+        .spawn()?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    let screen = terminal.screen_text();
+    assert_eq!(
+        (status.exit_code(), status.signal()),
+        (127, None),
+        "{screen}"
+    );
+    assert!(screen.contains("did you mean `ls`?"), "{screen}");
+    assert!(!screen.contains("press `e`"), "{screen}");
+    assert_eq!(
+        screen.lines().last(),
+        Some("  ╰ help: did you mean `ls`?"),
+        "{screen}"
+    );
+    fixture.close()
+}
+
+/// The plain line loop of a dumb terminal reads whole lines of its own, so the
+/// `e` a deferred offer names would be run as a command, not open the line.
+#[test]
+fn the_line_repl_reports_the_correction_without_offering_an_edit() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    disable_welcome(&fixture)?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .env("TERM", "dumb")
+        .size(ROWS, COLUMNS)
+        .spawn()?;
+    let prompt = format!("{} >", fixture.workspace().display());
+    terminal.wait_for_text(&prompt, TIMEOUT)?;
+    terminal.send_line("lss")?;
+    terminal.wait_for_text("did you mean `ls`?", TIMEOUT)?;
+    wait_for_screen_ending(&terminal, &prompt)?;
+    let screen = terminal.screen_text();
+    assert!(!screen.contains("press `e`"), "{screen}");
+    terminal.send_line("exit 0")?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None), "{screen}");
+    fixture.close()
+}
+
 /// The blocking form shows the whole line it would run, and running it goes
 /// through the shell's dispatch, so an alias correction expands like a typed
 /// alias.

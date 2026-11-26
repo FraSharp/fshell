@@ -52,7 +52,7 @@ const SUGGESTION_MODES: &[Choice] = &[
     Choice {
         value: "deferred",
         aliases: &[],
-        description: "Report the correction and offer `e` to edit it",
+        description: "Report the correction, and offer `e` to edit it at the interactive line editor",
     },
 ];
 

@@ -69,7 +69,7 @@ fshell resolves its configuration directory in the following order of precedence
 | `--no-color` | | | write errors and record tables without colour (sets `error_color` to `never`) |
 | `--ascii` | | | draw diagnostic frames and record tables with ASCII instead of Unicode box characters |
 | `--no-dym` | | | disable "did you mean" typo suggestions |
-| `--suggestion-mode` | | `blocking` or `deferred` | `blocking` asks before running the corrected command, `deferred` offers `e` to edit it |
+| `--suggestion-mode` | | `blocking` or `deferred` | `blocking` asks before running the corrected command, `deferred` reports it and offers `e` to edit it at the interactive line editor |
 | `--help` | `-h` | | show the options |
 | `--version` | `-V` | | show the version |
 
@@ -162,7 +162,7 @@ config list          # every option, in the form settings.toml takes
 | `error_format` | `"auto"`| `String` | error display style (`auto`, `human`, `compact`, `explain`, `json`, `posix`; `graphical` is an alias of `human`) |
 | `error_color` | `"auto"` | `auto`, `always`, `never` | colour diagnostics: `auto` on a terminal, `always` even through a pipe, `never` (the earlier `true` and `false` are read as `auto` and `never`) |
 | `error_policy` | `{}` | record | the level of each advisory code: `allow` (silent), `warn`, or `deny` (a command failure with status 1) |
-| `suggestion_mode` | `"deferred"` | `String` | suggestion behavior (`blocking` asks before running the correction, `deferred` offers `e` to edit it) |
+| `suggestion_mode` | `"deferred"` | `String` | suggestion behavior (`blocking` asks before running the correction, `deferred` reports it and offers `e` to edit it at the interactive line editor) |
 | `clear_on_reload` | `"ask"` | `String` | clear screen on reload (`ask`, `always`, `never`) |
 | `session_restore` | `"none"` | `String` | resume a saved session at startup (`none`, `auto`, `picker`, `ask`) |
 | `theme` | `"default"` | `String` | active syntax highlighting and terminal UI theme |

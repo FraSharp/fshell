@@ -213,7 +213,7 @@ impl OptionItem {
             OptionItem {
                 key: "suggestion_mode",
                 label: "Suggestion Mode",
-                description: "`blocking` asks before running the correction, `deferred` offers `e` to edit it",
+                description: "`blocking` asks before running the correction, `deferred` reports it and offers `e` to edit it at the interactive line editor",
                 section: "REPL & Editing",
                 kind: OptionKind::Choice {
                     current: suggestion_mode_str.to_string(),
