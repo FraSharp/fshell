@@ -1864,8 +1864,7 @@ fn handle_segment_list_input(app: &mut App, key: KeyEvent) -> bool {
                         *cfg = new_config;
                     }
                     app.dirty = false;
-                    app.status_toast =
-                        Some((format!("Prompt saved to {}", path.display()), false));
+                    app.status_toast = Some((format!("Prompt saved to {}", path.display()), false));
                 }
                 Err(e) => {
                     app.status_toast = Some((format!("Save failed: {}", e), true));
