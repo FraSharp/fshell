@@ -45,13 +45,15 @@ pub fn load() -> Result<PromptConfig, LoadError> {
     })
 }
 
-/// Save `config` to `prompt.toml`, replacing the file in one step.
-pub fn save(config: &PromptConfig) -> Result<(), String> {
+/// Save `config` to `prompt.toml`, replacing the file in one step, and
+/// return the path written.
+pub fn save(config: &PromptConfig) -> Result<PathBuf, String> {
     let dir = crate::ensure_config_dir()
         .ok_or_else(|| "cannot find or create config directory".to_string())?;
     let content =
         toml_edit::ser::to_string_pretty(config).map_err(|e| format!("serialization: {e}"))?;
     let path = dir.join(FILE_NAME);
     crate::settings::write_atomically(&path, content.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(path)
 }

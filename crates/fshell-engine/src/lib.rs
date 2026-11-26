@@ -1548,21 +1548,6 @@ impl Env {
         }
     }
 
-    pub fn load_universal_vars(&self) {
-        if let Some(cfg_dir) = resolve_config_dir() {
-            let path = cfg_dir.join("universal.json");
-            if path.exists()
-                && let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&content)
-            {
-                let mut vars = lock_vars!(self.vars.write());
-                for (k, v) in map {
-                    vars.insert(k, json_to_val(v));
-                }
-            }
-        }
-    }
-
     pub fn load_env_exports(&self) {
         self.ensure_env_populated();
         if let Some(cfg_dir) = resolve_config_dir() {
@@ -1600,58 +1585,6 @@ impl Env {
             let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(map))
                 .map_err(|e| e.to_string())?;
             std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
-    pub fn save_universal_var(&self, name: &str, val: fshell_core::Val) -> Result<(), String> {
-        // Update in memory
-        {
-            let mut vars = lock_vars!(self.vars.write());
-            vars.insert(name.to_string(), val.clone());
-        }
-
-        // Persist to file
-        if let Some(cfg_dir) = ensure_config_dir() {
-            let path = cfg_dir.join("universal.json");
-            let mut map = serde_json::Map::new();
-            if path.exists()
-                && let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(serde_json::Value::Object(existing)) = serde_json::from_str(&content)
-            {
-                map = existing;
-            }
-            map.insert(name.to_string(), val_to_json(&val));
-            let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(map))
-                .map_err(|e| e.to_string())?;
-            std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
-    pub fn remove_universal_var(&self, name: &str) -> Result<(), String> {
-        // Remove from memory
-        {
-            let mut vars = lock_vars!(self.vars.write());
-            vars.remove(name);
-        }
-
-        // Remove from file
-        if let Some(cfg_dir) = ensure_config_dir() {
-            let path = cfg_dir.join("universal.json");
-            if path.exists() {
-                let mut map = serde_json::Map::new();
-                if let Ok(content) = std::fs::read_to_string(&path)
-                    && let Ok(serde_json::Value::Object(existing)) = serde_json::from_str(&content)
-                {
-                    map = existing;
-                }
-                if map.remove(name).is_some() {
-                    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(map))
-                        .map_err(|e| e.to_string())?;
-                    std::fs::write(&path, serialized).map_err(|e| e.to_string())?;
-                }
-            }
         }
         Ok(())
     }
@@ -2356,8 +2289,6 @@ impl Env {
             }
         }
 
-        // Load universal variables from universal.json
-        env.load_universal_vars();
         // Load persisted env exports (export -U) from env_exports.json
         env.load_env_exports();
 

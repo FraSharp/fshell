@@ -1765,17 +1765,7 @@ fn handle_studio_input(
             }
             a.mode = StudioMode::Studio;
         }),
-        StudioMode::ConfirmReset => handle_confirm_action(app, key, |a| {
-            let default = PromptConfig::default();
-            a.left_segments = default.left.clone();
-            a.right_segments = default.right.clone();
-            a.config.separator_style = default.separator_style;
-            a.selected_segment = 0;
-            a.side = PromptSide::Left;
-            a.dirty = true;
-            a.mode = StudioMode::Studio;
-            a.status_toast = Some(("Prompt reset to standard defaults".into(), false));
-        }),
+        StudioMode::ConfirmReset => handle_confirm_action(app, key, reset_to_defaults),
         StudioMode::ConfirmQuit => match key.key {
             Key::Character('y' | 'Y') => return Ok(false),
             Key::Character('n' | 'N') | Key::Escape => {
@@ -1868,14 +1858,14 @@ fn handle_segment_list_input(app: &mut App, key: KeyEvent) -> bool {
                 ..app.config.clone()
             };
             match prompt_layout::save(&new_config) {
-                Ok(()) => {
+                Ok(path) => {
                     {
                         let mut cfg = app.env.prompt_config.write();
                         *cfg = new_config;
                     }
                     app.dirty = false;
                     app.status_toast =
-                        Some(("Prompt saved to ~/.config/fshell/prompt.toml".into(), false));
+                        Some((format!("Prompt saved to {}", path.display()), false));
                 }
                 Err(e) => {
                     app.status_toast = Some((format!("Save failed: {}", e), true));
@@ -2263,6 +2253,19 @@ fn handle_theme_picker_input(app: &mut App, key: KeyEvent) {
     }
 }
 
+fn reset_to_defaults(app: &mut App) {
+    app.push_undo();
+    let default = PromptConfig::default();
+    app.left_segments = default.left.clone();
+    app.right_segments = default.right.clone();
+    app.config.separator_style = default.separator_style;
+    app.selected_segment = 0;
+    app.side = PromptSide::Left;
+    app.dirty = true;
+    app.mode = StudioMode::Studio;
+    app.status_toast = Some(("Prompt reset to standard defaults".into(), false));
+}
+
 fn handle_confirm_action(app: &mut App, key: KeyEvent, on_yes: impl FnOnce(&mut App)) {
     match key.key {
         Key::Character('y' | 'Y') => on_yes(app),
@@ -2310,6 +2313,26 @@ mod tests {
 
         app.redo();
         assert_eq!(app.left_segments.len(), initial_left_len + 1);
+    }
+
+    #[test]
+    fn test_reset_is_undoable() {
+        let mut app = create_test_app();
+        app.left_segments.push(SegmentConfig {
+            r#type: SegmentType::Aws,
+            ..Default::default()
+        });
+        let edited_len = app.left_segments.len();
+
+        reset_to_defaults(&mut app);
+        assert_eq!(app.left_segments.len(), PromptConfig::default().left.len());
+
+        app.undo();
+        assert_eq!(app.left_segments.len(), edited_len);
+        assert_eq!(
+            app.left_segments.last().map(|segment| &segment.r#type),
+            Some(&SegmentType::Aws)
+        );
     }
 
     #[test]

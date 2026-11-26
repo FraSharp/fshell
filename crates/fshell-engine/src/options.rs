@@ -324,7 +324,8 @@ impl Env {
                     } else {
                         parse_text(key, value)?
                     };
-                    // An empty prompt is the default prompt.
+                    // An empty option is the default: the variable is unset and
+                    // the side draws its segments.
                     if let Some(name) = variable_of(key) {
                         let mut vars = self.vars.write();
                         if text.is_empty() {

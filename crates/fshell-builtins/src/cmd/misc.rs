@@ -1225,6 +1225,12 @@ fn segment_type(value: &Val) -> Option<Val> {
     }
 }
 
+const PROMPT_RELOAD: CommandSpec = CommandSpec {
+    description: "Reads `prompt.toml` again and replaces the session's segments with it, \
+        discarding `prompt add`, `prompt remove` and `prompt reset` edits that were never saved.",
+    ..prompt_subcommand("reload", "Read prompt.toml again", &[])
+};
+
 pub static PROMPT: CommandSpec = CommandSpec {
     name: "prompt",
     aliases: &[],
@@ -1271,7 +1277,7 @@ pub static PROMPT: CommandSpec = CommandSpec {
                 ],
             ),
             prompt_subcommand("reset", "Restore the default segments", &[]),
-            prompt_subcommand("reload", "Read prompt.toml again", &[]),
+            PROMPT_RELOAD,
         ],
         subcommand_optional: true,
         ..Signature::NONE

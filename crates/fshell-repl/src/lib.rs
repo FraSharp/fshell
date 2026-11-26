@@ -340,7 +340,6 @@ pub struct PromptSnapshot {
     pub duration: Duration,
     pub job_count: usize,
     pub prompt_template: Option<String>,
-    pub prompt_right_template: Option<String>,
     pub branch: Option<String>,
     pub pwd: String,
     pub git_status: Option<prompt::RichGitStatus>,
@@ -402,6 +401,20 @@ pub fn emit_osc7(pwd: &str) {
     let _ = std::io::stdout().flush();
 }
 
+/// The template a prompt side draws, or `None` to draw that side's
+/// `prompt.toml` segments. An empty template is still a template: it draws a
+/// blank side. The live prompt and the session transcript both read the
+/// templates here so they cannot disagree about what a value means.
+pub(crate) fn prompt_side_template(
+    vars: &fxhash::FxHashMap<String, Val>,
+    name: &str,
+) -> Option<String> {
+    match vars.get(name) {
+        Some(Val::String(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
 /// Batch-read all env data into a PromptSnapshot (single lock acquisition per field).
 /// Note: never emits OSC7 here. OSC7 is a terminal side-channel and must only
 /// be emitted on actual cwd changes via `maybe_emit_osc7`, otherwise idle
@@ -419,22 +432,7 @@ pub fn refresh_prompt_snapshot(env: &Env, pwd: &str) -> PromptSnapshot {
     let job_count = env.job_control.jobs.read().count();
     let vars = env.vars.read();
 
-    let prompt_template = vars.get("FSH_PROMPT").and_then(|v| match v {
-        Val::String(s) if !s.is_empty() => Some(s.clone()),
-        _ => None,
-    });
-    let prompt_right_template = vars
-        .get("FSH_PROMPT_RIGHT")
-        .and_then(|v| match v {
-            Val::String(s) => Some(s.clone()),
-            _ => None,
-        })
-        .or_else(|| {
-            Some(
-                "\x1b[90m[\x1b[0m{duration_human}\x1b[90m] [\x1b[0m{exit_code}\x1b[90m]\x1b[0m"
-                    .to_string(),
-            )
-        });
+    let prompt_template = prompt_side_template(&vars, "FSH_PROMPT");
     let duration_color = vars.get("FSH_DURATION_COLOR").and_then(|v| match v {
         Val::String(s) if !s.is_empty() => Some(parse_duration_color(s)),
         _ => None,
@@ -471,7 +469,6 @@ pub fn refresh_prompt_snapshot(env: &Env, pwd: &str) -> PromptSnapshot {
         duration,
         job_count,
         prompt_template,
-        prompt_right_template,
         branch,
         pwd: pwd.to_string(),
         git_status,

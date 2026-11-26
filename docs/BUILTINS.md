@@ -528,7 +528,7 @@ prompt reset                    # the default segments
 prompt reload                   # read prompt.toml again
 ```
 
-`prompt reload` reads `prompt.toml` again; with no `prompt.toml` the layout returns to the default one, which is what a session starts with. A file that cannot be read or does not parse is reported as a configuration error naming it, and the session keeps the segments it already has. The exit status is 2 when there is such a file.
+`prompt reload` reads `prompt.toml` again and replaces the segments the session is drawing with it, so `prompt add`, `prompt remove` and `prompt reset` edits that were never saved are discarded; with no `prompt.toml` the layout returns to the default one, which is what a session starts with. A file that cannot be read or does not parse is reported as a configuration error naming it, and the session keeps the segments it already has. The exit status is 2 when there is such a file.
 
 ### `theme`
 shows and switches colour themes: the built-in ones and the TOML files in the `themes` directory of the configuration directory.

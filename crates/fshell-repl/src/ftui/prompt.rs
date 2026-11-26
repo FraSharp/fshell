@@ -449,25 +449,11 @@ impl PromptManager {
     /// resolution pipeline, not the value dialects. A template→segment
     /// compiler would be needed for full semantic unification.
     fn left_template(&self) -> Option<String> {
-        self.env
-            .vars
-            .read()
-            .get("FSH_PROMPT")
-            .and_then(|v| match v {
-                fshell_core::Val::String(s) => Some(s.clone()),
-                _ => None,
-            })
+        crate::prompt_side_template(&self.env.vars.read(), "FSH_PROMPT")
     }
 
     fn right_template(&self) -> Option<String> {
-        self.env
-            .vars
-            .read()
-            .get("FSH_PROMPT_RIGHT")
-            .and_then(|v| match v {
-                fshell_core::Val::String(s) => Some(s.clone()),
-                _ => None,
-            })
+        crate::prompt_side_template(&self.env.vars.read(), "FSH_PROMPT_RIGHT")
     }
 
     fn segment_list_ansi(&self, left: bool) -> String {
@@ -663,36 +649,40 @@ mod tests {
     #[test]
     fn test_live_line_and_ansi_transcript_agree() {
         // Pipeline unity: the live `Line` and the committed ANSI transcript
-        // must carry the same visible text in both template and segment modes.
+        // must carry the same visible text in template, empty-template and
+        // segment modes. `FSH_PROMPT=""` is a template for a blank side, not
+        // an absent one, so the transcript must not fall back to segments.
         let env = fshell_engine::Env::new();
-        {
-            let mut vars = env.vars.write();
-            vars.insert(
-                "FSH_PROMPT".to_string(),
-                fshell_core::Val::String("{user}@{pwd}> ".to_string()),
-            );
-        }
-        let mgr = super::PromptManager::new(env.clone());
-        let line_text: String = mgr
-            .render_prompt_left()
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        let ansi_text = fshell_tty::ansi::strip(&mgr.render_prompt_left_ansi());
-        assert_eq!(line_text, ansi_text);
+        let agree = |env: &fshell_engine::Env| {
+            let mgr = super::PromptManager::new(env.clone());
+            let line_text: String = mgr
+                .render_prompt_left()
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+            let ansi_text = fshell_tty::ansi::strip(&mgr.render_prompt_left_ansi());
+            assert_eq!(line_text, ansi_text);
+            let snapshot = crate::refresh_prompt_snapshot(env, &mgr.cached_snapshot.pwd);
+            let transcript =
+                fshell_tty::ansi::strip(&crate::render_snapshot_left_ansi(&snapshot, env));
+            assert_eq!(line_text, transcript);
+            line_text
+        };
 
-        {
-            env.vars.write().remove("FSH_PROMPT");
-        }
-        let mgr = super::PromptManager::new(env);
-        let line_text: String = mgr
-            .render_prompt_left()
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        let ansi_text = fshell_tty::ansi::strip(&mgr.render_prompt_left_ansi());
-        assert_eq!(line_text, ansi_text);
+        env.vars.write().insert(
+            "FSH_PROMPT".to_string(),
+            fshell_core::Val::String("{user}@{pwd}> ".to_string()),
+        );
+        assert!(!agree(&env).trim_end().is_empty());
+
+        env.vars.write().insert(
+            "FSH_PROMPT".to_string(),
+            fshell_core::Val::String(String::new()),
+        );
+        assert_eq!(agree(&env), "");
+
+        env.vars.write().remove("FSH_PROMPT");
+        assert!(!agree(&env).is_empty());
     }
 }
