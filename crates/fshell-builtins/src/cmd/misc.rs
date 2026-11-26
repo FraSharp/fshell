@@ -43,7 +43,7 @@ fn find_workspace_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn clone_workspace_root() -> Result<PathBuf, Diagnostic> {
+fn clone_workspace_root(env: &Env) -> Result<PathBuf, Diagnostic> {
     let repo_url = option_env!("FSHELL_REPO_URL").unwrap_or("https://github.com/FraSharp/fshell");
 
     let home = get_home_dir().ok_or("Could not determine home directory")?;
@@ -56,6 +56,7 @@ fn clone_workspace_root() -> Result<PathBuf, Diagnostic> {
         )
     })?;
 
+    let _terminal = fshell_engine::lend_terminal_to_child(env)?;
     let cargo_toml = cache_dir.join("Cargo.toml");
     if cargo_toml.exists() {
         let status = std::process::Command::new("git")
@@ -169,7 +170,7 @@ pub fn reload_builtin(
     if is_build {
         let workspace_root = match find_workspace_root() {
             Some(root) => root,
-            None => clone_workspace_root()?,
+            None => clone_workspace_root(env)?,
         };
 
         let exe_str = env.exe_path.to_string_lossy();
@@ -195,6 +196,7 @@ pub fn reload_builtin(
         cmd.stdout(std::process::Stdio::inherit());
         cmd.stderr(std::process::Stdio::inherit());
 
+        let _terminal = fshell_engine::lend_terminal_to_child(env)?;
         let start = Instant::now();
         let build_result = match cmd.status() {
             Ok(status) if status.success() => Ok(()),
@@ -272,6 +274,9 @@ pub fn reload_builtin(
     }
     env.trace.flush();
     fshell_engine::suspend_session_logging();
+    // The successor inherits the terminal, so it must start cooked: a fresh
+    // session saves the termios it finds as its own restore baseline.
+    let _terminal = fshell_engine::cook_terminal_for_exec()?;
     // SAFETY: execvp replaces the current process image. It is safe because we have
     // stopped the session logger and cleaned up active child processes. If it fails,
     // we return the OS error back to the caller.
@@ -491,6 +496,10 @@ pub fn caps_profile_builtin(
             println!("   - {:?}", h);
         }
 
+        // An answer is a line, so it needs the terminal's own discipline even
+        // while the session holds it raw for the line editor.
+        let _cooked = fshell_engine::cook_terminal_for_reading()
+            .map_err(|error| Diagnostic::from_io("caps: cannot prepare the terminal", &error))?;
         print!("   Approve profile? [y] Yes  [n] No (Default): ");
         use std::io::Write;
         let _ = std::io::stdout().flush();

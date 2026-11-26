@@ -41,6 +41,13 @@ name = "emit"
 path = "src/bin/emit.rs"
 test = false
 
+# Reports the controlling terminal's line discipline, so a specification can
+# observe the terminal a child of the shell receives.
+[[bin]]
+name = "tty-mode"
+path = "src/bin/tty-mode.rs"
+test = false
+
 [[bin]]
 name = "error-index"
 path = "src/bin/error-index.rs"

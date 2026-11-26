@@ -2,7 +2,11 @@
 //! asking for the rest of an unfinished command, recalls history, discards a
 //! line on Ctrl-C and leaves on Ctrl-D or `exit`. A missing command is reported
 //! like any other failure, with a correction offered or asked for, and a
-//! listing keeps the form its records give it.
+//! listing keeps the form its records give it. The offer to edit a corrected
+//! line is made only where the line editor reads the next line. A command that
+//! needs the terminal cooked — a foreground child, a line read, the image
+//! `exec` leaves behind — gets a cooked one while the session keeps the
+//! terminal raw for the editor.
 //!
 //! The shell is the real `fsh` with no command, started on a pty inside a
 //! fixture. The prompt names the fixture user and working directory, both known
@@ -10,10 +14,11 @@
 //! stable. The line editor redraws its own region for a multi-line command, so
 //! those specifications match the rows that carry the typed text and the output.
 
-use fshell_specifications::shell_executable;
+use fshell_specifications::{artifact, shell_executable};
 use fshell_test_support::fixture::ShellFixture;
 use fshell_test_support::terminal::{Key, Terminal, visible_text};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -174,6 +179,47 @@ fn a_typed_command_shows_its_signature_without_becoming_completable() -> io::Res
     fixture.close()
 }
 
+/// Keys typed while a command runs in the shell's own process stay the line
+/// editor's: the shell never hands the terminal to a command that has no child,
+/// so the driver echoes nothing and the prompt keeps the column it owns.
+#[test]
+fn keys_typed_while_a_builtin_runs_are_not_echoed_by_the_terminal() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = start(&fixture)?;
+    let prompt = prompt(&fixture);
+    terminal.send_line("echo began; sleep 1")?;
+    // The marker row is the command's own output, so the builtin is running:
+    // its remaining second is the window the keys are typed in.
+    terminal.wait_for(
+        |screen| visible_text(screen).lines().any(|line| line == "began"),
+        TIMEOUT,
+    )?;
+    terminal.send_text("echo typed")?;
+    let typed = format!("{prompt} echo typed");
+    // Settle on the row the keys and the prompt share, wherever the terminal
+    // put them: the editor draws one, a cooked line driver draws the other.
+    terminal.wait_for(
+        |screen| {
+            visible_text(screen)
+                .lines()
+                .any(|line| line.contains(&prompt) && line.contains("echo typed"))
+        },
+        TIMEOUT,
+    )?;
+    // The editor draws the keys after the prompt it owns. A cooked terminal
+    // would have echoed them from column zero, ahead of that prompt.
+    for row in rows(&terminal) {
+        if row.contains(&prompt) {
+            assert!(
+                row.starts_with(&prompt),
+                "{row:?} is not {typed:?}: {}",
+                terminal.screen_text()
+            );
+        }
+    }
+    fixture.close()
+}
+
 /// A missing command at a terminal gets the same framed report every native
 /// failure gets, through the same diagnostic sink.
 #[test]
@@ -193,6 +239,224 @@ fn a_missing_command_draws_the_framed_report() -> io::Result<()> {
         "{}",
         terminal.screen_text()
     );
+    fixture.close()
+}
+
+/// The trace file's records, one per completed span.
+fn trace_spans(path: &std::path::Path) -> io::Result<Vec<serde_json::Value>> {
+    std::fs::read_to_string(path)?
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(io::Error::other))
+        .collect()
+}
+
+fn start_with_trace(fixture: &ShellFixture, trace: &std::path::Path) -> io::Result<Terminal> {
+    disable_welcome(fixture)?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .size(ROWS, COLUMNS)
+        .env("FSH_TRACE_FILE", trace)
+        .spawn()?;
+    wait_for_screen(&terminal, &format!("\n{}", prompt(fixture)))?;
+    Ok(terminal)
+}
+
+/// Only a child that owns the terminal takes it from the line editor. A
+/// command the shell runs in its own process leaves the terminal raw, so the
+/// keys typed while it runs stay the line editor's; a child that inherits the
+/// terminal takes a cooked one, which the trace records as
+/// `terminal.handover`.
+#[test]
+fn only_a_child_that_owns_the_terminal_takes_it() -> io::Result<()> {
+    let in_process = ShellFixture::new()?;
+    let in_process_trace = in_process.root().join("trace.jsonl");
+    let terminal = start_with_trace(&in_process, &in_process_trace)?;
+    terminal.send_line("echo in-process")?;
+    terminal.wait_for_text("in-process", TIMEOUT)?;
+    terminal.send_line("exit")?;
+    terminal.wait_for_exit(TIMEOUT)?;
+    drop(terminal);
+    let traced = trace_spans(&in_process_trace)?;
+    assert!(!traced.is_empty(), "the session was not traced");
+    assert!(
+        traced
+            .iter()
+            .all(|span| span["name"] != "terminal.handover"),
+        "a command that runs in process took the terminal: {traced:?}"
+    );
+    in_process.close()?;
+
+    let external = ShellFixture::new()?;
+    let executable = external.create_file("external-command", b"#!/bin/sh\necho external-ran\n")?;
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
+    let external_trace = external.root().join("trace.jsonl");
+    disable_welcome(&external)?;
+    let terminal = external
+        .terminal(shell_executable()?)
+        .size(ROWS, COLUMNS)
+        .env("FSH_TRACE_FILE", &external_trace)
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", external.workspace().display()),
+        )
+        .spawn()?;
+    wait_for_screen(&terminal, &format!("\n{}", prompt(&external)))?;
+    terminal.send_line("external-command")?;
+    terminal.wait_for_text("external-ran", TIMEOUT)?;
+    terminal.send_line("exit")?;
+    terminal.wait_for_exit(TIMEOUT)?;
+    drop(terminal);
+    let handovers: Vec<serde_json::Value> = trace_spans(&external_trace)?
+        .iter()
+        .filter(|span| span["name"] == "terminal.handover")
+        .map(|span| span["outcome"].clone())
+        .collect();
+    assert_eq!(
+        handovers,
+        vec![serde_json::Value::String("ok".to_string())],
+        "an external command did not take the terminal"
+    );
+    external.close()
+}
+
+/// Start the shell with the POSIX frontend and wait for the first prompt.
+fn start_posix(fixture: &ShellFixture) -> io::Result<Terminal> {
+    disable_welcome(fixture)?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--posix"])
+        .size(ROWS, COLUMNS)
+        .spawn()?;
+    wait_for_screen(&terminal, &format!("\n{}", prompt(fixture)))?;
+    Ok(terminal)
+}
+
+/// A child the shell runs in the foreground may open the terminal, whatever
+/// its own standard input is wired to: the shell lends it a cooked one, so a
+/// program that reads `/dev/tty` gets lines and echo rather than the line
+/// editor's raw input. Both engines follow the same rule.
+#[test]
+fn an_external_child_whose_stdin_is_redirected_sees_a_cooked_terminal() -> io::Result<()> {
+    let instrument = artifact("FSHELL_TEST_TTY_MODE")?;
+    for (posix, label) in [(false, "native"), (true, "posix")] {
+        let fixture = ShellFixture::new()?;
+        let terminal = if posix {
+            start_posix(&fixture)?
+        } else {
+            start(&fixture)?
+        };
+        terminal.send_line(&format!("{} < /dev/null", instrument.display()))?;
+        terminal
+            .wait_for_text("tty icanon=1 echo=1", TIMEOUT)
+            .map_err(|error| io::Error::new(error.kind(), format!("{label} engine: {error}")))?;
+        fixture.close()?;
+    }
+    Ok(())
+}
+
+/// `exec` replaces the process image while the shell owns the terminal, so the
+/// replacement must start with a cooked one: a program saves the termios it
+/// finds as its own restore baseline, and a raw baseline would leave the host
+/// terminal echo-less after it exits. Both engines follow the same rule.
+#[test]
+fn exec_hands_the_replacement_a_cooked_terminal() -> io::Result<()> {
+    let instrument = artifact("FSHELL_TEST_TTY_MODE")?;
+    for (posix, label) in [(false, "native"), (true, "posix")] {
+        let fixture = ShellFixture::new()?;
+        let terminal = if posix {
+            start_posix(&fixture)?
+        } else {
+            start(&fixture)?
+        };
+        // The POSIX engine execs a command with its own redirections; the
+        // native engine runs a redirected `exec` as a stage and takes the
+        // unredirected one as the image replacement.
+        terminal.send_line(&format!(
+            "exec {}{}",
+            instrument.display(),
+            if posix { " < /dev/null" } else { "" }
+        ))?;
+        terminal
+            .wait_for_text("tty icanon=1 echo=1", TIMEOUT)
+            .map_err(|error| io::Error::new(error.kind(), format!("{label} engine: {error}")))?;
+        let status = terminal.wait_for_exit(TIMEOUT)?;
+        assert_eq!(
+            (status.exit_code(), status.signal()),
+            (0, None),
+            "{label} engine: {}",
+            terminal.screen_text()
+        );
+        fixture.close()?;
+    }
+    Ok(())
+}
+
+/// `read -s` decodes the keys itself, so it takes raw input for its own
+/// reading and gives the session's raw terminal back afterwards: the line
+/// editor still owns the keys typed while the next command runs.
+#[test]
+fn read_silent_gives_the_terminal_back_to_the_editor() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = start(&fixture)?;
+    let prompt = prompt(&fixture);
+    terminal.send_line("echo ready; read -s token; echo began; sleep 1")?;
+    // The marker row is the command's own output: it has started, and the
+    // keys typed from here belong to the read.
+    terminal.wait_for(
+        |screen| visible_text(screen).lines().any(|line| line == "ready"),
+        TIMEOUT,
+    )?;
+    terminal.send_text("secret")?;
+    terminal.press(Key::Enter)?;
+    terminal.wait_for(
+        |screen| visible_text(screen).lines().any(|line| line == "began"),
+        TIMEOUT,
+    )?;
+    terminal.send_text("echo typed")?;
+    let typed = format!("{prompt} echo typed");
+    terminal.wait_for(
+        |screen| {
+            visible_text(screen)
+                .lines()
+                .any(|line| line.contains(&prompt) && line.contains("echo typed"))
+        },
+        TIMEOUT,
+    )?;
+    for row in rows(&terminal) {
+        if row.contains(&prompt) {
+            assert!(
+                row.starts_with(&prompt),
+                "{row:?} is not {typed:?}: {}",
+                terminal.screen_text()
+            );
+        }
+    }
+    assert_eq!(
+        terminal.screen_text().matches("secret").count(),
+        0,
+        "read -s echoed the typed text: {}",
+        terminal.screen_text()
+    );
+    fixture.close()
+}
+
+/// A line read at the prompt is read with the terminal's own discipline: the
+/// keys echo and Enter ends the line, even though the session holds the
+/// terminal raw for the line editor.
+#[test]
+fn read_at_the_prompt_echoes_the_typed_line_and_returns_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = start(&fixture)?;
+    // The prompt is built from a variable so the line the editor echoes does
+    // not itself contain the text the read's prompt will draw.
+    terminal.send_line("p=PROMPT")?;
+    terminal.send_line("read -p \"$p> \" name; echo \"got:$name\"")?;
+    terminal.wait_for_text("PROMPT> ", TIMEOUT)?;
+    terminal.send_text("hello")?;
+    // A cooked terminal echoes the keys itself; a raw one leaves them unseen.
+    terminal.wait_for_text("PROMPT> hello", TIMEOUT)?;
+    terminal.press(Key::Enter)?;
+    terminal.wait_for_text("got:hello", TIMEOUT)?;
     fixture.close()
 }
 

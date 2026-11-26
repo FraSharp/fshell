@@ -947,7 +947,7 @@ async fn eval_compound_command(
             // A subshell is a real child process: it gets its own PID and
             // signals, and its `exit`/assignments cannot touch the parent.
             let payload = crate::child::list_payload(&sub.list, env, cfg)?;
-            let code = run_child_shell(&payload, env, owns_terminal(env)).await?;
+            let code = run_child_shell(&payload, env, enters_job_control(env)).await?;
             env.set_exit_code(code as i64);
             Ok(code)
         }
@@ -2447,6 +2447,20 @@ async fn eval_simple_command_inner(
                 .await;
                 return Ok(1);
             };
+            // Lines from the terminal need its own discipline: the session
+            // holds it raw for the line editor, which is not reading while
+            // this command runs.
+            let _cooked = if unsafe { libc::isatty(descriptor.as_raw_fd()) } == 1 {
+                match fshell_engine::cook_terminal_for_reading() {
+                    Ok(cooked) => Some(cooked),
+                    Err(error) => {
+                        report(env, &format!("{cmd_name}: {error}")).await;
+                        return Ok(1);
+                    }
+                }
+            } else {
+                None
+            };
             for _ in 0..skip {
                 if fshell_engine::descriptors::read_line(&descriptor)
                     .await
@@ -3240,7 +3254,7 @@ async fn run_external_command(
         cmd.env("PATH", path);
     }
 
-    let is_interactive = owns_terminal(env);
+    let is_interactive = enters_job_control(env);
     match spawn_supervised(cmd, env, cmd_name, is_interactive).await {
         Ok(code) => Ok(code),
         Err(SpawnError::Launch(error)) => {
@@ -3256,9 +3270,14 @@ async fn run_external_command(
     }
 }
 
-/// Whether a child would run in the foreground of a controlling terminal: the
-/// shell has one, and the child's stdin and stdout are the shell's own.
-fn owns_terminal(env: &Env) -> bool {
+/// Whether a child would run in the foreground of a controlling terminal, so
+/// its own process group takes that terminal: the shell has one, and the
+/// child's stdin and stdout are the shell's own.
+///
+/// This decides job control only. A child whose standard streams are
+/// redirected is still a foreground child and is still lent a cooked terminal
+/// ([`fshell_engine::child_in_foreground`]).
+fn enters_job_control(env: &Env) -> bool {
     !env.is_captured
         && unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
         && fshell_engine::is_stdout_a_tty()
@@ -3316,6 +3335,22 @@ async fn spawn_supervised(
             message: format!("{label}: {}", fshell_core::diagnostic::os_message(&error)),
             span: None,
         }))
+    };
+    // The terminal is cooked exactly while this child holds it, and a
+    // foreground child may open `/dev/tty` whatever its own standard streams
+    // are wired to. Declared before the foreground guard so the shell takes
+    // the terminal's process group back first.
+    let _terminal = if fshell_engine::child_in_foreground(env) {
+        Some(
+            fshell_engine::lend_terminal_to_child(env).map_err(|diagnostic| {
+                SpawnError::Shell(PosixError::Engine(EngineError::IoError {
+                    message: diagnostic.message().to_string(),
+                    span: None,
+                }))
+            })?,
+        )
+    } else {
+        None
     };
     let mut child = launch_supervised(cmd, env, is_interactive, &io_error)?;
 

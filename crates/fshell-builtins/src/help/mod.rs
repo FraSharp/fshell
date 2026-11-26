@@ -463,14 +463,15 @@ fn needs_pager(text: &str, in_rx: &Option<PipeStream>, env: &Env, height: usize)
     line_count > height.saturating_sub(3)
 }
 
-fn pipe_to_pager(text: &str) {
+fn pipe_to_pager(env: &Env, text: &str) {
     let pager = std::env::var("PAGER").unwrap_or_else(|_| "less".to_string());
     let args: &[&str] = if pager == "less" { &["-R"] } else { &[] };
 
-    if let Ok(mut child) = std::process::Command::new(&pager)
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .spawn()
+    if let Ok(_terminal) = fshell_engine::lend_terminal_to_child(env)
+        && let Ok(mut child) = std::process::Command::new(&pager)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
     {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(text.as_bytes());
@@ -765,7 +766,7 @@ pub fn help_builtin(
 
     // Decide on pager vs direct output, from the text and width that are printed.
     if needs_pager(&help_text, &_in_rx, env, height) {
-        pipe_to_pager(&help_text);
+        pipe_to_pager(env, &help_text);
         drop(tx);
     } else {
         // The text is one value; whoever prints it ends it with a newline.

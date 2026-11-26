@@ -11,7 +11,10 @@ fn fixture(mode: &str) -> io::Result<ShellFixture> {
     use std::os::unix::fs::PermissionsExt;
     let fixture = ShellFixture::new()?;
     fixture.create_file("mode", mode.as_bytes())?;
-    for name in ["fsh", "argvdump", "emit", "error-index"] {
+    let instruments = fshell_test_runner::INSTRUMENTS
+        .iter()
+        .map(|(name, _)| *name);
+    for name in std::iter::once("fsh").chain(instruments) {
         fixture.create_file(format!("fake-{name}"), b"not executed")?;
     }
     // Reference shells the runner resolves on PATH. Only bash is executed,

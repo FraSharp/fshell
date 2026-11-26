@@ -569,6 +569,104 @@ pub fn orig_stderr_fd() -> Option<std::os::unix::io::RawFd> {
     let guard = SESSION_LOGGER.lock();
     guard.as_ref().map(|l| l.orig_stderr)
 }
+
+/// The shell's terminal, cooked while something else needs it: a child process
+/// that owns it, or the image replacing the shell.
+///
+/// Dropping it gives the terminal back: cooked while the guard lives, raw again
+/// when the last loan ends. A loan to a child is traced as `terminal.handover`,
+/// a span whose duration is the time the child held the terminal.
+#[must_use = "the loan ends when the guard drops"]
+pub struct TerminalLoan {
+    loan: Option<fshell_tty::session::TerminalLoan>,
+    span: Option<crate::trace::TraceSpan>,
+}
+
+impl Drop for TerminalLoan {
+    fn drop(&mut self) {
+        // Give the terminal back before the span records, so its duration
+        // covers the whole time the child had it.
+        self.loan = None;
+        if let Some(span) = self.span.take() {
+            span.finish(crate::trace::SpanOutcome::Ok);
+        }
+    }
+}
+
+/// A child spawned from this environment runs in the foreground of the shell,
+/// so it may be handed the terminal: it may open `/dev/tty` whatever its own
+/// standard streams are wired to.
+///
+/// A captured command (`$(...)`, a reactive cell, a background task) is not
+/// one: its output is not the terminal's. A background job runs as a child
+/// `fsh` with an environment of its own, so it never asks through this one.
+pub fn child_in_foreground(env: &Env) -> bool {
+    !env.is_captured
+}
+
+/// Hand the terminal to the child about to be spawned, for as long as the
+/// returned guard lives.
+///
+/// A no-op, and untraced, when the shell does not hold the terminal raw: a
+/// script, a captured command, or a child spawned while another already holds
+/// the loan. Failing to cook the terminal is an error rather than a child that
+/// silently receives a raw one.
+pub fn lend_terminal_to_child(env: &Env) -> Result<TerminalLoan, Diagnostic> {
+    let loan = match fshell_tty::session::lend_to_child() {
+        Ok(loan) => loan,
+        Err(error) => {
+            return Err(Diagnostic::from_io(
+                "cannot hand the terminal to a child",
+                &error,
+            ));
+        }
+    };
+    let Some(loan) = loan else {
+        return Ok(TerminalLoan {
+            loan: None,
+            span: None,
+        });
+    };
+    let span = env.trace.span(
+        env.trace_context,
+        "terminal.handover",
+        env.trace_mode,
+        serde_json::Map::new(),
+    );
+    Ok(TerminalLoan {
+        loan: Some(loan),
+        span,
+    })
+}
+
+/// Cook the terminal for an image that replaces this one (`exec`, `reload
+/// --full`).
+///
+/// The successor inherits the termios, so it must start cooked: a program that
+/// saves the terminal as its baseline would otherwise leave the host terminal
+/// echo-less after it exits. The guard restores the session's raw state if the
+/// image is not replaced after all.
+pub fn cook_terminal_for_exec() -> Result<TerminalLoan, Diagnostic> {
+    match fshell_tty::session::lend_to_child() {
+        Ok(loan) => Ok(TerminalLoan { loan, span: None }),
+        Err(error) => Err(Diagnostic::from_io(
+            "cannot prepare the terminal for the replacement process",
+            &error,
+        )),
+    }
+}
+
+/// Cooked line discipline for an in-process reader (`read`, a prompt), held
+/// for as long as the guard lives.
+pub fn cook_terminal_for_reading() -> std::io::Result<fshell_tty::session::CookedReading> {
+    fshell_tty::session::cook_for_reading()
+}
+
+/// Raw input for an in-process key reader (`read -s`), held for as long as the
+/// guard lives.
+pub fn raw_terminal_for_reading() -> std::io::Result<fshell_tty::session::RawReading> {
+    fshell_tty::session::raw_for_reading()
+}
 // Lock ordering enforcement — see docs/LOCK-ORDERING.md
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg(debug_assertions)]
@@ -1982,6 +2080,21 @@ impl Env {
                 }
             } else {
                 use std::io::Write;
+                // An answer is a line, so it needs the terminal's own
+                // discipline even while the session holds it raw for the line
+                // editor.
+                let cooked = match cook_terminal_for_reading() {
+                    Ok(cooked) => cooked,
+                    Err(error) => {
+                        self.log_audit(format!("{} -> DENIED (terminal: {error})", audit_msg));
+                        return Err(EngineError::IoError {
+                            message: format!(
+                                "cannot prepare the terminal for the capability prompt: {error}"
+                            ),
+                            span: None,
+                        });
+                    }
+                };
                 eprintln!(
                     "\x1b[1;33m[!] {} is requesting {}.\x1b[0m",
                     cmd_name, audit_msg
@@ -1991,7 +2104,9 @@ impl Env {
                 eprint!("   > ");
                 let _ = std::io::stderr().flush();
                 let mut input = String::new();
-                if std::io::stdin().read_line(&mut input).is_ok() {
+                let answer = std::io::stdin().read_line(&mut input);
+                drop(cooked);
+                if answer.is_ok() {
                     let choice = input.trim().to_lowercase();
                     if choice == "g" {
                         let mut caps = self.caps.caps.write();

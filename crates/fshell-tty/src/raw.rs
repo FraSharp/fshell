@@ -12,9 +12,10 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::io::{AsRawFd, RawFd};
 #[cfg(unix)]
-use std::sync::Mutex;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use parking_lot::Mutex;
 
 /// Saved terminal state for the process-global raw-mode guard: the fd and
 /// its original termios. The descriptor belongs to [`controlling_tty`],
@@ -320,17 +321,23 @@ fn set_attr(fd: RawFd, termios: &libc::termios) -> io::Result<()> {
     }
 }
 
+/// Raw input, with the output post-processing a command's own stdout relies
+/// on: the shell draws its own newlines, and a program that writes `\n` to the
+/// terminal must still land at column zero.
+#[cfg(unix)]
+fn raw_termios(orig: &libc::termios) -> libc::termios {
+    let mut raw = *orig;
+    // SAFETY: `cfmakeraw` only edits the struct it is given.
+    unsafe { libc::cfmakeraw(&mut raw) };
+    raw.c_oflag = libc::OPOST | libc::ONLCR;
+    raw
+}
+
 /// Enable raw mode on `fd`, returning the previous termios for explicit restore.
 #[cfg(unix)]
 pub fn enable_raw_mode_fd(fd: RawFd) -> io::Result<libc::termios> {
     let orig = get_attr(fd)?;
-    unsafe {
-        let mut raw = orig;
-        libc::cfmakeraw(&mut raw);
-        if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
+    set_attr(fd, &raw_termios(&orig))?;
     Ok(orig)
 }
 
@@ -343,7 +350,7 @@ pub fn restore_raw_mode_fd(fd: RawFd, orig: &libc::termios) -> io::Result<()> {
 /// Returns true when the process-global raw-mode guard holds the terminal.
 #[cfg(unix)]
 pub fn is_raw_mode_enabled() -> bool {
-    PRIOR_RAW_MODE.lock().map(|g| g.is_some()).unwrap_or(false)
+    PRIOR_RAW_MODE.lock().is_some()
 }
 
 #[cfg(not(unix))]
@@ -359,9 +366,7 @@ pub fn is_raw_mode_enabled() -> bool {
 /// what the terminal does would otherwise disagree.
 #[cfg(unix)]
 pub fn enable_raw_mode() -> io::Result<()> {
-    let mut guard = PRIOR_RAW_MODE
-        .lock()
-        .map_err(|_| io::Error::other("raw-mode state lock is poisoned"))?;
+    let mut guard = PRIOR_RAW_MODE.lock();
     let (fd, orig) = match *guard {
         Some(saved) => saved,
         None => {
@@ -369,10 +374,8 @@ pub fn enable_raw_mode() -> io::Result<()> {
             (fd, get_attr(fd)?)
         }
     };
-    let mut raw = orig;
-    // SAFETY: `cfmakeraw` only edits the struct it is given.
-    unsafe { libc::cfmakeraw(&mut raw) };
-    set_attr(fd, &raw)?;
+    let moded = raw_termios(&orig);
+    set_attr(fd, &moded)?;
     *guard = Some((fd, orig));
     Ok(())
 }
@@ -385,10 +388,7 @@ pub fn enable_raw_mode() -> io::Result<()> {
 /// Restore the termios saved by [`enable_raw_mode`]. No-op when not enabled.
 #[cfg(unix)]
 pub fn disable_raw_mode() -> io::Result<()> {
-    let saved = PRIOR_RAW_MODE
-        .lock()
-        .map_err(|_| io::Error::other("raw-mode state lock is poisoned"))?
-        .take();
+    let saved = PRIOR_RAW_MODE.lock().take();
     if let Some((fd, orig)) = saved {
         set_attr(fd, &orig)?;
     }

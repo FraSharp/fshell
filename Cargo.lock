@@ -1548,6 +1548,7 @@ version = "0.3.0"
 dependencies = [
  "futures",
  "libc",
+ "parking_lot 0.13.0",
  "portable-pty",
  "thiserror 2.0.21",
 ]

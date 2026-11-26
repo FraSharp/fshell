@@ -137,6 +137,10 @@ pub fn read_builtin(
                         })
                 }
                 None => {
+                    // A line read needs the terminal's own discipline: the
+                    // session holds it raw for the line editor, which is not
+                    // reading while this command runs.
+                    let _cooked = fshell_engine::cook_terminal_for_reading()?;
                     // A prompt is for a person at a terminal, on stderr as in
                     // other shells, so it never mixes into captured output.
                     if let Some(prompt) = &prompt
@@ -220,7 +224,9 @@ impl LineSource for ChannelLines {
 /// Read a line from the terminal without echoing it (`read -s`), giving up
 /// at `deadline`. Blocking: run it on the blocking pool.
 fn read_line_silent(deadline: Option<std::time::Instant>) -> std::io::Result<String> {
-    fshell_terminal::enable_raw_mode()?;
+    // Keys are decoded here, so the terminal must be raw whether or not a
+    // session already holds it that way.
+    let _raw = fshell_engine::raw_terminal_for_reading()?;
     let mut line = String::new();
     let mut input = UnixEventSource::new();
     let result = loop {
@@ -245,7 +251,6 @@ fn read_line_silent(deadline: Option<std::time::Instant>) -> std::io::Result<Str
             _ => {}
         }
     };
-    let _ = fshell_terminal::disable_raw_mode();
     // The user's Enter was not echoed; end the line on the terminal.
     eprintln!();
     result

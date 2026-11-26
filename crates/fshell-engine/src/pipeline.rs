@@ -2093,6 +2093,28 @@ async fn execute_pipeline_inner(
                                 }
                                 match suggestion_mode {
                                     SuggestionMode::Blocking if !silent => {
+                                        // An answer is a line, so it needs the
+                                        // terminal's own discipline even while
+                                        // the session holds it raw for the line
+                                        // editor.
+                                        let _cooked = match crate::cook_terminal_for_reading() {
+                                            Ok(cooked) => cooked,
+                                            Err(error) => {
+                                                env_clone.render_diagnostic(
+                                                    &Diagnostic::from_io(
+                                                        "cannot prepare the terminal for the suggestion",
+                                                        &error,
+                                                    ),
+                                                );
+                                                report_failure(&env_clone);
+                                                return join_pipeline_stages(
+                                                    stage_tasks,
+                                                    env,
+                                                    pipeline_job.as_ref(),
+                                                )
+                                                .await;
+                                            }
+                                        };
                                         eprint!("run `{command_line}`? [y/N] > ");
                                         let _ = std::io::stderr().flush();
                                         let mut ans = String::new();

@@ -436,6 +436,14 @@ fn confirm(kind: &str, risk: RiskLevel, env: &Env) -> bool {
         return false;
     }
     println!("\u{26A0}  '{kind}' is a {} operation.", risk.label());
+    // An answer is a line, so it needs the terminal's own discipline even
+    // while the session holds it raw for the line editor.
+    let Ok(_cooked) = fshell_engine::cook_terminal_for_reading() else {
+        env.log_audit(format!(
+            "intent DENIED {kind} (the terminal could not be prepared)"
+        ));
+        return false;
+    };
     print!("Run it? [y/N] ");
     let _ = std::io::stdout().flush();
     let mut input = String::new();

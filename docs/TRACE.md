@@ -21,8 +21,14 @@ and process exit or replacement. Interactive `repl.frame` spans include input
 validation, highlighting, prompt resolution, layout and backend drawing (not
 the input poll). `repl.submit` covers transcript commit, terminal handoff,
 command handling and post-command refresh; it excludes Enter classification
-and the next prompt's frame. These are session-level spans, not children of
-`command`, because they also cover work outside command execution.
+and the next prompt's frame. `terminal.handover` covers the time a child
+process holds the terminal — the shell lends it at the spawn and takes it back
+when the child is gone — so a command the shell runs entirely in its own
+process has no such span; a builtin that hands the terminal to a program it
+starts (`fg`, the pager) takes the same loan. Replacing the image (`exec`,
+`reload --full`) cooks the terminal with an untraced loan, since the successor
+never returns to finish the span. These are session-level spans, not children
+of `command`, because they also cover work outside command execution.
 
 For a repeatable PTY audit, run
 `python3 scripts/audit-interactive.py target/release/fsh`. Names and attributes

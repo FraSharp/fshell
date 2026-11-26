@@ -433,11 +433,20 @@ terminal's own wrapping decisions. Input longer than a row wraps onto further
 rows rather than scrolling sideways: the prompt and a single-line command wrap
 as one stream, as the terminal wraps the committed transcript, and each line of
 a multi-line command wraps inside its gutter.
-On submission, it commits the prompt and
-command before releasing the real TTY to the child process; after the child exits,
-it restores terminal modes without unconditionally appending another line feed.
-Output that already ended a line is therefore followed directly by the next
-prompt.
+On submission, it commits the prompt and command before running it. The
+transcript does not hand the terminal over wholesale: the line editor keeps its
+raw terminal, and whatever needs a cooked one borrows it at the moment it needs
+it and gives it back afterwards (`fshell_engine::lend_terminal_to_child`,
+traced as `terminal.handover`; `cook_terminal_for_reading` and
+`raw_terminal_for_reading` for in-process readers). A foreground child borrows
+it for its whole life whatever its own standard streams are wired to, because it
+may open `/dev/tty`; `exec` and `reload --full` cook it before the image is
+replaced, so the successor does not save a raw terminal as its baseline. A
+command the shell runs in its own process therefore leaves the keys typed while
+it runs to the editor, unless it reads a line or keys itself. After a child
+exits, terminal modes are restored without unconditionally appending another
+line feed. Output that already ended a line is therefore followed directly by
+the next prompt.
 Right prompts use a separate following row so their alignment starts from a
 known column.
 

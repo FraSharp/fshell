@@ -2328,12 +2328,18 @@ pub async fn run_ftui_repl(
                                         let temp_path = std::env::temp_dir()
                                             .join(format!("fsh_edit_{}.fsh", std::process::id()));
                                         let _ = std::fs::write(&temp_path, text_buf.text());
-                                        let _ = std::process::Command::new(editor)
-                                            .arg(&temp_path)
-                                            .status();
-                                        if let Ok(new_content) = std::fs::read_to_string(&temp_path)
-                                        {
-                                            text_buf.replace_content(&new_content);
+                                        match fshell_engine::lend_terminal_to_child(&env) {
+                                            Ok(_terminal) => {
+                                                let _ = std::process::Command::new(editor)
+                                                    .arg(&temp_path)
+                                                    .status();
+                                                if let Ok(new_content) =
+                                                    std::fs::read_to_string(&temp_path)
+                                                {
+                                                    text_buf.replace_content(&new_content);
+                                                }
+                                            }
+                                            Err(diagnostic) => env.render_diagnostic(&diagnostic),
                                         }
                                         let _ = std::fs::remove_file(&temp_path);
                                         terminal = None;
@@ -3135,26 +3141,6 @@ pub async fn run_ftui_repl(
                 }
             } else {
                 let ftui_debug = std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1");
-                // Fullscreen apps (vim, less, …) receive a cooked terminal
-                // through this scoped guard. A failed transition is a session
-                // failure: continuing would expose the child to a partially
-                // configured terminal and make restoration nondeterministic.
-                let _suspend = match _raw_session.as_deref() {
-                    Some(session) => match session.suspend() {
-                        Ok(guard) => guard,
-                        Err(error) => {
-                            eprintln!(
-                                "\r\n\x1b[1;31merror:\x1b[0m cannot suspend the terminal for command execution: {error}"
-                            );
-                            log_repl_exit("command suspend", &error);
-                            break 'repl_loop;
-                        }
-                    },
-                    None => {
-                        log_repl_exit("command suspend", &"no raw session for fullscreen child");
-                        break 'repl_loop;
-                    }
-                };
                 let t_disable = ftui_start.elapsed();
                 if mark_command_output(&mut std::io::stdout()).is_err() {
                     log_repl_exit("mark command output", &"write failed");
@@ -3170,7 +3156,12 @@ pub async fn run_ftui_repl(
                 drop(command_running);
                 let t_exec = ftui_start.elapsed();
                 let is_exit = handle_result.is_err();
-                drop(_suspend);
+                // The command kept the terminal raw unless it lent it to a child,
+                // which gives it back itself; re-entering the session's state is
+                // what an in-process surface that reset the terminal also needs.
+                if let Some(session) = _raw_session.as_deref() {
+                    session.reenter();
+                }
                 // Preserve the known column when fshell-owned output ends at
                 // column zero. Direct-TTY children and unterminated byte output
                 // invalidate that knowledge through fshell-tty's generation.

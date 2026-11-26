@@ -219,6 +219,11 @@ pub fn exec_self(args: &[String]) -> Result<(), String> {
 
     crate::suspend_session_logging();
 
+    // The new image inherits the terminal, so it must start cooked: a program
+    // saves the termios it finds as its own restore baseline. The guard gives
+    // the session its raw terminal back if the image is not replaced.
+    let _terminal = crate::cook_terminal_for_exec().map_err(|diagnostic| diagnostic.to_string())?;
+
     // Terminate background jobs gracefully before exec (mirrors reload --full)
     // We intentionally do not hold locks across exec.
     unsafe {

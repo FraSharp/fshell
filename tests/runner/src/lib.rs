@@ -591,6 +591,7 @@ pub const INSTRUMENTS: &[(&str, &str)] = &[
     ("argvdump", "FSHELL_TEST_ARGVDUMP"),
     ("emit", "FSHELL_TEST_EMIT"),
     ("error-index", "FSHELL_TEST_ERROR_INDEX"),
+    ("tty-mode", "FSHELL_TEST_TTY_MODE"),
 ];
 
 /// Reference shells the compatibility specifications judge fsh against, as

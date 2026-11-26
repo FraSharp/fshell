@@ -515,6 +515,7 @@ pub fn zi_builtin(
     }
 
     let mut use_fallback = false;
+    let _terminal = fshell_engine::lend_terminal_to_child(env)?;
     let selected_path = match std::process::Command::new("fzf")
         .args(&args_list)
         .stdin(std::process::Stdio::piped())
@@ -571,17 +572,15 @@ pub fn zi_builtin(
         use std::io::Write;
         let _ = std::io::stdout().flush();
 
-        let raw_mode_was_enabled = fshell_terminal::is_raw_mode_enabled();
-        if raw_mode_was_enabled {
-            let _ = fshell_terminal::disable_raw_mode();
-        }
+        // The prompt reads a line, so it needs the terminal's own discipline
+        // even while the session holds it raw for the line editor.
+        let _cooked = fshell_engine::cook_terminal_for_reading().map_err(|error| {
+            Diagnostic::from_io("zi: cannot prepare the terminal for the prompt", &error)
+                .maybe_with_span(span.clone())
+        })?;
 
         let mut input = String::new();
         let read_res = std::io::stdin().read_line(&mut input);
-
-        if raw_mode_was_enabled {
-            let _ = fshell_terminal::enable_raw_mode();
-        }
 
         if read_res.is_err() {
             return Err(

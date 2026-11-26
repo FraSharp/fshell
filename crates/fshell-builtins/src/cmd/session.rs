@@ -147,6 +147,15 @@ fn cmd_resume(id: Option<&str>, env: &Env, tx: PipeSender) -> Result<(), Diagnos
     let env = env.clone();
 
     tokio::task::spawn_blocking(move || {
+        let _terminal = match fshell_engine::lend_terminal_to_child(&env) {
+            Ok(loan) => loan,
+            Err(error) => {
+                let _ = tx.blocking_send(PipelinePayload::Data(Arc::new(Val::String(format!(
+                    "session: {error}"
+                )))));
+                return;
+            }
+        };
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {

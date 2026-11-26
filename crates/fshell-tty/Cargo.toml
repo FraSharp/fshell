@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 futures = { workspace = true }
 libc = { workspace = true }
+parking_lot = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

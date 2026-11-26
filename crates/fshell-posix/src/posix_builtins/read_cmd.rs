@@ -83,16 +83,29 @@ pub async fn read_posix(args: &[String], env: &Env) -> Result<i32, (i32, String)
         index += 1;
     }
 
+    let Some(descriptor) = env.descriptor(descriptor_number) else {
+        return Err((1, format!("read: {descriptor_number}: Bad file descriptor")));
+    };
+    // A line read from the terminal needs its own discipline: the session
+    // holds it raw for the line editor, which is not reading while this
+    // command runs.
+    let terminal = unsafe { libc::isatty(descriptor.as_raw_fd()) == 1 };
+    let _cooked = if terminal {
+        Some(
+            fshell_engine::cook_terminal_for_reading()
+                .map_err(|error| (1, format!("read: {error}")))?,
+        )
+    } else {
+        None
+    };
+
     if let Some(prompt) = prompt {
         let mut stderr = std::io::stderr();
         let _ = stderr.write_all(prompt.as_bytes());
         let _ = stderr.flush();
     }
 
-    let Some(descriptor) = env.descriptor(descriptor_number) else {
-        return Err((1, format!("read: {descriptor_number}: Bad file descriptor")));
-    };
-    let _echo_guard = if silent && unsafe { libc::isatty(descriptor.as_raw_fd()) == 1 } {
+    let _echo_guard = if silent && terminal {
         EchoGuard::new(descriptor.as_raw_fd())
     } else {
         EchoGuard::disabled()

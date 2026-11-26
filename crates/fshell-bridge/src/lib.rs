@@ -309,26 +309,18 @@ fn val_to_cmd_string(v: &Val) -> String {
 
 struct InteractiveTerminalGuard {
     is_interactive: bool,
-    raw_mode_was_enabled: bool,
+    shell_pgid: i32,
 }
 
 impl InteractiveTerminalGuard {
     fn new(is_interactive: bool) -> Self {
-        let mut raw_mode_was_enabled = false;
+        let mut shell_pgid = 0;
         let debug_fg = std::env::var("FSH_DEBUG_FG").is_ok();
         if is_interactive {
-            raw_mode_was_enabled = fshell_tty::is_raw_mode_enabled();
-            if debug_fg {
-                eprintln!(
-                    "[FSH_DEBUG_FG] guard: raw_mode_was_enabled={}",
-                    raw_mode_was_enabled
-                );
-            }
-            if raw_mode_was_enabled {
-                if debug_fg {
-                    eprintln!("[FSH_DEBUG_FG] guard: disabling raw mode");
-                }
-                let _ = fshell_tty::disable_raw_mode();
+            #[cfg(unix)]
+            {
+                // SAFETY: `getpgrp` only reads the caller's process group.
+                shell_pgid = unsafe { libc::getpgrp() };
             }
             if debug_fg {
                 eprintln!("[FSH_DEBUG_FG] guard: suspending session logging");
@@ -337,7 +329,7 @@ impl InteractiveTerminalGuard {
         }
         Self {
             is_interactive,
-            raw_mode_was_enabled,
+            shell_pgid,
         }
     }
 }
@@ -351,21 +343,15 @@ impl Drop for InteractiveTerminalGuard {
                 if debug_fg {
                     eprintln!(
                         "[FSH_DEBUG_FG] guard: restoring terminal to shell pgid={}",
-                        libc::getpgrp()
+                        self.shell_pgid
                     );
                 }
                 libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-                let res = libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp());
+                let res = libc::tcsetpgrp(libc::STDIN_FILENO, self.shell_pgid);
                 libc::signal(libc::SIGTTOU, libc::SIG_DFL);
                 if debug_fg {
-                    eprintln!("[FSH_DEBUG_FG] guard: tcsetpgrp returned res={}", res);
+                    eprintln!("[FSH_DEBUG_FG] guard: tcsetpgrp returned res={res}");
                 }
-            }
-            if self.raw_mode_was_enabled {
-                if debug_fg {
-                    eprintln!("[FSH_DEBUG_FG] guard: re-enabling raw mode");
-                }
-                let _ = fshell_tty::enable_raw_mode();
             }
             if debug_fg {
                 eprintln!("[FSH_DEBUG_FG] guard: resuming session logging");
@@ -659,6 +645,9 @@ pub fn exec_external(
         .attach(&mut cmd)
         .map_err(failure)?;
     confine_external(name, &resolved, env, &mut cmd)?;
+    // The new image inherits the terminal, so it must start cooked: a program
+    // saves the termios it finds as its own restore baseline.
+    let _terminal = fshell_engine::cook_terminal_for_exec()?;
     use std::os::unix::process::CommandExt;
     let error = cmd.exec();
     Err(match error.raw_os_error() {
@@ -944,7 +933,19 @@ pub async fn run_external(
         confinement.install(&mut cmd);
     }
 
-    // Create the terminal guard to handle raw mode disabling and restoration
+    // The terminal is cooked exactly while a child holds it. Every foreground
+    // child takes a loan, whatever its own standard streams are wired to (it
+    // may open `/dev/tty`), so a pipeline stays cooked until its last stage is
+    // done; a command that runs in process takes none and never touches the
+    // terminal. Declared before the job guard so the shell's process group
+    // takes the terminal back first.
+    let _terminal_loan = if fshell_engine::child_in_foreground(env) {
+        Some(fshell_engine::lend_terminal_to_child(env)?)
+    } else {
+        None
+    };
+
+    // Create the terminal guard to handle terminal ownership and restoration
     let _guard = InteractiveTerminalGuard::new(has_controlling_terminal && pipeline_job.is_none());
 
     let mut spawn_span = env.trace.span(

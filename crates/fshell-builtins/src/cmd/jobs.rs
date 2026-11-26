@@ -170,21 +170,20 @@ pub fn fg_builtin(
 
     let restore_terminal = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
 
+    // The resumed job owns the terminal for as long as it runs, exactly like a
+    // foreground child spawned by the shell: it takes the same loan, so it sees
+    // a cooked terminal and the session gets its raw one back afterwards.
+    // Declared before the group guard so the shell takes the terminal's
+    // process group back first.
+    let _terminal = fshell_engine::lend_terminal_to_child(env)?;
+
     struct FgTerminalGuard {
         restore_terminal: bool,
-        raw_mode_was_enabled: bool,
         shell_pgid: i32,
     }
 
     impl FgTerminalGuard {
         fn new(restore_terminal: bool) -> Self {
-            let mut raw_mode_was_enabled = false;
-            if restore_terminal {
-                raw_mode_was_enabled = fshell_terminal::is_raw_mode_enabled();
-                if raw_mode_was_enabled {
-                    let _ = fshell_terminal::disable_raw_mode();
-                }
-            }
             #[cfg(unix)]
             let shell_pgid = unsafe { libc::getpgrp() };
             #[cfg(not(unix))]
@@ -192,7 +191,6 @@ pub fn fg_builtin(
 
             Self {
                 restore_terminal,
-                raw_mode_was_enabled,
                 shell_pgid,
             }
         }
@@ -215,9 +213,6 @@ pub fn fg_builtin(
                     libc::signal(libc::SIGTTOU, libc::SIG_IGN);
                     libc::tcsetpgrp(libc::STDIN_FILENO, self.shell_pgid);
                     libc::signal(libc::SIGTTOU, libc::SIG_DFL);
-                }
-                if self.raw_mode_was_enabled {
-                    let _ = fshell_terminal::enable_raw_mode();
                 }
             }
         }

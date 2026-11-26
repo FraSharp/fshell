@@ -2267,6 +2267,21 @@ pub fn uniq_builtin(
                 }
             }
         } else {
+            // A line read from the terminal needs its own discipline: the
+            // session holds it raw for the line editor, which is not reading
+            // while this command runs.
+            let cooked = match fshell_engine::cook_terminal_for_reading() {
+                Ok(cooked) => cooked,
+                Err(error) => {
+                    let _ = tx
+                        .send(PipelinePayload::diagnostic(
+                            Diagnostic::from_io("uniq: cannot prepare the terminal", &error)
+                                .maybe_with_span(span),
+                        ))
+                        .await;
+                    return;
+                }
+            };
             let stdin = tokio::io::stdin();
             let reader = tokio::io::BufReader::new(stdin);
             let mut lines = reader.lines();
@@ -2276,6 +2291,7 @@ pub fn uniq_builtin(
                     return;
                 }
             }
+            drop(cooked);
         }
 
         let _ = engine.finish().await;

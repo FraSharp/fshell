@@ -1150,26 +1150,23 @@ pub fn funced_builtin(
     }
 
     struct EditorTerminalGuard {
-        raw_mode_was_enabled: bool,
+        _loan: fshell_engine::TerminalLoan,
         shell_pgid: i32,
     }
 
     impl EditorTerminalGuard {
-        fn new() -> Self {
+        fn new(env: &Env) -> Result<Self, Diagnostic> {
+            let loan = fshell_engine::lend_terminal_to_child(env)?;
             fshell_engine::suspend_session_logging();
-            let raw_mode_was_enabled = fshell_terminal::is_raw_mode_enabled();
-            if raw_mode_was_enabled {
-                let _ = fshell_terminal::disable_raw_mode();
-            }
             #[cfg(unix)]
             let shell_pgid = unsafe { libc::getpgrp() };
             #[cfg(not(unix))]
             let shell_pgid = 0;
 
-            Self {
-                raw_mode_was_enabled,
+            Ok(Self {
+                _loan: loan,
                 shell_pgid,
-            }
+            })
         }
     }
 
@@ -1181,14 +1178,11 @@ pub fn funced_builtin(
                 libc::tcsetpgrp(libc::STDIN_FILENO, self.shell_pgid);
                 libc::signal(libc::SIGTTOU, libc::SIG_DFL);
             }
-            if self.raw_mode_was_enabled {
-                let _ = fshell_terminal::enable_raw_mode();
-            }
             fshell_engine::resume_session_logging();
         }
     }
 
-    let _guard = EditorTerminalGuard::new();
+    let _guard = EditorTerminalGuard::new(env)?;
 
     let mut child = command.spawn().map_err(|e| {
         fshell_core::diagnostic::Diagnostic::from_io(
