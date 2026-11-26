@@ -342,7 +342,7 @@ cat file.txt | sort -n -k 2
 cat file.txt | grep -E -i "pattern"
 ```
 
-if a keyword (`sort`, `grep`, `limit`) is followed by an argument starting with `-`, the parser treats the stage as an external binary call via `fshell-bridge`.
+if a stage keyword (`sort`, `limit`) is followed by an argument starting with `-`, the parser treats the stage as an external binary call via `fshell-bridge`. `grep` is a builtin rather than a keyword and reaches the same place when a flag needs the real utility.
 
 ---
 

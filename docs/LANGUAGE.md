@@ -56,7 +56,7 @@ The executable native-language smoke baseline is documented in [FSH-LANGUAGE-BAS
   - [`source` and `source --bash`](#source-and-source---bash)
 - [pipelines & stream processing](#pipelines--stream-processing)
   - [pipeline keywords vs external commands](#pipeline-keywords-vs-external-commands)
-  - [built-in stages (`filter`, `map`, `sort`, `grep`, `mark`, `count`, `limit`, `traverse`)](#built-in-stages)
+  - [built-in stages (`filter`, `map`, `sort`, `mark`, `count`, `limit`, `traverse`)](#built-in-stages)
   - [redirections, heredocs, and here-strings](#redirections-heredocs-and-here-strings)
   - [boundary serialization operators (`@json`, `@yaml`, `@msgpack`, etc.)](#boundary-serialization-operators)
 - [reactive streams & periodic tasks](#reactive-streams--periodic-tasks)
@@ -607,6 +607,8 @@ fn deploy target env {
     echo "deploying {target} to {env}"
 }
 ```
+
+a function name is one word: `fn git log { ... }` declares `git` with a parameter named `log`, not a command named `git log`.
 
 ### parameter type constraints
 

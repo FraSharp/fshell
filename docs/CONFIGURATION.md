@@ -33,14 +33,19 @@ fshell resolves its configuration directory in the following order of precedence
 
 ```
 ~/.config/fsh/
-├── init.fsh        # your startup script; the shell only reads it
-├── settings.toml   # options, aliases and hooks saved with --save
-├── functions/      # functions saved with funcsave, one NAME.fsh each
-├── prompt.toml     # segment-based prompt layout & colors
-├── history.db      # sqlite command ledger: what ran, where, and how it ended
-├── frecency.db     # json directory frecency database (z / zi)
-├── undo/           # what redirections overwrote, for `undo`: the last 50 command lines
-└── caps.json       # persistent capability tokens
+├── init.fsh               # your startup script; the shell only reads it
+├── settings.toml          # options, aliases and hooks saved with --save
+├── .settings.lock         # held by a save that rewrites settings.toml
+├── functions/             # functions saved with funcsave, one NAME.fsh each
+├── prompt.toml            # segment-based prompt layout & colors
+├── history.db             # sqlite command ledger: what ran, where, and how it ended
+├── frecency.db            # json directory frecency database (z / zi)
+├── undo/                  # what redirections overwrote, for `undo`: the last 50 command lines
+├── sessions/              # saved sessions: ID.json of the state, ID.log of the transcript
+├── completions.toml       # completions you added with `complete`
+├── themes/                # your theme files, one NAME.toml each
+├── env_exports.json       # variables saved with `export -U`, read at startup
+└── caps.json              # persistent capability tokens
 ```
 
 ---
@@ -124,6 +129,7 @@ unsetopt pipefail   # disable option
 | `quiet_aliases` | `false` | suppress warnings when an alias shadows a builtin or user function |
 | `welcome` | `true` | print the welcome banner in interactive sessions |
 | `nullglob` | `false` | glob patterns matching nothing expand to empty rather than literal pattern |
+| `globstar` | `false` | `**` matches across directory separators in POSIX expansion (`shopt -s globstar`); native expansion always does |
 | `noglob` | `false` | disable pathname expansion for unquoted command arguments |
 | `nocaseglob` | `false` | case-insensitive pathname expansion |
 | `noclobber` | `false` | prevent file overwrites via `>` redirection |
@@ -160,7 +166,7 @@ config list          # every option, in the form settings.toml takes
 | `clear_on_reload` | `"ask"` | `String` | clear screen on reload (`ask`, `always`, `never`) |
 | `session_restore` | `"none"` | `String` | resume a saved session at startup (`none`, `auto`, `picker`, `ask`) |
 | `theme` | `"default"` | `String` | active syntax highlighting and terminal UI theme |
-| `prompt` / `prompt_right` | `""` | `String` | the left and right prompt templates; empty is the default prompt |
+| `prompt` / `prompt_right` | `""` | `String` | the left and right prompt templates; a set template replaces that side's `prompt.toml` segments and its theme colours, and unset (which is what `config set prompt ''` leaves) renders those segments again |
 | `keybinding` | `"emacs"` | `String` | line editor keymap (`emacs`, `vi`) |
 | `disabled_builtins` | `[]` | list | builtins to turn off, so a command of the same name runs instead |
 | `command_binaries` | `{}` | record | the program a command name runs |
@@ -230,6 +236,8 @@ an option saved at its default value is removed from the file, so it follows the
 ## prompt customization (`prompt.toml`)
 
 fshell features a modular, segment-based prompt engine configured in `~/.config/fsh/prompt.toml`. With no file there the layout is the default one, which is what a session starts with. A file that cannot be read or does not parse is named at startup, which then uses the default layout; `prompt reload` names it too, keeps the segments the session already has and exits 2.
+
+a template set with `prompt` or `prompt_right` wins over `prompt.toml` for its side: that side is the template, its segments are not rendered and the theme colours do not reach it, so while one is set the `prompt` segment commands (`add`, `remove`, `reset`, `reload`, `tui`) change nothing visible on that side, and `prompt show`, `prompt list` and `prompt export` keep reporting what is configured rather than what is drawn. The two options are the `FSH_PROMPT` and `FSH_PROMPT_RIGHT` variables, so `config set prompt ...` and `FSH_PROMPT=...` write the same setting. A template understands `{user}`, `{pwd}`, `{branch}`, `{exit_code}` (green or red) and `{exit_code_raw}`, `{duration}` (empty under a second) and `{duration_raw}` (milliseconds), `{duration_human}`, `{duration_ms}`, `{jobs}`, `{timestamp}` (`HH:MM:SS`), `{timestamp_full}` (`YYYY-MM-DD HH:MM:SS`), `{shlvl}` and `{spinner}`; any other braces are left as written.
 
 ### segment types
 
@@ -340,7 +348,8 @@ on exit {
 | `FSH_CONFIG_DIR` | overrides base directory for configuration files |
 | `FSH_CACHE_DIR` | overrides directory for cached AST and temporary files |
 | `FSH_HOME` | overrides root home directory for fshell |
-| `FSH_PROMPT` | overrides prompt theme path or inline specification |
+| `FSH_PROMPT` | the left prompt template, the same setting as the `prompt` option |
+| `FSH_PROMPT_RIGHT` | the right prompt template, the same setting as the `prompt_right` option |
 | `FSH_KEYBINDING_MODE` | sets editor keymap (`emacs` or `vi`) |
 | `FSH_STATUS_BAR` | enables/disables the inline status panel (`1` or `0`) |
 | `FSH_CNF_DEBUG` | enables verbose debug logging for "did you mean" resolution |

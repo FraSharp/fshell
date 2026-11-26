@@ -307,7 +307,7 @@ fshell supports the standard parameter expansion modifiers from bash/zsh:
 |---|---|---|---|---|
 | interactive startup | `~/.bashrc` | `~/.zshrc` | `~/.config/fish/config.fish` | `~/.config/fsh/init.fsh` |
 | persistent shell options | inside rc script | inside rc script | universal variables | `setopt --save`, kept in `~/.config/fsh/settings.toml` |
-| prompt customization | `$PS1` in `.bashrc` | `$PROMPT` in `.zshrc` | `fish_prompt` function | `~/.config/fsh/prompt.toml` |
+| prompt customization | `$PS1` in `.bashrc` | `$PROMPT` in `.zshrc` | `fish_prompt` function | `~/.config/fsh/prompt.toml`, or a template in `config set prompt "…"` / `FSH_PROMPT` |
 | command aliases | `alias ll='ls -l'` | `alias ll='ls -l'` | `alias ll='ls -l'` | `alias ll="ls -l"` in `init.fsh`, or `alias --save` |
 | directory jump database | autojump / z / zoxide | z / zoxide | zoxide | built-in `z` / `zi` (`frecency.db`) |
 | command history | `~/.bash_history` | `~/.zsh_history` | `~/.local/share/fish/fish_history` | SQLite `~/.config/fsh/history.db` |

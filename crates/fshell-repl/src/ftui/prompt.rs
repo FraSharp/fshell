@@ -217,7 +217,7 @@ impl PromptManager {
         let snapshot = refresh_prompt_snapshot(&env, &current_pwd);
 
         let animations = vec![PromptAnimation {
-            name: "SPINNER".to_string(),
+            name: "spinner".to_string(),
             frames: vec!["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
                 .into_iter()
                 .map(|s| s.to_string())
@@ -364,12 +364,12 @@ impl PromptManager {
         }
         let vars = self.env.vars.read();
         if let Some(fshell_core::Val::String(tpl)) = vars.get("FSH_PROMPT")
-            && (tpl.contains("{SPINNER}") || tpl.contains("{spinner}"))
+            && tpl.contains("{spinner}")
         {
             return true;
         }
         if let Some(fshell_core::Val::String(tpl)) = vars.get("FSH_PROMPT_RIGHT")
-            && (tpl.contains("{SPINNER}") || tpl.contains("{spinner}"))
+            && tpl.contains("{spinner}")
         {
             return true;
         }
