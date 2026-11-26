@@ -17,7 +17,8 @@ const DEFAULT_WIDTH: usize = 100;
 /// Box drawing below this width leaves no room for a source line.
 const MIN_WIDTH: usize = 20;
 
-/// Very wide terminals still wrap: a diagnostic is read, not scanned.
+/// The widest context. A source line wider than this is still trimmed around
+/// its label.
 const MAX_WIDTH: usize = 200;
 
 /// How a diagnostic is written.
