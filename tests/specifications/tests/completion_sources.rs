@@ -3,7 +3,9 @@
 use fshell_core::{SerializationFormat, StageKeyword};
 use fshell_engine::Env;
 use fshell_engine::command::CommandSpec;
-use fshell_repl::autocomplete::{Completer, CompletionCandidate, CompletionKind, FshellCompleter};
+use fshell_repl::autocomplete::{
+    Completer, CompletionCandidate, CompletionKind, FshellCompleter, get_upstream_keys,
+};
 
 fn completer() -> FshellCompleter {
     let env = Env::for_command();
@@ -185,6 +187,34 @@ fn a_command_stage_offers_only_the_options_of_its_specification() {
         flags_offered(completer.complete("ls | grep -", 11)),
         spellings(grep)
     );
+}
+
+/// A stage keyword followed by a `-flag` is a command call to the parser, so
+/// completion offers that command's options and never a record field.
+#[test]
+fn a_stage_keyword_followed_by_a_flag_is_a_command() {
+    let mut completer = completer();
+    assert_eq!(
+        completer.complete("ls | sort -r ", 13),
+        Vec::new(),
+        "`ls | sort -r `"
+    );
+    let sort = completer
+        .env
+        .command_spec("sort")
+        .expect("sort has a specification");
+    assert_eq!(
+        flags_offered(completer.complete("ls | sort -r -", 14)),
+        spellings(sort)
+    );
+    let fields: Vec<String> = completer
+        .complete("ls | sort ", 10)
+        .into_iter()
+        .map(|candidate| candidate.value)
+        .collect();
+    let declared = get_upstream_keys("ls", &completer.env);
+    assert!(!declared.is_empty(), "ls declares fields");
+    assert_eq!(fields, declared, "`ls | sort `");
 }
 
 /// A stage name typed after a pipe is replaced by the candidate, not

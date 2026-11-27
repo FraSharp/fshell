@@ -38,7 +38,7 @@ pub use ast::{
     BinOp, CatchClause, Expr, LITERAL_KEYWORDS, LiteralPattern, MatchArm, MatchPattern, OnHandler,
     Param, ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection, QuoteKind,
     STATEMENT_KEYWORDS, SerializationFormat, StageKeyword, Stmt, StringPart, TimeUnit,
-    TypeConstraint,
+    TypeConstraint, flag_follows_stage_name,
 };
 pub use completion::{
     Choices, CommandCompletion, DynamicProvider, FlagCompletion, PathKind, SubcmdCompletion,

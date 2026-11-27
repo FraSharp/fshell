@@ -21,7 +21,7 @@ pub use self::types::*;
 use crate::fuzzy;
 use crate::history;
 use fshell_core::lock::Mutex;
-use fshell_core::{SerializationFormat, StageKeyword};
+use fshell_core::{SerializationFormat, StageKeyword, flag_follows_stage_name};
 use fshell_engine::Env;
 use fshell_engine::command::CommandSpec;
 
@@ -373,11 +373,14 @@ impl FshellCompleter {
             // others take a pattern, a number or an edge, and a stage that is
             // a command or a boundary format has a grammar of its own; for
             // them only the command's options have candidates, which the
-            // general path below completes from its specification.
+            // general path below completes from its specification. A keyword
+            // followed by a `-flag` is a command call, as the parser has it,
+            // so it takes that path too and never names a field.
             let keyword = StageKeyword::ALL.iter().find_map(|stage| {
                 downstream_trimmed
                     .strip_prefix(stage.name())
                     .filter(|suffix| suffix.is_empty() || suffix.starts_with(' '))
+                    .filter(|suffix| !flag_follows_stage_name(suffix.chars()))
                     .map(|suffix| (*stage, suffix))
             });
             if let Some((stage, suffix)) = keyword {

@@ -2049,13 +2049,7 @@ impl Parser {
         let name_end = self.pos;
         reject_posix_reserved_word(&name, self.ast_span_from(start))?;
         self.skip_horizontal_whitespace();
-        let has_flag = {
-            let mut p = self.pos;
-            while p < self.input.len() && (self.input[p] == ' ' || self.input[p] == '\t') {
-                p += 1;
-            }
-            p < self.input.len() && self.input[p] == '-'
-        };
+        let has_flag = flag_follows_stage_name(self.input[self.pos..].iter().copied());
         let mut stage = self.parse_stage_inner(name, has_flag, inline_env)?;
         let class = match &mut stage {
             PipelineStage::CommandCall { span, .. } => {

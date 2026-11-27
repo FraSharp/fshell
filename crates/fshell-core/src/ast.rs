@@ -452,6 +452,12 @@ impl StageKeyword {
     }
 }
 
+/// Whether the text after a stage name, `rest`, opens a `-flag`: the word is
+/// then a command call, not the stage.
+pub fn flag_follows_stage_name(rest: impl IntoIterator<Item = char>) -> bool {
+    rest.into_iter().find(|c| !matches!(c, ' ' | '\t')) == Some('-')
+}
+
 /// The words the native grammar reserves in statement position. `unsafe`,
 /// `sh`, `posix` and `bash` open a block only before `{`, and are commands
 /// otherwise.
