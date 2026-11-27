@@ -55,6 +55,19 @@ compatibility_cases! {
         .bash_posix_only()
         .files(&["both3.txt"])
         .exact_stderr();
+    // `>& file` with no leading descriptor is the other both-streams spelling.
+    // bash keeps it in POSIX mode while dash rejects it, so bash alone judges.
+    both_to_file_via_gt_amp:
+        Case::posix_only("emit --stdout o --stderr e >& both4.txt")
+            .bash_posix_only()
+            .files(&["both4.txt"])
+            .exact_stderr();
+    // A leading descriptor keeps `N>&word` a duplication: a non-numeric word
+    // is an ambiguous redirect, not a file name.
+    descriptor_redirect_refuses_a_file_name:
+        Case::posix_only("emit --stdout o 2>& both5.txt")
+            .bash_posix_only()
+            .files(&["both5.txt"]);
     // A builtin's own diagnostics must follow the descriptors it was given,
     // not escape to the process's stderr. `> /dev/null 2>&1` sends both to
     // /dev/null, so a correct shell is silent on both streams. The trailing
@@ -302,6 +315,11 @@ cat sub.out"##,
     native_both_streams_redirection_spellings_write_the_file: Case::native(
         "let a = [42]; $a &> both.txt; cat both.txt; let b = [24]; $b >& both.txt; cat both.txt",
         "42\n24\n",
+        0,
+    );
+    native_both_streams_redirect_sends_stderr_too: Case::native(
+        "sh -c 'echo out; echo err >&2' >& both.txt; cat both.txt",
+        "out\nerr\n",
         0,
     );
     // A command and a command-less redirection both read a named file.

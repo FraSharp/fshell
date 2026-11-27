@@ -67,6 +67,18 @@ impl<'a> Redirected<'a> {
     ) -> Result<(), PosixError> {
         match redirect {
             IoRedirect::File(fd, kind, target) => {
+                // `>&word` without a leading descriptor is bash's both-streams
+                // redirect, unless the word is spelled like a descriptor.
+                if fd.is_none()
+                    && *kind == IoFileRedirectKind::DuplicateOutput
+                    && let IoFileRedirectTarget::Duplicate(word) = target
+                {
+                    let text = expand_plain(word, self.env, positional)?;
+                    if !descriptor_spelling(&text) {
+                        return self.redirect_both(&text, &IoFileRedirectKind::Write);
+                    }
+                    return self.duplicate_word(1, &text);
+                }
                 let fd = fd.unwrap_or(match kind {
                     IoFileRedirectKind::Read
                     | IoFileRedirectKind::ReadAndWrite
@@ -75,22 +87,14 @@ impl<'a> Redirected<'a> {
                 });
                 match target {
                     IoFileRedirectTarget::Filename(word) => {
-                        let file = self.open(word, kind, positional)?;
+                        let name = expand_plain(word, self.env, positional)?;
+                        let file = self.open(&name, kind)?;
                         self.bind(fd, Some(Descriptor::File(Arc::new(file))));
                     }
                     IoFileRedirectTarget::Fd(source) => self.duplicate(fd, *source)?,
                     IoFileRedirectTarget::Duplicate(word) => {
                         let text = expand_plain(word, self.env, positional)?;
-                        if text == "-" {
-                            self.bind(fd, None);
-                        } else if let Some(source) = text.strip_suffix('-') {
-                            // `n>&m-` moves m to n.
-                            let source = parse_fd(source)?;
-                            self.duplicate(fd, source)?;
-                            self.bind(source, None);
-                        } else {
-                            self.duplicate(fd, parse_fd(&text)?)?;
-                        }
+                        self.duplicate_word(fd, &text)?;
                     }
                     IoFileRedirectTarget::ProcessSubstitution(kind, subshell) => {
                         // `> >(cmd)` sends the shell's output into the child,
@@ -126,10 +130,31 @@ impl<'a> Redirected<'a> {
                 } else {
                     IoFileRedirectKind::Write
                 };
-                let file = Arc::new(self.open(word, &kind, positional)?);
-                self.bind(1, Some(Descriptor::File(file.clone())));
-                self.bind(2, Some(Descriptor::File(file)));
+                let name = expand_plain(word, self.env, positional)?;
+                self.redirect_both(&name, &kind)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Bind stdout and stderr to one open file, as `&>word` and `>&word` do.
+    fn redirect_both(&mut self, name: &str, kind: &IoFileRedirectKind) -> Result<(), PosixError> {
+        let file = Arc::new(self.open(name, kind)?);
+        self.bind(1, Some(Descriptor::File(file.clone())));
+        self.bind(2, Some(Descriptor::File(file)));
+        Ok(())
+    }
+
+    fn duplicate_word(&mut self, fd: i32, text: &str) -> Result<(), PosixError> {
+        if text == "-" {
+            self.bind(fd, None);
+        } else if let Some(source) = text.strip_suffix('-') {
+            // `n>&m-` moves m to n.
+            let source = parse_fd(source)?;
+            self.duplicate(fd, source)?;
+            self.bind(source, None);
+        } else {
+            self.duplicate(fd, parse_fd(text)?)?;
         }
         Ok(())
     }
@@ -154,14 +179,8 @@ impl<'a> Redirected<'a> {
         Ok(())
     }
 
-    fn open(
-        &self,
-        word: &Word,
-        kind: &IoFileRedirectKind,
-        positional: &[String],
-    ) -> Result<std::fs::File, PosixError> {
-        let name = expand_plain(word, self.env, positional)?;
-        let path = self.env.resolve_path(&name);
+    fn open(&self, name: &str, kind: &IoFileRedirectKind) -> Result<std::fs::File, PosixError> {
+        let path = self.env.resolve_path(name);
         let (reads, writes) = match kind {
             IoFileRedirectKind::Read | IoFileRedirectKind::DuplicateInput => (true, false),
             IoFileRedirectKind::ReadAndWrite => (true, true),
@@ -239,6 +258,14 @@ fn parse_fd(text: &str) -> Result<i32, PosixError> {
         .ok()
         .filter(|fd| *fd >= 0)
         .ok_or_else(|| failure(format!("{text}: ambiguous redirect")))
+}
+
+/// Whether a word after `>&` is spelled like a descriptor, keeping the
+/// duplication meaning: a number, `-`, or the `m-` move. A malformed move
+/// (`>&x-`) counts, so it fails as an ambiguous descriptor instead of becoming
+/// a file name.
+fn descriptor_spelling(text: &str) -> bool {
+    text.ends_with('-') || text.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Expand a redirection word to exactly one field: no splitting, no globbing.
