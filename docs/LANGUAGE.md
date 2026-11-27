@@ -832,7 +832,7 @@ inside native code, interpolation of a structured value is still the canonical n
 fshell integrates a polyglot posix engine (`fshell-posix`). native fsh is the host language: POSIX code runs through `sh { ... }`, `source --bash`, `--posix`, or a POSIX shebang. auto mode has two policies, one for each kind of input:
 
 - **interactive**: the native parser runs first. input it accepts stays native, except for a construct native cannot give POSIX meaning (`$@`/`$*`, `~user`, a bare `exec` with a redirection), which is diverted before anything executes; input the native parser rejects runs on the POSIX engine when it is valid shell.
-- **script or `-c`**: compatibility-first. input the shell grammar accepts runs on the POSIX engine, so expansion, splitting and control flow match the shell; only input the shell grammar rejects (or a command only fsh provides: `intent`, `config`, `json`, …) stays native.
+- **script or `-c`**: compatibility-first. input the shell grammar accepts runs on the POSIX engine, so expansion, splitting and control flow match the shell; only input the shell grammar rejects (or a command only fsh provides: `intent`, `config`, `json`, …, or a shell command with a flag only fsh's specification declares: `export -U`) stays native.
 
 either way, input that contains a native-only construct (`let`, `fn`, `match`, `sh { ... }`, …) is never reinterpreted as POSIX, even where a POSIX parser would accept the same words as command names. `--native` and `--posix` override both policies.
 

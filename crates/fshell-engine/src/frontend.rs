@@ -132,6 +132,10 @@ pub mod reason {
     pub const EXPLICIT_NATIVE: &str = "explicit-native";
     /// Auto mode, the native parser accepted, and native owns these semantics.
     pub const NATIVE_SAFE: &str = "native-safe";
+    /// Auto mode, a shell command is invoked with a flag only its native
+    /// specification declares, so the POSIX builtin of the same name would
+    /// reject it.
+    pub const NATIVE_EXTENSION: &str = "native-extension";
     /// Auto mode, the input is valid shell and contains no native-only construct.
     pub const SHELL_SYNTAX: &str = "shell-syntax";
     /// Auto mode, the input is native syntax that no shell parser accepts.

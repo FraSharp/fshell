@@ -128,6 +128,19 @@ compatibility_cases! {
     )
     .engines(&[Engine::Auto])
     .expect_diagnostic();
+    // `export -U` is an fsh extension the POSIX builtin rejects, so the
+    // invocation is native's even though the name is a POSIX builtin's. A
+    // router that decides by name alone hands it to POSIX and loses the flag.
+    export_universal_extension_stays_native:
+        Case::native("export -U FSH_ROUTING_UNIVERSAL=1; export --universal FSH_ROUTING_LONG=2", "", 0)
+            .engines(&[Engine::Native, Engine::Auto])
+            .expect_engine(Engine::Native);
+    // The guard: without the extension, `export` keeps routing by name to the
+    // POSIX builtin.
+    export_without_the_extension_stays_posix:
+        Case::posix("export FSH_ROUTING_PLAIN=1; echo $FSH_ROUTING_PLAIN")
+            .engines(&[Engine::Auto])
+            .expect_engine(Engine::Posix);
     // `--native` has no POSIX fallback to divert to.
     native_mode_rejects_posix_syntax:
         Case::native("for f in a b; do echo $f; done", "", 1).expect_diagnostic();

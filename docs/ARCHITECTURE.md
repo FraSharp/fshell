@@ -359,7 +359,8 @@ the shell seamlessly switches execution modes:
    anything executes. Everything else runs natively, so the prompt keeps fsh's in-process commands.
 5. **auto mode**, script or `-c`: compatibility-first. Input the shell grammar accepts runs on
    `fshell-posix`; a native-only construct (`let`, `fn`, `match`, `sh { ... }`, a native pipeline
-   stage, …) or a command only fsh provides (`intent`, `config`, `json`, …) stays native. Neither
+   stage, …), a command only fsh provides (`intent`, `config`, `json`, …), or a shell command
+   invoked with a flag only its native specification declares (`export -U`) stays native. Neither
    policy ever reinterprets a native-only construct as POSIX, even where a POSIX parser accepts the
    same words as command names.
 

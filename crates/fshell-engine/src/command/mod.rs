@@ -45,6 +45,10 @@ pub struct Contract {
     /// For a command that shares its name with a standard utility: which
     /// invocations remain the utility's.
     pub shadows: Option<Shadowing>,
+    /// Ids of flags that are fsh extensions the POSIX builtin of the same name
+    /// does not accept, as `export -U`. An invocation that gives one is this
+    /// command's, so auto mode does not hand it to a builtin that rejects it.
+    pub native_extensions: &'static [&'static str],
     /// The command takes shell words — paths, flags, names — so a number or
     /// boolean argument (`ls -1`, `cat 2024`) reaches it as its text.
     pub word_arguments: bool,
@@ -62,6 +66,7 @@ impl Contract {
         input: InputPreference::Records,
         query: false,
         shadows: None,
+        native_extensions: &[],
         word_arguments: false,
         schema: None,
         presentation: table,
@@ -324,6 +329,13 @@ impl CommandSpec {
                 problems.push(format!(
                     "{path}: `{}` sets `{value}`, which no option with that id accepts",
                     flag.id
+                ));
+            }
+        }
+        for id in self.contract.native_extensions {
+            if !signature.flags.iter().any(|flag| flag.id == *id) {
+                problems.push(format!(
+                    "{path}: `{id}` is declared a native extension but is not a flag"
                 ));
             }
         }

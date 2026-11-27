@@ -95,7 +95,11 @@ pub static EXPORT: CommandSpec = CommandSpec {
         },
     ],
     related: &["env", "unset", "set"],
-    contract: Contract::NONE,
+    contract: Contract {
+        // POSIX `export` rejects `-U`, so the invocation is native's.
+        native_extensions: &["universal"],
+        ..Contract::NONE
+    },
 };
 
 pub fn export_builtin(

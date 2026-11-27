@@ -162,8 +162,10 @@ auto mode assigns each input to one engine instead of trying native first:
    and boundary operators (`@json`, `@yaml`, …).
 2. If any command word names a registered fsh builtin or function with no shell counterpart
    (`intent`, `config`, `json`, `csv`, `session`, `theme`, …), the native engine owns it.
-3. Otherwise, valid shell input runs on `fshell-posix`.
-4. Input the shell grammar rejects but the native grammar accepts is native syntax (for example
+3. If a shell command is invoked with a flag only its native specification declares (`export -U`),
+   the native engine owns it: the POSIX builtin of the same name rejects that flag.
+4. Otherwise, valid shell input runs on `fshell-posix`.
+5. Input the shell grammar rejects but the native grammar accepts is native syntax (for example
    `for x in [1, 2] { ... }`).
 
 This makes shared syntax predictable: an `echo`, assignment, loop, conditional, array, `[[ ]]`,

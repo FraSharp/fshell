@@ -3881,6 +3881,18 @@ async fn run_script_inner(
         return run_native_statements(&stmts, input, env).await;
     }
 
+    // A shell command invoked with a flag only its native specification
+    // declares is the native command: the POSIX builtin of the same name
+    // rejects the flag, so routing by name alone would lose the feature.
+    if parsed
+        .as_ref()
+        .is_ok_and(|stmts| crate::dispatch::uses_native_extension(stmts, env))
+    {
+        let stmts = parsed.map_err(EngineError::from)?;
+        crate::frontend::trace_engine("native", crate::frontend::reason::NATIVE_EXTENSION);
+        return run_native_statements(&stmts, input, env).await;
+    }
+
     if crate::posix_handler().is_some()
         && matches!(
             crate::classify_posix(input),
