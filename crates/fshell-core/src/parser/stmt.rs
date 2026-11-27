@@ -2050,7 +2050,7 @@ impl Parser {
         reject_posix_reserved_word(&name, self.ast_span_from(start))?;
         self.skip_horizontal_whitespace();
         let has_flag = flag_follows_stage_name(self.input[self.pos..].iter().copied());
-        let mut stage = self.parse_stage_inner(name, has_flag, inline_env)?;
+        let mut stage = self.parse_stage_inner(name_start, name, has_flag, inline_env)?;
         let class = match &mut stage {
             PipelineStage::CommandCall { span, .. } => {
                 *span = self.ast_span_from(start);
@@ -2064,6 +2064,7 @@ impl Parser {
 
     fn parse_stage_inner(
         &mut self,
+        name_start: usize,
         name: String,
         has_flag: bool,
         inline_env: Vec<(String, Expr)>,
@@ -2098,6 +2099,12 @@ impl Parser {
                     if self.peek() == Some(',') {
                         self.next_char();
                     }
+                }
+                if projections.is_empty() {
+                    return Err(ParseError::SyntaxError {
+                        message: "`map` needs at least one field to project".to_string(),
+                        span: self.error_span_from(name_start),
+                    });
                 }
                 Ok(PipelineStage::Map { projections })
             }

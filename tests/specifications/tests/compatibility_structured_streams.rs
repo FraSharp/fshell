@@ -158,6 +158,11 @@ compatibility_cases! {
     )
     .tree(&[("notes.txt", "plain text\n")])
     .expect_diagnostic();
+    // A projection names the fields to keep, so `map` with none is a usage
+    // error, not an empty record for every input.
+    map_without_a_field_is_refused: Case::native("ps | map", "", 1)
+        .stubs(PS_MACOS)
+        .expect_diagnostic();
     // An alias expands into stages of its own and converts nothing at its
     // edge, so an unterminated line stays unterminated through it.
     an_alias_stage_keeps_bytes_unconverted: Case::native(
