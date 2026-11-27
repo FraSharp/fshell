@@ -4,9 +4,9 @@
 //! like any other failure, with a correction offered or asked for, and a
 //! listing keeps the form its records give it. The offer to edit a corrected
 //! line is made only where the line editor reads the next line. A command that
-//! needs the terminal cooked — a foreground child, a line read, the image
-//! `exec` leaves behind — gets a cooked one while the session keeps the
-//! terminal raw for the editor.
+//! needs the terminal cooked — a foreground child or a job resumed in the
+//! foreground, a line read, the image `exec` or `reload --full` leaves behind —
+//! gets a cooked one while the session keeps the terminal raw for the editor.
 //!
 //! The shell is the real `fsh` with no command, started on a pty inside a
 //! fixture. The prompt names the fixture user and working directory, both known
@@ -40,13 +40,24 @@ fn disable_welcome(fixture: &ShellFixture) -> io::Result<()> {
 
 /// Start the shell and wait for the first prompt.
 fn start(fixture: &ShellFixture) -> io::Result<Terminal> {
+    start_in(fixture, &[])
+}
+
+/// Start the shell with `flags` and wait for the first prompt.
+fn start_in(fixture: &ShellFixture, flags: &[&str]) -> io::Result<Terminal> {
     disable_welcome(fixture)?;
     let terminal = fixture
         .terminal(shell_executable()?)
+        .args(flags)
         .size(ROWS, COLUMNS)
         .spawn()?;
     wait_for_screen(&terminal, &format!("\n{}", prompt(fixture)))?;
     Ok(terminal)
+}
+
+/// Start the shell with the POSIX frontend and wait for the first prompt.
+fn start_posix(fixture: &ShellFixture) -> io::Result<Terminal> {
+    start_in(fixture, &["--posix"])
 }
 
 fn wait_for_screen(terminal: &Terminal, expected: &str) -> io::Result<()> {
@@ -68,6 +79,58 @@ fn wait_for_screen_ending(terminal: &Terminal, suffix: &str) -> io::Result<()> {
 
 fn rows(terminal: &Terminal) -> Vec<String> {
     terminal.screen_text().lines().map(str::to_owned).collect()
+}
+
+/// Block until a row of the screen is exactly `expected`, wherever the
+/// terminal put it. A row of its own tells the terminal's echo of a typed line
+/// from the editor's, which draws after a prompt.
+fn wait_for_row(terminal: &Terminal, expected: &str) -> io::Result<()> {
+    terminal
+        .wait_for(
+            |screen| visible_text(screen).lines().any(|line| line == expected),
+            TIMEOUT,
+        )
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("expected a row {expected:?}: {error}"),
+            )
+        })
+}
+
+/// Block until the session's raw modes are off (the terminal cooked for a
+/// reader) or on again.
+///
+/// The session enables bracketed paste with its raw input and disables it when
+/// it cooks the terminal, so the parsed screen carries the mode. Entering raw
+/// input precedes the sequence, so "on" means the raw terminal is back.
+fn wait_for_raw_modes(terminal: &Terminal, raw: bool) -> io::Result<()> {
+    terminal
+        .wait_for(|screen| screen.bracketed_paste() == raw, TIMEOUT)
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "the session's raw modes were not turned {}: {error}",
+                    if raw { "on" } else { "off" }
+                ),
+            )
+        })
+}
+
+/// Keys typed at the prompt are the line editor's: it draws them after the
+/// prompt it owns, where a cooked terminal would have echoed them itself from
+/// column zero, on a row of their own, the moment they arrived.
+fn the_editor_owns_the_keys(terminal: &Terminal, prompt: &str) -> io::Result<()> {
+    terminal.send_text("echo typed")?;
+    let typed = format!("{prompt} echo typed");
+    wait_for_row(terminal, &typed)?;
+    let screen = terminal.screen_text();
+    assert!(
+        screen.lines().all(|line| line != "echo typed"),
+        "the terminal echoed the keys itself: {screen}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -186,37 +249,15 @@ fn a_typed_command_shows_its_signature_without_becoming_completable() -> io::Res
 fn keys_typed_while_a_builtin_runs_are_not_echoed_by_the_terminal() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let terminal = start(&fixture)?;
-    let prompt = prompt(&fixture);
     terminal.send_line("echo began; sleep 1")?;
     // The marker row is the command's own output, so the builtin is running:
-    // its remaining second is the window the keys are typed in.
+    // its remaining second is the window the keys are typed in. The shell never
+    // hands the terminal to a command that has no child.
     terminal.wait_for(
         |screen| visible_text(screen).lines().any(|line| line == "began"),
         TIMEOUT,
     )?;
-    terminal.send_text("echo typed")?;
-    let typed = format!("{prompt} echo typed");
-    // Settle on the row the keys and the prompt share, wherever the terminal
-    // put them: the editor draws one, a cooked line driver draws the other.
-    terminal.wait_for(
-        |screen| {
-            visible_text(screen)
-                .lines()
-                .any(|line| line.contains(&prompt) && line.contains("echo typed"))
-        },
-        TIMEOUT,
-    )?;
-    // The editor draws the keys after the prompt it owns. A cooked terminal
-    // would have echoed them from column zero, ahead of that prompt.
-    for row in rows(&terminal) {
-        if row.contains(&prompt) {
-            assert!(
-                row.starts_with(&prompt),
-                "{row:?} is not {typed:?}: {}",
-                terminal.screen_text()
-            );
-        }
-    }
+    the_editor_owns_the_keys(&terminal, &prompt(&fixture))?;
     fixture.close()
 }
 
@@ -317,18 +358,6 @@ fn only_a_child_that_owns_the_terminal_takes_it() -> io::Result<()> {
         "an external command did not take the terminal"
     );
     external.close()
-}
-
-/// Start the shell with the POSIX frontend and wait for the first prompt.
-fn start_posix(fixture: &ShellFixture) -> io::Result<Terminal> {
-    disable_welcome(fixture)?;
-    let terminal = fixture
-        .terminal(shell_executable()?)
-        .args(["--posix"])
-        .size(ROWS, COLUMNS)
-        .spawn()?;
-    wait_for_screen(&terminal, &format!("\n{}", prompt(fixture)))?;
-    Ok(terminal)
 }
 
 /// A child the shell runs in the foreground may open the terminal, whatever
@@ -457,6 +486,137 @@ fn read_at_the_prompt_echoes_the_typed_line_and_returns_it() -> io::Result<()> {
     terminal.wait_for_text("PROMPT> hello", TIMEOUT)?;
     terminal.press(Key::Enter)?;
     terminal.wait_for_text("got:hello", TIMEOUT)?;
+    fixture.close()
+}
+
+/// A job resumed in the foreground owns the terminal for as long as it runs,
+/// exactly like a child the shell starts: it sees a cooked terminal, and the
+/// session gets its raw one back afterwards, so the next line typed is the
+/// editor's. Both engines share the job table and the builtin.
+#[test]
+fn resuming_a_job_in_the_foreground_hands_it_a_cooked_terminal() -> io::Result<()> {
+    let instrument = artifact("FSHELL_TEST_TTY_MODE")?;
+    for (posix, label) in [(false, "native"), (true, "posix")] {
+        let fixture = ShellFixture::new()?;
+        let terminal = if posix {
+            start_posix(&fixture)?
+        } else {
+            start(&fixture)?
+        };
+        let prompt = prompt(&fixture);
+        // The job reports the terminal once `fg` has resumed it: the delay
+        // keeps the report inside the foreground wait.
+        terminal.send_line(&format!("sleep 1 && {} &", instrument.display()))?;
+        terminal.send_line("fg")?;
+        // The next prompt is drawn with the session's raw terminal back, on the
+        // row after the job's report; a duration the engine reports sits on a
+        // row of its own below the prompt.
+        terminal
+            .wait_for(
+                |screen| visible_text(screen).contains(&format!("tty icanon=1 echo=1\n{prompt}")),
+                TIMEOUT,
+            )
+            .map_err(|error| io::Error::new(error.kind(), format!("{label} engine: {error}")))?;
+        the_editor_owns_the_keys(&terminal, &prompt)
+            .map_err(|error| io::Error::new(error.kind(), format!("{label} engine: {error}")))?;
+        fixture.close()?;
+    }
+    Ok(())
+}
+
+/// `mapfile` reads its lines from the terminal with the terminal's own
+/// discipline — the tty echoes the keys and Enter ends a line — though the
+/// session holds it raw for the line editor, which gets the raw terminal back
+/// once the read ends.
+#[test]
+fn mapfile_reads_the_typed_lines_cooked_and_gives_the_raw_terminal_back() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = start_posix(&fixture)?;
+    let prompt = prompt(&fixture);
+    terminal.send_line("mapfile -t -n 2 lines")?;
+    wait_for_raw_modes(&terminal, false)?;
+    terminal.send_text("first")?;
+    // The tty echoes the keys itself, before Enter: a raw terminal shows
+    // nothing until the editor draws them.
+    wait_for_row(&terminal, "first")?;
+    terminal.press(Key::Enter)?;
+    terminal.send_text("second")?;
+    wait_for_row(&terminal, "second")?;
+    terminal.press(Key::Enter)?;
+    // The read is over, so the keys typed for the next command are the
+    // editor's again, and the array holds the lines the tty delivered.
+    wait_for_raw_modes(&terminal, true)?;
+    terminal.send_line("echo \"${lines[0]}:${lines[1]}\"")?;
+    wait_for_screen_ending(&terminal, &format!("first:second\n{prompt}"))?;
+    the_editor_owns_the_keys(&terminal, &prompt)?;
+    fixture.close()
+}
+
+/// The `uniq` builtin reads its input from the terminal the same way, and the
+/// session gets its raw terminal back when the read ends. With a `uniq` on PATH
+/// an unpiped call is the utility's, which reads the terminal itself, so the
+/// line runs with a PATH that has none: the builtin, which the native engine
+/// owns, takes it.
+#[test]
+fn uniq_reads_the_terminal_cooked_and_gives_the_raw_terminal_back() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = start_in(&fixture, &["--native"])?;
+    let prompt = prompt(&fixture);
+    terminal.send_line("PATH=/nonexistent uniq -c")?;
+    wait_for_raw_modes(&terminal, false)?;
+    terminal.send_text("same")?;
+    wait_for_row(&terminal, "same")?;
+    terminal.press(Key::Enter)?;
+    terminal.send_text("other")?;
+    wait_for_row(&terminal, "other")?;
+    terminal.press(Key::Enter)?;
+    // The count is the command's own output: the run of `same` is written when
+    // `other` arrives, so the row proves the keys were read as lines.
+    wait_for_row(&terminal, "      1 same")?;
+    // Every typed key has been read, so Ctrl-D on the empty line ends the
+    // input.
+    terminal.press(Key::CtrlD)?;
+    wait_for_row(&terminal, "      1 other")?;
+    // The session holds its raw terminal again, so the keys typed from here
+    // are the editor's.
+    wait_for_raw_modes(&terminal, true)?;
+    the_editor_owns_the_keys(&terminal, &prompt)?;
+    fixture.close()
+}
+
+/// `reload --full` replaces the process image, so the successor comes up with
+/// a terminal it can hold raw for its own line editor: it draws a prompt, and
+/// runs a line typed after the replacement with the state the handoff carried.
+#[test]
+fn reload_full_starts_a_working_session_after_replacing_the_image() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    // The successor asks about clearing the scrollback by default on a
+    // handoff; this specification observes the session it starts, not that
+    // question.
+    std::fs::write(
+        fixture.config().join("settings.toml"),
+        "[options]\nwelcome = false\nclear_on_reload = \"never\"\n",
+    )?;
+    let prompt = prompt(&fixture);
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .size(ROWS, COLUMNS)
+        .spawn()?;
+    wait_for_screen(&terminal, &format!("\n{prompt}"))?;
+    terminal.send_line("let kept = 42")?;
+    terminal.send_line("reload --full")?;
+    terminal.wait_for_text("  ->  restarting...", TIMEOUT)?;
+    // The successor's prompt is the old one's text, so the screen has to end
+    // with it after the message, with the raw modes its own editor needs.
+    terminal.wait_for(
+        |screen| {
+            let text = visible_text(screen);
+            text.contains("restarting...") && text.ends_with(&prompt) && screen.bracketed_paste()
+        },
+        TIMEOUT,
+    )?;
+    terminal.send_line("echo \"kept=$kept\"")?;
+    wait_for_screen_ending(&terminal, &format!("kept=42\n{prompt}"))?;
     fixture.close()
 }
 
