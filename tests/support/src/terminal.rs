@@ -120,7 +120,12 @@ impl TerminalCommand {
         let writer = Arc::new(Mutex::new(master.take_writer().map_err(io::Error::other)?));
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                parser: vt100::Parser::new(rows, columns, 0),
+                parser: vt100::Parser::new_with_callbacks(
+                    rows,
+                    columns,
+                    0,
+                    IndexRequests::default(),
+                ),
                 raw: Vec::new(),
                 closed: false,
                 status: None,
@@ -155,8 +160,27 @@ impl TerminalCommand {
     }
 }
 
+/// `vt100` ignores IND (`ESC D`), which every real terminal obeys by moving the
+/// cursor down a row, scrolling at the bottom margin. It reports the sequence as
+/// unhandled, and the session performs it as the line feed the parser already
+/// implements, which also moves down without touching the column.
+#[derive(Default)]
+struct IndexRequests(bool);
+
+impl vt100::Callbacks for IndexRequests {
+    fn unhandled_escape(
+        &mut self,
+        _: &mut vt100::Screen,
+        intermediate: Option<u8>,
+        _: Option<u8>,
+        byte: u8,
+    ) {
+        self.0 |= intermediate.is_none() && byte == b'D';
+    }
+}
+
 struct State {
-    parser: vt100::Parser,
+    parser: vt100::Parser<IndexRequests>,
     raw: Vec<u8>,
     closed: bool,
     status: Option<Result<ExitStatus, String>>,
@@ -165,7 +189,12 @@ struct State {
 impl State {
     fn feed(&mut self, bytes: &[u8]) {
         self.raw.extend_from_slice(bytes);
-        self.parser.process(bytes);
+        for byte in bytes {
+            self.parser.process(std::slice::from_ref(byte));
+            if std::mem::take(&mut self.parser.callbacks_mut().0) {
+                self.parser.process(b"\n");
+            }
+        }
     }
 
     fn screen_text(&self) -> String {

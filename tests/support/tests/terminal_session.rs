@@ -55,6 +55,21 @@ fn a_request_split_across_reads_is_still_answered() -> io::Result<()> {
 }
 
 #[test]
+fn an_index_moves_the_cursor_down_a_row_and_keeps_its_column() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    // Index, then one row up: the net position is the starting row, and the
+    // second word lands in the column the first left the cursor in.
+    let script = "printf 'top\\nabc\\033D\\033[1Adef\\n'";
+    let terminal = fixture
+        .terminal("/bin/sh")
+        .args(shell_script(script))
+        .spawn()?;
+    assert!(terminal.wait_for_exit(TIMEOUT)?.success());
+    assert_eq!(terminal.screen_text(), "top\nabcdef");
+    fixture.close()
+}
+
+#[test]
 fn ctrl_c_interrupts_a_running_sleep() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let terminal = fixture
