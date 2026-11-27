@@ -1004,3 +1004,127 @@ fn a_long_table_through_a_pipe_keeps_its_bytes() -> io::Result<()> {
     assert!(timestamps.capture.stderr.is_empty(), "{timestamps:?}");
     fixture.close()
 }
+
+/// The table `chart` draws for [`CHART_INPUT`], whatever the output width.
+const CHART_TABLE: &str = concat!(
+    "CATEGORY        VALUE    PERCENT   DISTRIBUTION\n",
+    "─────────────────────────────────────────────────────\n",
+    "bob                 2      66.7%   ████████████████\n",
+    "alice               1      33.3%   ████████\n",
+);
+
+/// Two records of two users, bound so a pipeline can read them.
+const CHART_INPUT: &str = r#"let rows = [{user: "alice", cpu: 1}, {user: "bob", cpu: 2}]; $rows | chart --by user --val cpu"#;
+
+/// A chart is data where no person reads it: no SGR sequence reaches a pipe,
+/// whichever chart type is drawn.
+#[test]
+fn chart_writes_no_escape_to_a_pipe() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (chart_type, exact) in [
+        ("bar", None),
+        ("table", Some(CHART_TABLE)),
+        ("histogram", None),
+    ] {
+        let output = run(&fixture, &format!("{CHART_INPUT} --type {chart_type}"))?;
+        assert_eq!(output.status.code(), Some(0), "{chart_type}: {output:?}");
+        assert!(
+            !output.capture.stdout.contains(&0x1b),
+            "{chart_type}: an escape reached the pipe: {:?}",
+            stdout_text(&output)
+        );
+        if let Some(exact) = exact {
+            assert_eq!(
+                output.capture.stdout,
+                format!("{exact}\n").as_bytes(),
+                "{chart_type}"
+            );
+        }
+        assert!(output.capture.stderr.is_empty(), "{chart_type}: {output:?}");
+    }
+    fixture.close()
+}
+
+/// The terminal is what colour is for: a file the same statement redirects to
+/// receives the chart without it.
+#[test]
+fn chart_redirected_to_a_file_from_a_terminal_is_plain() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let script = format!("{CHART_INPUT} --type table > chart.txt");
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "-c", &script])
+        .spawn()?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!(
+        (status.exit_code(), status.signal()),
+        (0, None),
+        "{}",
+        terminal.screen_text()
+    );
+    assert_eq!(
+        fixture.read_file("chart.txt")?,
+        CHART_TABLE.as_bytes(),
+        "the redirected file carries the plain chart"
+    );
+    fixture.close()
+}
+
+/// `--no-color` turns the chart plain even where a person reads it.
+#[test]
+fn a_terminal_with_colour_disabled_gets_a_plain_chart() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let script = format!("{CHART_INPUT} --type table");
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "--no-color", "-c", &script])
+        .spawn()?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!(
+        (status.exit_code(), status.signal()),
+        (0, None),
+        "{}",
+        terminal.screen_text()
+    );
+    let raw = without_carriage_returns(terminal.raw_output());
+    assert_eq!(
+        String::from_utf8(raw).expect("the chart is UTF-8"),
+        format!("{CHART_TABLE}\n")
+    );
+    fixture.close()
+}
+
+/// A terminal with colour left to decide for itself gets the coloured chart,
+/// and the escapes are the only difference from the plain one.
+#[test]
+fn a_terminal_with_colour_enabled_gets_a_coloured_chart() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let script = format!("{CHART_INPUT} --type table");
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "-c", &script])
+        .spawn()?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!(
+        (status.exit_code(), status.signal()),
+        (0, None),
+        "{}",
+        terminal.screen_text()
+    );
+    let raw = without_carriage_returns(terminal.raw_output());
+    let text = String::from_utf8(raw.clone()).expect("the chart is UTF-8");
+    assert!(
+        text.contains("\x1b["),
+        "the chart at a terminal carries SGR: {text:?}"
+    );
+    assert_eq!(
+        strip(&text),
+        format!("{CHART_TABLE}\n"),
+        "the escapes change nothing but colour"
+    );
+    fixture.close()
+}
+
+fn without_carriage_returns(bytes: Vec<u8>) -> Vec<u8> {
+    bytes.into_iter().filter(|byte| *byte != b'\r').collect()
+}

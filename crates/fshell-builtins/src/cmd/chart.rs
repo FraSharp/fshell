@@ -194,6 +194,13 @@ pub fn chart_builtin(
 
     let env_clone = env.clone();
     let theme = env.active_theme();
+    // Captured or rerouted output is data a consumer reads, whatever the
+    // colour setting: only a stage writing directly consults the decision.
+    let color = env.writes_directly()
+        && fshell_render::color_enabled(
+            env.options.read().error_color,
+            fshell_engine::is_stdout_a_tty(),
+        );
 
     tokio::spawn(async move {
         let mut items = Vec::new();
@@ -242,6 +249,7 @@ pub fn chart_builtin(
             limit,
             term_width,
             &theme,
+            color,
         );
 
         let _ = tx
@@ -264,6 +272,15 @@ struct DataGroup {
     count: usize,
 }
 
+/// `text` in `style` where the output carries colour, and as written otherwise.
+fn paint(style: impl Into<nu_ansi_term::Style>, text: &str, color: bool) -> String {
+    if color {
+        style.into().paint(text).to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_chart_data(
     items: &[Arc<Val>],
@@ -275,9 +292,10 @@ fn render_chart_data(
     limit: Option<usize>,
     term_width: usize,
     theme: &Theme,
+    color: bool,
 ) -> String {
     if chart_type == ChartType::Histogram {
-        return render_histogram(items, by_field, val_field, term_width, theme);
+        return render_histogram(items, by_field, val_field, term_width, theme, color);
     }
 
     // Aggregate by categorical group
@@ -360,10 +378,14 @@ fn render_chart_data(
     };
 
     match chart_type {
-        ChartType::Bar => render_bar_groups(&display_groups, total_value, term_width, theme),
-        ChartType::Table => {
-            render_table_groups(&display_groups, total_value, val_field.is_some(), theme)
-        }
+        ChartType::Bar => render_bar_groups(&display_groups, total_value, term_width, theme, color),
+        ChartType::Table => render_table_groups(
+            &display_groups,
+            total_value,
+            val_field.is_some(),
+            theme,
+            color,
+        ),
         ChartType::Histogram => unreachable!(),
     }
 }
@@ -388,6 +410,7 @@ fn render_bar_groups(
     total_value: f64,
     term_width: usize,
     theme: &Theme,
+    color: bool,
 ) -> String {
     if groups.is_empty() {
         return "(no data)\n".to_string();
@@ -472,10 +495,10 @@ fn render_bar_groups(
 
         out.push_str(&format!(
             "{}  {}  {}  {}\n",
-            label_style.paint(&display_label),
-            bar_style.paint(&bar_padded),
-            val_style.paint(&val_aligned),
-            pct_style.paint(format!("{:>4.0}%", pct))
+            paint(label_style, &display_label, color),
+            paint(bar_style, &bar_padded, color),
+            paint(val_style, &val_aligned, color),
+            paint(pct_style, &format!("{:>4.0}%", pct), color)
         ));
     }
 
@@ -487,6 +510,7 @@ fn render_table_groups(
     total_value: f64,
     has_custom_val: bool,
     theme: &Theme,
+    color: bool,
 ) -> String {
     let header_style = nu_color(&theme.widgets.title).bold().underline();
     let border_style = nu_color(&theme.status.muted);
@@ -503,20 +527,21 @@ fn render_table_groups(
         .unwrap_or(8)
         .max(8);
 
+    // Padding precedes painting: an SGR-wrapped cell is wider than its text,
+    // and that width must not decide the column.
     out.push_str(&format!(
-        "{:<lbl$}   {:>10}   {:>8}   {}\n",
-        header_style.paint("CATEGORY"),
-        header_style.paint(val_header),
-        header_style.paint("PERCENT"),
-        header_style.paint("DISTRIBUTION"),
-        lbl = max_label_len
+        "{}   {}   {}   {}\n",
+        paint(
+            header_style,
+            &format!("{:<width$}", "CATEGORY", width = max_label_len),
+            color
+        ),
+        paint(header_style, &format!("{:>10}", val_header), color),
+        paint(header_style, &format!("{:>8}", "PERCENT"), color),
+        paint(header_style, "DISTRIBUTION", color)
     ));
 
-    out.push_str(
-        &border_style
-            .paint("─".repeat(max_label_len + 45))
-            .to_string(),
-    );
+    out.push_str(&paint(border_style, &"─".repeat(max_label_len + 45), color));
     out.push('\n');
 
     let max_val = groups.iter().map(|g| g.value).fold(0.0_f64, f64::max);
@@ -541,11 +566,11 @@ fn render_table_groups(
         let bar_str = "█".repeat(bar_len);
 
         out.push_str(&format!(
-            "{:<lbl$}   {:>10}   {:>7.1}%   {}\n",
+            "{:<lbl$}   {}   {:>7.1}%   {}\n",
             padded_label,
-            val_style.paint(&formatted_val),
+            paint(val_style, &format!("{formatted_val:>10}"), color),
             pct,
-            bar_style.paint(&bar_str),
+            paint(bar_style, &bar_str, color),
             lbl = max_label_len
         ));
     }
@@ -559,6 +584,7 @@ fn render_histogram(
     val_field: Option<&str>,
     term_width: usize,
     theme: &Theme,
+    color: bool,
 ) -> String {
     let key = ustr(val_field.unwrap_or(by_field));
     let mut numbers: Vec<f64> = Vec::new();
@@ -654,10 +680,10 @@ fn render_histogram(
 
         out.push_str(&format!(
             "{}  {}  {}  {}\n",
-            label_style.paint(&range_label),
-            bar_style.paint(&bar_padded),
-            val_style.paint(format!("{:>5}", count)),
-            pct_style.paint(format!("{:>4.0}%", pct))
+            paint(label_style, &range_label, color),
+            paint(bar_style, &bar_padded, color),
+            paint(val_style, &format!("{:>5}", count), color),
+            paint(pct_style, &format!("{:>4.0}%", pct), color)
         ));
     }
 
@@ -695,6 +721,7 @@ mod tests {
             None,
             80,
             &theme,
+            false,
         );
 
         assert!(out.contains("bob"));
@@ -721,6 +748,7 @@ mod tests {
             None,
             80,
             &theme,
+            false,
         );
 
         assert!(out.contains("alice"));
@@ -747,9 +775,44 @@ mod tests {
             None,
             80,
             &theme,
+            false,
         );
 
         assert!(out.contains("Histogram"));
         assert!(out.contains("min:"));
+    }
+
+    #[test]
+    fn colour_is_written_only_where_the_renderer_is_told_to() {
+        let theme = Theme::default_theme();
+        let items = vec![
+            Arc::new(make_test_record("alice", 20.0)),
+            Arc::new(make_test_record("bob", 50.0)),
+        ];
+        for chart_type in [ChartType::Bar, ChartType::Table, ChartType::Histogram] {
+            let render = |color| {
+                render_chart_data(
+                    &items,
+                    "user",
+                    Some("cpu"),
+                    false,
+                    chart_type,
+                    SortOrder::Desc,
+                    None,
+                    80,
+                    &theme,
+                    color,
+                )
+            };
+            let plain = render(false);
+            let coloured = render(true);
+            assert!(!plain.contains('\x1b'), "{chart_type:?}: {plain:?}");
+            assert!(coloured.contains('\x1b'), "{chart_type:?}: {coloured:?}");
+            assert_eq!(
+                fshell_terminal::ansi::strip(&coloured),
+                plain,
+                "{chart_type:?}"
+            );
+        }
     }
 }

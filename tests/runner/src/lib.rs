@@ -241,6 +241,7 @@ const BUILTINS_LIBRARY_FAMILIES: &[&str] = &[
     "cmd::fs::tests::",
     // A command's help rendered from its specification, and when it pages.
     "help::tests::",
+    "cmd::chart::tests::",
 ];
 
 /// The ledger's schema, migration, connection settings and queries.
