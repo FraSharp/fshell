@@ -3,6 +3,22 @@
 
 use crate::val_type_precedence;
 use fshell_core::Val;
+use fshell_core::diagnostic::{Code, Diagnostic};
+use fshell_core::span::Span;
+
+/// The failure of ordering records by a field: a record that does not carry
+/// the field has no place in the order. The message names the field and the
+/// record, which identifies the record among those that do carry it.
+pub fn missing_field_diagnostic(column: &str, record: &Val, span: Option<Span>) -> Diagnostic {
+    // As one line and cut short: a record can be far wider than a report.
+    let record = crate::table::truncate(&crate::table::cell_text(&record.to_text()), 60);
+    Diagnostic::for_code(
+        Code::RecordLacksField,
+        format!("sort: the record {record} has no field `{column}`"),
+    )
+    .with_help("sort by a field every record carries, or filter out the records that lack it")
+    .maybe_with_span(span)
+}
 
 pub fn cmp_vals(a: &Val, b: &Val) -> std::cmp::Ordering {
     let prec_a = val_type_precedence(a);

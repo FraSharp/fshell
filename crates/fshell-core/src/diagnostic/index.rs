@@ -201,6 +201,10 @@ define_codes! {
     Error, (command(1)), "A stage that names fields was given a value that is not a record, such as a line of text.",
     aliases: [], related: [UnknownField];
 
+    RecordLacksField, "FSH-PIPE-007", "RecordLacksField", "pipeline",
+    Error, (command(1)), "A record reaching a stage that orders records by a field does not carry that field.",
+    aliases: [], related: [NotARecord, UnknownField];
+
     SandboxError, "FSH-SBX-002", "SandboxError", "security",
     Error, (command(1)), "The sandbox subsystem encountered an error.",
     aliases: [], related: [];
@@ -487,6 +491,7 @@ impl Code {
             | Code::PipelineError
             | Code::SortTooManyItems
             | Code::NotARecord
+            | Code::RecordLacksField
             | Code::SandboxError
             | Code::BuiltinError
             | Code::InvalidArgument
@@ -681,6 +686,7 @@ mod tests {
             "FSH-PIPE-004",
             "FSH-PIPE-005",
             "FSH-PIPE-006",
+            "FSH-PIPE-007",
             "FSH-SBX-002",
             "FSH-BLT-001",
             "FSH-BLT-002",

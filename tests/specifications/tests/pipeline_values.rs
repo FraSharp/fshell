@@ -6,10 +6,11 @@
 //! rendered text: a stage that keeps the right number of the wrong records,
 //! or retypes a record into a string, must fail here.
 
-use fshell_core::{Expr, Parser, Stmt, Val};
+use fshell_core::{Expr, Parser, Pipeline, Stmt, Val};
 use fshell_engine::{Env, collect_pipeline};
 
-async fn collect(source: &str, env: &Env) -> Vec<Val> {
+/// The one pipeline `source` declares.
+fn parse_pipeline(source: &str) -> Pipeline {
     let stmts = Parser::new(source)
         .parse_statements()
         .expect("valid native pipeline");
@@ -20,9 +21,28 @@ async fn collect(source: &str, env: &Env) -> Vec<Val> {
     let Expr::Pipeline(pipeline) = expr.unpack() else {
         unreachable!("pipeline fixture must parse as a pipeline")
     };
-    collect_pipeline(pipeline, env)
+    pipeline.clone()
+}
+
+async fn collect(source: &str, env: &Env) -> Vec<Val> {
+    collect_pipeline(&parse_pipeline(source), env)
         .await
         .expect("typed pipeline collection")
+}
+
+/// The code and message of every diagnostic a pipeline reports.
+async fn diagnostics(source: &str, env: &Env) -> Vec<(fshell_core::diagnostic::ErrorCode, String)> {
+    let mut payloads = fshell_engine::spawn_pipeline_stream(&parse_pipeline(source), env);
+    let mut seen = Vec::new();
+    while let Some(payload) = payloads.recv().await {
+        if let fshell_engine::PipelinePayload::Control(fshell_engine::ControlPayload::Diagnostic(
+            diagnostic,
+        )) = payload
+        {
+            seen.push((diagnostic.code(), diagnostic.message().to_string()));
+        }
+    }
+    seen
 }
 
 fn environment() -> Env {
@@ -274,26 +294,13 @@ async fn map_projects_a_field_the_record_lacks_as_null_not_as_its_name() {
 async fn map_refuses_a_value_that_is_not_a_record() {
     let env = with_files().await;
     run(r#"let words = ["plain"]"#, &env).await;
-    let stmts = Parser::new("$words | map name")
-        .parse_statements()
-        .expect("valid native pipeline");
-    let Stmt::Expr(expr) = stmts[0].unpack() else {
-        unreachable!("pipeline fixture must be an expression")
-    };
-    let Expr::Pipeline(pipeline) = expr.unpack() else {
-        unreachable!("pipeline fixture must parse as a pipeline")
-    };
-    let mut payloads = fshell_engine::spawn_pipeline_stream(pipeline, &env);
-    let mut codes = Vec::new();
-    while let Some(payload) = payloads.recv().await {
-        if let fshell_engine::PipelinePayload::Control(fshell_engine::ControlPayload::Diagnostic(
-            diagnostic,
-        )) = payload
-        {
-            codes.push(diagnostic.code());
-        }
-    }
-    assert_eq!(codes, [fshell_core::diagnostic::ErrorCode::NotARecord]);
+    assert_eq!(
+        diagnostics("$words | map name", &env).await,
+        [(
+            fshell_core::diagnostic::ErrorCode::NotARecord,
+            "map: a String value is not a record".to_string(),
+        )]
+    );
 }
 
 #[tokio::test]
@@ -317,6 +324,20 @@ async fn sort_orders_records_by_a_field_ascending_unless_descending_is_requested
         collect("$shuffled | sort size desc", &env).await,
         descending
     );
+}
+
+#[tokio::test]
+async fn sort_refuses_a_record_without_the_field_naming_the_field_and_the_record() {
+    let env = environment();
+    run(r#"let r = [{a: 1}, {b: 2}]"#, &env).await;
+    let expected = [(
+        fshell_core::diagnostic::ErrorCode::RecordLacksField,
+        r#"sort: the record {"b":2} has no field `a`"#.to_string(),
+    )];
+    assert_eq!(diagnostics("$r | sort a", &env).await, expected);
+    assert_eq!(diagnostics("$r | sort a desc", &env).await, expected);
+    assert_eq!(diagnostics("$r | sort -k a", &env).await, expected);
+    assert_eq!(diagnostics("$r | sort --key a -r", &env).await, expected);
 }
 
 #[tokio::test]

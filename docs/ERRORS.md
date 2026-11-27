@@ -378,6 +378,17 @@ The pipeline could not be planned: its structure is not executable.
 
 A stage that names fields was given a value that is not a record, such as a line of text.
 
+## FSH-PIPE-007
+
+- name: `RecordLacksField`
+- category: `pipeline`
+- default severity: `error`
+- default class: `command`, exit status 1
+- aliases: none
+- related: `FSH-PIPE-006`, `FSH-PIPE-004`
+
+A record reaching a stage that orders records by a field does not carry that field.
+
 ## FSH-SBX-002
 
 - name: `SandboxError`

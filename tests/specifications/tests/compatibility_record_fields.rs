@@ -75,6 +75,28 @@ compatibility_cases! {
          {\"name\":\"c.txt\"}\n{\"name\":\"a.txt\"}\n{\"name\":\"b.txt\"}\n",
         0,
     );
+    // A record without the field a sort names cannot be placed in the order,
+    // so the stage refuses it instead of sorting it as if the field were null.
+    sort_refuses_a_record_without_the_named_field: Case::native(
+        "let r = [{a: 1}, {b: 2}]; $r | sort a",
+        "",
+        1,
+    )
+    .expect_diagnostic();
+    // The builtin's `-k` names the same field and refuses the same record.
+    sort_key_refuses_a_record_without_the_named_field: Case::native(
+        "let r = [{a: 1}, {b: 2}]; $r | sort -k a",
+        "",
+        1,
+    )
+    .expect_diagnostic();
+    // A field that is present with the value null is a value like any other:
+    // null sorts before every other value.
+    sort_orders_a_present_null_field_first: Case::native(
+        "let r = [{a: 2}, {a: null}, {a: 1}]; $r | sort a | @json",
+        "{\"a\":null}\n{\"a\":1}\n{\"a\":2}\n",
+        0,
+    );
     a_filter_then_a_descending_sort_orders_the_survivors: Case::native(
         "let files = [{name: \"small.log\", size: 10}, {name: \"medium.txt\", size: 500}, {name: \"large.bin\", size: 5000}]; \
          let big = $files | filter size > 100 | sort size desc; $big | map name size | @json",

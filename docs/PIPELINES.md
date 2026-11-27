@@ -136,6 +136,9 @@ reads records still receives records, and one that passes bytes through (`cat`,
 `grep`, a boundary operator) receives the bytes exactly as written.
 - a stage that names fields refuses a value that is not a record instead of
 filling it with `null` (`cat notes.txt | map id` reports `FSH-PIPE-006`).
+- `sort` also refuses a record that does not carry the field it orders by
+(`FSH-PIPE-007`), naming the field and the record, rather than placing the
+record as if its field were `null`.
 
 ### pipeline lifecycles
 
@@ -185,7 +188,7 @@ a single record is drawn on its own as a box of its fields, one field to a row w
 
 the error is `FSH-PIPE-004`, an engine error: the statement fails with status 1 and a script stops. without the check, such a `sort` orders nothing, such a `map` fills its column with nulls, and such a `filter` drops every record (see step 5 below), so `ls | filter type == dir` would print nothing; the text is written `"dir"`.
 
-where the fields are not known, nothing is checked: a producer that is a function, an alias or an external command, a `git` subcommand the builtin leaves to `git`, a producer word that only running something can produce (`git $(…)`), input from outside the pipeline, and every stage after `count`, a boundary operator, `traverse`, a redirection or another command. field completion (`ls | map name size | sort <TAB>`) offers the same fields the check uses.
+where the fields are not known, nothing is checked before running: a producer that is a function, an alias or an external command, a `git` subcommand the builtin leaves to `git`, a producer word that only running something can produce (`git $(…)`), input from outside the pipeline, and every stage after `count`, a boundary operator, `traverse`, a redirection or another command. a `sort` over such records still refuses one that does not carry its field when it runs (`FSH-PIPE-007`). field completion (`ls | map name size | sort <TAB>`) offers the same fields the check uses.
 
 ### `filter`
 
@@ -248,9 +251,10 @@ call instead, per the pipeline-keyword rule.
 
 **execution:**
 1. buffers incoming stream items into memory.
-2. applies `cmp_vals` on the target field using `Ustr` key lookup.
-3. bounded by `sort_max_items` (default 100,000) to protect against memory exhaustion on infinite streams; past the limit the stage fails with `sort: too many items` and emits nothing, since no prefix of the input sorts to the right answer.
-4. emits sorted records downstream.
+2. refuses a record that does not carry the field with `FSH-PIPE-007`, naming the field and the record; a field present with the value `null` is a value and sorts before every other value.
+3. applies `cmp_vals` on the target field using `Ustr` key lookup.
+4. bounded by `sort_max_items` (default 100,000) to protect against memory exhaustion on infinite streams; past the limit the stage fails with `sort: too many items` and emits nothing, since no prefix of the input sorts to the right answer.
+5. emits sorted records downstream.
 
 ### `grep`
 

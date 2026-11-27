@@ -110,7 +110,7 @@ pub fn sort_builtin(
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
     let reverse = args.flag("reverse");
-    let key = args.text("key").map(str::to_string);
+    let column = args.text("key").map(ustr::ustr);
     let direct_list = match args.operand("LIST") {
         Some(Val::List(items)) => Some(items.clone()),
         _ => None,
@@ -179,22 +179,30 @@ pub fn sort_builtin(
             items = list.into_iter().map(Arc::new).collect();
         }
 
-        // A key names a field, so every item must be a record; a line of text
-        // is not one and sorting it by a field would silently sort nothing.
-        // A record with no key named cannot be ordered at all.
-        if key.is_some() {
-            if let Some(item) = items.iter().find(|item| !matches!(&***item, Val::Map(_))) {
-                let diag = Diagnostic::for_code(
-                    ErrorCode::NotARecord,
-                    format!("sort: a {} value is not a record", item.type_name()),
-                )
-                .with_help(
-                    "`sort -k` names a field, so its input must be records; \
-                     parse text before it, e.g. `| @json`",
-                );
-                env_clone.record_stage_failure(diag.clone());
-                let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
-                return;
+        // A key names a field, so every item must be a record that carries
+        // it: a line of text is not one, and a record without the field has
+        // no place in the order.
+        if let Some(column) = column {
+            for item in &items {
+                let Val::Map(map) = &**item else {
+                    let diag = Diagnostic::for_code(
+                        ErrorCode::NotARecord,
+                        format!("sort: a {} value is not a record", item.type_name()),
+                    )
+                    .with_help(
+                        "`sort -k` names a field, so its input must be records; \
+                         parse text before it, e.g. `| @json`",
+                    );
+                    env_clone.record_stage_failure(diag.clone());
+                    let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
+                    return;
+                };
+                if !map.contains_key(&column) {
+                    let diag = fshell_engine::missing_field_diagnostic(column.as_str(), item, span);
+                    env_clone.record_stage_failure(diag.clone());
+                    let _ = tx.send(PipelinePayload::diagnostic(diag)).await;
+                    return;
+                }
             }
         } else if items.iter().any(|item| matches!(&**item, Val::Map(_))) {
             let diag = Diagnostic::for_code(
@@ -209,13 +217,13 @@ pub fn sort_builtin(
 
         // Perform the sort
         items.sort_by(|a, b| {
-            let cmp = if let Some(ref col) = key {
+            let cmp = if let Some(column) = column {
                 let val_a = match &**a {
-                    Val::Map(map) => map.get(&ustr::ustr(col)).unwrap_or(&Val::Null),
+                    Val::Map(map) => map.get(&column).unwrap_or(&Val::Null),
                     _ => &Val::Null,
                 };
                 let val_b = match &**b {
-                    Val::Map(map) => map.get(&ustr::ustr(col)).unwrap_or(&Val::Null),
+                    Val::Map(map) => map.get(&column).unwrap_or(&Val::Null),
                     _ => &Val::Null,
                 };
                 fshell_engine::cmp_vals(val_a, val_b)

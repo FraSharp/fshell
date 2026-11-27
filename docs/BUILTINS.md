@@ -641,7 +641,9 @@ ls | sort size desc
 ```
 
 a leading flag (`sort -n`) makes the stage an external command instead (see
-`PIPELINES.md`). the standalone `sort` builtin sorts its arguments.
+`PIPELINES.md`). the standalone `sort` builtin sorts its arguments. either
+form refuses a record that lacks the field it orders by (`FSH-PIPE-007`),
+naming the field and the record.
 
 ### `read [-r] [-s] [-p PROMPT] [-t SECONDS] [NAME...]`
 

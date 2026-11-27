@@ -4055,7 +4055,7 @@ pub use eval::{
     normalize_path_for_cwd, pattern_matches, prefetch_path_cache, refresh_path_cache_blocking,
     resolve_cached_command_path, resolve_cached_command_path_at, values_equal, warmup_path_cache,
 };
-pub use ordering::cmp_vals;
+pub use ordering::{cmp_vals, missing_field_diagnostic};
 pub use pipeline::{
     collect_pipeline, execute_pipeline, populate_env_from_host, run_script, run_script_named,
     run_statements, spawn_pipeline_stream,

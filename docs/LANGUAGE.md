@@ -911,6 +911,7 @@ sorts records by column name in ascending or descending order:
 ls | sort size desc
 ls | sort name asc
 ```
+a record that does not carry the field is refused (`FSH-PIPE-007`), naming the field and the record, rather than ordered as if its field were `null`; a field present with the value `null` sorts before every other value.
 
 #### `grep`
 `grep` is a registered native builtin, not a reserved pipeline keyword. It searches files or filters pipeline text/records using Rust regular expressions; `-F` selects literal matching and invalid expressions are errors:

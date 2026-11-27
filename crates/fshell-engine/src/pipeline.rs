@@ -2788,10 +2788,10 @@ async fn execute_pipeline_inner(
                             return;
                         }
                     }
-                    // The stage names a field, so every item must be a record;
-                    // a line of text has no `size` and sorting it by the field
-                    // would silently sort the lines instead. One key lookup per
-                    // item, not per comparison.
+                    // The stage names a field, so every item must be a record
+                    // that carries it: a line of text has no `size`, and a
+                    // record without the field has no place in the order. One
+                    // key lookup per item, not per comparison.
                     let column = ustr::ustr(&column);
                     let mut keys: Vec<&Val> = Vec::with_capacity(items.len());
                     for item in &items {
@@ -2808,7 +2808,16 @@ async fn execute_pipeline_inner(
                             report_stage_diagnostic(&env_clone, &out_tx, diag).await;
                             return;
                         };
-                        keys.push(map.get(&column).unwrap_or(&Val::Null));
+                        let Some(key) = map.get(&column) else {
+                            let diag = crate::ordering::missing_field_diagnostic(
+                                column.as_str(),
+                                item,
+                                Some(span),
+                            );
+                            report_stage_diagnostic(&env_clone, &out_tx, diag).await;
+                            return;
+                        };
+                        keys.push(key);
                     }
                     let mut order: Vec<usize> = (0..items.len()).collect();
                     order.sort_by(|&a, &b| {
