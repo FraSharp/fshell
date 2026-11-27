@@ -13,7 +13,7 @@ use crate::{
     table_width_bound,
 };
 use fshell_core::diagnostic::Diagnostic;
-use fshell_core::lock::{Mutex, RwLock};
+use fshell_core::lock::RwLock;
 use fshell_core::{
     Expr, Parser, Pipeline, PipelineStage, SerializationFormat, Stmt, StringPart, TypeConstraint,
     Val,
@@ -3098,39 +3098,7 @@ async fn execute_pipeline_inner(
                     |v| Ok(PipelinePayload::Data(Arc::new(Val::String(v.to_text())))),
                 ),
                 SerializationFormat::Csv => {
-                    let encoder = Mutex::new(crate::csv::Encoder::default());
-                    run_document_boundary(
-                        current_rx,
-                        out_tx,
-                        &env_clone,
-                        |document| Ok(crate::csv::decode(document)),
-                        move |val: Val| {
-                            let mut encoder = encoder.lock();
-                            let text = match val {
-                                Val::Map(record) => encoder.record(&record),
-                                Val::List(items) => {
-                                    let mut lines = Vec::with_capacity(items.len());
-                                    for item in items {
-                                        let Val::Map(record) = item else {
-                                            return Err(format!(
-                                                "@csv: expected all list items to be Map, got {}",
-                                                item.type_name()
-                                            ));
-                                        };
-                                        lines.push(encoder.record(&record));
-                                    }
-                                    lines.join("\n")
-                                }
-                                other => {
-                                    return Err(format!(
-                                        "@csv: expected Map or List, got {}",
-                                        other.type_name()
-                                    ));
-                                }
-                            };
-                            Ok(PipelinePayload::Data(Arc::new(Val::String(text))))
-                        },
-                    );
+                    crate::eval::run_csv_boundary(current_rx, out_tx, &env_clone)
                 }
                 SerializationFormat::Table => {
                     spawn_stage!(async move {

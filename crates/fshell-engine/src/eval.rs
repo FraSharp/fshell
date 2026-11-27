@@ -3588,10 +3588,10 @@ async fn feed_json(
 }
 
 /// Decode a stream whose text forms one document: text is accumulated and
-/// parsed once the stream ends, because CSV and YAML records span lines.
+/// parsed once the stream ends, because YAML records span lines.
 ///
 /// Values that are not text are encoded immediately, exactly like the other
-/// boundary operators (`ps | @csv` writes rows as they arrive).
+/// boundary operators (`ps | @yaml` writes documents as they arrive).
 pub(crate) fn run_document_boundary<D, E>(
     current_rx: Option<Receiver<PipelinePayload>>,
     out_tx: crate::PipeSender,
@@ -3667,6 +3667,111 @@ pub(crate) fn run_document_boundary<D, E>(
             Err(message) => report_decode_error(&out_tx, &env, message).await,
         }
     });
+}
+
+/// Decode and encode CSV as whole documents: text is accumulated and parsed
+/// once the stream ends, because a quoted field spans lines, and the records
+/// are collected before they are written, because the header names every
+/// field the stream carries and cannot be revised once a row follows it.
+pub(crate) fn run_csv_boundary(
+    current_rx: Option<Receiver<PipelinePayload>>,
+    out_tx: crate::PipeSender,
+    env: &Env,
+) {
+    let env = env.clone();
+    tokio::spawn(async move {
+        let _permit = boundary_permit().await;
+        let Some(mut rx) = current_rx else {
+            return;
+        };
+        let mut buffer = String::new();
+        let mut encoder = crate::csv::Encoder::default();
+        while let Some(payload) = rx.recv().await {
+            match payload {
+                PipelinePayload::Data(value) => match (*value).clone() {
+                    Val::String(text) => push_line(&mut buffer, &text),
+                    Val::Blob(bytes) => match std::str::from_utf8(&bytes) {
+                        Ok(text) => push_line(&mut buffer, text),
+                        Err(error) => {
+                            report_decode_error(
+                                &out_tx,
+                                &env,
+                                format!("input is not valid UTF-8: {error}"),
+                            )
+                            .await;
+                        }
+                    },
+                    Val::Map(record) => encoder.push(record),
+                    Val::List(items) => match csv_records(items) {
+                        Ok(records) => {
+                            for record in records {
+                                encoder.push(record);
+                            }
+                        }
+                        Err(message) => report_decode_error(&out_tx, &env, message).await,
+                    },
+                    other => {
+                        report_decode_error(
+                            &out_tx,
+                            &env,
+                            format!("@csv: expected Map or List, got {}", other.type_name()),
+                        )
+                        .await;
+                    }
+                },
+                PipelinePayload::Bytes(bytes) => match std::str::from_utf8(&bytes) {
+                    Ok(text) => push_line(&mut buffer, text),
+                    Err(error) => {
+                        report_decode_error(
+                            &out_tx,
+                            &env,
+                            format!("input is not valid UTF-8: {error}"),
+                        )
+                        .await;
+                    }
+                },
+                PipelinePayload::Control(control) => {
+                    let _ = out_tx.send(PipelinePayload::Control(control)).await;
+                }
+            }
+        }
+        if !encoder.is_empty() {
+            let document = PipelinePayload::Data(Arc::new(Val::String(encoder.document())));
+            if out_tx.send(document).await.is_err() {
+                return;
+            }
+        }
+        if buffer.trim().is_empty() {
+            return;
+        }
+        for value in crate::csv::decode(&buffer) {
+            if out_tx
+                .send(PipelinePayload::Data(Arc::new(value)))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+}
+
+/// The records a list of them holds, or the message naming the item that is
+/// not one. Nothing is added unless every item is a record.
+fn csv_records(items: Vec<Val>) -> Result<Vec<FxIndexMap<ustr::Ustr, Val>>, String> {
+    let mut records = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Val::Map(record) => records.push(record),
+            other => {
+                return Err(format!(
+                    "@csv: expected all list items to be Map, got {}",
+                    other.type_name()
+                ));
+            }
+        }
+    }
+    Ok(records)
 }
 
 /// Append a chunk to a line-oriented buffer. The raw input path splits

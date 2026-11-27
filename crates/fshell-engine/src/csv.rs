@@ -134,31 +134,43 @@ pub fn decode(document: &str) -> Vec<Val> {
     records
 }
 
-/// Records written as CSV. The first record's fields become the header line,
-/// written once before it; every later record is written in those columns.
+/// Records collected into a CSV document. The header is every field the
+/// records carry, in the order they first name it, so no field is dropped; a
+/// record that lacks a field leaves its cell empty.
 #[derive(Default)]
 pub struct Encoder {
-    headers: Option<Vec<Ustr>>,
+    headers: FxIndexMap<Ustr, ()>,
+    rows: Vec<FxIndexMap<Ustr, Val>>,
 }
 
 impl Encoder {
-    /// The lines for one record, without a trailing line break.
-    pub fn record(&mut self, record: &FxIndexMap<Ustr, Val>) -> String {
-        let mut text = String::new();
-        if self.headers.is_none() {
-            let headers: Vec<Ustr> = record.keys().copied().collect();
-            write_row(&mut text, headers.iter().map(|name| name.as_str()));
-            text.push('\n');
-            self.headers = Some(headers);
+    /// Add a record to the document.
+    pub fn push(&mut self, record: FxIndexMap<Ustr, Val>) {
+        for name in record.keys() {
+            self.headers.insert(*name, ());
         }
-        let cells: Vec<String> = self
-            .headers
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .map(|name| record.get(name).map(Val::to_text).unwrap_or_default())
-            .collect();
-        write_row(&mut text, cells.iter().map(String::as_str));
+        self.rows.push(record);
+    }
+
+    /// Whether any record was added.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The document: the header line, then one line per record, without a
+    /// trailing line break.
+    pub fn document(&self) -> String {
+        let mut text = String::new();
+        write_row(&mut text, self.headers.keys().map(Ustr::as_str));
+        for record in &self.rows {
+            let cells: Vec<String> = self
+                .headers
+                .keys()
+                .map(|name| record.get(name).map(Val::to_text).unwrap_or_default())
+                .collect();
+            text.push('\n');
+            write_row(&mut text, cells.iter().map(String::as_str));
+        }
         text
     }
 }

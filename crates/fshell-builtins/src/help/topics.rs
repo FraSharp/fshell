@@ -646,7 +646,7 @@ pub static TOPICS: &[HelpTopic] = &[
         name: "@csv",
         category: HelpCategory::Pipeline,
         summary: "CSV serialization boundary",
-        description: "A bidirectional CSV serialization boundary operator. Parses CSV text from stdin into structured Val::Map records, or serializes structured data back to CSV format. Type coercion is applied: numeric strings become Int/Float values, empty fields become Null.",
+        description: "A bidirectional CSV serialization boundary operator. Parses CSV text from stdin into structured Val::Map records, or serializes structured data back to CSV format. Type coercion is applied: numeric strings become Int/Float values, empty fields become Null. When writing, the header names every field the records carry, in the order they first name it, and a record that lacks a field leaves its cell empty.",
         syntax: "| @csv",
         examples: &[Example {
             input: "echo \"name,size\\nmain.rs,14230\" | @csv",

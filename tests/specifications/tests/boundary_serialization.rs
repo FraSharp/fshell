@@ -91,7 +91,7 @@ async fn yaml_encodes_plain_data_without_the_internal_type_envelope() {
 }
 
 #[tokio::test]
-async fn csv_emits_its_rows_without_a_trailing_line_break_of_their_own() {
+async fn csv_emits_one_document_without_a_trailing_line_break() {
     let rows = Val::List(vec![
         record(&[("name", text("a")), ("size", Val::Int(1))]),
         record(&[("name", text("b")), ("size", Val::Int(2))]),
@@ -99,7 +99,24 @@ async fn csv_emits_its_rows_without_a_trailing_line_break_of_their_own() {
     let env = environment(&[("rows", rows)]);
     assert_eq!(
         collect("$rows | @csv", &env).await,
-        vec![text("name,size\na,1"), text("b,2")]
+        vec![text("name,size\na,1\nb,2")]
+    );
+}
+
+/// A field a later record carries opens its column: the header is every
+/// field in first-seen order, and a record without one leaves its cell
+/// empty, so no field is dropped.
+#[tokio::test]
+async fn csv_header_names_every_field_the_records_carry() {
+    let rows = Val::List(vec![
+        record(&[("a", Val::Int(1))]),
+        record(&[("a", Val::Int(2))]),
+        record(&[("a", Val::Int(3)), ("b", Val::Int(99))]),
+    ]);
+    let env = environment(&[("rows", rows)]);
+    assert_eq!(
+        collect("$rows | @csv", &env).await,
+        vec![text("a,b\n1,\n2,\n3,99")]
     );
 }
 
@@ -215,21 +232,18 @@ fn csv_encoding_quotes_what_needs_it_and_decodes_back() {
         record(&[("name", text("plain")), ("note", Val::Int(3))]),
     ];
     let mut encoder = fshell_engine::csv::Encoder::default();
-    let lines: Vec<String> = records
-        .iter()
-        .map(|record| match record {
-            Val::Map(map) => encoder.record(map),
-            other => unreachable!("fixture is a record, got {other:?}"),
-        })
-        .collect();
+    for record in &records {
+        let Val::Map(map) = record else {
+            unreachable!("fixture is a record, got {record:?}")
+        };
+        encoder.push(map.clone());
+    }
+    let document = encoder.document();
     assert_eq!(
-        lines,
-        vec![
-            "name,note\n\"a, b\",\"say \"\"hi\"\"\nbye\"".to_string(),
-            "plain,3".to_string(),
-        ]
+        document,
+        "name,note\n\"a, b\",\"say \"\"hi\"\"\nbye\"\nplain,3"
     );
-    assert_eq!(fshell_engine::csv::decode(&lines.join("\n")), records);
+    assert_eq!(fshell_engine::csv::decode(&document), records);
 }
 
 /// A one-column row whose cell is empty is quoted, so it is not read back as
@@ -240,10 +254,11 @@ fn csv_quotes_a_lone_empty_cell() {
     let Val::Map(map) = record(&[("n", text(""))]) else {
         unreachable!("row builds a record")
     };
-    let encoded = encoder.record(&map);
-    assert_eq!(encoded, "n\n\"\"");
+    encoder.push(map);
+    let document = encoder.document();
+    assert_eq!(document, "n\n\"\"");
     assert_eq!(
-        fshell_engine::csv::decode(&encoded),
+        fshell_engine::csv::decode(&document),
         vec![record(&[("n", Val::Null)])]
     );
 }

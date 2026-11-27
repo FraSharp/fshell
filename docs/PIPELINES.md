@@ -465,6 +465,12 @@ that is empty or `null` decodes to `null`, `true` and `false` (in any case) to
 booleans, a decimal number to a number, and anything else to its trimmed text.
 a field holding a comma, a quote or a line break is written quoted.
 
+the records are assembled into a whole document before writing too, because
+the header is written once and cannot gain a column after a row follows it.
+the header names every field the records carry, in the order they first name
+it, and a record that lacks a field leaves its cell empty, so no field is
+dropped whichever record carries it.
+
 ### `@text`
 
 writes the plain text of each incoming value: a record becomes one JSON

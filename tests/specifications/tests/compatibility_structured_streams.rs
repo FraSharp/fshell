@@ -93,6 +93,14 @@ compatibility_cases! {
         "2\n",
         0,
     );
+    // A field only a later record carries still opens its column instead of
+    // being dropped: the header is every field in first-seen order, and a
+    // record without one leaves the cell empty.
+    csv_header_names_every_field_the_records_carry: Case::native(
+        "let r = [{a: 1}, {a: 2}, {a: 3, b: 99}]; $r | @csv",
+        "a,b\n1,\n2,\n3,99\n",
+        0,
+    );
     // The header row names the columns; numeric cells become numbers.
     csv_document_spanning_process_lines_decodes_into_typed_records: Case::native(
         "cat data.csv | @csv | @json",
