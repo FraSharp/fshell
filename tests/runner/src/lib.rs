@@ -180,6 +180,9 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "startup::tests::",
     // Signal names and numbers in every spelling `kill` and `trap` accept.
     "signals::tests::",
+    // Which editor `$VISUAL`, `$EDITOR` and the fallback name, and how the
+    // value splits into a program and its arguments.
+    "editor::tests::",
     // The utility shims are never replaced, and the utility a shim hands a
     // command line to is neither a shim nor the shell itself.
     "multicall::tests::",

@@ -1034,3 +1034,32 @@ fn a_table_in_a_logged_session_is_fitted_to_the_terminal() -> io::Result<()> {
     assert_eq!((status.exit_code(), status.signal()), (0, None));
     fixture.close()
 }
+
+/// <kbd>Alt+E</kbd> hands the buffer to `$VISUAL`. An editor that fails is
+/// reported, and the buffer it could not save stays as it was.
+#[test]
+fn a_failing_editor_is_reported_and_keeps_the_typed_line() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let failing = fixture.create_file("failing-editor.sh", b"#!/bin/sh\nexit 3\n")?;
+    std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755))?;
+    disable_welcome(&fixture)?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .env("VISUAL", &failing)
+        .size(ROWS, COLUMNS)
+        .spawn()?;
+    let prompt = prompt(&fixture);
+    wait_for_screen(&terminal, &format!("\n{prompt}"))?;
+
+    let typed = format!("{prompt} echo keep me");
+    terminal.send_text("echo keep me")?;
+    terminal.wait_for_text(&typed, TIMEOUT)?;
+    terminal.send_text("\u{1b}e")?;
+    // The diagnostic takes the prompt's place, and the line the editor could
+    // not save is drawn again below it.
+    wait_for_screen_ending(
+        &terminal,
+        &format!("error[FSH-EXEC-005]: the editor exited with exit status: 3\n{typed}"),
+    )?;
+    fixture.close()
+}

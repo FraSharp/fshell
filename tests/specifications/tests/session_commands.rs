@@ -130,6 +130,38 @@ fn prompt_reload_names_a_file_it_cannot_parse_and_keeps_the_layout() -> io::Resu
 }
 
 #[test]
+fn funced_opens_visual_before_editor() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = ShellFixture::new()?;
+    // Each stub rewrites the file `funced` hands it with a body of its own, so
+    // the greeting `greet` prints names the editor that ran.
+    let mut stubs = Vec::new();
+    for name in ["visual", "editor"] {
+        let stub = fixture.create_file(
+            format!("{name}.sh"),
+            format!("#!/bin/sh\nprintf 'fn greet() {{ echo {name} }}\\n' > \"$1\"\n").as_bytes(),
+        )?;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))?;
+        stubs.push(stub.display().to_string());
+    }
+    let output = run(
+        &fixture,
+        &format!(
+            "fn greet() {{ echo old }}\nexport VISUAL='{}'\nexport EDITOR='{}'\nfunced greet\ngreet",
+            stubs[0], stubs[1]
+        ),
+    )?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stdout),
+        "function 'greet' updated in memory.\nvisual\n"
+    );
+    assert_eq!(output.capture.stderr, b"", "{output:?}");
+    fixture.close()
+}
+
+#[test]
 fn session_save_names_this_session() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     assert_prints(

@@ -114,7 +114,7 @@ when a command word followed by a space names a builtin with a specification, an
 | `newline-and-indent` | <kbd>Shift+Enter</kbd>, <kbd>Ctrl+Enter</kbd> | insert newline with auto-indentation |
 | `abort` / `interrupt` | <kbd>Ctrl+C</kbd> | cancel current edit buffer or terminate foreground job |
 | `clear-screen` | <kbd>Ctrl+L</kbd> | clear terminal screen and redraw prompt |
-| `edit-command-line` | <kbd>Alt+E</kbd> (Vi: `v`) | open current buffer in `$EDITOR` / `$VISUAL` |
+| `edit-command-line` | <kbd>Alt+E</kbd> (Vi: `v`) | open the current buffer in `$VISUAL`, then `$EDITOR`, then nano |
 | `toggle-help` | <kbd>F1</kbd> | display context-sensitive help popup for current command |
 
 a buffer that ends inside a construct continues on <kbd>Enter</kbd>: heredocs,

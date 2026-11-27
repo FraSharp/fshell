@@ -993,7 +993,7 @@ pub fn all_widgets() -> &'static [WidgetInfo] {
         WidgetInfo {
             name: "edit-command-line",
             category: "Execution & Control",
-            description: "Open current buffer in external $EDITOR",
+            description: "Open current buffer in $VISUAL, then $EDITOR, then nano",
             default_chord_emacs: Some("alt-e"),
             default_chord_vi: Some("v"),
         },

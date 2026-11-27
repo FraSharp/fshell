@@ -1083,7 +1083,7 @@ pub static FUNCED: CommandSpec = CommandSpec {
     name: "funced",
     aliases: &[],
     summary: "Edit a function in your editor",
-    description: "Writes FUNCTION's source to a temporary file, opens it in `$EDITOR` (or `$VISUAL`, or nano), and defines the function again from what you save.",
+    description: "Writes FUNCTION's source to a temporary file, opens it in `$VISUAL`, then `$EDITOR`, then nano, and defines the function again from what you save.",
     signature: FUNCTION_NAME,
     examples: &[Example {
         input: "funced greet",
@@ -1122,21 +1122,9 @@ pub fn funced_builtin(
     })?;
 
     // 4. Determine editor to open
-    let editor = std::env::var("EDITOR")
-        .or_else(|_| std::env::var("VISUAL"))
-        .unwrap_or_else(|_| "nano".to_string());
+    let mut command = fshell_engine::editor::command(env, &tmp_path);
 
     // 5. Spawn editor
-    let mut parts = editor.split_whitespace();
-    let cmd = parts
-        .next()
-        .ok_or("funced: invalid EDITOR environment variable")?;
-    let mut command = std::process::Command::new(cmd);
-    for part in parts {
-        command.arg(part);
-    }
-    command.arg(&tmp_path);
-
     // Ensure editor inherits stdin/stdout/stderr for interactive TUI support
     command.stdin(std::process::Stdio::inherit());
     command.stdout(std::process::Stdio::inherit());
@@ -1184,9 +1172,10 @@ pub fn funced_builtin(
 
     let _guard = EditorTerminalGuard::new(env)?;
 
+    let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command.spawn().map_err(|e| {
         fshell_core::diagnostic::Diagnostic::from_io(
-            format!("funced: failed to spawn editor '{}'", editor),
+            format!("funced: failed to spawn editor '{program}'"),
             &e,
         )
     })?;

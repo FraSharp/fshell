@@ -185,6 +185,31 @@ fn open_history_explorer(
     })
 }
 
+/// Leave the prompt for the user's editor and come back with what they saved.
+///
+/// An editor that cannot start, exits non-zero, or leaves the file unreadable
+/// is a diagnostic: the caller keeps the buffer it had.
+fn edit_in_external_editor(
+    env: &Env,
+    path: &std::path::Path,
+    text: &str,
+) -> Result<String, Diagnostic> {
+    std::fs::write(path, text)
+        .map_err(|error| Diagnostic::from_io("cannot write the buffer for the editor", &error))?;
+    let _loan = fshell_engine::lend_terminal_to_child(env)?;
+    let status = fshell_engine::editor::command(env, path)
+        .status()
+        .map_err(|error| Diagnostic::from_io("cannot start the editor", &error))?;
+    if !status.success() {
+        return Err(Diagnostic::for_code(
+            fshell_core::ErrorCode::CommandFailed,
+            format!("the editor exited with {status}"),
+        ));
+    }
+    std::fs::read_to_string(path)
+        .map_err(|error| Diagnostic::from_io("cannot read the buffer back", &error))
+}
+
 /// Resizes closer together than this redraw once, at the end of the burst.
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(80);
 
@@ -205,6 +230,7 @@ async fn poll_terminal_event(
 use crate::alias_expansion::AliasExpansionState;
 use crate::highlighter::FshellHighlighter;
 use crate::theme_ext::ThemeColorRatatui;
+use fshell_core::diagnostic::Diagnostic;
 use fshell_engine::Env;
 use fshell_engine::frontend::InputClass;
 use fshell_engine::line::LineAnalysis;
@@ -2323,26 +2349,25 @@ pub async fn run_ftui_repl(
                                         continue;
                                     }
                                     widgets::WidgetAction::EditInExternalEditor => {
-                                        let editor = std::env::var("EDITOR")
-                                            .unwrap_or_else(|_| "nano".to_string());
                                         let temp_path = std::env::temp_dir()
                                             .join(format!("fsh_edit_{}.fsh", std::process::id()));
-                                        let _ = std::fs::write(&temp_path, text_buf.text());
-                                        match fshell_engine::lend_terminal_to_child(&env) {
-                                            Ok(_terminal) => {
-                                                let _ = std::process::Command::new(editor)
-                                                    .arg(&temp_path)
-                                                    .status();
-                                                if let Ok(new_content) =
-                                                    std::fs::read_to_string(&temp_path)
-                                                {
-                                                    text_buf.replace_content(&new_content);
-                                                }
+                                        // The editor and the diagnostic a failed
+                                        // one renders take the prompt's region;
+                                        // the prompt is drawn again below them.
+                                        if let Some(mut surface) = terminal.take() {
+                                            let _ = surface.backend_mut().clear_relative_surface();
+                                        }
+                                        match edit_in_external_editor(
+                                            &env,
+                                            &temp_path,
+                                            &text_buf.text(),
+                                        ) {
+                                            Ok(new_content) => {
+                                                text_buf.replace_content(&new_content)
                                             }
                                             Err(diagnostic) => env.render_diagnostic(&diagnostic),
                                         }
                                         let _ = std::fs::remove_file(&temp_path);
-                                        terminal = None;
                                         redraw = true;
                                         continue;
                                     }
