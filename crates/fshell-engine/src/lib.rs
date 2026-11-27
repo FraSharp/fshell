@@ -3154,7 +3154,7 @@ fn forward_signal(env: &Env, signal: libc::c_int) {
     if let Some(job_id) = fg_job {
         let pgid = lock_jobs!(env.job_control.jobs.read())
             .get(job_id)
-            .and_then(|job| job.pgid);
+            .map(|job| job.pgid);
         if let Some(pgid) = pgid {
             unsafe {
                 libc::kill(-pgid, signal);

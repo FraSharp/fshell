@@ -153,7 +153,7 @@ fn resolve_job(args: &Arguments, env: &Env, cmd: &str) -> Result<(usize, i32, St
     let jobs = env.job_control.jobs.read();
     jobs.get(job_id)
         .filter(|job| !job.disowned)
-        .and_then(|job| Some((job_id, job.pgid?, job.command.clone())))
+        .map(|job| (job_id, job.pgid, job.command.clone()))
         .ok_or_else(|| format!("{cmd}: job {job_id} not found").into())
 }
 
@@ -307,7 +307,7 @@ fn signal_job(env: &Env, job_id: usize, signal: libc::c_int) -> Result<(), Strin
         .read()
         .get(job_id)
         .filter(|job| !job.disowned)
-        .and_then(|job| Some((job.pgid?, job.state() == JobState::Stopped)))
+        .map(|job| (job.pgid, job.state() == JobState::Stopped))
         .ok_or_else(|| format!("%{job_id}: no such job"))?;
     signal_process(-pgid, signal)?;
     let terminating = !matches!(

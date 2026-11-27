@@ -56,9 +56,8 @@ pub enum Disposition {
 #[derive(Clone, Debug)]
 pub struct Job {
     pub id: usize,
-    /// The process group of the job's processes. `None` for a statement
-    /// running on a task inside the shell, which has no process to signal.
-    pub pgid: Option<i32>,
+    /// The process group of the job's processes.
+    pub pgid: i32,
     pub command: String,
     /// In launch order.
     pub processes: Vec<Process>,
@@ -71,7 +70,7 @@ pub struct Job {
 }
 
 impl Job {
-    fn new(id: usize, pgid: Option<i32>, command: &str, disposition: Disposition) -> Self {
+    fn new(id: usize, pgid: i32, command: &str, disposition: Disposition) -> Self {
         Self {
             id,
             pgid,
@@ -219,12 +218,9 @@ impl JobTable {
     }
 
     /// The job `fg`, `bg` and `disown` act on without an operand: the newest
-    /// one with processes to signal.
+    /// one the user still owns.
     pub fn current(&self) -> Option<&Job> {
-        self.live
-            .values()
-            .rev()
-            .find(|job| !job.disowned && job.pgid.is_some())
+        self.live.values().rev().find(|job| !job.disowned)
     }
 
     /// Jobs the user still owns.
@@ -245,7 +241,7 @@ impl JobTable {
     /// Add `launch`'s process to the job of its process group, starting the
     /// job if it has none. Returns the job's id.
     pub fn add_process(&mut self, launch: Launch<'_>) -> usize {
-        let id = match self.live.values().find(|job| job.pgid == Some(launch.pgid)) {
+        let id = match self.live.values().find(|job| job.pgid == launch.pgid) {
             Some(job) => job.id,
             None => {
                 let id = launch
@@ -253,7 +249,7 @@ impl JobTable {
                     .filter(|id| !self.live.contains_key(id))
                     .unwrap_or_else(|| self.next_id());
                 self.live
-                    .insert(id, Job::new(id, Some(launch.pgid), "", launch.disposition));
+                    .insert(id, Job::new(id, launch.pgid, "", launch.disposition));
                 id
             }
         };
@@ -274,14 +270,6 @@ impl JobTable {
         id
     }
 
-    /// Start a background job for a statement running inside the shell.
-    pub fn add_task(&mut self, command: &str) -> usize {
-        let id = self.next_id();
-        self.live
-            .insert(id, Job::new(id, None, command, Disposition::Background));
-        id
-    }
-
     /// Record what became of process `pid`.
     pub fn record(&mut self, pid: i32, state: ProcessState) -> Option<Change> {
         let job = self
@@ -299,7 +287,7 @@ impl JobTable {
         }
         if job.is_finished() {
             let id = job.id;
-            return self.finish(id, None);
+            return self.finish(id);
         }
         if before == JobState::Running && job.state() == JobState::Stopped {
             // The shell no longer waits for a stopped job.
@@ -312,17 +300,13 @@ impl JobTable {
     /// Finish a job whose processes can no longer be waited for, with the
     /// statuses seen so far.
     pub fn abandon(&mut self, id: usize) -> Option<Change> {
-        self.finish(id, None)
+        self.finish(id)
     }
 
-    /// Finish a statement running inside the shell with `status`.
-    pub fn finish_task(&mut self, id: usize, status: i32) -> Option<Change> {
-        self.finish(id, Some(status))
-    }
-
-    fn finish(&mut self, id: usize, status: Option<i32>) -> Option<Change> {
+    /// Finish a job whose last process has exited.
+    fn finish(&mut self, id: usize) -> Option<Change> {
         let job = self.live.remove(&id)?;
-        let status = status.unwrap_or_else(|| job.status());
+        let status = job.status();
         if job.disposition == Disposition::Background && !job.disowned {
             self.remember(&job, status);
         }
@@ -403,16 +387,8 @@ impl crate::job_control::JobControl {
         self.apply(|jobs| jobs.add_process(launch))
     }
 
-    pub fn add_task(&self, command: &str) -> usize {
-        self.apply(|jobs| jobs.add_task(command))
-    }
-
     pub fn record(&self, pid: i32, state: ProcessState) -> Option<Change> {
         self.apply(|jobs| jobs.record(pid, state))
-    }
-
-    pub fn finish_task(&self, id: usize, status: i32) -> Option<Change> {
-        self.apply(|jobs| jobs.finish_task(id, status))
     }
 
     pub fn forget(&self, id: usize) {
@@ -681,9 +657,7 @@ pub(crate) fn hand_over_if_stopped(env: &Env, id: usize) {
         .cloned();
     if let Some(job) = stopped {
         announce_stop(&job);
-        if let Some(pgid) = job.pgid {
-            watch(env.clone(), job.id, pgid, || {});
-        }
+        watch(env.clone(), job.id, job.pgid, || {});
     }
 }
 
@@ -731,9 +705,7 @@ pub(crate) fn wait_foreground_process(
         ProcessState::Stopped { signal } => {
             if clear_foreground && let Some(Change::Stopped(job)) = change {
                 announce_stop(&job);
-                if let Some(pgid) = job.pgid {
-                    watch(env.clone(), job.id, pgid, || {});
-                }
+                watch(env.clone(), job.id, job.pgid, || {});
             }
             128 + signal
         }
@@ -850,12 +822,13 @@ mod tests {
             Collected::Unknown
         ));
 
-        let task = jobs.add_task("sleep 1");
-        assert!(jobs.disown(task));
+        let background = jobs.add_process(launch(11, 11, "sleep 1", true));
+        jobs.resume(background, Disposition::Background);
+        assert!(jobs.disown(background));
         assert!(!jobs.has_running_background());
-        jobs.finish_task(task, 0);
+        jobs.record(11, ProcessState::Exited { status: 0 });
         assert!(matches!(
-            jobs.collect(WaitTarget::Job(task)),
+            jobs.collect(WaitTarget::Job(background)),
             Collected::Unknown
         ));
     }

@@ -3334,33 +3334,9 @@ fn eval_background(env: &Env, stmt: &Stmt) -> Result<Flow, Diagnostic> {
     // The child runs the parsed statement natively: re-rendering it
     // as text for another engine would change what it means.
     let payload = crate::background::ChildPayload::native(std::slice::from_ref(stmt))?;
-    if crate::background::spawn_background(&payload, &cmd_str, env).is_ok() {
-        return Ok(Flow::Normal);
-    }
-
-    let stmt = stmt.clone();
-    let env = env.begin_invocation();
-    let job_id = env.job_control.add_task(&cmd_str);
-    let mut env_for_task = env.clone();
-    env_for_task.is_captured = true;
-    tokio::spawn(async move {
-        let result = Box::pin(eval_stmt(&stmt, &env_for_task, false)).await;
-        let status = match result {
-            Ok(Flow::Exit(code)) => code,
-            Ok(_) => 0,
-            Err(diag) => {
-                // The job's notification point is where its failure
-                // becomes visible and where `$last_error` records it.
-                env_for_task.report_diagnostic(&diag);
-                1
-            }
-        };
-        if let Some(crate::jobs::Change::Finished { job, status }) =
-            env_for_task.job_control.finish_task(job_id, status)
-        {
-            crate::jobs::announce_finish(&env_for_task, &job, status);
-        }
-    });
+    // A job that cannot be given a process of its own is not run in this
+    // one: it shares the foreground's prompt state.
+    crate::background::spawn_background(&payload, &cmd_str, env).map_err(|e| e.diagnostic())?;
     Ok(Flow::Normal)
 }
 

@@ -1,6 +1,7 @@
 //! `kill`: every operand is attempted, a failed delivery fails the command,
 //! a PID outside the system's range is refused before any signal is sent,
-//! and signalling a job keeps it unless the signal can end it.
+//! and signalling a job keeps it unless the signal can end it. A background
+//! job that cannot be given a process of its own fails the statement.
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;
@@ -201,5 +202,26 @@ fn a_stopped_pipeline_is_one_job_with_its_last_stages_status() -> io::Result<()>
     let stdout = String::from_utf8_lossy(&output.capture.stdout);
     assert_eq!(stdout.matches("Suspended").count(), 2, "{output:?}");
     assert!(stdout.ends_with("waited=5\n"), "{output:?}");
+    fixture.close()
+}
+
+#[test]
+fn a_background_job_that_cannot_start_fails_the_statement() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    // A job's child reads its handoff from the cache directory, so a cache
+    // directory that cannot exist stops the job before it has a process.
+    let blocker = fixture.create_file("blocker", b"")?;
+    let output = command(&fixture)?
+        .env("FSH_CACHE_DIR", blocker.join("child"))
+        .arg("echo hi & wait")
+        .run()
+        .expect("a background job that cannot start");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(
+        output.capture.stderr,
+        b"<command-line>:1:1: error[FSH-RT-004]: child shell: Failed to create cache dir: Not a directory (os error 20)\n",
+        "{output:?}"
+    );
     fixture.close()
 }
