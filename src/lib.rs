@@ -220,6 +220,8 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             fshell_bridge::init(&env);
             finish_span(&mut timing, SpanOutcome::Ok);
         }
+        // A `-c` command on a terminal gets the same interfaces a prompt does.
+        fshell_repl::install_table_inspector(&env);
         init_posix_handler();
         fshell_engine::setup_signal_handlers(env.clone());
         let _g = ProfilerState::guard(&env.profiler, "populate env", ProfilerCategory::Init);
@@ -354,6 +356,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
         fshell_bridge::init(&env);
         finish_span(&mut timing, SpanOutcome::Ok);
     }
+    fshell_repl::install_table_inspector(&env);
     init_posix_handler();
 
     if let Some(ref handoff_path) = cli.handoff {

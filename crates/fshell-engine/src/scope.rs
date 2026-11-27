@@ -22,6 +22,11 @@ pub type FnTable = FxHashMap<String, Arc<FnDef>>;
 
 pub type ConfigTuiHandler = Arc<dyn Fn(&crate::Env) -> Result<(), String> + Send + Sync>;
 
+/// Opens records in the interactive table inspector, on the blocking thread
+/// that can hold the terminal for as long as the inspector runs.
+pub type TableInspectorHandler =
+    Arc<dyn Fn(Vec<Val>, &str, &crate::Env, Option<&fshell_core::span::Span>) + Send + Sync>;
+
 /// The bindings of one lexical frame, in declaration order. Frames hold a
 /// handful of names, so a linear scan beats hashing.
 #[derive(Clone, Debug, Default, PartialEq)]

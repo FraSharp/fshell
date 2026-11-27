@@ -3212,35 +3212,21 @@ async fn execute_pipeline_inner(
                                 }
                             }
                         }
-                        if let Some(async_handler) = env_for_inspect
-                            .get_async_builtin("inspect")
-                            .or_else(|| env_for_inspect.get_async_builtin("explore"))
+                        if !items.is_empty()
+                            && let Some(inspect) = env_for_inspect.table_inspector()
                         {
-                            if let Err(e) = (async_handler)(
-                                None,
-                                vec![Val::List(items)],
-                                env_for_inspect.clone(),
-                                out_tx,
-                                None,
-                            )
+                            let inspecting = env_for_inspect.clone();
+                            if let Err(error) = tokio::task::spawn_blocking(move || {
+                                inspect(items, "Pipeline", &inspecting, None)
+                            })
                             .await
                             {
-                                crate::render_stage_diag(&env_for_inspect, &e);
-                                env_for_inspect.record_stage_failure(e);
-                            }
-                        } else if let Some(handler) = env_for_inspect
-                            .get_builtin("inspect")
-                            .or_else(|| env_for_inspect.get_builtin("explore"))
-                        {
-                            if let Err(e) = (handler)(
-                                None,
-                                vec![Val::List(items)],
-                                &env_for_inspect,
-                                out_tx,
-                                None,
-                            ) {
-                                crate::render_stage_diag(&env_for_inspect, &e);
-                                env_for_inspect.record_stage_failure(e);
+                                let diagnostic = Diagnostic::engine(
+                                    fshell_core::diagnostic::ErrorCode::General,
+                                    format!("@inspect: inspector task failed: {error}"),
+                                );
+                                crate::render_stage_diag(&env_for_inspect, &diagnostic);
+                                env_for_inspect.record_stage_failure(diagnostic);
                             }
                         } else {
                             let rendered =

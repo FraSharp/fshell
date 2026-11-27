@@ -104,6 +104,7 @@ pub fn init(env: &Env) {
     env.register_command(&cmd::config::FUNCSAVE, funcsave_builtin);
     env.register_command(&cmd::misc::RELOAD, reload_builtin);
     env.register_command(&cmd::history::HISTORY, cmd::history::history_builtin);
+    env.register_async_command(&cmd::explore::EXPLORE, cmd::explore::explore_builtin);
     env.register_command(&cmd::out::OUT, cmd::out::out_builtin);
     env.register_command(&cmd::profiler_builtin::PROFILE, profile_builtin);
     env.register_command(&cmd::theme::THEME, cmd::theme::theme_builtin);

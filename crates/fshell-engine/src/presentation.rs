@@ -990,10 +990,7 @@ fn record_cell(
             &format_datetime_relative(dt, now),
             Some(theme.status.muted.to_style()),
         ),
-        Some(other) => {
-            let (text, style) = compact_parts(other, theme);
-            Cell::plain(&text, Some(style))
-        }
+        Some(other) => Cell::plain(&compact_text(other), Some(compact_style(other, theme))),
     }
 }
 
@@ -1926,32 +1923,36 @@ fn producer_field_kinds(pipeline: &Pipeline, env: &Env) -> Option<FieldKinds> {
 }
 
 pub fn format_val_compact(val: &Val, theme: &fshell_core::theme::Theme) -> String {
-    let (text, style) = compact_parts(val, theme);
-    style.paint(text).to_string()
+    compact_style(val, theme)
+        .paint(compact_text(val))
+        .to_string()
 }
 
-/// A value's compact text and the style it is painted in.
-fn compact_parts(val: &Val, theme: &fshell_core::theme::Theme) -> (String, nu_ansi_term::Style) {
+fn compact_text(val: &Val) -> String {
     match val {
-        Val::Null => ("null".to_string(), theme.status.muted.to_style()),
-        Val::Bool(b) => (b.to_string(), theme.syntax.keyword.to_style_bold()),
-        Val::Int(i) => (i.to_string(), theme.syntax.number.to_style()),
-        Val::Float(f) => (f.to_string(), theme.syntax.number.to_style()),
-        Val::String(s) => (s.clone(), theme.syntax.string.to_style()),
-        Val::DateTime(dt) => (dt.to_rfc3339(), theme.syntax.type_name.to_style_bold()),
-        Val::List(l) => (
-            format!("[{}]", counted(l.len(), "item", "items")),
-            theme.status.muted.to_style(),
-        ),
-        Val::Map(m) => (
-            format!("{{{}}}", counted(m.len(), "field", "fields")),
-            theme.status.muted.to_style(),
-        ),
-        Val::Blob(b) => (
-            String::from_utf8_lossy(b).into_owned(),
-            theme.syntax.string.to_style(),
-        ),
-        other => (format!("{:?}", other), nu_ansi_term::Style::default()),
+        Val::Null => "null".to_string(),
+        Val::Bool(b) => b.to_string(),
+        Val::Int(i) => i.to_string(),
+        Val::Float(f) => f.to_string(),
+        Val::String(s) => s.clone(),
+        Val::DateTime(dt) => dt.to_rfc3339(),
+        Val::List(l) => format!("[{}]", counted(l.len(), "item", "items")),
+        Val::Map(m) => format!("{{{}}}", counted(m.len(), "field", "fields")),
+        Val::Blob(b) => String::from_utf8_lossy(b).into_owned(),
+        other => format!("{:?}", other),
+    }
+}
+
+/// The style a value is painted in where the compact text is styled.
+fn compact_style(val: &Val, theme: &fshell_core::theme::Theme) -> nu_ansi_term::Style {
+    match val {
+        Val::Null => theme.status.muted.to_style(),
+        Val::Bool(_) => theme.syntax.keyword.to_style_bold(),
+        Val::Int(_) | Val::Float(_) => theme.syntax.number.to_style(),
+        Val::String(_) | Val::Blob(_) => theme.syntax.string.to_style(),
+        Val::DateTime(_) => theme.syntax.type_name.to_style_bold(),
+        Val::List(_) | Val::Map(_) => theme.status.muted.to_style(),
+        _ => nu_ansi_term::Style::default(),
     }
 }
 

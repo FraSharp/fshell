@@ -215,110 +215,14 @@ async fn history_async_builtin(
     Ok(())
 }
 
-pub static EXPLORE: fshell_engine::command::CommandSpec = fshell_engine::command::CommandSpec {
-    name: "explore",
-    aliases: &["inspect"],
-    summary: "Browse records in the table inspector",
-    description: "Opens the records it receives, from the input or as list operands, in the \
-        interactive table inspector at a terminal, and prints them compactly anywhere else. \
-        Sorting, filtering and hiding columns there builds a pipeline, and `p` puts the \
-        command line that runs it on the next prompt in place of `explore`.",
-    signature: fshell_engine::command::Signature {
-        flags: &[fshell_engine::command::Flag {
-            id: "title",
-            short: Some('t'),
-            long: Some("title"),
-            aliases: &[],
-            value: fshell_engine::command::FlagValue::Required(fshell_engine::command::Value {
-                name: "TITLE",
-                kind: fshell_engine::command::ValueKind::Text,
-            }),
-            description: "The inspector's title; Pipeline unless given",
-        }],
-        rest: Some(fshell_engine::command::Positional {
-            name: "RECORDS",
-            kind: fshell_engine::command::ValueKind::Any,
-            description: "Records to browse, as well as the input's",
-            required: false,
-        }),
-        ..fshell_engine::command::Signature::NONE
-    },
-    examples: &[fshell_engine::command::Example {
-        input: "ls | explore",
-        explanation: "Browse the listing; `p` on leaving writes the pipeline it built.",
-    }],
-    related: &["out", "chart"],
-    contract: fshell_engine::command::Contract::NONE,
-};
-
-async fn explore_builtin(
-    mut in_rx: Option<fshell_engine::PipeStream>,
-    args: fshell_engine::command::Arguments,
-    env: Env,
-    tx: fshell_engine::PipeSender,
-    span: Option<fshell_core::span::Span>,
-) -> Result<(), fshell_core::Diagnostic> {
-    let title = args.text("title").unwrap_or("Pipeline").to_string();
-    let mut items = Vec::new();
-    for arg in args.rest() {
-        match arg {
-            Val::List(list) => items.extend(list.iter().cloned()),
-            other => items.push(other.clone()),
-        }
-    }
-
-    if let Some(mut rx) = in_rx.take() {
-        while let Some(payload) = rx.recv().await {
-            match payload {
-                fshell_engine::PipelinePayload::Data(v) => match v.as_ref() {
-                    Val::List(l) => items.extend(l.clone()),
-                    other => items.push(other.clone()),
-                },
-                fshell_engine::PipelinePayload::Control(data) => {
-                    let _ = tx.send(fshell_engine::PipelinePayload::Control(data)).await;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if items.is_empty() {
-        let _ = tx
-            .send(fshell_engine::PipelinePayload::Data(std::sync::Arc::new(
-                Val::String("(no items to explore)\n".to_string()),
-            )))
-            .await;
-        return Ok(());
-    }
-
-    let is_terminal = is_stdout_a_tty() && fshell_engine::term_supports_ui();
-
-    if is_terminal {
-        let inspecting = env.clone();
-        tokio::task::spawn_blocking(move || {
-            inspect_items(items, &title, &inspecting, span.as_ref());
-        })
-        .await
-        .map_err(|e| format!("explore: inspector task failed: {e}"))?;
-    } else {
-        let theme = env.active_theme();
-        let formatted = crate::format::format_val_compact(&Val::List(items), &theme);
-        let _ = tx
-            .send(fshell_engine::PipelinePayload::Data(std::sync::Arc::new(
-                Val::String(format!("{formatted}\n")),
-            )))
-            .await;
-    }
-
-    Ok(())
-}
-
 /// Open the table inspector over `items`. When the stage that opened it is
 /// known and the inspector is left with its pipeline, the next prompt opens
 /// with the command line that runs that pipeline in the stage's place.
 fn inspect_items(items: Vec<Val>, title: &str, env: &Env, stage: Option<&fshell_core::span::Span>) {
     let theme = env.active_theme();
-    let offer = stage.and_then(|stage| stage.source()).is_some();
+    // `p` writes the pipeline to the next prompt, and only an interactive
+    // session has one to write it to.
+    let offer = stage.and_then(|stage| stage.source()).is_some() && env.options.read().interactive;
     match crate::tui::inspector::run_table_inspector(items, title, &theme, offer) {
         Ok(Some(pipeline)) => {
             if let Some(line) =
@@ -2133,13 +2037,22 @@ fn refresh_multicall_shims(env: &Env) {
     }
 }
 
+/// Install the table inspector that `explore` and `@inspect` open.
+///
+/// The inspector is a fullscreen interface, so only a shell that can draw one
+/// gives it to the builtins: everything else keeps the records and prints them
+/// (`Env::table_inspector`).
+pub fn install_table_inspector(env: &Env) {
+    env.set_table_inspector(std::sync::Arc::new(inspect_items));
+}
+
 pub fn init(env: &Env) {
     env.options.write().interactive = true;
     if let Err(error) = fshell_history::init() {
         eprintln!("warning: command history disabled: {error}");
     }
     env.register_async_command(&HISTORY, history_async_builtin);
-    env.register_async_command(&EXPLORE, explore_builtin);
+    install_table_inspector(env);
     env.set_config_tui_handler(std::sync::Arc::new(|env| {
         crate::config_tui::run_config_tui(env)
     }));

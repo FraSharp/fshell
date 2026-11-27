@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod du;
 pub mod env;
 pub mod explain;
+pub mod explore;
 pub mod frecency;
 pub mod fs;
 pub mod git;

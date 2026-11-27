@@ -1,8 +1,8 @@
-//! The fullscreen interfaces of `help` and `history` open when the shell is
-//! on a terminal and stay out of the way when it is not: a terminal gets the
-//! interface and leaves it with the keyboard, anything else gets plain text.
-//! `history` opens its explorer only in the interactive shell, and strict mode
-//! asks about an unheld capability only where somebody can answer.
+//! The fullscreen interfaces of `help`, `history` and `explore` open when the
+//! shell is on a terminal and stay out of the way when it is not: a terminal
+//! gets the interface and leaves it with the keyboard, anything else gets
+//! plain text. `history` opens its explorer only in the interactive shell, and
+//! strict mode asks about an unheld capability only where somebody can answer.
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;
@@ -84,6 +84,65 @@ fn history_without_a_terminal_lists_entries() -> io::Result<()> {
         .map_err(io::Error::other)?;
     assert_eq!(output.status.code(), Some(0));
     assert!(!output.capture.stdout.contains(&0x1b));
+    fixture.close()
+}
+
+#[test]
+fn explore_without_an_inspector_passes_the_pipeline_through_unchanged() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let run = |script: &str| {
+        fixture
+            .command(shell_executable()?)
+            .args(["--native", "--no-color", "-c", script])
+            .run()
+            .map_err(io::Error::other)
+    };
+
+    let plain = run("let r = [{a: 1}, {a: 2}]; $r")?;
+    let explored = run("let r = [{a: 1}, {a: 2}]; $r | explore")?;
+    assert_eq!(
+        (plain.status.code(), explored.status.code()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(plain.capture.stdout, b"{\"a\":1}\n{\"a\":2}\n");
+    assert_eq!(explored.capture.stdout, plain.capture.stdout);
+    assert_eq!(explored.capture.stderr, b"");
+
+    // Redirected, the file holds what the pipeline writes without `explore`.
+    for script in [
+        "let r = [{a: 1}, {a: 2}]; $r > plain.json",
+        "let r = [{a: 1}, {a: 2}]; $r | explore > explored.json",
+    ] {
+        let output = run(script)?;
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.capture.stdout, b"");
+        assert_eq!(output.capture.stderr, b"");
+    }
+    assert_eq!(
+        fixture.read_file("explored.json")?,
+        fixture.read_file("plain.json")?
+    );
+
+    fixture.close()
+}
+
+#[test]
+fn explore_on_a_terminal_opens_the_inspector_and_escape_leaves_it() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args([
+            "--native",
+            "--no-color",
+            "-c",
+            "let r = [{a: 1}, {a: 2}]; $r | explore",
+        ])
+        .size(40, 200)
+        .spawn()?;
+    terminal.wait_for(|screen| screen.alternate_screen(), TIMEOUT)?;
+    terminal.press(Key::Escape)?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!((status.exit_code(), status.signal()), (0, None));
     fixture.close()
 }
 

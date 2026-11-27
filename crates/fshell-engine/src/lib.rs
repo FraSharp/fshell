@@ -138,7 +138,7 @@ pub mod trace;
 pub mod traps;
 
 pub use eval::{external_text, record_bytes};
-pub use scope::{ConfigTuiHandler, FnDef, FnTable, Frame, LocalScope};
+pub use scope::{ConfigTuiHandler, FnDef, FnTable, Frame, LocalScope, TableInspectorHandler};
 pub use stdio::{StdioPlan, StdioTarget};
 pub mod special_vars;
 
@@ -1319,6 +1319,9 @@ pub struct Shared {
     /// Replaces the shell process with an external command (`exec`).
     pub exec_handler: Arc<RwLock<Option<ExecHandler>>>,
     pub config_tui_handler: Arc<RwLock<Option<ConfigTuiHandler>>>,
+    /// The records' table inspector (`explore`, `@inspect`). Only a shell with
+    /// the terminal frontend installs one.
+    pub table_inspector: Arc<RwLock<Option<TableInspectorHandler>>>,
     pub builtins_cache: Arc<Mutex<Option<Vec<String>>>>,
     /// The results the interactive session showed. A leaf lock: nothing else
     /// is acquired while it is held.
@@ -2307,6 +2310,7 @@ impl Env {
             results: Arc::new(Mutex::new(results::ResultLog::default())),
             command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),
+            table_inspector: Arc::new(RwLock::new(None)),
             fallback: Arc::new(RwLock::new(None)),
         });
         let env = Env {
@@ -2458,6 +2462,7 @@ impl Env {
             results: Arc::new(Mutex::new(results::ResultLog::default())),
             command_specs: Arc::new(RwLock::new(FxHashMap::default())),
             config_tui_handler: Arc::new(RwLock::new(None)),
+            table_inspector: Arc::new(RwLock::new(None)),
             fallback: Arc::new(RwLock::new(None)),
         });
         let env = Env {
@@ -3087,6 +3092,21 @@ impl Env {
     pub fn get_config_tui_handler(&self) -> Option<ConfigTuiHandler> {
         let reg = self.scope.config_tui_handler.read();
         reg.clone()
+    }
+
+    /// Register the table inspector that `explore` and `@inspect` open.
+    pub fn set_table_inspector(&self, handler: TableInspectorHandler) {
+        *self.scope.table_inspector.write() = Some(handler);
+    }
+
+    /// The table inspector, when one is installed and this stage's output
+    /// reaches a person at the terminal. A caller that gets `None` renders
+    /// the records itself.
+    pub fn table_inspector(&self) -> Option<TableInspectorHandler> {
+        if !self.presents_records() {
+            return None;
+        }
+        self.scope.table_inspector.read().clone()
     }
 
     /// Launch the interactive configuration TUI.

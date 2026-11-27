@@ -197,7 +197,7 @@ a POSIX line (`for i in 1 2; do echo $i; done`) is read by the POSIX parser, so 
 
 ### table inspector (`explore`, `@inspect`)
 
-`ls | explore` (or `inspect`, or `… | @inspect`) opens the records in a full-screen table. narrowing and ordering it builds the pipeline that would show the same table, written under the table as you go:
+`ls | explore` (or `inspect`, or `… | @inspect`) opens the records in a full-screen table; it is a record browser, so a byte stream, which carries no records, passes through `explore` unchanged rather than opening. narrowing and ordering it builds the pipeline that would show the same table, written under the table as you go:
 
 | key | does | adds |
 |---|---|---|
@@ -212,7 +212,7 @@ a POSIX line (`for i in 1 2; do echo $i; done`) is read by the POSIX parser, so 
 | <kbd>e</kbd> | write the rows shown to a new JSON file in the temporary directory | |
 | <kbd>q</kbd> / <kbd>Esc</kbd> | leave | |
 
-the table applies each step with the same comparison and matching the pipeline uses, so `p` turns `ls | explore` into, say, `ls | filter type == "dir" | sort size desc`, which prints the rows the table showed. filters come first in the order taken, then the last sort, then the kept columns. a step whose text would not read back as the same stage (a column whose name is not a bare word, a value with no literal such as a date) is refused with a note in the footer. `@inspect` does not know which command line it is in, so it offers no <kbd>p</kbd>.
+the table applies each step with the same comparison and matching the pipeline uses, so `p` turns `ls | explore` into, say, `ls | filter type == "dir" | sort size desc`, which prints the rows the table showed. filters come first in the order taken, then the last sort, then the kept columns. a step whose text would not read back as the same stage (a column whose name is not a bare word, a value with no literal such as a date) is refused with a note in the footer. the inspector opens in `-c` and in scripts too, but only an interactive session has a next prompt: there, and for `@inspect`, which does not know which command line it is in, it offers no <kbd>p</kbd>.
 
 ### fuzzy search & picker (`Ctrl+R`)
 

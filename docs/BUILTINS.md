@@ -586,10 +586,14 @@ history --global --exit 1 | sort timestamp desc | map command | limit 20
 ```
 
 ### `explore` / `inspect`
-opens the records it receives in the interactive table inspector at a terminal,
-and prints them compactly anywhere else. sorting, filtering and hiding columns in
-the inspector builds a pipeline, and <kbd>p</kbd> puts the command line that runs
-it on the next prompt in place of `explore`: see the table inspector in
+every session has the command, `-c` and scripts included. at a terminal it
+opens the records it receives in the interactive table inspector; where no
+inspector opens it changes nothing, passing on what it was given, so a pipeline
+with `explore` in it writes exactly what the same pipeline writes without it,
+and a byte stream, which carries no records to browse, goes through as it is.
+sorting, filtering and hiding columns in the inspector builds a pipeline, and
+<kbd>p</kbd> puts the command line that runs it on the next prompt in place of
+`explore`, where the session has one: see the table inspector in
 `docs/WIDGETS.md`.
 
 ```fsh
