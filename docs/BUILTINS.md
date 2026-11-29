@@ -416,6 +416,20 @@ string sub -s 2 -l 3 abcdef           # bcd (1 is the first character, -1 the la
 echo "a,b" | string split ,           # the input's records are the strings
 ```
 
+### `chart`
+groups the records it is given, from the input or as a list operand, by the
+field `--by` names, and draws one bar per group: the sum of the `--val` field,
+or with `--count` how many records the group has. `--type table` draws a table
+of the groups and their values, and `--type histogram` buckets the numeric
+values of `--val`, or of `--by` when `--val` is absent. `--sort asc` orders the
+groups ascending (descending unless given), and `-n`/`--limit` keeps the first
+N. the bars fit the terminal's width, and the output is text, not records.
+
+```fsh
+ps | chart --by user --val cpu -n 5     # the five users using the most CPU
+ls | chart --by type --count            # how many entries of each type
+```
+
 ---
 
 ## shell introspection & assistance
