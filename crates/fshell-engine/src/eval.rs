@@ -2537,7 +2537,7 @@ async fn source(spelled: &str, bash: bool, env: &Env) -> Result<Flow, Diagnostic
                 env.set_exit_code(code as i64);
                 Ok(Flow::Normal)
             }
-            Err(error) => source_failure(env, error.diagnostic()),
+            Err(error) => source_failure(env, error.diagnostic().posix()),
         };
     }
 
@@ -3325,7 +3325,7 @@ async fn eval_posix_block(env: &Env, body: &str) -> Result<Flow, Diagnostic> {
             env.set_exit_code(130);
             Ok(Flow::Interrupted)
         }
-        Err(error) => Err(error.diagnostic()),
+        Err(error) => Err(error.diagnostic().posix()),
     }
 }
 

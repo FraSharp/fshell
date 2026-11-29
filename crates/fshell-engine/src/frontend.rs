@@ -197,7 +197,7 @@ pub async fn run_posix(
             env.set_exit_code(130);
             Ok(Flow::Interrupted)
         }
-        Err(error) => Err(error.diagnostic()),
+        Err(error) => Err(error.diagnostic().posix()),
     }
 }
 

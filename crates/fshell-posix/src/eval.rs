@@ -380,7 +380,7 @@ pub async fn run_trap_action(
 ) -> Result<fshell_engine::traps::Outcome, fshell_core::Diagnostic> {
     use fshell_engine::traps::Outcome;
     let parsed = crate::parser::parse_posix_script_named(&source, "<trap>")
-        .map_err(|error| error.diagnostic())?;
+        .map_err(|error| error.diagnostic().posix())?;
     match eval_program(&parsed, &env, &EvalConfig::default()).await {
         Ok(code) => Ok(Outcome::Finished(code)),
         Err(PosixError::Exit(code)) => Ok(Outcome::Exit(code)),
@@ -391,7 +391,7 @@ pub async fn run_trap_action(
             report(&env, &message).await;
             Ok(Outcome::Finished(1))
         }
-        Err(PosixError::Engine(error)) => Err(error.diagnostic()),
+        Err(PosixError::Engine(error)) => Err(error.diagnostic().posix()),
     }
 }
 
@@ -611,7 +611,7 @@ async fn subshell_status(env: &Env, result: Result<i32, PosixError>) -> Result<i
             Ok(1)
         }
         Err(PosixError::Engine(error)) => {
-            report(env, &error.to_string()).await;
+            report_diagnostic(env, &error.diagnostic()).await;
             Ok(1)
         }
     }

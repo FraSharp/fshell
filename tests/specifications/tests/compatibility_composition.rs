@@ -28,6 +28,33 @@ compatibility_cases! {
     nounset_allows_the_empty_positional_list:
         Case::posix("set -u; for x in \"$@\"; do emit --stdout $x; done; emit --stdout done")
             .expect_engine(Engine::Posix);
+    // A shell-level expansion failure in a stage reports once and leaves that
+    // stage's status: the last stage still decides the pipeline, and
+    // `pipefail` still asks for the rightmost failure. The wording is the
+    // POSIX layer's own, so only its presence is stated here.
+    expansion_failure_outside_a_pipeline_fails_the_run:
+        Case::native("echo $((1/0))", "", 1)
+            .engines(&[Engine::Posix, Engine::Auto])
+            .expect_engine(Engine::Posix)
+            .expect_diagnostic();
+    expansion_failure_in_a_pipeline_leaves_its_stage_the_failure:
+        Case::native(
+            "echo $((1/0)) | emit --stdout reached",
+            "reached\n",
+            0,
+        )
+        .engines(&[Engine::Posix, Engine::Auto])
+        .expect_engine(Engine::Posix)
+        .expect_diagnostic();
+    pipefail_takes_an_expansion_failure_in_a_stage:
+        Case::native(
+            "set -o pipefail; echo $((1/0)) | emit --stdout reached",
+            "reached\n",
+            1,
+        )
+        .engines(&[Engine::Posix, Engine::Auto])
+        .expect_engine(Engine::Posix)
+        .expect_diagnostic();
     // A trapped signal runs its action once the command it arrived during
     // ends, and the shell carries on; `$?` is what it was before the action.
     signal_trap_runs_when_the_shell_is_signalled:

@@ -69,12 +69,100 @@ fn a_sourced_shell_file_names_itself_in_its_syntax_error() -> io::Result<()> {
     assert_eq!(output.capture.stdout, b"status=1\n", "{output:?}");
     assert_eq!(
         stderr(&output),
-        format!(
-            "{}:2:4: error[FSH-PARSE-007]: syntax error\n",
-            script.display()
-        ),
+        format!("{}: line 2: syntax error\n", script.display()),
         "{output:?}"
     );
+    fixture.close()
+}
+
+/// An expansion failure writes one line, and the same one wherever it
+/// happens: the POSIX layer's words, once, whatever the statement's shape.
+#[test]
+fn an_expansion_failure_reads_the_same_outside_and_inside_a_pipeline() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (engine, flags) in [("--posix", &["--posix"][..]), ("auto", &[][..])] {
+        for (source, message) in [
+            ("echo $((1/0))", "fsh: division by zero\n"),
+            ("echo ${x?boom}", "x: boom\n"),
+            ("set -u; echo $nosuch", "nosuch: unbound variable\n"),
+        ] {
+            let alone = command(&fixture)?
+                .args(flags)
+                .args(["-c", source])
+                .run()
+                .map_err(io::Error::other)?;
+            assert_eq!(alone.status.code(), Some(1), "{engine} {source}: {alone:?}");
+            assert_eq!(alone.capture.stdout, b"", "{engine} {source}: {alone:?}");
+            assert_eq!(stderr(&alone), message, "{engine} {source}: {alone:?}");
+
+            let piped = format!("{source} | cat");
+            let pipeline = command(&fixture)?
+                .args(flags)
+                .args(["-c", &piped])
+                .run()
+                .map_err(io::Error::other)?;
+            assert_eq!(
+                pipeline.status.code(),
+                Some(0),
+                "{engine} {piped}: {pipeline:?}"
+            );
+            assert_eq!(stderr(&pipeline), message, "{engine} {piped}: {pipeline:?}");
+
+            let failing = format!("set -o pipefail; {piped}");
+            let pipefail = command(&fixture)?
+                .args(flags)
+                .args(["-c", &failing])
+                .run()
+                .map_err(io::Error::other)?;
+            assert_eq!(
+                pipefail.status.code(),
+                Some(1),
+                "{engine} {failing}: {pipefail:?}"
+            );
+            assert_eq!(
+                stderr(&pipefail),
+                message,
+                "{engine} {failing}: {pipefail:?}"
+            );
+        }
+    }
+    fixture.close()
+}
+
+/// A trap action is a POSIX run of its own, so its failure keeps the wording
+/// of the script that registered it.
+#[test]
+fn a_trap_actions_failure_keeps_the_posix_wording() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = run(
+        &fixture,
+        &["--posix", "-c", "trap 'echo $((1/0))' EXIT; true"],
+    )?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stderr(&output), "fsh: division by zero\n", "{output:?}");
+    fixture.close()
+}
+
+/// A pipeline stage reports through its statement's standard error, so a
+/// redirection that takes the stage's fd 2 takes the report with it.
+#[test]
+fn a_pipeline_stage_reports_through_its_statements_standard_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let source = "{ echo $((1/0)) | cat; } 2>err.txt";
+    for flags in [&["--posix"][..], &[][..]] {
+        let output = command(&fixture)?
+            .args(flags)
+            .args(["-c", source])
+            .run()
+            .map_err(io::Error::other)?;
+        assert_eq!(output.status.code(), Some(0), "{flags:?}: {output:?}");
+        assert_eq!(
+            fixture.read_file("err.txt")?,
+            b"fsh: division by zero\n",
+            "{flags:?}: {output:?}"
+        );
+        assert_eq!(stderr(&output), "", "{flags:?}: {output:?}");
+    }
     fixture.close()
 }
 

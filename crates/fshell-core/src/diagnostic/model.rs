@@ -344,6 +344,12 @@ enum DiagnosticKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DiagnosticInner {
     kind: DiagnosticKind,
+    /// Whether the POSIX layer produced this failure. Its wording is that
+    /// layer's own and a POSIX run writes it as POSIX text, so the mark keeps
+    /// the presentation when the failure leaves the POSIX engine for a driver
+    /// that writes in the shell's format. An explicit `--error-format` still
+    /// wins over it.
+    posix: bool,
     code: Code,
     severity: Severity,
     class: FailureClass,
@@ -393,6 +399,7 @@ impl Diagnostic {
     fn base(code: Code, severity: Severity, class: FailureClass, message: String) -> Self {
         Self::from_inner(DiagnosticInner {
             kind: DiagnosticKind::Failure,
+            posix: false,
             code,
             severity,
             class,
@@ -602,6 +609,19 @@ impl Diagnostic {
     /// Whether this is the silent `false` outcome rather than a failure.
     pub fn is_condition_false(&self) -> bool {
         self.0.kind == DiagnosticKind::SilentFalse
+    }
+
+    /// Write this failure the way the POSIX layer writes its own: a driver
+    /// that would write it in the shell's format writes POSIX text instead,
+    /// unless the user chose a format explicitly.
+    pub fn posix(mut self) -> Self {
+        Arc::make_mut(&mut self.0).posix = true;
+        self
+    }
+
+    /// Whether this failure is written as the POSIX layer writes it.
+    pub fn is_posix(&self) -> bool {
+        self.0.posix
     }
 
     pub fn function_not_found(name: &str, span: Option<crate::span::Span>) -> Self {
@@ -871,6 +891,7 @@ impl From<SerializedDiagnostic> for Diagnostic {
     fn from(serialized: SerializedDiagnostic) -> Self {
         Diagnostic::from_inner(DiagnosticInner {
             kind: DiagnosticKind::Failure,
+            posix: false,
             code: serialized.code,
             severity: serialized.severity,
             class: serialized.class,

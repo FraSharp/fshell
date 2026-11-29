@@ -2289,7 +2289,7 @@ async fn execute_pipeline_inner(
                                     }
                                     Ok((_code, None)) => {}
                                     Err(e) => {
-                                        let diag = e.diagnostic();
+                                        let diag = e.diagnostic().posix();
                                         env_clone.record_stage_failure(diag.clone());
                                         let _ =
                                             out_tx.send(PipelinePayload::diagnostic(diag)).await;

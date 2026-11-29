@@ -176,6 +176,8 @@ config list          # every option, in the form settings.toml takes
 
 one destination chooses one format. `auto` is `human` on a terminal and `compact` everywhere else, so a redirected log is grep-able while an interactive shell still draws the source excerpt. under `auto`, `2>file` is compact and colourless; `2>&1` follows the stdout it joins (human for a terminal, compact for a pipe). `--error-format` and `error_format` override that choice for every destination; a file redirection always writes without colour.
 
+a failure the POSIX layer wrote is written as POSIX text instead of `auto`'s choice, whether the run was `--posix` or auto mode routed it there, and whether it happened on its own or in a pipeline stage. the wording is that layer's own, so one failure reads the same wherever it happens. an explicit `--error-format` still wins.
+
 ```fsh
 fsh --error-format json build.fsh      # one JSON object per diagnostic, for an editor
 fsh --error-format human build.fsh     # the framed report, even through a pipe

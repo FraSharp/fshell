@@ -1851,8 +1851,14 @@ impl Env {
     /// For a failure no caller is left to propagate: the top-level drivers,
     /// hooks, startup files and cleanup that cannot replace the outcome it
     /// runs for. A pipeline stage routes through its statement's fd 2 instead.
+    /// A failure the POSIX layer wrote keeps that layer's presentation, so a
+    /// routed POSIX run reads the same through a driver as it does in `--posix`.
     pub fn render_diagnostic(&self, diagnostic: &Diagnostic) {
-        self.render_with(diagnostic, self.render_settings());
+        if diagnostic.is_posix() {
+            self.render_posix_diagnostic(diagnostic);
+        } else {
+            self.render_with(diagnostic, self.render_settings());
+        }
     }
 
     /// Write a POSIX-frontend failure to the shell's own stderr: POSIX text,
