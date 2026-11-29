@@ -119,6 +119,52 @@ fn a_strict_spawn_grant_runs_a_program_with_the_exported_environment() -> io::Re
     fixture.close()
 }
 
+/// A denial names the capability and the resource the refusal was made for,
+/// and it is a security diagnostic rather than a generic engine failure.
+#[test]
+fn a_denied_external_command_names_the_process_capability() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .args(["-s", "--posix", "-c", "ls"])
+        .run()
+        .expect("strict external command");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stderr),
+        "error[FSH-EXEC-003]: capability denied: ls may not start processes\n \
+         │\n \
+         ╰ help: grant it for a block with `with caps(\"process.spawn\") { ... }`, or run without `--strict`\n",
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+/// The native `ls` reads the working directory, so that is what its denial
+/// names — not the process spawn the POSIX engine denies for the same word.
+#[test]
+fn a_denied_builtin_names_the_directory_capability() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let workspace = fixture.workspace();
+    let output = command(&fixture)?
+        .args(["-s", "--native", "-c", "ls"])
+        .run()
+        .expect("strict builtin");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stderr),
+        format!(
+            "<command-line>:1:1: error[FSH-EXEC-003]: capability denied: ls may not read `{}`\n  \
+             help: grant it for a block with `with caps(\"fs.read:{}\") {{ ... }}`, or run without `--strict`\n",
+            workspace.display(),
+            workspace.display()
+        ),
+        "{output:?}"
+    );
+    fixture.close()
+}
+
 #[test]
 fn a_strict_write_tag_admits_writes_only_inside_its_block() -> io::Result<()> {
     let fixture = ShellFixture::new()?;

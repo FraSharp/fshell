@@ -70,6 +70,12 @@ pub enum EngineError {
     #[error("{0}")]
     Parse(fshell_core::ParseError),
 
+    /// A failure another layer already classified. The diagnostic is the
+    /// report itself, so its code, message, help and class reach the user as
+    /// they were made rather than as a generic engine failure.
+    #[error("{0}")]
+    Diagnostic(Diagnostic),
+
     /// The POSIX parser rejected the input. Its message is already the POSIX
     /// layer's wording, with no debug formatting.
     #[error("{message}")]
@@ -130,6 +136,8 @@ impl EngineError {
             EngineError::IoError { span, .. } => span.clone(),
             EngineError::Generic { span, .. } => span.clone(),
             EngineError::Parse(error) => Some(error.span()),
+            // The diagnostic locates itself through its own labels.
+            EngineError::Diagnostic(_) => None,
             EngineError::PosixSyntax { span, .. } => span.clone(),
             EngineError::MatchNonExhaustive { span, .. } => span.clone(),
             EngineError::CycleDetected { span, .. } => span.clone(),
@@ -153,6 +161,7 @@ impl EngineError {
             EngineError::IoError { span, .. } => *span = Some(new_span),
             EngineError::Generic { span, .. } => *span = Some(new_span),
             EngineError::Parse(_) => {}
+            EngineError::Diagnostic(_) => {}
             EngineError::PosixSyntax { span, .. } => *span = Some(new_span),
             EngineError::MatchNonExhaustive { span, .. } => *span = Some(new_span),
             EngineError::CycleDetected { span, .. } => *span = Some(new_span),
@@ -185,6 +194,7 @@ impl EngineError {
             EngineError::IoError { .. } => Code::IoError,
             EngineError::Generic { .. } => Code::EngineFailure,
             EngineError::Parse(error) => return error.diagnostic(),
+            EngineError::Diagnostic(diagnostic) => return diagnostic.clone(),
             EngineError::PosixSyntax { .. } => Code::PosixSyntaxError,
             EngineError::CycleDetected { .. } => Code::CycleDetected,
             EngineError::MatchNonExhaustive { .. } => Code::RuntimeError,

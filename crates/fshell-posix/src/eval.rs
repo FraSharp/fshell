@@ -365,10 +365,7 @@ async fn run_pending_traps(env: &Env) -> Result<(), PosixError> {
             env.set_exit_code(i64::from(code));
             Err(PosixError::Exit(code))
         }
-        Err(diagnostic) => Err(PosixError::Engine(EngineError::Generic {
-            message: diagnostic.message().to_string(),
-            span: None,
-        })),
+        Err(diagnostic) => Err(PosixError::Engine(EngineError::Diagnostic(diagnostic))),
     }
 }
 
@@ -3150,10 +3147,7 @@ async fn run_external_command(
         .map(|argument| Val::String(argument.clone()))
         .collect();
     if let Err(error) = fshell_bridge::preflight_external(cmd_name, &preflight_args, env, None) {
-        return Err(PosixError::Engine(EngineError::Generic {
-            message: error.message().to_string(),
-            span: None,
-        }));
+        return Err(PosixError::Engine(EngineError::Diagnostic(error)));
     }
 
     // Resolve against the shell's PATH here rather than letting `execvp` search:
@@ -3190,10 +3184,7 @@ async fn run_external_command(
     }
     cmd.args(args);
     if let Err(error) = fshell_bridge::confine_external(cmd_name, &program, env, &mut cmd) {
-        return Err(PosixError::Engine(EngineError::Generic {
-            message: error.message().to_string(),
-            span: None,
-        }));
+        return Err(PosixError::Engine(EngineError::Diagnostic(error)));
     }
     cmd.current_dir(env.cwd());
     configure_child_environment(&mut cmd, env, prefix_assignments);

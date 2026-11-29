@@ -407,6 +407,29 @@ fn a_sandbox_profile_opens_the_network_unless_isolated() {
     assert!(!custom.allow_network);
 }
 
+/// Without strict mode an unheld capability is auto-granted, but one the
+/// registry denies is refused: the refusal names the action and offers no
+/// grant, since the deny list is checked before any grant.
+#[test]
+fn a_denied_capability_is_reported_with_the_action_it_refused() {
+    let env = Env::for_command();
+    env.caps.caps.write().deny(ResourceHandle::ProcessSpawn);
+    let error = env
+        .enforce_capability("ls", fshell_engine::CapAction::ProcessSpawn)
+        .expect_err("a denied capability is never auto-granted");
+    let diagnostic = error.diagnostic();
+    assert_eq!(
+        diagnostic.code(),
+        fshell_core::diagnostic::ErrorCode::CapabilityDenied,
+        "{diagnostic:?}"
+    );
+    assert_eq!(
+        diagnostic.message(),
+        "capability denied: ls may not start processes: the session's deny list includes it"
+    );
+    assert_eq!(diagnostic.help(), None);
+}
+
 #[tokio::test]
 async fn a_constructor_expands_a_named_users_home() {
     let env = strict_environment();

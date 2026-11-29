@@ -1462,6 +1462,42 @@ impl CapAction {
             CapAction::ProcessSpawn => "ProcessSpawn".to_string(),
         }
     }
+
+    /// What a refusal states the command may not do, and the `with caps(...)`
+    /// argument that would grant it.
+    fn refusal(&self) -> (String, String) {
+        let grant = format!("\"{}\"", self.to_resource_handle());
+        let refused = match self {
+            CapAction::ReadDir(p) | CapAction::ReadFile(p) => {
+                format!("may not read `{}`", p.display())
+            }
+            CapAction::WriteDir(p) | CapAction::WriteFile(p) => {
+                format!("may not write to `{}`", p.display())
+            }
+            CapAction::Network(host) if host == "any" => "may not use the network".to_string(),
+            CapAction::Network(host) => format!("may not connect to `{host}`"),
+            CapAction::ReadEnv(var) => format!("may not read the environment variable `{var}`"),
+            CapAction::WriteEnv(var) => format!("may not write the environment variable `{var}`"),
+            CapAction::ProcessSpawn => "may not start processes".to_string(),
+        };
+        (refused, grant)
+    }
+
+    /// The failure a refused action becomes. A refusal for a `reason` no
+    /// grant can lift (the deny list, a sealed manifest) carries no grant.
+    fn denied(&self, cmd_name: &str, reason: Option<&str>) -> EngineError {
+        let (refused, grant) = self.refusal();
+        let (action, grant) = match reason {
+            Some(reason) => (format!("{refused}: {reason}"), None),
+            None => (refused, Some(grant)),
+        };
+        EngineError::CapabilityDenied {
+            cmd_name: cmd_name.to_string(),
+            action,
+            grant,
+            span: None,
+        }
+    }
 }
 
 impl PolicyLookup for Env {
@@ -2069,10 +2105,9 @@ impl Env {
             {
                 let caps = self.caps.caps.read();
                 if caps.is_denied(&action.to_resource_handle()) {
-                    return Err(EngineError::from(format!(
-                        "Capability denied: {}",
-                        audit_msg
-                    )));
+                    return Err(
+                        action.denied(cmd_name, Some("the session's deny list includes it"))
+                    );
                 }
             }
             self.log_audit(format!("{} -> AUTO_GRANTED", audit_msg));
@@ -2165,37 +2200,8 @@ impl Env {
             }
         }
 
-        let (refused, grant) = match &action {
-            CapAction::ProcessSpawn => (
-                "may not start processes".to_string(),
-                Some("process.spawn".to_string()),
-            ),
-            CapAction::ReadDir(p) | CapAction::ReadFile(p) => (
-                format!("may not read `{}`", p.display()),
-                Some(format!("\"fs.read:{}\"", p.display())),
-            ),
-            CapAction::WriteDir(p) | CapAction::WriteFile(p) => (
-                format!("may not write to `{}`", p.display()),
-                Some(format!("\"fs.write:{}\"", p.display())),
-            ),
-            _ => (format!("may not use {audit_msg}"), None),
-        };
-        // A sealed session cannot be granted more than its manifest holds.
-        let (refused, grant) = if sealed {
-            (
-                format!("{refused}: the script's approved manifest does not include it"),
-                None,
-            )
-        } else {
-            (refused, grant)
-        };
-
-        Err(EngineError::CapabilityDenied {
-            cmd_name: cmd_name.to_string(),
-            action: refused,
-            grant,
-            span: None,
-        })
+        let reason = sealed.then_some("the script's approved manifest does not include it");
+        Err(action.denied(cmd_name, reason))
     }
 
     /// Atomically acquire an unforgeable CapFile handle under capability validation.
