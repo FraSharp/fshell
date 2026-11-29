@@ -82,7 +82,9 @@ pub struct PosixAnalysis {
     pub syntax: PosixSyntax,
     /// The roles of the words, when the input parsed.
     pub words: Vec<fshell_core::syntax::SyntaxSpan>,
-    /// Why the input did not parse, when that is a definite error.
+    /// Why the input did not parse: a definite error, or — for an incomplete
+    /// prefix — the compound command the end of input left open, when the
+    /// parser can name it.
     pub error: Option<fshell_core::diagnostic::Diagnostic>,
 }
 

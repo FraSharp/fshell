@@ -26,7 +26,12 @@ pub fn analyse(file: Arc<SourceFile>) -> fshell_engine::PosixAnalysis {
     };
     let (words, error) = match syntax {
         fshell_engine::PosixSyntax::Complete => (words(source), None),
-        fshell_engine::PosixSyntax::Incomplete => (Vec::new(), None),
+        // More input may still complete the prefix, so it is not an error
+        // yet; the construct left open is reported when it can be named.
+        fshell_engine::PosixSyntax::Incomplete => (
+            Vec::new(),
+            crate::parser::open_compound_error(&file).map(|error| error.diagnostic()),
+        ),
         fshell_engine::PosixSyntax::Invalid => (
             Vec::new(),
             parse_posix_source(file)

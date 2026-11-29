@@ -6,6 +6,9 @@ use super::{dedent, parse_ansi_escapes, parse_string_parts, strip_leading_tabs, 
 use crate::ast::*;
 use crate::{ParseError, Parser};
 
+/// The error for a POSIX `if`, which native does not implement.
+const POSIX_IF: &str = "POSIX `if ...; then` is not native syntax; use `if cond { ... }` or wrap the shell block in `sh { ... }`";
+
 impl Parser {
     pub(crate) fn parse_match_pattern(&mut self) -> Result<MatchPattern, ParseError> {
         self.skip_whitespace();
@@ -2283,18 +2286,24 @@ impl Parser {
         let saved_redirect = self.redirect_mode;
         self.cmd_arg_mode = false;
         self.redirect_mode = false;
-        let condition = self.parse_expr_with_pipeline_bool(false)?;
+        let condition_start = self.pos;
+        let condition = match self.parse_expr_with_pipeline_bool(false) {
+            Ok(condition) => condition,
+            Err(err) => {
+                return Err(self.posix_continuation(condition_start, "then", POSIX_IF, err));
+            }
+        };
         self.cmd_arg_mode = saved_arg;
         self.redirect_mode = saved_redirect;
         self.skip_whitespace();
         if self.at_posix_continuation("then") {
-            return Err(ParseError::SyntaxError {
-                message: "POSIX `if ...; then` is not native syntax; use `if cond { ... }` or wrap the shell block in `sh { ... }`".to_string(),
-                span: self.error_span(),
-            });
+            let span = self.error_span();
+            return Err(self.posix_syntax(POSIX_IF, span));
         }
         // Parse then body (required block)
-        self.expect('{')?;
+        if let Err(err) = self.expect('{') {
+            return Err(self.posix_continuation(condition_start, "then", POSIX_IF, err));
+        }
         let then_body = self.parse_block_statements()?;
         // Parse optional else
         self.skip_whitespace();

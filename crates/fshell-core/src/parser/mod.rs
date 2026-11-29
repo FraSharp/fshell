@@ -243,6 +243,10 @@ pub struct Parser {
     /// parse with this set is a native error, not an invitation to reinterpret
     /// the whole input as POSIX.
     saw_native_construct: bool,
+    /// Whether a POSIX construct was rejected while parsing. A failed parse
+    /// with this set failed on POSIX syntax, so the POSIX parser owns the
+    /// error even when the input stops before the construct closes.
+    saw_posix_construct: bool,
     /// The file the spans of this parse belong to. `None` produces detached
     /// spans: a caller that knows the origin supplies it with `with_source`.
     source: Option<std::sync::Arc<crate::span::SourceFile>>,
@@ -280,6 +284,7 @@ pub(crate) struct ParserCheckpoint {
     pending_heredocs: Vec<PendingHeredoc>,
     heredoc_bodies: Vec<Expr>,
     saw_native_construct: bool,
+    saw_posix_construct: bool,
 }
 
 impl Parser {
@@ -297,6 +302,7 @@ impl Parser {
             pending_heredocs: self.pending_heredocs.clone(),
             heredoc_bodies: self.heredoc_bodies.clone(),
             saw_native_construct: self.saw_native_construct,
+            saw_posix_construct: self.saw_posix_construct,
         }
     }
 
@@ -313,6 +319,7 @@ impl Parser {
         self.pending_heredocs = checkpoint.pending_heredocs;
         self.heredoc_bodies = checkpoint.heredoc_bodies;
         self.saw_native_construct = checkpoint.saw_native_construct;
+        self.saw_posix_construct = checkpoint.saw_posix_construct;
     }
 }
 

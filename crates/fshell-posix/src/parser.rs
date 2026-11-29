@@ -130,42 +130,210 @@ pub fn parse_posix_source(
 
     let reader = std::io::BufReader::new(script.as_bytes());
     let mut parser = Parser::new(reader, &opts);
-    let program = parser.parse_program().map_err(|error| {
-        let (offset, kind) = match &error {
-            brush_parser::ParseError::ParsingNear(position) => {
-                (byte_offset(script, position.index), None)
-            }
-            brush_parser::ParseError::Tokenizing { inner, position } => {
-                let (message, opened) = tokenizer_message(inner);
-                let at = opened.or(position.as_ref());
-                (
-                    at.map_or(script.len(), |position| byte_offset(script, position.index)),
-                    Some(message),
-                )
-            }
-            brush_parser::ParseError::ParsingAtEndOfInput => (
-                script.len(),
-                Some("syntax error: unexpected end of file".to_string()),
-            ),
-        };
-        let offset = offset + skipped;
-        let token = token_at(source, offset);
-        // The parser reports where it stopped, which is not always the token
-        // that was unexpected, so the message does not name one.
-        let message = kind.unwrap_or_else(|| "syntax error".to_string());
-        fshell_engine::EngineError::PosixSyntax {
-            message,
-            span: Some(fshell_core::span::Span::new(
-                std::sync::Arc::clone(&file),
-                fshell_core::span::SpanRange::new(offset, token.len()),
-            )),
-        }
-    })?;
+    let program = parser
+        .parse_program()
+        .map_err(|error| syntax_error(source, script, &file, skipped, &error))?;
 
     Ok(ParsedScript {
         program,
         source: script.to_string(),
     })
+}
+
+/// The engine error for a parse failure, labelled in `file` and, where the
+/// parser knows where the trouble started, at that token.
+fn syntax_error(
+    source: &str,
+    script: &str,
+    file: &std::sync::Arc<fshell_core::span::SourceFile>,
+    skipped: usize,
+    error: &brush_parser::ParseError,
+) -> fshell_engine::EngineError {
+    let with_token = |offset: usize| (offset, token_at(source, offset).len());
+    let (offset, length, message) = match error {
+        brush_parser::ParseError::ParsingNear(position) => {
+            // The parser reports where it stopped, which is not always the
+            // token that was unexpected, so the message does not name one.
+            let (offset, length) = with_token(byte_offset(script, position.index) + skipped);
+            (offset, length, "syntax error".to_string())
+        }
+        brush_parser::ParseError::Tokenizing { inner, position } => {
+            let (message, opened) = tokenizer_message(inner);
+            let (offset, length) = with_token(
+                opened
+                    .or(position.as_ref())
+                    .map_or(source.len(), |at| byte_offset(script, at.index) + skipped),
+            );
+            (offset, length, message)
+        }
+        brush_parser::ParseError::ParsingAtEndOfInput => match open_compound(script) {
+            Some((open, at)) => {
+                let offset = byte_offset(script, at.start.index) + skipped;
+                let end = byte_offset(script, at.end.index) + skipped;
+                (offset, end.saturating_sub(offset), open.message())
+            }
+            None => (
+                source.len(),
+                0,
+                "syntax error: unexpected end of file".to_string(),
+            ),
+        },
+    };
+    fshell_engine::EngineError::PosixSyntax {
+        message,
+        span: Some(fshell_core::span::Span::new(
+            std::sync::Arc::clone(file),
+            fshell_core::span::SpanRange::new(offset, length),
+        )),
+    }
+}
+
+/// The error for a POSIX prefix that stops before a compound command closes,
+/// naming the keyword the input is missing.
+///
+/// Only compound commands are reported: for a quote, a substitution or a
+/// subshell the construct was never entered, and the native parser's own
+/// message names the closer precisely. `None` when the prefix leaves no
+/// compound command open.
+pub(crate) fn open_compound_error(
+    file: &std::sync::Arc<fshell_core::span::SourceFile>,
+) -> Option<fshell_engine::EngineError> {
+    let source = file.source_text();
+    let script = strip_shebang(source);
+    let skipped = source.len() - script.len();
+    let (open, at) = open_compound(script)?;
+    let offset = byte_offset(script, at.start.index) + skipped;
+    let end = byte_offset(script, at.end.index) + skipped;
+    Some(fshell_engine::EngineError::PosixSyntax {
+        message: open.message(),
+        span: Some(fshell_core::span::Span::new(
+            std::sync::Arc::clone(file),
+            fshell_core::span::SpanRange::new(offset, end.saturating_sub(offset)),
+        )),
+    })
+}
+
+/// A POSIX compound command that the end of the input left open.
+enum OpenCompound {
+    If,
+    Loop(&'static str),
+    /// `pattern` is true between the `in` that starts the case's arms and the
+    /// `)` that ends the current one, where words are patterns, not commands.
+    Case {
+        pattern: bool,
+    },
+}
+
+impl OpenCompound {
+    /// What the diagnostic says the input is missing.
+    fn message(&self) -> String {
+        match self {
+            Self::If => "unexpected end of input, the `if` statement is not closed; expected `fi`"
+                .to_string(),
+            Self::Loop(keyword) => format!(
+                "unexpected end of input, the `{keyword}` loop is not closed; expected `done`"
+            ),
+            Self::Case { .. } => {
+                "unexpected end of input, the `case` statement is not closed; expected `esac`"
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// The innermost compound command the tokens leave open, with its opener.
+///
+/// brush reports only that parsing reached the end of the input; which keyword
+/// is missing takes reading the token stream as a shell reads it. Reserved
+/// words count only in command position, and a `case` arm's pattern is not
+/// command position until its `)`.
+fn open_compound(script: &str) -> Option<(OpenCompound, brush_parser::SourceSpan)> {
+    let options = posix_parser_options();
+    let tokens =
+        brush_parser::tokenize_str_with_options(script, &options.tokenizer_options()).ok()?;
+    let mut open: Vec<(OpenCompound, brush_parser::SourceSpan)> = Vec::new();
+    let mut command_position = true;
+    for token in &tokens {
+        command_position = match token {
+            brush_parser::Token::Operator(operator, _) => match operator.as_str() {
+                // In a case arm a `(` is part of the pattern, not a subshell.
+                "(" => !matches!(open.last(), Some((OpenCompound::Case { pattern: true }, _))),
+                ")" => match open.last_mut() {
+                    Some((OpenCompound::Case { pattern }, _)) if *pattern => {
+                        *pattern = false;
+                        true
+                    }
+                    _ => false,
+                },
+                ";" | "&" | "&&" | "||" | "|" | "\n" => true,
+                ";;" | ";&" | ";;&" => {
+                    if let Some((OpenCompound::Case { pattern }, _)) = open.last_mut() {
+                        *pattern = true;
+                    }
+                    false
+                }
+                _ => false,
+            },
+            brush_parser::Token::Word(word, _) if word == "in" => {
+                if let Some((OpenCompound::Case { pattern }, _)) = open.last_mut() {
+                    *pattern = true;
+                }
+                false
+            }
+            brush_parser::Token::Word(word, span) if command_position => match word.as_str() {
+                "if" => {
+                    open.push((OpenCompound::If, span.clone()));
+                    true
+                }
+                // `for` is followed by its variable name, never a reserved
+                // word; a `while`/`until` condition is a command list.
+                "for" => {
+                    open.push((OpenCompound::Loop("for"), span.clone()));
+                    false
+                }
+                "while" => {
+                    open.push((OpenCompound::Loop("while"), span.clone()));
+                    true
+                }
+                "until" => {
+                    open.push((OpenCompound::Loop("until"), span.clone()));
+                    true
+                }
+                "case" => {
+                    open.push((OpenCompound::Case { pattern: false }, span.clone()));
+                    false
+                }
+                "then" | "elif" | "else" | "do" | "{" => true,
+                "fi" => {
+                    close(&mut open, |open| matches!(open, OpenCompound::If));
+                    false
+                }
+                "done" => {
+                    close(&mut open, |open| matches!(open, OpenCompound::Loop(_)));
+                    false
+                }
+                // `case x in esac` has no arms, so `esac` may end the case
+                // where a pattern would start.
+                "esac" => {
+                    close(&mut open, |open| matches!(open, OpenCompound::Case { .. }));
+                    false
+                }
+                _ => false,
+            },
+            brush_parser::Token::Word(_, _) => false,
+        };
+    }
+    open.pop()
+}
+
+/// Drop the innermost open compound when it is the one `closes` names.
+fn close(
+    open: &mut Vec<(OpenCompound, brush_parser::SourceSpan)>,
+    closes: impl Fn(&OpenCompound) -> bool,
+) {
+    if open.last().is_some_and(|(compound, _)| closes(compound)) {
+        open.pop();
+    }
 }
 
 /// What a tokenizer error says, in a POSIX shell's words, and where the

@@ -646,3 +646,29 @@ fn input_that_stops_inside_a_quote_or_bracket_is_refused() {
         assert!(parser(source).parse_statements().is_err(), "{source}");
     }
 }
+
+/// `;` separates two statements. A separator with no statement on one side is
+/// an empty statement, which both bash and dash refuse; accepting it would let
+/// a stray `;` sit silently in a script.
+#[test]
+fn a_semicolon_with_nothing_to_separate_is_a_parse_error() {
+    for (source, offset) in [
+        ("echo hi; ; echo bye", 9),
+        ("echo hi;; echo bye", 8),
+        ("; echo hi", 0),
+        ("echo hi; ;", 9),
+        ("echo hi & ; echo bye", 10),
+    ] {
+        let error = parser(source)
+            .parse_statements()
+            .expect_err("an empty statement is a parse error");
+        let ParseError::SyntaxError { message, span } = error else {
+            unreachable!("{source}: an empty statement is a syntax error")
+        };
+        assert_eq!(
+            message, "empty statement: `;` must separate two statements",
+            "{source}"
+        );
+        assert_eq!(span.offset(), offset, "{source}");
+    }
+}

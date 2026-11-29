@@ -30,6 +30,7 @@ mod pipeline_values;
 mod posix_evaluation;
 mod posix_expansion;
 mod posix_io_control;
+mod posix_parsing;
 mod process_substitution;
 mod reactive_cells;
 mod release_metadata;

@@ -21,7 +21,7 @@ pub static JOBS: CommandSpec = CommandSpec {
         number, whether it is running or suspended, and its command.",
     signature: Signature::NONE,
     examples: &[Example {
-        input: "sleep 60 &; jobs",
+        input: "sleep 60 & jobs",
         explanation: "The sleep, running as job 1.",
     }],
     related: &["fg", "bg", "disown", "wait"],
@@ -512,7 +512,7 @@ pub static WAIT: CommandSpec = CommandSpec {
         ..Signature::NONE
     },
     examples: &[Example {
-        input: "sleep 1 &; sleep 2 &; wait",
+        input: "sleep 1 & sleep 2 & wait",
         explanation: "Start two jobs side by side, then continue once both end.",
     }],
     related: &["jobs"],

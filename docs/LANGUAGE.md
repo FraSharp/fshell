@@ -588,6 +588,8 @@ cargo test && echo "tests passed" || echo "tests failed"
 long_running_job &
 ```
 
+`;` must separate two statements: a stray or doubled separator (`echo a; ; echo b`, `echo a &; echo b`) is a syntax error, as it is in bash and dash.
+
 ---
 
 ## functions & signatures

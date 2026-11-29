@@ -138,10 +138,14 @@ pub mod reason {
     pub const NATIVE_EXTENSION: &str = "native-extension";
     /// Auto mode, the input is valid shell and contains no native-only construct.
     pub const SHELL_SYNTAX: &str = "shell-syntax";
-    /// Auto mode, the input is native syntax that no shell parser accepts.
+    /// Auto mode, native owns the input: native syntax that no shell parser
+    /// accepts, or a native parse error reported as native's.
     pub const NATIVE_SYNTAX: &str = "native-syntax";
     /// Auto mode and the native parser rejected the input, so POSIX got it.
     pub const NATIVE_PARSE_FAILED: &str = "native-parse-failed";
+    /// Auto mode and the native parser rejected POSIX syntax that stops
+    /// before its construct closes, so the POSIX parser's error is reported.
+    pub const POSIX_INCOMPLETE: &str = "posix-incomplete";
     /// Auto mode, native parsed the input, but the construct needs POSIX
     /// semantics native deliberately does not provide.
     pub fn native_incompatible(requirement: &str) -> String {
@@ -195,6 +199,22 @@ pub async fn run_posix(
         }
         Err(error) => Err(error.diagnostic()),
     }
+}
+
+/// The POSIX parser's error for a prefix that stops before a compound command
+/// closes, naming the keyword the input is missing.
+///
+/// `None` when POSIX is unavailable, the input is not an incomplete POSIX
+/// prefix, or the construct it leaves open is not a compound command: the
+/// caller then reports its own (native) error, which names those closers.
+pub fn posix_incomplete_diagnostic(
+    source: &std::sync::Arc<fshell_core::span::SourceFile>,
+) -> Option<Diagnostic> {
+    let analysis = crate::analyse_posix(std::sync::Arc::clone(source))?;
+    if analysis.syntax != PosixSyntax::Incomplete {
+        return None;
+    }
+    analysis.error
 }
 
 /// Fall back to POSIX when the mode allows it and the input is valid POSIX.

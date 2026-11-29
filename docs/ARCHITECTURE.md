@@ -362,7 +362,9 @@ the shell seamlessly switches execution modes:
    stage, …), a command only fsh provides (`intent`, `config`, `json`, …), or a shell command
    invoked with a flag only its native specification declares (`export -U`) stays native. Neither
    policy ever reinterprets a native-only construct as POSIX, even where a POSIX parser accepts the
-   same words as command names.
+   same words as command names. An input that begins a POSIX compound command and stops before it
+   closes is the POSIX parser's error, so it names the keyword the input is missing
+   (``expected `done` ``) instead of reporting the construct as non-native syntax.
 
    External commands launched from either engine pass the same preflight (destructive-pattern guard,
    `ProcessSpawn` and network capabilities) before path resolution. Native builtins keep their

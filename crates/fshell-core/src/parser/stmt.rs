@@ -10,37 +10,79 @@ use crate::{ParseError, Parser};
 
 use super::PendingHeredoc;
 
-/// A POSIX reserved word where a command name belongs is POSIX syntax, never
-/// a command: `case x in …`, `until …; do`, `… | while read l; do`. Native's
-/// own `if`/`for`/`while` statements are parsed before a pipeline stage is, so
-/// meeting one here means the input is not native. Rejecting it makes the
-/// input a parse error, which is what hands it to the POSIX frontend — for
-/// execution and for the editor's continuation prompt alike — instead of
-/// running a nonexistent `case` command.
-fn reject_posix_reserved_word(name: &str, span: crate::span::Span) -> Result<(), ParseError> {
-    if matches!(
-        name,
-        "case"
-            | "esac"
-            | "if"
-            | "then"
-            | "elif"
-            | "else"
-            | "fi"
-            | "for"
-            | "while"
-            | "until"
-            | "do"
-            | "done"
-            | "in"
-            | "function"
-    ) {
-        return Err(ParseError::SyntaxError {
-            message: format!("`{name}` is a POSIX reserved word, not a native command"),
+/// The error for a POSIX loop, which native does not implement.
+const POSIX_WHILE: &str = "POSIX `while ...; do ... done` is not native syntax; use `while cond { ... }` or wrap the loop in `sh { ... }`";
+const POSIX_FOR: &str = "POSIX `for ...; do ... done` is not native syntax; use `for x in values { ... }` or wrap the loop in `sh { ... }`";
+
+impl Parser {
+    /// The error for POSIX syntax native does not implement, marked so the
+    /// router keeps the input away from native instead of reporting the
+    /// construct as a native mistake.
+    pub(crate) fn posix_syntax(&mut self, message: &str, span: crate::span::Span) -> ParseError {
+        self.saw_posix_construct = true;
+        ParseError::SyntaxError {
+            message: message.to_string(),
             span,
-        });
+        }
     }
-    Ok(())
+
+    /// `fallback`, unless the input from `from` continues into a POSIX
+    /// construct with `keyword`: then `message`, naming the POSIX shape.
+    ///
+    /// A POSIX condition is a shell command list (`while read l; do`), which
+    /// native cannot parse as the expression it expects there. The parser
+    /// fails before the `{` check, so the lookahead recovers which shape the
+    /// input had instead of reporting a malformed condition.
+    pub(crate) fn posix_continuation(
+        &mut self,
+        from: usize,
+        keyword: &str,
+        message: &str,
+        fallback: ParseError,
+    ) -> ParseError {
+        if self.posix_keyword_follows(from, keyword) {
+            let span = fallback.span();
+            return self.posix_syntax(message, span);
+        }
+        fallback
+    }
+
+    /// A POSIX reserved word where a command name belongs is POSIX syntax, never
+    /// a command: `case x in …`, `until …; do`, `… | while read l; do`. Native's
+    /// own `if`/`for`/`while` statements are parsed before a pipeline stage is, so
+    /// meeting one here means the input is not native. Rejecting it makes the
+    /// input a parse error, which is what hands it to the POSIX frontend — for
+    /// execution and for the editor's continuation prompt alike — instead of
+    /// running a nonexistent `case` command.
+    fn reject_posix_reserved_word(
+        &mut self,
+        name: &str,
+        span: crate::span::Span,
+    ) -> Result<(), ParseError> {
+        if matches!(
+            name,
+            "case"
+                | "esac"
+                | "if"
+                | "then"
+                | "elif"
+                | "else"
+                | "fi"
+                | "for"
+                | "while"
+                | "until"
+                | "do"
+                | "done"
+                | "in"
+                | "function"
+        ) {
+            return Err(self.posix_syntax(
+                &format!("`{name}` is a POSIX reserved word, not a native command"),
+                span,
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Whether a `#` at this position begins a POSIX comment.
@@ -919,17 +961,23 @@ impl Parser {
             let saved_redirect = self.redirect_mode;
             self.cmd_arg_mode = false;
             self.redirect_mode = false;
-            let condition = self.parse_expr_with_pipeline_bool(false)?;
+            let condition_start = self.pos;
+            let condition = match self.parse_expr_with_pipeline_bool(false) {
+                Ok(condition) => condition,
+                Err(err) => {
+                    return Err(self.posix_continuation(condition_start, "do", POSIX_WHILE, err));
+                }
+            };
             self.cmd_arg_mode = saved_arg;
             self.redirect_mode = saved_redirect;
             self.skip_whitespace();
             if self.at_posix_continuation("do") {
-                return Err(ParseError::SyntaxError {
-                    message: "POSIX `while ...; do ... done` is not native syntax; use `while cond { ... }` or wrap the loop in `sh { ... }`".to_string(),
-                    span: self.error_span(),
-                });
+                let span = self.error_span();
+                return Err(self.posix_syntax(POSIX_WHILE, span));
             }
-            self.expect('{')?;
+            if let Err(err) = self.expect('{') {
+                return Err(self.posix_continuation(condition_start, "do", POSIX_WHILE, err));
+            }
             let body = self.parse_block_statements()?;
             Ok(Stmt::While { condition, body })
         } else if self.match_keyword("for") {
@@ -947,23 +995,17 @@ impl Parser {
             let iter = match self.parse_expr_with_pipeline_bool(false) {
                 Ok(iter) => iter,
                 Err(err) => {
-                    if self.line_has_posix_do(iter_start) {
-                        return Err(ParseError::SyntaxError {
-                            message: "POSIX `for ...; do ... done` is not native syntax; use `for x in values { ... }` or wrap the loop in `sh { ... }`".to_string(),
-                            span: err.span(),
-                        });
-                    }
-                    return Err(err);
+                    return Err(self.posix_continuation(iter_start, "do", POSIX_FOR, err));
                 }
             };
             self.skip_whitespace();
-            if self.at_posix_continuation("do") || self.line_has_posix_do(iter_start) {
-                return Err(ParseError::SyntaxError {
-                    message: "POSIX `for ...; do ... done` is not native syntax; use `for x in values { ... }` or wrap the loop in `sh { ... }`".to_string(),
-                    span: self.error_span(),
-                });
+            if self.at_posix_continuation("do") || self.posix_keyword_follows(iter_start, "do") {
+                let span = self.error_span();
+                return Err(self.posix_syntax(POSIX_FOR, span));
             }
-            self.expect('{')?;
+            if let Err(err) = self.expect('{') {
+                return Err(self.posix_continuation(iter_start, "do", POSIX_FOR, err));
+            }
             let body = self.parse_block_statements()?;
             let iter = brace_iterable(iter);
             Ok(Stmt::For { var, iter, body })
@@ -1482,10 +1524,13 @@ impl Parser {
         let mut stmts = Vec::new();
         self.skip_whitespace();
         while !self.is_eof() && (terminator.is_none() || self.peek() != terminator) {
+            // A `;` here follows another separator (or opens the list), so it
+            // separates nothing: `echo a; ; echo b` and `; echo` are errors.
             if self.peek() == Some(';') {
-                self.next_char();
-                self.skip_whitespace();
-                continue;
+                return Err(ParseError::SyntaxError {
+                    message: "empty statement: `;` must separate two statements".to_string(),
+                    span: self.error_span(),
+                });
             }
             // A pending here-document makes the newline the end of the command
             // line: read the bodies there, then parse the next line.
@@ -1513,8 +1558,11 @@ impl Parser {
                 };
                 self.skip_whitespace();
             }
+            // `&` already ended the statement, so a `;` after it would be
+            // empty; leave it for the loop, which rejects it.
+            let separated_by_background = matches!(stmt.unpack(), Stmt::Background(_));
             stmts.push(stmt);
-            if self.peek() == Some(';') {
+            if !separated_by_background && self.peek() == Some(';') {
                 self.next_char();
                 self.skip_whitespace();
             }
@@ -1705,10 +1753,8 @@ impl Parser {
         // forms is POSIX syntax: reject it so the input goes to the POSIX
         // engine, which has a full descriptor table, instead of being misread.
         if let Some(message) = self.posix_only_redirection() {
-            return Err(ParseError::SyntaxError {
-                message,
-                span: self.error_span(),
-            });
+            let span = self.error_span();
+            return Err(self.posix_syntax(&message, span));
         }
 
         // `>&N` / `1>&N`: duplicate stdout onto a standard descriptor.
@@ -2047,7 +2093,8 @@ impl Parser {
         let name_start = self.pos;
         let name = self.parse_command_name()?;
         let name_end = self.pos;
-        reject_posix_reserved_word(&name, self.ast_span_from(start))?;
+        let name_span = self.ast_span_from(start);
+        self.reject_posix_reserved_word(&name, name_span)?;
         self.skip_horizontal_whitespace();
         let has_flag = flag_follows_stage_name(self.input[self.pos..].iter().copied());
         let mut stage = self.parse_stage_inner(name_start, name, has_flag, inline_env)?;

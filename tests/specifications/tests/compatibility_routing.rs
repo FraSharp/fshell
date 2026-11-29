@@ -144,4 +144,68 @@ compatibility_cases! {
     // `--native` has no POSIX fallback to divert to.
     native_mode_rejects_posix_syntax:
         Case::native("for f in a b; do echo $f; done", "", 1).expect_diagnostic();
+
+    // A POSIX compound command that stops before it closes is POSIX syntax
+    // native rejected, so the POSIX parser owns the error and names the
+    // missing keyword; native's "not native syntax" would tell a writer to
+    // rewrite a loop they only left open. Auto mode reports it as fsh's own
+    // parse error (status 1); the POSIX frontend reports 2, like bash and
+    // dash, which is pinned on the frontend itself below.
+    unclosed_for_loop_names_the_missing_done:
+        Case::native("for i in 1 2 3; do echo $i", "", 1)
+            .engines(&[Engine::Auto])
+            .expect_diagnostic()
+            .expect_engine(Engine::Posix);
+    unclosed_while_loop_names_the_missing_done:
+        Case::native("while true; do echo hi", "", 1)
+            .engines(&[Engine::Auto])
+            .expect_diagnostic()
+            .expect_engine(Engine::Posix);
+    unclosed_until_loop_names_the_missing_done:
+        Case::native("until false; do echo hi", "", 1)
+            .engines(&[Engine::Auto])
+            .expect_diagnostic()
+            .expect_engine(Engine::Posix);
+    unclosed_if_names_the_missing_fi:
+        Case::native("if true; then echo hi", "", 1)
+            .engines(&[Engine::Auto])
+            .expect_diagnostic()
+            .expect_engine(Engine::Posix);
+    unclosed_case_names_the_missing_esac:
+        Case::native("case x in a) echo a", "", 1)
+            .engines(&[Engine::Auto])
+            .expect_diagnostic()
+            .expect_engine(Engine::Posix);
+    // A POSIX condition is a command list, which native cannot read as its
+    // expression: the failure still belongs to the POSIX construct.
+    unclosed_while_read_names_the_missing_done:
+        Case::native("while read l; do echo $l", "", 1)
+            .engines(&[Engine::Auto])
+            .expect_diagnostic()
+            .expect_engine(Engine::Posix);
+    // The same inputs on the POSIX frontend are POSIX syntax errors: status
+    // 2 and a diagnostic, as the reference shells report them.
+    unclosed_for_loop_is_a_posix_syntax_error:
+        Case::posix("for i in 1 2 3; do echo $i").engines(&[Engine::Posix]);
+    unclosed_if_is_a_posix_syntax_error:
+        Case::posix("if true; then echo hi").engines(&[Engine::Posix]);
+    // A native loop that is merely missing its `}` must keep the native
+    // error: the POSIX scanner sees an open `for` in the prefix, and the
+    // router must not claim it for POSIX.
+    unclosed_native_for_loop_stays_native:
+        Case::native("for i in [1, 2] { echo $i", "", 1)
+            .engines(&[Engine::Native, Engine::Auto])
+            .expect_diagnostic()
+            .expect_engine(Engine::Native);
+
+    // A `;` with no statement on one side separates nothing. The POSIX
+    // frontend refuses it with a POSIX syntax status, as bash and dash do;
+    // native reports its own parse error (status 1), and auto mode keeps the
+    // native error because the input is not POSIX syntax either.
+    empty_statement_is_a_posix_syntax_error:
+        Case::posix("echo hi; ; echo bye").engines(&[Engine::Posix]);
+    empty_statement_is_a_native_parse_error:
+        Case::native("echo hi; ; echo bye", "", 1)
+            .engines(&[Engine::Native, Engine::Auto])
+            .expect_diagnostic();
 }

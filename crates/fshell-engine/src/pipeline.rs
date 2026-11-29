@@ -3801,6 +3801,7 @@ async fn run_script_inner(
     let mut parser = Parser::new(input).with_source(std::sync::Arc::clone(&source));
     let parsed = parser.parse_statements();
     let native_intent = parser.saw_native_construct();
+    let posix_intent = parser.saw_posix_construct();
 
     if mode == crate::frontend::InterpMode::Native {
         crate::frontend::trace_engine("native", crate::frontend::reason::EXPLICIT_NATIVE);
@@ -3843,9 +3844,25 @@ async fn run_script_inner(
         return crate::frontend::run_posix(source, env).await;
     }
 
+    // Native rejected POSIX syntax and the input stops before the construct
+    // closes. The POSIX parser owns that error and names the keyword the
+    // input is missing; native's "not native syntax" would tell a writer to
+    // rewrite a loop they only left open.
+    if parsed.is_err()
+        && posix_intent
+        && let Some(diagnostic) = crate::frontend::posix_incomplete_diagnostic(&source)
+    {
+        crate::frontend::trace_engine("posix", crate::frontend::reason::POSIX_INCOMPLETE);
+        return Err(diagnostic);
+    }
+
     // Not valid shell and no native marker: the native grammar owns constructs
-    // such as `for x in [1, 2] { ... }`.
-    let stmts = parsed.map_err(EngineError::from)?;
+    // such as `for x in [1, 2] { ... }`. A failed parse is native's error, and
+    // the decision is recorded so routing stays observable when it fails.
+    let stmts = parsed.map_err(|error| {
+        crate::frontend::trace_engine("native", crate::frontend::reason::NATIVE_SYNTAX);
+        EngineError::from(error)
+    })?;
     crate::frontend::trace_engine("native", crate::frontend::reason::NATIVE_SYNTAX);
     run_native_statements(&stmts, input, env).await
 }

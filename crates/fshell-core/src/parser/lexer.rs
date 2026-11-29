@@ -32,6 +32,7 @@ impl Parser {
             pending_heredocs: Vec::new(),
             heredoc_bodies: Vec::new(),
             saw_native_construct: false,
+            saw_posix_construct: false,
             source: None,
             syntax: None,
         }
@@ -123,23 +124,52 @@ impl Parser {
         self.saw_native_construct
     }
 
-    /// Whether the rest of the current line contains the POSIX `do` keyword
-    /// before any native block opener.
+    /// Whether the parse rejected POSIX syntax.
     ///
-    /// A POSIX `for` list (`for i in 1 2; do …`) is not a native iterable, so
-    /// the iterable parser fails before the `{` check. This lookahead lets the
-    /// loop parser name the POSIX shape instead of reporting a malformed list.
-    pub(crate) fn line_has_posix_do(&self, from: usize) -> bool {
-        let mut p = from;
-        while p < self.input.len() && !matches!(self.input[p], '\n' | '\r') {
-            if self.input[p] == '{' {
-                return false;
+    /// The engine router uses this to tell a failure the POSIX parser owns
+    /// from a native one: an incomplete POSIX construct is reported by the
+    /// POSIX parser, which can name the keyword the input is missing.
+    pub fn saw_posix_construct(&self) -> bool {
+        self.saw_posix_construct
+    }
+
+    /// Whether `keyword` follows from `from` as a POSIX continuation, before
+    /// any native block opener.
+    ///
+    /// A POSIX `for` list (`for i in 1 2; do …`) is not a native iterable,
+    /// and a POSIX `if`/`while` condition is a shell command list where native
+    /// expects an expression, so the parser fails before the `{` check. This
+    /// lookahead lets it name the POSIX shape instead of reporting a malformed
+    /// condition. POSIX puts the keyword after a command-list separator, so a
+    /// bare word `do` in an expression is not a continuation; a `{` first
+    /// means the keyword would be inside a native block.
+    pub(crate) fn posix_keyword_follows(&self, from: usize, keyword: &str) -> bool {
+        let separator = |c: &char| c.is_whitespace() || *c == ';';
+        let mut after_separator = false;
+        let mut start = from;
+        while start < self.input.len() {
+            match self.input[start] {
+                '{' => return false,
+                ';' | '\n' | '\r' => {
+                    after_separator = true;
+                    start += 1;
+                }
+                c if separator(&c) => start += 1,
+                _ => {
+                    let end = self.input[start..]
+                        .iter()
+                        .position(|c| separator(c) || *c == '{')
+                        .map_or(self.input.len(), |len| start + len);
+                    if after_separator && self.input[start..end].iter().copied().eq(keyword.chars())
+                    {
+                        return true;
+                    }
+                    after_separator = false;
+                    start = end;
+                }
             }
-            p += 1;
         }
-        let line: String = self.input[from..p].iter().collect();
-        line.split(|c: char| c.is_whitespace() || c == ';')
-            .any(|word| word == "do")
+        false
     }
 
     /// Whether the cursor sits on a POSIX control-flow continuation
