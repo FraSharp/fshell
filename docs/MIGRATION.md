@@ -32,7 +32,7 @@ traditional shells treat all command I/O as flat, untyped byte streams. getting 
 in fshell:
 - **commands yield structured records**: `ps` and `ls` return streams of typed `Val::Map` objects (`pid: Int`, `size: Int`, `modified: DateTime`).
 - **pipeline stages are language keywords**: `filter`, `map`, `sort`, `count`, and `limit` execute in-process without spawning external subprocesses.
-- **polyglot posix engine**: you do not need to rewrite existing Bash scripts or virtualenv hooks — run them unchanged via `sh { ... }`, `source --bash`, `--posix`, or a POSIX shebang. a script or `-c` runs shell syntax on the POSIX engine, so its word rules match the shell. a line typed at the prompt runs natively first, keeping fsh's in-process commands and typed values.
+- **polyglot posix engine**: you do not need to rewrite existing Bash scripts or virtualenv hooks — run them unchanged via `sh { ... }`, `source --bash`, `--posix`, or a POSIX shebang. routing is decided for the whole input: a script or `-c` runs on the POSIX engine when all of it is shell syntax and nothing in it is native-only. one native-only construct (`let`, `fn`, `match`, `sh { ... }`, or a command only fsh provides) makes the entire input native, so `let x = 1; for i in 1 2; do echo $i; done` is a parse error rather than a native line followed by a POSIX loop; wrap the shell part in `sh { ... }` to mix the two: `let x = 1; sh { for i in 1 2; do echo "$i"; done }`. a line typed at the prompt runs natively first, keeping fsh's in-process commands and typed values.
 
 ---
 
@@ -213,7 +213,8 @@ done
 
 fshell:
 ```fsh
-for file in *.log {
+let logs = $| ff --depth 1 --paths name = "*.log" |
+for file in $logs {
     echo "compressing {file}"
     gzip "{file}"
 }
