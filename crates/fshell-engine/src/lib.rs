@@ -2097,19 +2097,21 @@ impl Env {
 
         let is_trusted = IS_TRUSTED_CONTEXT.try_with(|t| *t).unwrap_or(false);
 
+        // The deny list wins over every grant: no mode, trust or answer at a
+        // prompt lifts it.
+        if self
+            .caps
+            .caps
+            .read()
+            .is_denied(&action.to_resource_handle())
+        {
+            return Err(action.denied(cmd_name, Some("the session's deny list includes it")));
+        }
+
         // A sealed registry admits only what it holds: neither trust nor an
         // answer at a prompt extends it.
         if (is_trusted && !sealed) || !strict_mode {
             // Non-strict mode or trusted context: auto-grant silently, audit trail only
-            // But check deny list first — never auto-grant a denied capability
-            {
-                let caps = self.caps.caps.read();
-                if caps.is_denied(&action.to_resource_handle()) {
-                    return Err(
-                        action.denied(cmd_name, Some("the session's deny list includes it"))
-                    );
-                }
-            }
             self.log_audit(format!("{} -> AUTO_GRANTED", audit_msg));
             return Ok(());
         }

@@ -430,6 +430,23 @@ fn a_denied_capability_is_reported_with_the_action_it_refused() {
     assert_eq!(diagnostic.help(), None);
 }
 
+/// Strict mode reaches the deny list before any grant path, so the refusal is
+/// the deny list's and never offers a grant it would not honour.
+#[test]
+fn a_strict_session_refuses_a_denied_capability_before_any_grant() {
+    let env = strict_environment();
+    env.caps.caps.write().deny(ResourceHandle::ProcessSpawn);
+    let diagnostic = env
+        .enforce_capability("ls", fshell_engine::CapAction::ProcessSpawn)
+        .expect_err("a denied capability is refused under --strict")
+        .diagnostic();
+    assert_eq!(
+        diagnostic.message(),
+        "capability denied: ls may not start processes: the session's deny list includes it"
+    );
+    assert_eq!(diagnostic.help(), None);
+}
+
 #[tokio::test]
 async fn a_constructor_expands_a_named_users_home() {
     let env = strict_environment();
