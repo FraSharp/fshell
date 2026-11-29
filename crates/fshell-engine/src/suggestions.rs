@@ -3,6 +3,8 @@
 
 use crate::{Env, PATH_CACHE, resolve_config_dir};
 use fshell_core::Val;
+use fshell_core::diagnostic::Diagnostic;
+use fshell_core::span::Span;
 use sha2::{Digest, Sha256};
 
 /// The largest edit distance a suggestion may be from what was typed.
@@ -209,6 +211,53 @@ pub fn get_suggested_command(name: &str, env: &Env, env_path: Option<&str>) -> O
     }
     // A word the shell could not run is never its own correction.
     best_cmd.filter(|candidate| candidate != name)
+}
+
+/// The correction "did you mean" offers for a word the shell could not run.
+///
+/// Nothing when the user turned suggestions off, when the word is a path (a
+/// path is a location, not a typo), or when no name is near enough.
+pub(crate) fn suggested_command(env: &Env, name: &str) -> Option<String> {
+    if !env.options.read().did_you_mean || name.contains('/') {
+        return None;
+    }
+    get_suggested_command(name, env, shell_path(env).as_deref())
+}
+
+/// `diagnostic` offering `correction`, in the words every report words it.
+pub(crate) fn with_correction(diagnostic: Diagnostic, correction: Option<&str>) -> Diagnostic {
+    match correction {
+        Some(correction) => diagnostic.with_suggestion(format!("`{correction}`")),
+        None => diagnostic,
+    }
+}
+
+/// The diagnostic for a command that names nothing runnable, carrying the
+/// correction "did you mean" offers when there is one.
+///
+/// Every site that reports an unknown command starts here, so the correction
+/// cannot be left out of one path.
+pub fn command_not_found(name: &str, env: &Env, span: Option<Span>) -> Diagnostic {
+    with_correction(
+        Diagnostic::command_not_found(name, span),
+        suggested_command(env, name).as_deref(),
+    )
+}
+
+/// The PATH a candidate search reads: the variable's value whether or not it
+/// is exported, as command dispatch reads it.
+fn shell_path(env: &Env) -> Option<String> {
+    let vars = env.vars.read();
+    if let Some(Val::String(path)) = vars.get("PATH") {
+        return Some(path.clone());
+    }
+    match vars.get("env") {
+        Some(Val::Map(map)) => match map.get(&ustr::ustr("PATH")) {
+            Some(Val::String(path)) => Some(path.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Whether the trust profile records `content` as the trusted text of the

@@ -4,7 +4,7 @@
 //! One sink per destination.
 
 use crate::context::{Destination, RenderContext, RenderFormat, RenderSettings};
-use fshell_core::diagnostic::{Diagnostic, PolicyLookup, PosixPresentation, RetiredCode};
+use fshell_core::diagnostic::{Diagnostic, PolicyLookup, PosixPresentation, RetiredCode, Severity};
 
 /// The renderer for one destination.
 ///
@@ -81,14 +81,7 @@ impl Sink {
             // trailing line: composing it again would append a bare second
             // line after the object and break NDJSON.
             RenderFormat::Json => return Some(crate::json::render(diag, policy)),
-            RenderFormat::Posix => match diag.code().posix_presentation() {
-                PosixPresentation::Exact => diag.message().to_string(),
-                PosixPresentation::Plain => format!("fsh: {}", diag.message()),
-                PosixPresentation::Located => located(diag),
-                PosixPresentation::Native => {
-                    crate::human::render(diag, effective.severity, self.context, policy)
-                }
-            },
+            RenderFormat::Posix => posix(diag, effective.severity, self.context, policy),
             // A context resolved from `Auto` never keeps it; a context built
             // for a caller's own surface is written compactly.
             RenderFormat::Auto => {
@@ -97,6 +90,34 @@ impl Sink {
         };
         Some(with_trailing_line(diag, &text))
     }
+}
+
+/// POSIX shell text: no code, no frame.
+///
+/// A suggestion the shell has for the word follows the line it corrects, in
+/// the words every format writes it: POSIX has no such notion, but a person
+/// typing at the shell still gets the correction. A code POSIX has no notion
+/// of keeps the rich report, which already carries its suggestions.
+fn posix(
+    diag: &Diagnostic,
+    severity: Severity,
+    context: RenderContext,
+    policy: &dyn PolicyLookup,
+) -> String {
+    let presentation = diag.code().posix_presentation();
+    let mut text = match presentation {
+        PosixPresentation::Exact => diag.message().to_string(),
+        PosixPresentation::Plain => format!("fsh: {}", diag.message()),
+        PosixPresentation::Located => located(diag),
+        PosixPresentation::Native => return crate::human::render(diag, severity, context, policy),
+    };
+    if !diag.suggestions().is_empty() {
+        text.push_str(&format!(
+            "\nhelp: did you mean {}?",
+            diag.suggestions().join(", ")
+        ));
+    }
+    text
 }
 
 /// `report` without its trailing newlines, then the diagnostic's own trailing

@@ -652,7 +652,7 @@ pub fn exec_external(
     let error = cmd.exec();
     Err(match error.raw_os_error() {
         Some(libc::ENOENT) => {
-            let not_found = Diagnostic::command_not_found(name, span.clone());
+            let not_found = fshell_engine::command_not_found(name, env, span.clone());
             match lookup_cached(name) {
                 Some(install) => not_found.with_help(format!("install it with `{install}`")),
                 None => not_found,
@@ -985,6 +985,7 @@ pub async fn run_external(
                         .with_note(format!("`{name}` is a size unit, read here as a command because of the space before it"))
                         .with_fix_text(format!("write the size without a space: `100{name}`")));
                 }
+                let not_found = fshell_engine::command_not_found(name, env, span.clone());
                 let cache_start = std::time::Instant::now();
                 if let Some(suggestion) = lookup_cached(name) {
                     if cnf_debug {
@@ -996,8 +997,7 @@ pub async fn run_external(
                             cache_start.elapsed()
                         );
                     }
-                    return Err(Diagnostic::command_not_found(name, span)
-                        .with_help(format!("install it with `{suggestion}`")));
+                    return Err(not_found.with_help(format!("install it with `{suggestion}`")));
                 }
                 if cnf_debug {
                     eprintln!(
@@ -1017,7 +1017,7 @@ pub async fn run_external(
                         total_elapsed
                     );
                 }
-                return Err(Diagnostic::command_not_found(name, span));
+                return Err(not_found);
             }
             return Err(Diagnostic::for_code(
                 ErrorCode::CommandNotExecutable,

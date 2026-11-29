@@ -189,7 +189,7 @@ An arithmetic operation resulted in an integer or float overflow.
 - aliases: none
 - related: `FSH-EXEC-006`
 
-The specified command, builtin, or alias could not be found.
+The specified command, builtin, or alias could not be found. The report names the nearest name in the shell when one is close enough; `--no-dym` or `unsetopt did_you_mean` turns the correction off.
 
 ## FSH-EXEC-002
 

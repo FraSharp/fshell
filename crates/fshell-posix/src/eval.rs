@@ -394,6 +394,14 @@ pub async fn run_trap_action(
     }
 }
 
+/// Write a diagnostic through the environment's standard error, wherever a
+/// redirection currently points it, as the configured format writes it.
+async fn report_diagnostic(env: &Env, diagnostic: &fshell_core::Diagnostic) {
+    if let Some(text) = env.posix_descriptor_text(diagnostic) {
+        report(env, &text).await;
+    }
+}
+
 /// Write a diagnostic line to the environment's standard error, wherever it
 /// currently points. A closed or broken stderr loses the message, as it would
 /// in any shell.
@@ -2774,7 +2782,12 @@ async fn eval_simple_command_inner(
                 let code = match handler(&args[0], argv[1..].to_vec(), env, None) {
                     Ok(()) => 0,
                     Err(error) => {
-                        report(env, &error.to_string()).await;
+                        // A correction rides on the report, not in its message.
+                        if error.suggestions().is_empty() {
+                            report(env, &error.to_string()).await;
+                        } else {
+                            report_diagnostic(env, &error).await;
+                        }
                         fshell_engine::exec_failure_status(&error)
                     }
                 };
@@ -3229,7 +3242,8 @@ async fn run_external_command(
         ) {
             Some(path) => path,
             None => {
-                report(env, &format!("{cmd_name}: command not found")).await;
+                let missing = fshell_engine::command_not_found(cmd_name, env, None);
+                report_diagnostic(env, &missing).await;
                 return Ok(127);
             }
         }
@@ -3258,8 +3272,12 @@ async fn run_external_command(
     match spawn_supervised(cmd, env, cmd_name, is_interactive).await {
         Ok(code) => Ok(code),
         Err(SpawnError::Launch(error)) => {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                let missing = fshell_engine::command_not_found(cmd_name, env, None);
+                report_diagnostic(env, &missing).await;
+                return Ok(127);
+            }
             let (code, reason) = match error.kind() {
-                std::io::ErrorKind::NotFound => (127, "command not found".to_string()),
                 std::io::ErrorKind::PermissionDenied => (126, "Permission denied".to_string()),
                 _ => (126, fshell_core::diagnostic::os_message(&error)),
             };

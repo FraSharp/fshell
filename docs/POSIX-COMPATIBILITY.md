@@ -151,6 +151,7 @@ fsh --posix -c 'for i in 1 2 3; do echo "item: $i"; done'
 fsh --posix deploy.sh arg1 arg2
 ```
 
+a command the engine cannot run keeps POSIX wording — `NAME: command not found`, or `PATH: No such file or directory` for a path — and exits 127. when `did_you_mean` is on and a name in the shell is near enough, the correction follows on a line of its own — ``help: did you mean `echo`?`` — and `--no-dym` silences it. the wording itself is unchanged either way.
 
 ### auto mode (default)
 

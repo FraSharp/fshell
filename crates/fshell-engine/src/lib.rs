@@ -1856,18 +1856,46 @@ impl Env {
     /// Write a POSIX-frontend failure to the shell's own stderr: POSIX text,
     /// unless the user chose a format explicitly.
     pub fn render_posix_diagnostic(&self, diagnostic: &Diagnostic) {
+        if let Some(rendered) =
+            self.posix_diagnostic_text(diagnostic, fshell_render::Destination::Stderr)
+        {
+            write_stderr_stream(&rendered);
+        }
+    }
+
+    /// The text a POSIX report writes through the shell's own descriptor 2,
+    /// for a caller that reports to a redirection rather than the process's
+    /// stderr. The destination follows where that descriptor points, so a file
+    /// carries no escapes.
+    pub fn posix_descriptor_text(&self, diagnostic: &Diagnostic) -> Option<String> {
+        use fshell_render::Destination;
+        let destination = match self.descriptor(2) {
+            Some(crate::descriptors::Descriptor::Process(2)) => Destination::Stderr,
+            Some(crate::descriptors::Descriptor::Process(1)) => Destination::Stdout,
+            Some(_) => Destination::File,
+            None => Destination::Null,
+        };
+        self.posix_diagnostic_text(diagnostic, destination)
+    }
+
+    fn posix_diagnostic_text(
+        &self,
+        diagnostic: &Diagnostic,
+        destination: fshell_render::Destination,
+    ) -> Option<String> {
         let configured = self.render_settings();
         let format = match configured.format {
             fshell_render::RenderFormat::Auto => fshell_render::RenderFormat::Posix,
             explicit => explicit,
         };
-        self.render_with(
-            diagnostic,
+        fshell_render::Sink::new(
+            destination,
             fshell_render::RenderSettings {
                 format,
                 ..configured
             },
-        );
+        )
+        .render(diagnostic, self)
     }
 
     fn render_with(&self, diagnostic: &Diagnostic, settings: fshell_render::RenderSettings) {
@@ -4081,7 +4109,9 @@ pub use pipeline::{
     collect_pipeline, execute_pipeline, populate_env_from_host, run_script, run_script_named,
     run_statements, spawn_pipeline_stream,
 };
-pub use suggestions::{get_suggested_command, is_script_trusted, parse_json_value};
+pub use suggestions::{
+    command_not_found, get_suggested_command, is_script_trusted, parse_json_value,
+};
 
 pub(crate) use eval::{
     PATH_CACHE, expand_alias_with_args, render_bar_chart, render_table, run_boundary_operator,

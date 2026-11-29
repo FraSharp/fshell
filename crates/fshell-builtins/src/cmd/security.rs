@@ -482,7 +482,7 @@ pub async fn strict_builtin(
             )
         })?
     } else {
-        Err(Diagnostic::command_not_found(&name, span))
+        Err(fshell_engine::command_not_found(&name, &env, span))
     };
 
     env.caps

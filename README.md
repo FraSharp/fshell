@@ -190,7 +190,7 @@ the keybindings and widgets are documented in [docs/WIDGETS.md](docs/WIDGETS.md)
 
 ### did you mean
 
-in the interactive shell, a mistyped command is reported like any other failure, and the correction can be edited straight away:
+a mistyped command is reported like any other failure, and the correction is named wherever the report is written — a script, `fsh -c` or the prompt. in the interactive shell it can also be edited straight away:
 
 ```console
 $ gti status

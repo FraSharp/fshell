@@ -12,6 +12,7 @@ mod builtin_validation;
 mod capability_enforcement;
 mod cli_execution;
 mod command_examples;
+mod command_not_found;
 mod compatibility_agent_commands;
 mod compatibility_composition;
 mod compatibility_dispatch;

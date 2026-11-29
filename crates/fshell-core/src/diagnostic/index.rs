@@ -130,7 +130,7 @@ define_codes! {
     aliases: [], related: [DivisionByZero];
 
     CommandNotFound, "FSH-EXEC-001", "CommandNotFound", "execution",
-    Error, (command(127)), "The specified command, builtin, or alias could not be found.",
+    Error, (command(127)), "The specified command, builtin, or alias could not be found. The report names the nearest name in the shell when one is close enough; `--no-dym` or `unsetopt did_you_mean` turns the correction off.",
     aliases: [], related: [CommandNotExecutable];
 
     RuntimeError, "FSH-EXEC-002", "RuntimeError", "execution",
@@ -528,7 +528,8 @@ impl Code {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PosixPresentation {
     /// The message is the POSIX layer's own wording and is written verbatim:
-    /// the compatibility corpus pins these bytes.
+    /// the compatibility corpus pins these bytes. A suggestion "did you mean"
+    /// made follows it on a line of its own.
     Exact,
     /// A diagnostic from another layer: its message is written without a code
     /// or frame, after the shell's name.

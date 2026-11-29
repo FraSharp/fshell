@@ -5,12 +5,12 @@ use crate::Flow;
 use crate::eval::{
     decode_yaml_documents, json_value_to_val, run_document_boundary, stmt_label, val_to_json_value,
 };
+use crate::suggestions::{suggested_command, with_correction};
 use crate::{
     CapAction, ControlPayload, EngineError, Env, ExprOutcome, LocalScope, PendingSuggestion,
     PipeSender, PipeStream, PipelinePayload, StderrPayload, SuggestionMode, cmp_vals, eval_expr,
-    eval_expr_flow, eval_stmt, expand_alias_with_args, get_suggested_command,
-    pipeline_channel_size, render_bar_chart, render_table, run_boundary_operator,
-    table_width_bound,
+    eval_expr_flow, eval_stmt, expand_alias_with_args, pipeline_channel_size, render_bar_chart,
+    render_table, run_boundary_operator, table_width_bound,
 };
 use fshell_core::diagnostic::Diagnostic;
 use fshell_core::lock::RwLock;
@@ -2015,31 +2015,6 @@ async fn execute_pipeline_inner(
                         let raw_args = expand_command_args(&args, &env_clone).await?;
                         let cnf_debug = std::env::var("FSH_CNF_DEBUG").as_deref() == Ok("1");
                         if is_interactive && env_clone.options.read().did_you_mean {
-                            let env_path = Some(env_clone.vars.read()).and_then(|vars| {
-                                vars.get("PATH")
-                                    .and_then(|pv| {
-                                        if let Val::String(s) = pv {
-                                            Some(s.clone())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .or_else(|| {
-                                        vars.get("env").and_then(|v| {
-                                            if let Val::Map(map) = v {
-                                                map.get(&ustr("PATH")).and_then(|pv| {
-                                                    if let Val::String(s) = pv {
-                                                        Some(s.clone())
-                                                    } else {
-                                                        None
-                                                    }
-                                                })
-                                            } else {
-                                                None
-                                            }
-                                        })
-                                    })
-                            });
                             let dym_start = std::time::Instant::now();
                             let is_valid = resolves_to_command(&env_clone, &name);
                             if cnf_debug {
@@ -2052,17 +2027,15 @@ async fn execute_pipeline_inner(
                                 );
                             }
 
-                            if !is_valid
-                                && let Some(corr) =
-                                    get_suggested_command(&name, &env_clone, env_path.as_deref())
-                            {
+                            if !is_valid && let Some(corr) = suggested_command(&env_clone, &name) {
                                 use std::io::Write;
                                 let arg_strs: Vec<String> =
                                     raw_args.iter().map(|v| v.to_text()).collect();
                                 let command_line = quoted_command_line(&corr, &arg_strs);
-                                let diagnostic =
-                                    Diagnostic::command_not_found(&name, Some(span.clone()))
-                                        .with_suggestion(format!("`{corr}`"));
+                                let diagnostic = with_correction(
+                                    Diagnostic::command_not_found(&name, Some(span.clone())),
+                                    Some(&corr),
+                                );
                                 // A policy that allows the code, or a `try --status`
                                 // that catches command failures, owns the report.
                                 let silent = env_clone.classify(&diagnostic).suppressed
@@ -2552,7 +2525,11 @@ async fn execute_pipeline_inner(
                                 restore_inline_env(&env_clone, saved_env_values, saved_top_values);
                             });
                         } else {
-                            return Err(Diagnostic::command_not_found(&name, Some(span.clone())));
+                            return Err(crate::command_not_found(
+                                &name,
+                                &env_clone,
+                                Some(span.clone()),
+                            ));
                         }
                     }
                 }

@@ -386,7 +386,7 @@ the runtime engine. implements `eval_stmt`/`eval_expr` returning `Result<Flow, D
 registers the shell's built-in commands: navigation and listing, the record queries (`ls`, `ps`, `du`, `df`, `git`, `history`, `doctor`), the structured text tools (`json`, `csv`, `diff`, `string`), and the capability, sandbox and replace commands. a builtin registered with a `CommandSpec` (`fshell_engine::command`) has its arguments parsed by the spec's signature before its handler runs, and the same spec is its help and its contract.
 
 ### fshell-bridge
-handles external subprocess execution, process IO pipes, argument globbing, and the "install it with ..." lookup for a program `PATH` lacks; the "did you mean?" ranking lives in `crates/fshell-engine/src/suggestions.rs` and the prompt that uses it in the engine's pipeline.
+handles external subprocess execution, process IO pipes, argument globbing, and the "install it with ..." lookup for a program `PATH` lacks. the "did you mean?" ranking lives in `crates/fshell-engine/src/suggestions.rs`, whose command-not-found constructor attaches the correction to every report of a missing command; the engine's pipeline decides what the interactive shell does with it.
 
 ### fshell-posix
 contains the POSIX grammar lexer, parser, and interpreter that operates directly on `fshell_engine::Env`.
