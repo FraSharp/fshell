@@ -422,7 +422,7 @@ all standard POSIX control structures execute natively:
 | signal traps (`trap`) | yes | yes | shared with the native engine; actions run between commands |
 | virtualenv activation (`source activate`) | n/a | yes | verified full compatibility |
 | process substitution `<(cmd)` | no | yes | not supported |
-| arrays (`arr=(a b c)`) | no | yes | not supported |
+| arrays (`arr=(a b c)`) | no | yes | indexed arrays in-process: assignment, `arr+=(…)`, `${arr[i]}`, `${#arr[@]}`, `${arr[@]:start:length}` and iteration over `"${arr[@]}"`; associative arrays (`declare -A`) are not supported |
 | `umask` | yes | yes | query and set |
 | `alias` / `unalias` | yes | yes | in-process (registered on the fsh alias table) |
 | `ulimit` | yes | yes | query/set (`-f`, `-n`, `-c`, `-s`, `-v`) |

@@ -189,6 +189,20 @@ printf '%s %s %s\n' "$(kind main.rs)" "$(kind tool.py)" "$(kind notes.pdf)""##,
 printf '%s %s\n' "${text/foo/qux}" "${text//foo/qux}""##,
     )
     .bash_only();
+    // Arrays are bash's, not POSIX's: assignment, append, indexing, length,
+    // a slice and iteration over every element.
+    indexed_arrays: Case::posix_only(
+        r##"values=(one two three)
+values+=(four)
+printf '%s|%s|%s\n' "${values[1]}" "${#values[@]}" "${values[*]:1:2}"
+values[0]=zero
+for value in "${values[@]}"
+do
+    printf '<%s>\n' "$value"
+done"##,
+    )
+    .bash_only()
+    .exact_stderr();
     // Parameter operators, loops of every kind, field splitting on a custom IFS and
     // the `test` operators in one `set -e` program.
     expansion_loops_and_field_splitting: Case::posix(
