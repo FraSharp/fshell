@@ -6,6 +6,7 @@
 //! Conforms to IEEE Std 1003.1 `type` utility specification.
 //! Reports how each argument would be interpreted if used as a command name.
 
+use super::invalid_option;
 use fshell_engine::Env;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
@@ -35,16 +36,20 @@ pub fn type_posix(
     let mut short_type = false;
     let mut path_only = false;
     let mut names = Vec::new();
+    let mut options = true;
     for argument in args {
         match argument.as_str() {
-            "-t" => short_type = true,
-            "-p" => path_only = true,
-            "-a" | "-P" => {}
-            "--" => {}
-            other if other.starts_with('-') && other.len() > 1 => {
-                return Err(format!("type: {other}: invalid option"));
+            "--" if options => options = false,
+            "-t" if options => short_type = true,
+            "-p" if options => path_only = true,
+            "-a" | "-P" if options => {}
+            other if options && other.starts_with('-') && other.len() > 1 => {
+                return Err(invalid_option("type", other).1);
             }
-            _ => names.push(argument.clone()),
+            _ => {
+                names.push(argument.clone());
+                options = false;
+            }
         }
     }
 

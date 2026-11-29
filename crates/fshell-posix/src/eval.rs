@@ -15,6 +15,7 @@ use crate::expand::{
     ExpansionConfig, expand_assignment_word, expand_word, expand_word_as_pattern, pattern_matches,
 };
 use crate::parser::ParsedScript;
+use crate::posix_builtins::test_builtin::{file_type_is, mode_is, path_access};
 use crate::redirect::Redirected;
 
 /// How the POSIX evaluator was invoked.
@@ -492,6 +493,19 @@ fn utility_status(env: &Env, fatal: bool, status: i32) -> Result<i32, PosixError
     }
 }
 
+/// Write a builtin's output and diagnostics, and settle on its status.
+async fn write_output(
+    env: &Env,
+    cmd_name: &str,
+    output: crate::posix_builtins::Output,
+) -> Result<i32, PosixError> {
+    let written = emit(env, cmd_name, &output.stdout).await?;
+    for diagnostic in &output.diagnostics {
+        report(env, diagnostic).await;
+    }
+    Ok(if written != 0 { written } else { output.status })
+}
+
 /// Report a utility error of a special built-in and return its status.
 async fn utility_error(
     env: &Env,
@@ -717,24 +731,6 @@ fn eval_extended_test(expr: &ExtendedTestExpr, env: &Env) -> Result<bool, Extend
             eval_binary_extended(op, &lv, &rv, env)
         }
     }
-}
-
-#[cfg(unix)]
-#[allow(clippy::unnecessary_cast)]
-fn file_type_is(path: &std::path::Path, kind: libc::mode_t) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path)
-        .map(|metadata| metadata.mode() & libc::S_IFMT as u32 == kind as u32)
-        .unwrap_or(false)
-}
-
-#[cfg(unix)]
-#[allow(clippy::unnecessary_cast)]
-fn mode_is(path: &std::path::Path, bit: libc::mode_t) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path)
-        .map(|metadata| metadata.mode() & bit as u32 != 0)
-        .unwrap_or(false)
 }
 
 fn eval_unary_extended(op: &brush_parser::ast::UnaryPredicate, val: &str, env: &Env) -> bool {
@@ -2584,7 +2580,7 @@ async fn eval_simple_command_inner(
                     return Ok(0);
                 }
                 crate::posix_builtins::command::CommandAction::Error(error) => {
-                    report(env, &format!("command: {error}")).await;
+                    report(env, &error).await;
                     return Ok(2);
                 }
                 crate::posix_builtins::command::CommandAction::Lookup {
@@ -2637,7 +2633,7 @@ async fn eval_simple_command_inner(
             } else {
                 args
             };
-            let code = match eval_test_args(test_args, env) {
+            let code = match crate::posix_builtins::test_builtin::eval_test_args(test_args, env) {
                 Ok(true) => 0,
                 Ok(false) => 1,
                 Err(error) => {
@@ -2825,81 +2821,24 @@ async fn eval_simple_command_inner(
             return Ok(code);
         }
         "umask" => {
-            match args.first() {
-                None => {
-                    // Reading the mask requires a set-then-restore round trip.
-                    let current = unsafe { libc::umask(0o022 as libc::mode_t) };
-                    unsafe { libc::umask(current) };
-                    let text = format!("{:04o}\n", current);
-                    let written = emit(env, cmd_name, &text).await?;
-                    return Ok(if written != 0 { written } else { 0 });
-                }
-                Some(mask_arg) => {
-                    let parsed = i32::from_str_radix(mask_arg.trim_start_matches('0'), 8)
-                        .or_else(|_| i32::from_str_radix(mask_arg, 8));
-                    match parsed {
-                        Ok(mask) => {
-                            unsafe { libc::umask(mask as libc::mode_t) };
-                            return Ok(0);
-                        }
-                        Err(_) => {
-                            report(env, &format!("umask: invalid mask: {mask_arg}")).await;
-                            return Ok(1);
-                        }
-                    }
-                }
-            }
+            return write_output(
+                env,
+                cmd_name,
+                crate::posix_builtins::umask::umask_posix(args),
+            )
+            .await;
         }
         "alias" => {
-            // `alias` / `alias -p` lists all; `alias name` prints one;
-            // `alias name=value` defines one. A `name=value` argument is parsed
-            // as a prefix assignment, so pull definitions from there too.
-            for (name, value) in prefix_assignments {
-                env.register_alias(name, value);
-            }
-            let defines = !prefix_assignments.is_empty() || args.iter().any(|a| a.contains('='));
-            let list_all = !defines && (args.is_empty() || args.iter().all(|a| a == "-p"));
-            if list_all {
-                let mut out = String::new();
-                for (name, expansion) in env.get_all_aliases() {
-                    out.push_str(&format!("alias {name}='{expansion}'\n"));
-                }
-                let written = emit(env, cmd_name, &out).await?;
-                return Ok(if written != 0 { written } else { 0 });
-            }
-            let mut listed = String::new();
-            let mut status = 0;
-            for arg in args {
-                if let Some((name, value)) = arg.split_once('=') {
-                    env.register_alias(name, value);
-                } else if let Some(expansion) = env.get_alias(arg) {
-                    listed.push_str(&format!("alias {arg}='{expansion}'\n"));
-                } else {
-                    report(env, &format!("alias: {arg}: not found")).await;
-                    status = 1;
-                }
-            }
-            if listed.is_empty() {
-                return Ok(status);
-            }
-            let written = emit(env, cmd_name, &listed).await?;
-            return Ok(if written != 0 { written } else { status });
+            let output = crate::posix_builtins::alias::alias_posix(args, prefix_assignments, env);
+            return write_output(env, cmd_name, output).await;
         }
         "unalias" => {
-            if args.iter().any(|a| a == "-a") {
-                for (name, _) in env.get_all_aliases() {
-                    env.remove_alias(&name);
-                }
-                return Ok(0);
-            }
-            let mut status = 0;
-            for arg in args {
-                if env.remove_alias(arg).is_none() {
-                    report(env, &format!("unalias: {arg}: not found")).await;
-                    status = 1;
-                }
-            }
-            return Ok(status);
+            return write_output(
+                env,
+                cmd_name,
+                crate::posix_builtins::unalias::unalias_posix(args, env),
+            )
+            .await;
         }
         "ulimit" => {
             // Report or set a soft resource limit. -n files, -c core, -s stack,
@@ -2969,12 +2908,8 @@ async fn eval_simple_command_inner(
             return Ok(0);
         }
         "hash" => {
-            // hash -r clears the command hash table (= PATH cache) so mutated
-            // PATH is respected. venv activate/deactivate rely on this.
-            if args.iter().any(|a| a == "-r") {
-                fshell_engine::invalidate_path_cache();
-            }
-            return Ok(0);
+            return write_output(env, cmd_name, crate::posix_builtins::hash::hash_posix(args))
+                .await;
         }
         "dot" | "." | "source" => {
             let Some(path) = args.first() else {
@@ -3572,142 +3507,6 @@ async fn run_child_shell(
         })),
         Err(SpawnError::Shell(error)) => Err(error),
     }
-}
-
-fn eval_test_args(args: &[String], env: &Env) -> Result<bool, String> {
-    let clean_args: &[String] = if let Some(last) = args.last()
-        && last == "]"
-    {
-        &args[..args.len() - 1]
-    } else {
-        args
-    };
-
-    match clean_args.len() {
-        0 => Ok(false),
-        1 => Ok(!clean_args[0].is_empty()),
-        2 => {
-            if clean_args[0] == "!" {
-                Ok(clean_args[1].is_empty())
-            } else {
-                Ok(eval_unary_primary(&clean_args[0], &clean_args[1], env))
-            }
-        }
-        3 => {
-            if is_binary_primary(&clean_args[1]) {
-                eval_binary_primary(&clean_args[0], &clean_args[1], &clean_args[2], env)
-            } else if clean_args[0] == "!" {
-                Ok(!eval_test_args(&clean_args[1..], env)?)
-            } else if clean_args[0] == "(" && clean_args[2] == ")" {
-                Ok(!clean_args[1].is_empty())
-            } else {
-                Ok(false)
-            }
-        }
-        4 => {
-            if clean_args[0] == "!" {
-                Ok(!eval_test_args(&clean_args[1..], env)?)
-            } else if clean_args[0] == "(" && clean_args[3] == ")" {
-                eval_test_args(&clean_args[1..3], env)
-            } else {
-                match brush_parser::test_command::parse(clean_args) {
-                    Ok(expr) => crate::posix_builtins::test_builtin::eval_test_expr(&expr, env),
-                    Err(error) => Err(format!("invalid test expression: {error}")),
-                }
-            }
-        }
-        _ => match brush_parser::test_command::parse(clean_args) {
-            Ok(expr) => crate::posix_builtins::test_builtin::eval_test_expr(&expr, env),
-            Err(error) => Err(format!("invalid test expression: {error}")),
-        },
-    }
-}
-
-fn is_binary_primary(op: &str) -> bool {
-    matches!(
-        op,
-        "=" | "=="
-            | "!="
-            | "<"
-            | ">"
-            | "-eq"
-            | "-ne"
-            | "-lt"
-            | "-le"
-            | "-gt"
-            | "-ge"
-            | "-nt"
-            | "-ot"
-            | "-ef"
-    )
-}
-
-fn path_access(path: &std::path::Path, mode: libc::c_int) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let c_path = match std::ffi::CString::new(path.as_os_str().as_bytes()) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    // SAFETY: c_path is a valid null-terminated string; access only queries permissions.
-    unsafe { libc::access(c_path.as_ptr(), mode) == 0 }
-}
-
-fn eval_unary_primary(op: &str, val: &str, env: &Env) -> bool {
-    let path = || env.resolve_path(val);
-    match op {
-        "-n" => !val.is_empty(),
-        "-z" => val.is_empty(),
-        "-e" | "-a" => path().exists(),
-        "-f" => path().is_file(),
-        "-d" => path().is_dir(),
-        "-r" => path_access(&path(), libc::R_OK),
-        "-w" => path_access(&path(), libc::W_OK),
-        "-x" => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(path())
-                    .map(|m| m.permissions().mode() & 0o111 != 0)
-                    .unwrap_or(false)
-            }
-            #[cfg(not(unix))]
-            {
-                false
-            }
-        }
-        "-s" => std::fs::metadata(path())
-            .map(|m| m.len() > 0)
-            .unwrap_or(false),
-        "-h" | "-L" => path().is_symlink(),
-        _ => false,
-    }
-}
-
-fn eval_binary_primary(left: &str, op: &str, right: &str, env: &Env) -> Result<bool, String> {
-    match op {
-        "=" | "==" => Ok(left == right),
-        "!=" => Ok(left != right),
-        "<" => Ok(left < right),
-        ">" => Ok(left > right),
-        "-eq" => Ok(parse_test_int(left)? == parse_test_int(right)?),
-        "-ne" => Ok(parse_test_int(left)? != parse_test_int(right)?),
-        "-lt" => Ok(parse_test_int(left)? < parse_test_int(right)?),
-        "-le" => Ok(parse_test_int(left)? <= parse_test_int(right)?),
-        "-gt" => Ok(parse_test_int(left)? > parse_test_int(right)?),
-        "-ge" => Ok(parse_test_int(left)? >= parse_test_int(right)?),
-        "-nt" | "-ot" | "-ef" => Ok(crate::posix_builtins::test_builtin::eval_file_binary(
-            op,
-            &env.resolve_path(left),
-            &env.resolve_path(right),
-        )),
-        _ => Ok(false),
-    }
-}
-
-fn parse_test_int(s: &str) -> Result<i64, String> {
-    s.trim()
-        .parse::<i64>()
-        .map_err(|_| format!("{}: integer expression expected", s.trim()))
 }
 
 #[cfg(test)]

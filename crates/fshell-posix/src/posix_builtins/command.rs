@@ -5,6 +5,7 @@
 
 use fshell_engine::Env;
 
+use super::invalid_option;
 use super::type_cmd::{CommandResolution, resolve_command};
 
 /// Search path for standard utilities, independent of the caller's PATH.
@@ -61,6 +62,9 @@ pub fn parse_command_args(args: &[String]) -> CommandAction {
         if flags.is_empty() {
             break;
         }
+        if flags.starts_with('-') {
+            return CommandAction::Error(invalid_option("command", arg).1);
+        }
 
         for flag in flags.chars() {
             match flag {
@@ -69,13 +73,13 @@ pub fn parse_command_args(args: &[String]) -> CommandAction {
                     let requested_verbose = flag == 'V';
                     if verbose.is_some_and(|existing| existing != requested_verbose) {
                         return CommandAction::Error(
-                            "-v and -V cannot be used together".to_string(),
+                            "command: -v and -V cannot be used together".to_string(),
                         );
                     }
                     verbose = Some(requested_verbose);
                 }
                 other => {
-                    return CommandAction::Error(format!("illegal option -- {other}"));
+                    return CommandAction::Error(invalid_option("command", &format!("-{other}")).1);
                 }
             }
         }

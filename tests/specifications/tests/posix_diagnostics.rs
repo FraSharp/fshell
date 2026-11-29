@@ -79,12 +79,21 @@ fn a_sourced_shell_file_names_itself_in_its_syntax_error() -> io::Result<()> {
 }
 
 #[test]
-fn an_unknown_cd_option_is_refused_and_named_as_typed() -> io::Result<()> {
+fn an_unknown_option_is_refused_and_named_as_typed() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     for (source, message) in [
         ("cd --frobnicate /", "cd: --frobnicate: invalid option\n"),
         ("cd -q /", "cd: -q: invalid option\n"),
         ("cd -Lq /", "cd: -q: invalid option\n"),
+        ("pwd -q", "pwd: -q: invalid option\n"),
+        ("pwd --frobnicate", "pwd: --frobnicate: invalid option\n"),
+        ("umask -Q", "umask: -Q: invalid option\n"),
+        ("alias -Q", "alias: -Q: invalid option\n"),
+        ("unalias -Q", "unalias: -Q: invalid option\n"),
+        ("hash -Q", "hash: -Q: invalid option\n"),
+        ("type -Q", "type: -Q: invalid option\n"),
+        ("command -Q", "command: -Q: invalid option\n"),
+        ("command --bad", "command: --bad: invalid option\n"),
     ] {
         let output = run(&fixture, &["--posix", "-c", source])?;
         assert_eq!(output.status.code(), Some(2), "{source}: {output:?}");

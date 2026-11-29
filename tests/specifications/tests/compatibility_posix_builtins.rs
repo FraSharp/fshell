@@ -69,6 +69,10 @@ printf '%b\n' 'hello\tworld'"##,
         r##"test "not-a-number" -eq 0
 echo $?"##,
     );
+    // Two operands are a unary primary and its operand, and `-Q` is no
+    // operator; one operand is a string, whatever it looks like.
+    test_refuses_an_unknown_unary_operator: Case::posix("test -Q x");
+    test_reads_a_lone_word_that_looks_like_an_option_as_a_string: Case::posix("test -Q");
     test_compares_modification_times_and_file_identity: Case::posix(
         r##": > older
 : > newer
@@ -110,6 +114,10 @@ type echo | grep -q builtin && echo builtin
 type if | grep -q keyword && echo keyword"##,
     )
     .exact_stderr();
+    // `--` ends the options, so the word after it is a name that resolves
+    // nowhere; a reference shell whose `type` takes no `--` cannot state this.
+    type_reads_a_word_after_double_dash_as_a_name: Case::posix("type -- -t")
+        .bash_posix_only();
     // Only the status is observed: a reference shell's listing format differs from
     // the other's.
     alias_defines_and_unalias_removes: Case::posix(
@@ -121,6 +129,8 @@ alias greet 2>/dev/null
 echo $?"##,
     )
     .exact_stderr();
+    // dash treats `-Q` as a name, so bash --posix alone states the status.
+    alias_refuses_an_unknown_option: Case::posix("alias -Q").bash_posix_only();
     // XCU 2.3.1: a definition takes effect for the lines read after it.
     alias_expands_a_command_word_on_later_lines: Case::posix(
         "alias greet='echo hi'\ngreet there",
@@ -204,6 +214,7 @@ unalias e
 e after 2>/dev/null
 echo "status: $?""##,
     );
+    unalias_refuses_an_unknown_option: Case::posix("unalias -Q");
     alias_applies_to_text_run_by_eval: Case::posix(
         "alias e='echo'\neval 'e via eval'",
     )
@@ -238,6 +249,7 @@ umask 077
 umask"##,
     )
     .exact_stderr();
+    umask_refuses_an_unknown_option: Case::posix("umask -Q");
     ulimit_reports_a_positive_open_file_limit: Case::posix(
         r##"n=$(ulimit -n)
 [ "$n" -gt 0 ] && echo positive"##,
@@ -280,6 +292,9 @@ command export FSH_COMMAND_DECL=$value
 printf '<%s>\n' "$FSH_COMMAND_DECL""##,
     )
     .exact_stderr();
+    // The option is named as typed, and an option word is refused, not taken
+    // for a command to run.
+    command_refuses_an_unknown_option: Case::posix("command --bad");
     negation_inverts_the_status: Case::posix(
         r##"! false; echo $?
 ! true; echo $?"##,
@@ -303,6 +318,13 @@ cd "$initial"
     // before it counts operands.
     cd_with_an_unknown_option_fails: Case::posix("cd -q; echo $?");
     cd_accepts_grouped_option_letters: Case::posix("cd -LP /; echo $?");
+    // `pwd` takes `-L` and `-P`, alone or grouped, and ignores operands.
+    pwd_ignores_operands: Case::posix(
+        r##"pwd foo
+pwd -- foo
+pwd --"##,
+    );
+    pwd_accepts_grouped_option_letters: Case::posix("pwd -LP");
     // `command` is an ordinary utility name here, so its arguments undergo
     // field splitting; the references disagree on this, and dash is the one
     // POSIX describes.
@@ -471,4 +493,9 @@ echo x | hash -r
 echo "piped: $?""##,
     )
     .expect_engine(Engine::Posix);
+    hash_refuses_an_unknown_option: Case::posix("hash -Q");
+    // dash looks only at the first option word, so bash --posix alone states
+    // the status of an unknown option after a valid one.
+    hash_refuses_an_unknown_option_after_a_valid_one: Case::posix("hash -r -Q")
+        .bash_posix_only();
 }
