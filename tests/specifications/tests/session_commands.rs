@@ -1,6 +1,8 @@
 //! The commands that inspect and adjust the running shell: `history` queries
 //! the ledger every invocation writes, `profile` measures it, `theme` and
-//! `prompt` change how it looks, and `session` names what it saves.
+//! `prompt` change how it looks, `session` names what it saves, and
+//! `reload --full` restarts it unless a job the shell still owns would be
+//! left behind.
 
 use fshell_specifications::shell_executable;
 use fshell_test_support::fixture::ShellFixture;
@@ -169,5 +171,47 @@ fn session_save_names_this_session() -> io::Result<()> {
         "session save work; echo $FSH_SESSION_NAME",
         "work\n",
     )?;
+    fixture.close()
+}
+
+/// Replacing the process image would orphan a job the shell still owns, so
+/// `reload --full` refuses, names the job and asks nothing; the job is left
+/// for the script to end.
+#[test]
+fn reload_full_refuses_while_a_job_is_running() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = run(
+        &fixture,
+        "sleep 30 >/dev/null 2>&1 & reload --full; let rc = $?; kill %1; wait; exit $rc",
+    )?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stderr),
+        "<command-line>:1:28: error[FSH-GEN-001]: reload: 1 job is still running: \
+         [1] sleep 30 > /dev/null 2>&1\n  \
+         help: wait for it, end it with `kill %1`, or `disown` it to keep it \
+         running across the restart\n",
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+/// A disowned job is no longer the shell's to leave behind, so the restart
+/// goes ahead and keeps it running across the new image.
+#[test]
+fn reload_full_restarts_past_a_disowned_job() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    std::fs::write(
+        fixture.config().join("settings.toml"),
+        "[options]\nwelcome = false\nclear_on_reload = \"never\"\n",
+    )?;
+    let output = run(&fixture, "sleep 3 >/dev/null 2>&1 & disown; reload --full")?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stderr, b"", "{output:?}");
+    assert_eq!(
+        output.capture.stdout, b"  \x1b[36m->\x1b[0m  restarting...\n",
+        "{output:?}"
+    );
     fixture.close()
 }

@@ -114,7 +114,9 @@ pub static RELOAD: CommandSpec = CommandSpec {
         that can be saved return to their defaults, then `settings.toml`, the saved \
         functions and `init.fsh` are applied. `--full` instead replaces the shell process \
         with a fresh `fsh` that keeps the variables, functions, capabilities, \
-        hooks, options and directory. The build options first rebuild fshell \
+        hooks, options and directory. It refuses while a job the shell still \
+        owns is running or suspended, naming the jobs; a disowned job keeps \
+        running across the restart. The build options first rebuild fshell \
         from its source tree with cargo (`-b` in the profile of the running \
         binary) and then restart into the result. `-bd` and `-br` combine `-b` \
         with a profile.",
@@ -165,6 +167,38 @@ pub fn reload_builtin(
 
     if !is_full {
         return crate::cmd::config::reload_configuration(env);
+    }
+
+    let jobs: Vec<(usize, String)> = env
+        .job_control
+        .jobs
+        .read()
+        .jobs()
+        .filter(|job| !job.disowned)
+        .map(|job| (job.id, job.command.clone()))
+        .collect();
+    if !jobs.is_empty() {
+        let named: Vec<String> = jobs
+            .iter()
+            .map(|(id, command)| format!("[{id}] {command}"))
+            .collect();
+        let (noun, verb, them, kill) = if jobs.len() == 1 {
+            ("job", "is", "it", format!("kill %{}", jobs[0].0))
+        } else {
+            ("jobs", "are", "them", "kill %N".to_string())
+        };
+        return Err(Diagnostic::for_code(
+            ErrorCode::General,
+            format!(
+                "reload: {} {noun} {verb} still running: {}",
+                jobs.len(),
+                named.join(", ")
+            ),
+        )
+        .with_help(format!(
+            "wait for {them}, end {them} with `{kill}`, or `disown` {them} to keep {them} running across the restart"
+        ))
+        .maybe_with_span(span));
     }
 
     if is_build {
@@ -249,21 +283,6 @@ pub fn reload_builtin(
 
     println!("  {}  restarting...", Color::Cyan.paint("->"));
 
-    {
-        let jobs = env.job_control.jobs.read();
-        for job in jobs.jobs() {
-            for pid in job.pids() {
-                // SAFETY: SIGTERM is sent to children to clean them up before process replacement
-                // to avoid leaving zombie or orphaned background processes.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-            }
-        }
-    }
-    // Sleep for 2 seconds to allow background processes to terminate and let the
-    // background job waiter tasks clean them up. The jobs read lock was dropped
-    // above, so background thread tasks are free to progress during this sleep.
-    std::thread::sleep(std::time::Duration::from_secs(2));
-
     if let Some(trace_span) = env.trace.span(
         env.trace_context,
         "process.exec_replace",
@@ -277,9 +296,12 @@ pub fn reload_builtin(
     // The successor inherits the terminal, so it must start cooked: a fresh
     // session saves the termios it finds as its own restore baseline.
     let _terminal = fshell_engine::cook_terminal_for_exec()?;
-    // SAFETY: execvp replaces the current process image. It is safe because we have
-    // stopped the session logger and cleaned up active child processes. If it fails,
-    // we return the OS error back to the caller.
+    // SAFETY: `argv` is null-terminated and holds pointers into the live
+    // CStrings above, so execvp reads valid memory and replaces the process
+    // image. The session logger is stopped and no job this shell still owns is
+    // left, since one would have refused the restart; a disowned job keeps
+    // running, as it does after `exec`. If execvp fails, the OS error is
+    // returned to the caller.
     unsafe {
         libc::execvp(c_exe.as_ptr(), argv.as_ptr());
     }

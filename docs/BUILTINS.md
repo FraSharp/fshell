@@ -474,7 +474,7 @@ reads no configuration, sources nothing and never runs a script, so it is safe
 in an editor or a CI job.
 
 ### `reload`
-returns the saveable options to their defaults and applies `settings.toml`, `functions/` and `init.fsh` again (as `config reload`), or with `--full` replaces the shell process with a fresh `fsh` that keeps its variables, functions, capabilities, hooks, options and directory. `-b`/`--build` (with `-d`/`--build-debug` or `-r`/`--build-release` to choose the profile, as in `-br`) first rebuilds fshell from its source tree with cargo.
+returns the saveable options to their defaults and applies `settings.toml`, `functions/` and `init.fsh` again (as `config reload`), or with `--full` replaces the shell process with a fresh `fsh` that keeps its variables, functions, capabilities, hooks, options and directory. it refuses while a job the shell still owns is running or suspended, naming the jobs, and asks nothing: wait for the job, end it with `kill %1`, or `disown` it to keep it running across the restart. `-b`/`--build` (with `-d`/`--build-debug` or `-r`/`--build-release` to choose the profile, as in `-br`) first rebuilds fshell from its source tree with cargo.
 
 ### `alias`
 defines or lists command aliases in this shell; `--save` also keeps the definition for later interactive shells:

@@ -73,7 +73,7 @@ fshell resolves its configuration directory in the following order of precedence
 | `--help` | `-h` | | show the options |
 | `--version` | `-V` | | show the version |
 
-two whole command lines are internal, written by one fsh for another and never combined with options: `fsh --handoff PATH`, which `reload --full` uses to restore a session from a JSON handoff file, and `fsh --child PATH`, which runs a POSIX subshell or background job from its parent's handoff.
+two whole command lines are internal, written by one fsh for another and never combined with options: `fsh --handoff PATH`, which `reload --full` uses to restore a session from a JSON handoff file, and `fsh --child PATH`, which runs a POSIX subshell or background job from its parent's handoff. `reload --full` refuses while a job the shell still owns is running or suspended, naming the jobs, since the process it replaces is their parent; a disowned job keeps running across the restart.
 
 ---
 
@@ -95,7 +95,7 @@ config set --save host_rc "~/.bashrc"
 
 `host_rc` takes absolute paths or paths starting with `~/`, as a list or as one comma-separated text.
 
-`config reload` (or `reload`) returns the saveable options to their defaults, applies `settings.toml` again and sources `functions/` and `init.fsh` again. the login profiles and host rc files are not sourced again, since they typically extend variables such as `PATH` each time they run.
+`config reload` (or `reload`) returns the saveable options to their defaults, applies `settings.toml` again and sources `functions/` and `init.fsh` again. the login profiles and host rc files are not sourced again, since they typically extend variables such as `PATH` each time they run. `reload --full` instead replaces the shell process, keeping its state, and it refuses while a job the shell still owns is running or suspended, naming the jobs; wait for them, end them with `kill %N`, or `disown` them to keep them running across the restart.
 
 ---
 

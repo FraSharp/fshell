@@ -224,8 +224,6 @@ pub fn exec_self(args: &[String]) -> Result<(), String> {
     // the session its raw terminal back if the image is not replaced.
     let _terminal = crate::cook_terminal_for_exec().map_err(|diagnostic| diagnostic.to_string())?;
 
-    // Terminate background jobs gracefully before exec (mirrors reload --full)
-    // We intentionally do not hold locks across exec.
     unsafe {
         libc::execvp(c_exe.as_ptr(), ptrs.as_ptr());
     }
