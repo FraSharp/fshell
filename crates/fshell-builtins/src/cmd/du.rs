@@ -196,7 +196,7 @@ pub static DU: CommandSpec = CommandSpec {
             explanation: "The total size of src, human-readable.",
         },
         Example {
-            input: "du -d 1 | sort -r -k size | head -n 5",
+            input: "du -d 1 | sort size desc | head -n 5",
             explanation: "The five largest directories just below this one.",
         },
     ],

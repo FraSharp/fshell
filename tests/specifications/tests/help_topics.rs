@@ -76,7 +76,7 @@ fn the_verbose_and_example_views_of_a_command_come_from_its_specification() -> i
     let examples = stdout(&fixture, "help sort --examples")?;
     let mut lines = examples.lines();
     assert_eq!(lines.next(), Some(format!("sort — {summary}").as_str()));
-    assert_eq!(lines.next(), Some("  ls | sort -k size -r"));
+    assert_eq!(lines.next(), Some("  ls | sort size desc"));
     fixture.close()
 }
 

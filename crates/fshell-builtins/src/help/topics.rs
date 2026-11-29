@@ -156,7 +156,7 @@ pub static TOPICS: &[HelpTopic] = &[
                 explanation: "Show only the first 5 entries.",
             },
             Example {
-                input: "ls | sort -size | limit 3",
+                input: "ls | sort size desc | limit 3",
                 explanation: "Show the 3 largest entries.",
             },
         ],
@@ -566,11 +566,11 @@ pub static TOPICS: &[HelpTopic] = &[
         syntax: "return [<value>]",
         examples: &[
             Example {
-                input: "fn is-big { if $1 > 1000 { return true } }",
+                input: "fn is-big(size) { if size > 1000 { return true } }",
                 explanation: "Return early from a function based on a condition.",
             },
             Example {
-                input: "fn add { return $1 + $2 }",
+                input: "fn add(a, b) { return a + b }",
                 explanation: "Return the sum of two arguments.",
             },
         ],
@@ -649,8 +649,8 @@ pub static TOPICS: &[HelpTopic] = &[
         description: "A bidirectional CSV serialization boundary operator. Parses CSV text from stdin into structured Val::Map records, or serializes structured data back to CSV format. Type coercion is applied: numeric strings become Int/Float values, empty fields become Null. When writing, the header names every field the records carry, in the order they first name it, and a record that lacks a field leaves its cell empty.",
         syntax: "| @csv",
         examples: &[Example {
-            input: "echo \"name,size\\nmain.rs,14230\" | @csv",
-            explanation: "Parses CSV into two records with 'name' and 'size' fields.",
+            input: "echo $'name,size\\nmain.rs,14230' | @csv",
+            explanation: "Parses the header and one row into a record with 'name' and 'size' fields.",
         }],
         related: &["@json", "@table", "@bar"],
     },

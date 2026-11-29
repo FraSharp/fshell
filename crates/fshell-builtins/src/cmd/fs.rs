@@ -1863,15 +1863,15 @@ pub static UNIQ: CommandSpec = CommandSpec {
     },
     examples: &[
         Example {
-            input: "echo a a b b c | uniq",
+            input: "printf 'a\\na\\nb\\nb\\nc\\n' | uniq",
             explanation: "One of each run: a, b, c.",
         },
         Example {
-            input: "echo a a b c c | uniq -d",
+            input: "printf 'a\\na\\nb\\nc\\nc\\n' | uniq -d",
             explanation: "Only the lines that repeat: a, c.",
         },
         Example {
-            input: "echo a a b | uniq -c",
+            input: "printf 'a\\na\\nb\\n' | uniq -c",
             explanation: "Each line with its count.",
         },
     ],

@@ -893,11 +893,11 @@ static WRAPPED: CommandSpec = CommandSpec {
         unchanged so that a following stage reads them whole.",
     examples: &[
         Example {
-            input: "ls | sort -k size -r",
+            input: "ls | sort size desc",
             explanation: "Every entry, largest first, with the details.",
         },
         Example {
-            input: "ps | sort -k pid",
+            input: "ps | sort pid",
             explanation: "The processes in pid order.",
         },
     ],

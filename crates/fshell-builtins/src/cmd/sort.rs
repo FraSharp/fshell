@@ -77,12 +77,12 @@ pub static SORT: CommandSpec = CommandSpec {
     },
     examples: &[
         Example {
-            input: "ls | sort -k size -r",
+            input: "ls | sort size desc",
             explanation: "Entries from largest to smallest.",
         },
         Example {
-            input: "ls | sort size desc",
-            explanation: "The stage form: by field, with no option.",
+            input: "sort -r ([3, 1, 2])",
+            explanation: "The list in descending order.",
         },
         Example {
             input: "sort ([3, 1, 2])",
