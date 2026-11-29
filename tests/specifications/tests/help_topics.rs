@@ -94,6 +94,27 @@ fn the_listings_name_each_command_once_from_its_specification() -> io::Result<()
 }
 
 #[test]
+fn an_unknown_topic_fails_with_a_diagnostic() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for source in ["help nosuchtopic", "help --examples nosuchtopic"] {
+        let output = fixture
+            .command(shell_executable()?)
+            .args(["--no-color", "--native", "-c", source])
+            .run()
+            .map_err(io::Error::other)?;
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        assert_eq!(output.capture.stdout, b"", "{source}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stderr),
+            "<command-line>:1:1: error[FSH-BLT-005]: help: no entry for 'nosuchtopic'\n  \
+             help: run `help` for the available topics\n",
+            "{source}: {output:?}"
+        );
+    }
+    fixture.close()
+}
+
+#[test]
 fn help_without_a_terminal_is_wrapped_at_the_default_width() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = fixture

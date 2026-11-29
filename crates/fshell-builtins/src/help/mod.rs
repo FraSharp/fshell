@@ -3,6 +3,7 @@
 
 use fshell_core::Diagnostic;
 use fshell_core::Val;
+use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
 use fshell_engine::command::{
     Arguments, Choice, CommandSpec, Contract, DEFAULT_HELP_WIDTH, Example, Flag, FlagValue,
@@ -702,8 +703,12 @@ pub fn help_builtin(
         return Ok(());
     }
 
-    let unknown =
-        |name: &str| format!("No help entry for '{name}'. Try 'help' for available topics.\n");
+    // A topic that names nothing is a failed lookup: it reports on standard
+    // error and fails the command, like every other "not found".
+    let unknown = |name: &str| {
+        Diagnostic::for_code(ErrorCode::NotFound, format!("help: no entry for '{name}'"))
+            .with_help("run `help` for the available topics")
+    };
     let (width, height) = help_frame();
     let help_text = if flags.all {
         render_all_at(env, color, width)
@@ -733,15 +738,15 @@ pub fn help_builtin(
         render_search_results(env, search_text, color).0
     } else if let Some(ref name) = flags.topic {
         if flags.examples {
-            find(env, name).map_or_else(
-                || unknown(name),
-                |entry| render_examples_at(entry, color, width),
-            )
+            match find(env, name) {
+                Some(entry) => render_examples_at(entry, color, width),
+                None => return Err(unknown(name)),
+            }
         } else if flags.verbose {
-            find(env, name).map_or_else(
-                || unknown(name),
-                |entry| render_full_at(entry, color, width),
-            )
+            match find(env, name) {
+                Some(entry) => render_full_at(entry, color, width),
+                None => return Err(unknown(name)),
+            }
         } else {
             match find(env, name) {
                 Some(entry) => render_compact_at(entry, color, width),
@@ -752,7 +757,7 @@ pub fn help_builtin(
                         if found {
                             format!("No topic named '{}'.\n{}\n", name, result)
                         } else {
-                            unknown(name)
+                            return Err(unknown(name));
                         }
                     }
                 },
