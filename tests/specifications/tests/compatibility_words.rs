@@ -167,6 +167,35 @@ EMPTY=
 ( : "${EMPTY:?missing}"; printf 'after\n' ) 2>/dev/null
 [ $? -ne 0 ] && printf 'failed\n'"##,
     );
+    // The references disagree on the status a shell leaves with after a bad
+    // substitution (bash 127 under `-c`, dash 2), so the expectation is
+    // literal: the expansion fails the run with status 1.
+    bad_substitution_without_a_parameter:
+        Case::native("echo ${}", "", 1)
+            .engines(&[Engine::Posix, Engine::Native, Engine::Auto])
+            .expect_engine(Engine::Posix)
+            .expect_diagnostic();
+    bad_substitution_with_a_name_it_cannot_read:
+        Case::native("echo ${x!y}", "", 1)
+            .engines(&[Engine::Posix, Engine::Native, Engine::Auto])
+            .expect_engine(Engine::Posix)
+            .expect_diagnostic();
+    bad_substitution_with_an_unclosed_subscript:
+        Case::native("echo ${x[1}", "", 1)
+            .engines(&[Engine::Posix, Engine::Native, Engine::Auto])
+            .expect_engine(Engine::Posix)
+            .expect_diagnostic();
+    // The failing expansion ends the shell it is in, so the command after it
+    // never runs; the references agree once the status is not observed.
+    bad_substitution_ends_the_shell: Case::posix(
+        r##"( echo before; echo ${}; echo after ) 2>/dev/null
+printf 'ended\n'"##,
+    )
+    .expect_engine(Engine::Posix);
+    // `${!}` is the special parameter brush's POSIX word grammar leaves as
+    // text, and must expand like `$!` rather than be refused.
+    braced_last_background_pid: Case::posix("echo \"[${!}][${!:-fallback}]\"")
+        .expect_engine(Engine::Posix);
     // --- arithmetic ------------------------------------------------------
     // Division and remainder truncate toward zero.
     arithmetic_precedence_and_grouping: Case::posix(

@@ -129,6 +129,33 @@ fn an_expansion_failure_reads_the_same_outside_and_inside_a_pipeline() -> io::Re
     fixture.close()
 }
 
+/// A `${…}` no POSIX shell can read names the word it is in and ends the run.
+#[test]
+fn a_bad_substitution_names_the_word_it_is_in() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (source, message) in [
+        ("echo ${}", "${}: bad substitution\n"),
+        ("echo ${x!y}", "${x!y}: bad substitution\n"),
+        ("echo ${x[1}", "${x[1}: bad substitution\n"),
+        ("echo a${}b", "a${}b: bad substitution\n"),
+        ("echo \"a${}b\"", "a${}b: bad substitution\n"),
+        ("echo $((1+${}))", "1+${}: bad substitution\n"),
+    ] {
+        let output = run(&fixture, &["--posix", "-c", source])?;
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        assert_eq!(output.capture.stdout, b"", "{source}: {output:?}");
+        assert_eq!(stderr(&output), message, "{source}: {output:?}");
+    }
+    let output = run(
+        &fixture,
+        &["--posix", "-c", "echo before; echo ${}; echo after"],
+    )?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.capture.stdout, b"before\n", "{output:?}");
+    assert_eq!(stderr(&output), "${}: bad substitution\n", "{output:?}");
+    fixture.close()
+}
+
 /// A trap action is a POSIX run of its own, so its failure keeps the wording
 /// of the script that registered it.
 #[test]

@@ -218,6 +218,8 @@ supports all POSIX parameter modifiers:
 - `${var%pattern}`, `${var%%pattern}`: suffix removal (shortest / longest)
 - `${var/pattern/repl}`, `${var//pattern/repl}`: string replacement
 
+a `${…}` outside these forms — `${}`, `${name!x}`, an unclosed subscript — is a bad substitution, as bash and dash report it: fsh names the word the form is in, and a non-interactive shell ends there with status 1.
+
 ### phase 2: field splitting (`$IFS`)
 
 unquoted expansion results are split into discrete argument words based on the characters in `$IFS` (defaults to space, tab, newline). quoted expansions (`"$VAR"`) bypass field splitting.

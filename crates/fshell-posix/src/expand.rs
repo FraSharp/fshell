@@ -59,20 +59,134 @@ impl ArithmeticBody {
     }
 }
 
-fn compile_pieces(pieces: Vec<word::WordPieceWithSource>) -> Vec<Piece> {
-    pieces
-        .into_iter()
-        .map(|piece| match piece.piece {
+fn compile_pieces(
+    pieces: Vec<word::WordPieceWithSource>,
+) -> Result<Vec<Piece>, fshell_engine::EngineError> {
+    let mut compiled = Vec::with_capacity(pieces.len());
+    let mut literal = String::new();
+    let mut literal_end = None;
+    for piece in pieces {
+        match piece.piece {
+            WordPiece::Text(text) => {
+                if literal_end != Some(piece.start_index) {
+                    append_literal(&mut compiled, &mut literal)?;
+                }
+                literal.push_str(&text);
+                literal_end = Some(piece.end_index);
+            }
             WordPiece::DoubleQuotedSequence(sequence)
             | WordPiece::GettextDoubleQuotedSequence(sequence) => {
-                Piece::DoubleQuoted(compile_pieces(sequence))
+                append_literal(&mut compiled, &mut literal)?;
+                compiled.push(Piece::DoubleQuoted(compile_pieces(sequence)?));
+                literal_end = None;
             }
             WordPiece::ArithmeticExpression(expr) => {
-                Piece::Arithmetic(ArithmeticBody::new(&expr.value))
+                append_literal(&mut compiled, &mut literal)?;
+                compiled.push(Piece::Arithmetic(ArithmeticBody::new(&expr.value)));
+                literal_end = None;
             }
-            other => Piece::Brush(other),
-        })
-        .collect()
+            other => {
+                append_literal(&mut compiled, &mut literal)?;
+                compiled.push(Piece::Brush(other));
+                literal_end = None;
+            }
+        }
+    }
+    append_literal(&mut compiled, &mut literal)?;
+    Ok(compiled)
+}
+
+/// Append a run of text brush's word grammar left literal.
+///
+/// A closed `${…}` it could not read is either the strict grammar's `${!}` or
+/// a substitution no POSIX shell accepts: the first becomes the expansion it
+/// means, the second is refused. A form the parser split across pieces (a
+/// `${!…}` whose operand holds an expansion) has no extent here and keeps its
+/// text.
+fn append_literal(
+    compiled: &mut Vec<Piece>,
+    literal: &mut String,
+) -> Result<(), fshell_engine::EngineError> {
+    let text = std::mem::take(literal);
+    let mut rest = text.as_str();
+    while let Some(open) = rest.find("${") {
+        let (before, from) = rest.split_at(open);
+        if !before.is_empty() {
+            compiled.push(Piece::Brush(WordPiece::Text(before.to_string())));
+        }
+        let Some(end) = expansion_end(from) else {
+            break;
+        };
+        let expansion = unparsed_expansion(&from[..=end]).ok_or_else(|| bad_substitution(&text))?;
+        compiled.push(Piece::Brush(WordPiece::ParameterExpansion(expansion)));
+        rest = &from[end + 1..];
+    }
+    if !rest.is_empty() {
+        compiled.push(Piece::Brush(WordPiece::Text(rest.to_string())));
+    }
+    Ok(())
+}
+
+/// The index of the `}` that closes the `${…}` at the start of `text`.
+///
+/// A `}` inside single or double quotes, escaped with a backslash, or closing
+/// a nested `${…}` does not end it.
+fn expansion_end(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut previous = '\0';
+    for (index, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+        } else {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some('"') if c == '\\' => escaped = true,
+                Some(_) => {}
+                None => match c {
+                    '\\' => escaped = true,
+                    '\'' | '"' => quote = Some(c),
+                    '{' if previous == '$' => depth += 1,
+                    '}' => {
+                        depth = depth.checked_sub(1)?;
+                        if depth == 0 {
+                            return Some(index);
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+        previous = c;
+    }
+    None
+}
+
+/// The parameter expression in a `${…}` the POSIX grammar leaves as text: the
+/// strict grammar reads the `!` special parameter, which the POSIX grammar
+/// takes for a prefix of indirection.
+fn unparsed_expansion(construct: &str) -> Option<word::ParameterExpr> {
+    let options = ParserOptions {
+        sh_mode: true,
+        ..parser_options()
+    };
+    match word::parse(construct, &options).ok()?.as_slice() {
+        [piece] => match &piece.piece {
+            WordPiece::ParameterExpansion(expr) => Some(expr.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The error a POSIX shell reports for a `${…}` it cannot parse.
+fn bad_substitution(word: &str) -> fshell_engine::EngineError {
+    fshell_engine::EngineError::ParameterExpansion {
+        parameter: word.to_string(),
+        message: "bad substitution".to_string(),
+        span: None,
+    }
 }
 
 /// Distinct words kept compiled before the table starts over. A script's
@@ -95,18 +209,20 @@ fn parser_options() -> ParserOptions {
     }
 }
 
-/// The compiled form of `text`, or `None` when it does not parse as a word.
-fn compiled_word(text: &str) -> Option<CompiledWord> {
+/// The compiled form of `text`, or why it is not a word a POSIX shell can
+/// expand.
+fn compiled_word(text: &str) -> Result<CompiledWord, fshell_engine::EngineError> {
     if let Some(word) = COMPILED_WORDS.read().get(text) {
-        return Some(Arc::clone(word));
+        return Ok(Arc::clone(word));
     }
-    let word: CompiledWord = compile_pieces(word::parse(text, &parser_options()).ok()?).into();
+    let parsed = word::parse(text, &parser_options()).map_err(|_| bad_substitution(text))?;
+    let word: CompiledWord = compile_pieces(parsed)?.into();
     let mut table = COMPILED_WORDS.write();
     if table.len() >= COMPILED_WORDS_CAPACITY {
         table.clear();
     }
     table.insert(text.into(), Arc::clone(&word));
-    Some(word)
+    Ok(word)
 }
 
 /// Configuration for word expansion.
@@ -519,7 +635,7 @@ pub(crate) fn expand_here_document(
         positional,
     };
     let mut fields = Fields::unsplit();
-    expander.pieces(&compile_pieces(pieces), Quoting::Double, &mut fields)?;
+    expander.pieces(&compile_pieces(pieces)?, Quoting::Double, &mut fields)?;
     Ok(fields
         .finish()
         .pop()
@@ -634,17 +750,7 @@ impl Expander<'_> {
         quoting: Quoting,
         out: &mut Fields,
     ) -> Result<(), fshell_engine::EngineError> {
-        match compiled_word(word) {
-            Some(pieces) => self.pieces(&pieces, quoting, out),
-            None if quoting == Quoting::Double => {
-                out.quoted(word);
-                Ok(())
-            }
-            None => {
-                out.unquoted(word);
-                Ok(())
-            }
-        }
+        self.pieces(&compiled_word(word)?, quoting, out)
     }
 
     fn pieces(
@@ -720,7 +826,7 @@ impl Expander<'_> {
             // here is compiled on the spot.
             WordPiece::DoubleQuotedSequence(sequence)
             | WordPiece::GettextDoubleQuotedSequence(sequence) => {
-                self.double_quoted(&compile_pieces(sequence.clone()), out)?
+                self.double_quoted(&compile_pieces(sequence.clone())?, out)?
             }
             WordPiece::ArithmeticExpression(expr) => out.expanded(
                 &eval_arithmetic(&expr.value, self.env, self.positional)?,
@@ -1124,6 +1230,11 @@ impl Expander<'_> {
         end: shell_glob::End,
         longest: bool,
     ) -> Result<String, fshell_engine::EngineError> {
+        // The pattern cannot change an empty result, and bash does not
+        // expand it then, so a bad substitution inside it stays unreported.
+        if value.is_empty() {
+            return Ok(value);
+        }
         Ok(match pattern {
             Some(pattern) => {
                 shell_glob::remove_match(&value, &self.pattern(pattern)?, end, longest)
@@ -1619,6 +1730,64 @@ mod substitution_bytes {
         assert_eq!(
             run_command_subst("printf 'a\\nb\\n\\n'", &env).expect("substitution"),
             "a\nb"
+        );
+    }
+}
+
+#[cfg(test)]
+mod bad_substitution {
+    use super::*;
+
+    fn expand(word: &str) -> Result<Vec<String>, fshell_engine::EngineError> {
+        let env = fshell_engine::Env::for_command();
+        expand_word(word, &env, &ExpansionConfig::default(), &[])
+    }
+
+    #[test]
+    fn a_form_no_posix_shell_can_read_names_the_literal_it_is_in() {
+        for (word, message) in [
+            ("${}", "${}: bad substitution"),
+            ("${x!y}", "${x!y}: bad substitution"),
+            ("a${}b", "a${}b: bad substitution"),
+            ("\"a${}b\"", "a${}b: bad substitution"),
+        ] {
+            let error = expand(word).expect_err("a bad substitution");
+            assert_eq!(error.to_string(), message, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_background_pid_stays_a_parameter() {
+        assert_eq!(expand("${!}").expect("an expansion"), Vec::<String>::new());
+        assert_eq!(expand("a${!}b").expect("an expansion"), vec!["ab"]);
+        assert_eq!(
+            expand("${!:-fallback}").expect("an expansion"),
+            vec!["fallback"]
+        );
+    }
+
+    #[test]
+    fn a_closing_brace_in_quotes_or_a_nested_expansion_does_not_end_the_form() {
+        assert_eq!(expansion_end("${!:-'}'}"), Some(8));
+        assert_eq!(expansion_end("${!:-\"}\"}"), Some(8));
+        assert_eq!(expansion_end("${!:-${x}}"), Some(9));
+        assert_eq!(expansion_end("${!:-{a}"), Some(7));
+        assert_eq!(expansion_end("${!:-x"), None);
+    }
+
+    #[test]
+    fn an_empty_value_does_not_expand_its_pattern() {
+        let env = fshell_engine::Env::for_command();
+        let expander = Expander {
+            env: &env,
+            cfg: &ExpansionConfig::default(),
+            positional: &[],
+        };
+        assert_eq!(
+            expander
+                .trim(String::new(), Some("${}"), shell_glob::End::Start, false)
+                .expect("an empty trim"),
+            ""
         );
     }
 }

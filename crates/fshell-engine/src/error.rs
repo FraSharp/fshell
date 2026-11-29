@@ -213,6 +213,9 @@ impl EngineError {
             EngineError::MutationNotAllowed { .. } => {
                 Some("reactive cells are read-only; mutate them inside an `unsafe` block".to_string())
             }
+            // A bad substitution is a syntax defect; there is no parameter
+            // for the user to set.
+            EngineError::ParameterExpansion { message, .. } if message == "bad substitution" => None,
             EngineError::ParameterExpansion { .. } => Some(
                 "set the parameter first, or give a default: `${parameter:-value}`".to_string(),
             ),
@@ -404,6 +407,22 @@ mod tests {
             )
         );
         assert_eq!(help(EngineError::DivisionByZero { span: None }), None);
+        assert_eq!(
+            help(EngineError::ParameterExpansion {
+                parameter: "${}".into(),
+                message: "bad substitution".into(),
+                span: None,
+            }),
+            None
+        );
+        assert_eq!(
+            help(EngineError::ParameterExpansion {
+                parameter: "x".into(),
+                message: "boom".into(),
+                span: None,
+            }),
+            Some("set the parameter first, or give a default: `${parameter:-value}`".into())
+        );
         assert_eq!(
             help(EngineError::Generic {
                 message: "failed".into(),

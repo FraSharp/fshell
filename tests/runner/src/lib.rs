@@ -150,6 +150,7 @@ const POSIX_LIBRARY_FAMILIES: &[&str] = &[
     "eval::tests::builtin_output_",
     "expand::field_boundaries::",
     "expand::substitution_bytes::",
+    "expand::bad_substitution::",
     "bridge::subshell_bindings::",
     "positional::ownership::",
     "eval::argument_iteration::",
