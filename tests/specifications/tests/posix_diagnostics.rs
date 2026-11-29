@@ -79,6 +79,22 @@ fn a_sourced_shell_file_names_itself_in_its_syntax_error() -> io::Result<()> {
 }
 
 #[test]
+fn an_unknown_cd_option_is_refused_and_named_as_typed() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (source, message) in [
+        ("cd --frobnicate /", "cd: --frobnicate: invalid option\n"),
+        ("cd -q /", "cd: -q: invalid option\n"),
+        ("cd -Lq /", "cd: -q: invalid option\n"),
+    ] {
+        let output = run(&fixture, &["--posix", "-c", source])?;
+        assert_eq!(output.status.code(), Some(2), "{source}: {output:?}");
+        assert_eq!(output.capture.stdout, b"", "{source}: {output:?}");
+        assert_eq!(stderr(&output), message, "{source}: {output:?}");
+    }
+    fixture.close()
+}
+
+#[test]
 fn a_missing_command_keeps_the_posix_wording() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = run(&fixture, &["--posix", "-c", "nosuchcmd"])?;

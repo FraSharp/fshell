@@ -19,11 +19,23 @@ pub fn cd_posix(args: &[String], env: &Env) -> Result<Option<String>, (i32, Stri
     let mut operands = args.iter().peekable();
     while let Some(flag) = operands.peek() {
         match flag.as_str() {
-            "-L" => physical = false,
-            "-P" => physical = true,
             "--" => {
                 operands.next();
                 break;
+            }
+            // A lone `-` is the previous directory, not an option.
+            "-" => break,
+            flag if flag.starts_with("--") => {
+                return Err((2, format!("cd: {flag}: invalid option")));
+            }
+            flag if flag.starts_with('-') => {
+                for letter in flag[1..].chars() {
+                    match letter {
+                        'L' => physical = false,
+                        'P' => physical = true,
+                        other => return Err((2, format!("cd: -{other}: invalid option"))),
+                    }
+                }
             }
             _ => break,
         }

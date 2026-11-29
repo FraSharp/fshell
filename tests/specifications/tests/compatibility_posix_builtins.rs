@@ -299,6 +299,10 @@ cd "$initial"
 [ "$(pwd)" = "$initial" ] && echo back"##,
     )
     .exact_stderr();
+    // `cd` takes `-L` and `-P`, alone or grouped, and refuses anything else
+    // before it counts operands.
+    cd_with_an_unknown_option_fails: Case::posix("cd -q; echo $?");
+    cd_accepts_grouped_option_letters: Case::posix("cd -LP /; echo $?");
     // `command` is an ordinary utility name here, so its arguments undergo
     // field splitting; the references disagree on this, and dash is the one
     // POSIX describes.
