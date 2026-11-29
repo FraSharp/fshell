@@ -16,7 +16,7 @@ use thiserror::Error;
 ///
 /// Each variant records:
 /// - **cmd**: the command name (e.g. "ff", "config", "json")
-/// - **message/arg/path/what**: the specific offending value
+/// - **message/arg/path/what/spec/target**: the specific offending value
 /// - **span**: optional source span pointing at the relevant part of user input
 /// - **status/stderr**: optional subprocess exit details (for CommandFailed)
 /// - **duration**: timeout duration (for Timeout)
@@ -35,6 +35,14 @@ pub enum BuiltinError {
     UnexpectedArgument {
         cmd: String,
         arg: String,
+        span: Option<Span>,
+    },
+
+    /// A signal name or number the shell does not recognise.
+    #[error("{cmd}: invalid signal `{spec}`")]
+    InvalidSignal {
+        cmd: String,
+        spec: String,
         span: Option<Span>,
     },
 
@@ -86,6 +94,14 @@ pub enum BuiltinError {
         span: Option<Span>,
     },
 
+    /// A process or job that does not exist.
+    #[error("{cmd}: no such process or job `{target}`")]
+    NoSuchProcessOrJob {
+        cmd: String,
+        target: String,
+        span: Option<Span>,
+    },
+
     /// Permission denied for a resource.
     #[error("{cmd}: {path}: Permission denied")]
     PermissionDenied {
@@ -120,12 +136,14 @@ impl BuiltinError {
         match self {
             BuiltinError::InvalidArgument { .. } => ErrorCode::InvalidArgument,
             BuiltinError::UnexpectedArgument { .. } => ErrorCode::InvalidArgument,
+            BuiltinError::InvalidSignal { .. } => ErrorCode::InvalidArgument,
             BuiltinError::MissingArgument { .. } => ErrorCode::InvalidArgument,
             BuiltinError::FileNotFound { .. } => ErrorCode::FileNotFound,
             BuiltinError::IoError { .. } => ErrorCode::IoError,
             BuiltinError::CommandFailed { .. } => ErrorCode::CommandFailed,
             BuiltinError::ParseFailed { .. } => ErrorCode::ParseError,
             BuiltinError::NotFound { .. } => ErrorCode::NotFound,
+            BuiltinError::NoSuchProcessOrJob { .. } => ErrorCode::NotFound,
             BuiltinError::PermissionDenied { .. } => ErrorCode::PermissionDenied,
             BuiltinError::AlreadyExists { .. } => ErrorCode::AlreadyExists,
             BuiltinError::InternalError { .. } => ErrorCode::InternalError,
@@ -137,12 +155,14 @@ impl BuiltinError {
         match self {
             BuiltinError::InvalidArgument { span, .. } => span.clone(),
             BuiltinError::UnexpectedArgument { span, .. } => span.clone(),
+            BuiltinError::InvalidSignal { span, .. } => span.clone(),
             BuiltinError::MissingArgument { span, .. } => span.clone(),
             BuiltinError::FileNotFound { span, .. } => span.clone(),
             BuiltinError::IoError { span, .. } => span.clone(),
             BuiltinError::CommandFailed { .. } => None,
             BuiltinError::ParseFailed { span, .. } => span.clone(),
             BuiltinError::NotFound { span, .. } => span.clone(),
+            BuiltinError::NoSuchProcessOrJob { span, .. } => span.clone(),
             BuiltinError::PermissionDenied { span, .. } => span.clone(),
             BuiltinError::AlreadyExists { span, .. } => span.clone(),
             BuiltinError::InternalError { span, .. } => span.clone(),
@@ -155,12 +175,14 @@ impl BuiltinError {
         match self {
             BuiltinError::InvalidArgument { cmd, .. } => cmd,
             BuiltinError::UnexpectedArgument { cmd, .. } => cmd,
+            BuiltinError::InvalidSignal { cmd, .. } => cmd,
             BuiltinError::MissingArgument { cmd, .. } => cmd,
             BuiltinError::FileNotFound { cmd, .. } => cmd,
             BuiltinError::IoError { cmd, .. } => cmd,
             BuiltinError::CommandFailed { cmd, .. } => cmd,
             BuiltinError::ParseFailed { cmd, .. } => cmd,
             BuiltinError::NotFound { cmd, .. } => cmd,
+            BuiltinError::NoSuchProcessOrJob { cmd, .. } => cmd,
             BuiltinError::PermissionDenied { cmd, .. } => cmd,
             BuiltinError::AlreadyExists { cmd, .. } => cmd,
             BuiltinError::InternalError { cmd, .. } => cmd,
@@ -177,6 +199,7 @@ impl From<BuiltinError> for Diagnostic {
         let help = match &error {
             BuiltinError::InvalidArgument { cmd, .. }
             | BuiltinError::UnexpectedArgument { cmd, .. }
+            | BuiltinError::InvalidSignal { cmd, .. }
             | BuiltinError::MissingArgument { cmd, .. } => {
                 Some(format!("run `{cmd} --help` for usage"))
             }
@@ -240,6 +263,16 @@ mod tests {
                 Some("run `ff --help` for usage"),
             ),
             (
+                BuiltinError::InvalidSignal {
+                    cmd: "kill".into(),
+                    spec: "FROB".into(),
+                    span: None,
+                },
+                ErrorCode::InvalidArgument,
+                "kill: invalid signal `FROB`",
+                Some("run `kill --help` for usage"),
+            ),
+            (
                 BuiltinError::MissingArgument {
                     cmd: "json".into(),
                     description: "FILE".into(),
@@ -297,6 +330,16 @@ mod tests {
                 },
                 ErrorCode::NotFound,
                 "which: foobar not found",
+                None,
+            ),
+            (
+                BuiltinError::NoSuchProcessOrJob {
+                    cmd: "kill".into(),
+                    target: "nosuch".into(),
+                    span: None,
+                },
+                ErrorCode::NotFound,
+                "kill: no such process or job `nosuch`",
                 None,
             ),
             (

@@ -271,9 +271,9 @@ fn parse_signal_spec(spec: &str) -> Option<libc::c_int> {
 }
 
 fn invalid_signal(spec: &str, span: Option<Span>) -> Diagnostic {
-    BuiltinError::InvalidArgument {
+    BuiltinError::InvalidSignal {
         cmd: "kill".into(),
-        arg: format!("invalid signal '{spec}'"),
+        spec: spec.to_string(),
         span,
     }
     .into()
@@ -456,18 +456,20 @@ pub fn kill_builtin(
             Val::String(s) => {
                 if let Some(job_ref) = s.strip_prefix('%') {
                     let job_id: usize =
-                        job_ref.parse().map_err(|_| BuiltinError::InvalidArgument {
-                            cmd: "kill".into(),
-                            arg: format!("invalid job ID: {s}"),
-                            span: span.clone(),
-                        })?;
+                        job_ref
+                            .parse()
+                            .map_err(|_| BuiltinError::NoSuchProcessOrJob {
+                                cmd: "kill".into(),
+                                target: s.clone(),
+                                span: span.clone(),
+                            })?;
                     signal_job(env, job_id, signal)
                 } else if let Ok(pid) = s.parse::<libc::pid_t>() {
                     signal_shell_or_process(env, pid, signal)
                 } else {
-                    return Err(BuiltinError::InvalidArgument {
+                    return Err(BuiltinError::NoSuchProcessOrJob {
                         cmd: "kill".into(),
-                        arg: format!("invalid PID or job ID: {s}"),
+                        target: s.clone(),
                         span: span.clone(),
                     }
                     .into());

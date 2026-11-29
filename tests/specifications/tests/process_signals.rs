@@ -47,6 +47,56 @@ fn a_pid_beyond_the_system_range_is_refused_not_truncated() -> io::Result<()> {
 }
 
 #[test]
+fn kill_names_a_bad_signal_or_a_missing_target_once() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    for (engine, source, status, stderr) in [
+        (
+            "--native",
+            "kill -FROB $$",
+            2,
+            "<command-line>:1:1: error[FSH-BLT-002]: kill: invalid signal `FROB`\n  \
+             help: run `kill --help` for usage\n",
+        ),
+        (
+            "--native",
+            "kill -TERM nosuch",
+            1,
+            "<command-line>:1:1: error[FSH-BLT-005]: kill: no such process or job `nosuch`\n",
+        ),
+        (
+            "--posix",
+            "kill -FROB $$",
+            1,
+            "kill: invalid signal `FROB`\n",
+        ),
+        (
+            "--posix",
+            "kill -TERM nosuch",
+            1,
+            "kill: no such process or job `nosuch`\n",
+        ),
+    ] {
+        let output = fixture
+            .command(shell_executable()?)
+            .args(["--no-color", "--no-dym", engine, "-c", source])
+            .run()
+            .expect("kill");
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{engine} {source}: {output:?}"
+        );
+        assert_eq!(output.capture.stdout, b"", "{engine} {source}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stderr),
+            stderr,
+            "{engine} {source}: {output:?}"
+        );
+    }
+    fixture.close()
+}
+
+#[test]
 fn kill_list_names_a_signal_number_or_exit_status() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     let output = command(&fixture)?
