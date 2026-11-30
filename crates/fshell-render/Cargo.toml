@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "One sink per destination for fshell diagnostics"
+description = "Diagnostic rendering and the output formatting core for fshell"
 repository.workspace = true
 
 [dependencies]

@@ -89,7 +89,7 @@ fshell-core, fshell-disk, fshell-git, fshell-search, fshell-tty   (none)
 | `fshell-git` | git metadata and status without git subprocesses | `gix` |
 | `fshell-terminal` | ratatui backend, scoped terminal sessions, TUI runner | `ratatui` |
 | `fshell-capabilities` | capability tokens and the checks against them | `globset` |
-| `fshell-render` | one sink per destination: human, compact, explain, JSON and POSIX diagnostic rendering | `annotate-snippets` |
+| `fshell-render` | one sink per destination: human, compact, explain, JSON and POSIX diagnostic rendering, plus the output formatting core | `annotate-snippets` |
 | `fshell-sandbox` | landlock (Linux) and SBPL (macOS) confinement for external commands | `libc` |
 | `fshell-semantic` | the shell-independent semantic action layer | `serde` |
 | `fshell-ls` | directory listing, file colours, metadata formatting, tree layout | `rayon` |
@@ -413,6 +413,8 @@ renders every `Diagnostic` through one `Sink`. A sink resolves the configured fo
 A diagnostic can also carry the shell's own trailing line, which belongs to the report rather than to the diagnosis: every text format ends with it, and `json` carries it inside the record's `rendered` text rather than after the object, so a record is still one object on one line. The deferred command correction uses it for the edit it offers, so the offer and the report cannot be separated by a repaint.
 
 `annotate-snippets` draws the framed report, and is used only here. `Code::posix_presentation` is exhaustive, so a new code cannot reach a POSIX run without deciding whether it is written exactly, plainly, or through the rich report. The explain format prints a code's metadata, related codes and `docs_url`, which anchors its section in the generated `docs/ERRORS.md`; human and compact reports stay terse and do not print the link.
+
+The crate also holds the one formatting core command output crosses: `format_value` writes one value's own bytes and `format_record` one record, in an `OutputMode`: `Data` for a pipe, file, capture or external command, `Display` for a person. `FormatCtx` carries what a destination resolved once — the record fields and their kinds (`Field`, `Kind`), the width a layout may use, whether to paint, and the theme — so a formatter never asks where its bytes are going. The engine's `external_text` and `record_bytes` are thin shims over the `Data` mode, and the terminal rendering of records is still the engine's presentation module.
 
 ### fshell-sandbox
 prepares kernel confinement for external commands, which `fshell-bridge` installs on the ordinary child process:

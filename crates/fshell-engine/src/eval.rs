@@ -12,6 +12,7 @@ use fshell_core::{
     BinOp, Expr, FxIndexMap, ParamModifier, Pipeline, PipelineStage, ProcessSubstDirection, Stmt,
     TimeUnit, Val,
 };
+use fshell_render::{FormatCtx, OutputMode, format_record, format_value};
 
 struct ErrexitRestoreGuard<'a> {
     env: &'a Env,
@@ -2251,16 +2252,9 @@ fn try_eval_stmt_sync_inner(
 /// Append the bytes `value` contributes to stdout: blobs pass through, every
 /// other value is one line of its external rendering.
 pub(crate) fn append_val_stdout(value: &Val, out: &mut Vec<u8>) {
-    match value {
-        Val::Blob(bytes) => out.extend_from_slice(bytes),
-        Val::String(text) => {
-            out.extend_from_slice(text.as_bytes());
-            out.push(b'\n');
-        }
-        other => {
-            out.extend_from_slice(external_text(other).as_bytes());
-            out.push(b'\n');
-        }
+    out.extend_from_slice(&format_value(value, &FormatCtx::data(), OutputMode::Data));
+    if !matches!(value, Val::Blob(_)) {
+        out.push(b'\n');
     }
 }
 
@@ -2296,21 +2290,18 @@ fn substitution_text(v: &Val) -> String {
 /// other value uses its text form. The tagged `{type, value}` serde envelope is
 /// internal and never crosses this boundary.
 pub fn external_text(v: &Val) -> String {
-    v.to_text()
+    match String::from_utf8(format_value(v, &FormatCtx::data(), OutputMode::Data)) {
+        Ok(text) => text,
+        // A blob's bytes have no text form; a text context shows them lossily.
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    }
 }
 
 /// A value as the bytes an external command receives on its standard input:
 /// one record per line, a `Blob` verbatim, and a newline after the last record
 /// so two records never merge into one line.
 pub fn record_bytes(value: &Val) -> bytes::Bytes {
-    if let Val::Blob(bytes) = value {
-        return bytes.clone().into();
-    }
-    let mut bytes = external_text(value).into_bytes();
-    if bytes.last() != Some(&b'\n') {
-        bytes.push(b'\n');
-    }
-    bytes.into()
+    format_record(value, &FormatCtx::data(), OutputMode::Data).into()
 }
 
 /// Core statement evaluator.
@@ -3963,7 +3954,7 @@ pub(crate) fn render_bar_chart(items: &[Val]) -> String {
             0
         };
         let bar: String = "█".repeat(bar_len);
-        let fmt_val = format_value(*value);
+        let fmt_val = format_axis_value(*value);
         out.push_str(&format!(
             "{:<lbl$}  {}  {}\n",
             label,
@@ -3976,7 +3967,7 @@ pub(crate) fn render_bar_chart(items: &[Val]) -> String {
     out
 }
 
-pub(crate) fn format_value(v: f64) -> String {
+pub(crate) fn format_axis_value(v: f64) -> String {
     let abs_v = v.abs();
     if abs_v >= 1_000_000_000.0 {
         format!("{:>6.1} GB", v / 1_000_000_000.0)

@@ -26,7 +26,7 @@ The Cargo workspace contains the root `fshell` package, 18 crates under `crates/
 | `fshell-history` | The command ledger: SQLite storage and queries behind prompt history |
 | `fshell-ls` | Git-aware directory listing library |
 | `fshell-disk` | Filesystem primitives: dirent/stat normalization, disk usage, mount-table space |
-| `fshell-render` | Diagnostic rendering |
+| `fshell-render` | Diagnostic rendering and the output formatting core |
 | `fshell-tty` | Unix terminal input, raw mode, ANSI primitives, and lifecycle guards |
 | `fshell-terminal` | Ratatui backend, terminal sessions, and TUI runner |
 | `fshell-sandbox` | Linux Landlock and macOS Seatbelt sandboxing |
