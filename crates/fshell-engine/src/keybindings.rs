@@ -269,7 +269,9 @@ impl Default for KeybindingRegistry {
             vi_normal_bindings: FxHashMap::default(),
             vi_visual_bindings: FxHashMap::default(),
         };
-        registry.populate_defaults();
+        registry
+            .populate_defaults()
+            .expect("the default key bindings are valid and claim no chord twice");
         registry
     }
 }
@@ -279,426 +281,75 @@ impl KeybindingRegistry {
         Self::default()
     }
 
-    pub fn populate_defaults(&mut self) {
-        // --- Emacs Keymap Defaults ---
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-a",
-            KeyAction::Widget("beginning-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-e",
-            KeyAction::Widget("end-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-f",
-            KeyAction::Widget("forward-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "right",
-            KeyAction::Widget("forward-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-b",
-            KeyAction::Widget("backward-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "left",
-            KeyAction::Widget("backward-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-f",
-            KeyAction::Widget("forward-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-right",
-            KeyAction::Widget("forward-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-b",
-            KeyAction::Widget("backward-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-left",
-            KeyAction::Widget("backward-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-k",
-            KeyAction::Widget("kill-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-u",
-            KeyAction::Widget("backward-kill-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-w",
-            KeyAction::Widget("backward-kill-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-d",
-            KeyAction::Widget("kill-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-y",
-            KeyAction::Widget("yank".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-z",
-            KeyAction::Widget("undo".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-l",
-            KeyAction::Widget("clear-screen".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-r",
-            KeyAction::Widget("interactive-history-search".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-h",
-            KeyAction::Widget("history-explorer".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-a",
-            KeyAction::Widget("apply-fix".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-r",
-            KeyAction::Widget("aborted-history-search".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "up",
-            KeyAction::Widget("history-search-backward".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "down",
-            KeyAction::Widget("history-search-forward".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "home",
-            KeyAction::Widget("beginning-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "end",
-            KeyAction::Widget("end-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-home",
-            KeyAction::Widget("beginning-of-buffer".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-end",
-            KeyAction::Widget("end-of-buffer".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "backspace",
-            KeyAction::Widget("backward-delete-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "delete",
-            KeyAction::Widget("delete-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "tab",
-            KeyAction::Widget("expand-or-complete".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "backtab",
-            KeyAction::Widget("reverse-menu-complete".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "enter",
-            KeyAction::Widget("accept-line".to_string()),
-        )
-        .ok();
-        // `ctrl-j` is intentionally NOT bound here: a bare LF (`\n`) is decoded
-        // as Ctrl+J in raw mode and normalized to Enter by the input layer, so
-        // that agent/tool input terminates a line exactly like bash/zsh.
-        self.bind(
-            KeyMapMode::Emacs,
-            "shift-enter",
-            KeyAction::Widget("newline-and-indent".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-enter",
-            KeyAction::Widget("newline-and-indent".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "f1",
-            KeyAction::Widget("toggle-help".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-e",
-            KeyAction::Widget("edit-command-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "ctrl-t",
-            KeyAction::Widget("fzf-file-widget".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::Emacs,
-            "alt-c",
-            KeyAction::Widget("fzf-cd-widget".to_string()),
-        )
-        .ok();
-
-        // --- Vi Insert Keymap Defaults ---
-        self.bind(
-            KeyMapMode::ViInsert,
-            "esc",
-            KeyAction::Widget("vi-normal-mode".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViInsert,
-            "ctrl-a",
-            KeyAction::Widget("beginning-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViInsert,
-            "ctrl-e",
-            KeyAction::Widget("end-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViInsert,
-            "ctrl-w",
-            KeyAction::Widget("backward-kill-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViInsert,
-            "ctrl-u",
-            KeyAction::Widget("backward-kill-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViInsert,
-            "ctrl-r",
-            KeyAction::Widget("interactive-history-search".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViInsert,
-            "tab",
-            KeyAction::Widget("expand-or-complete".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViInsert,
-            "enter",
-            KeyAction::Widget("accept-line".to_string()),
-        )
-        .ok();
-
-        // --- Vi Normal Keymap Defaults ---
-        self.bind(
-            KeyMapMode::ViNormal,
-            "i",
-            KeyAction::Widget("vi-insert-mode".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "a",
-            KeyAction::Widget("vi-append-mode".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "h",
-            KeyAction::Widget("backward-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "l",
-            KeyAction::Widget("forward-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "j",
-            KeyAction::Widget("history-search-forward".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "k",
-            KeyAction::Widget("history-search-backward".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "w",
-            KeyAction::Widget("forward-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "b",
-            KeyAction::Widget("backward-word".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "0",
-            KeyAction::Widget("beginning-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "$",
-            KeyAction::Widget("end-of-line".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "x",
-            KeyAction::Widget("delete-char".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "u",
-            KeyAction::Widget("undo".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "ctrl-r",
-            KeyAction::Widget("redo".to_string()),
-        )
-        .ok();
-        self.bind(
-            KeyMapMode::ViNormal,
-            "enter",
-            KeyAction::Widget("accept-line".to_string()),
-        )
-        .ok();
+    /// Install every binding in [`default_bindings`].
+    pub fn populate_defaults(&mut self) -> Result<(), BindError> {
+        for default in default_bindings() {
+            self.bind(
+                default.mode,
+                default.chord,
+                KeyAction::Widget(default.widget.to_string()),
+            )?;
+        }
+        Ok(())
     }
 
+    /// Bind `chord` in `mode`, refusing a chord that already runs another action.
     pub fn bind(
         &mut self,
         mode: KeyMapMode,
         chord_str: &str,
         action: KeyAction,
-    ) -> Result<(), String> {
-        let chord = KeyChord::parse(chord_str)?;
-        let map = match mode {
-            KeyMapMode::Emacs => &mut self.emacs_bindings,
-            KeyMapMode::ViInsert => &mut self.vi_insert_bindings,
-            KeyMapMode::ViNormal => &mut self.vi_normal_bindings,
-            KeyMapMode::ViVisual => &mut self.vi_visual_bindings,
-        };
-        map.insert(chord, action);
-        Ok(())
+    ) -> Result<BindOutcome, BindError> {
+        let chord = KeyChord::parse(chord_str).map_err(BindError::Chord)?;
+        let bindings = self.bindings_mut(mode);
+        match bindings.get(&chord) {
+            Some(bound) if *bound == action => Ok(BindOutcome::Bound),
+            Some(bound) => Err(BindError::Conflict(Conflict {
+                mode,
+                chord,
+                bound: bound.clone(),
+                rejected: action,
+            })),
+            None => {
+                bindings.insert(chord, action);
+                Ok(BindOutcome::Bound)
+            }
+        }
+    }
+
+    /// Bind `chord` in `mode`, replacing what it ran.
+    ///
+    /// `_reason` is not stored: it makes each forced binding say, at its call
+    /// site, what it deliberately displaces.
+    pub fn bind_forced(
+        &mut self,
+        mode: KeyMapMode,
+        chord_str: &str,
+        action: KeyAction,
+        _reason: &'static str,
+    ) -> Result<BindOutcome, BindError> {
+        let chord = KeyChord::parse(chord_str).map_err(BindError::Chord)?;
+        Ok(match self.bindings_mut(mode).insert(chord, action) {
+            Some(old) => BindOutcome::Replaced { old },
+            None => BindOutcome::Bound,
+        })
     }
 
     pub fn unbind(&mut self, mode: KeyMapMode, chord_str: &str) -> Result<bool, String> {
         let chord = KeyChord::parse(chord_str)?;
-        let map = match mode {
-            KeyMapMode::Emacs => &mut self.emacs_bindings,
-            KeyMapMode::ViInsert => &mut self.vi_insert_bindings,
-            KeyMapMode::ViNormal => &mut self.vi_normal_bindings,
-            KeyMapMode::ViVisual => &mut self.vi_visual_bindings,
-        };
-        Ok(map.remove(&chord).is_some())
+        Ok(self.bindings_mut(mode).remove(&chord).is_some())
     }
 
     pub fn get_action(&self, mode: KeyMapMode, chord: &KeyChord) -> Option<&KeyAction> {
-        let map = match mode {
-            KeyMapMode::Emacs => &self.emacs_bindings,
-            KeyMapMode::ViInsert => &self.vi_insert_bindings,
-            KeyMapMode::ViNormal => &self.vi_normal_bindings,
-            KeyMapMode::ViVisual => &self.vi_visual_bindings,
-        };
-        map.get(chord)
+        self.bindings(mode).get(chord)
     }
 
     /// The chords bound in `mode` and what each runs, sorted by chord.
     pub fn list_bindings(&self, mode: KeyMapMode) -> Vec<(String, KeyAction)> {
-        let map = match mode {
-            KeyMapMode::Emacs => &self.emacs_bindings,
-            KeyMapMode::ViInsert => &self.vi_insert_bindings,
-            KeyMapMode::ViNormal => &self.vi_normal_bindings,
-            KeyMapMode::ViVisual => &self.vi_visual_bindings,
-        };
-        let mut list: Vec<(String, KeyAction)> = map
+        let mut list: Vec<(String, KeyAction)> = self
+            .bindings(mode)
             .iter()
-            .map(|(k, v)| (k.to_string(), v.clone()))
+            .map(|(chord, action)| (chord.to_string(), action.clone()))
             .collect();
         list.sort_by(|a, b| a.0.cmp(&b.0));
         list
@@ -706,16 +357,10 @@ impl KeybindingRegistry {
 
     /// Find all key chords bound to a specific widget in the given keymap mode.
     pub fn find_chords_for_widget(&self, mode: KeyMapMode, widget_name: &str) -> Vec<String> {
-        let map = match mode {
-            KeyMapMode::Emacs => &self.emacs_bindings,
-            KeyMapMode::ViInsert => &self.vi_insert_bindings,
-            KeyMapMode::ViNormal => &self.vi_normal_bindings,
-            KeyMapMode::ViVisual => &self.vi_visual_bindings,
-        };
         let mut chords = Vec::new();
-        for (chord, action) in map {
-            if let KeyAction::Widget(w) = action
-                && w == widget_name
+        for (chord, action) in self.bindings(mode) {
+            if let KeyAction::Widget(widget) = action
+                && widget == widget_name
             {
                 chords.push(chord.to_string());
             }
@@ -723,7 +368,165 @@ impl KeybindingRegistry {
         chords.sort();
         chords
     }
+
+    fn bindings(&self, mode: KeyMapMode) -> &FxHashMap<KeyChord, KeyAction> {
+        match mode {
+            KeyMapMode::Emacs => &self.emacs_bindings,
+            KeyMapMode::ViInsert => &self.vi_insert_bindings,
+            KeyMapMode::ViNormal => &self.vi_normal_bindings,
+            KeyMapMode::ViVisual => &self.vi_visual_bindings,
+        }
+    }
+
+    fn bindings_mut(&mut self, mode: KeyMapMode) -> &mut FxHashMap<KeyChord, KeyAction> {
+        match mode {
+            KeyMapMode::Emacs => &mut self.emacs_bindings,
+            KeyMapMode::ViInsert => &mut self.vi_insert_bindings,
+            KeyMapMode::ViNormal => &mut self.vi_normal_bindings,
+            KeyMapMode::ViVisual => &mut self.vi_visual_bindings,
+        }
+    }
 }
+
+/// What a registration did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindOutcome {
+    /// The chord was free, or already ran this action.
+    Bound,
+    /// The chord ran another action, which the registration replaced.
+    Replaced { old: KeyAction },
+}
+
+/// A chord that already runs another action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub mode: KeyMapMode,
+    pub chord: KeyChord,
+    pub bound: KeyAction,
+    pub rejected: KeyAction,
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is already bound to {} in the {} keymap",
+            self.chord, self.bound, self.mode
+        )
+    }
+}
+
+/// Why a registration failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindError {
+    /// The chord text did not parse.
+    Chord(String),
+    /// The chord already runs another action.
+    Conflict(Conflict),
+}
+
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BindError::Chord(message) => f.write_str(message),
+            BindError::Conflict(conflict) => conflict.fmt(f),
+        }
+    }
+}
+
+/// One binding the default keymaps install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultBinding {
+    pub mode: KeyMapMode,
+    pub chord: &'static str,
+    pub widget: &'static str,
+}
+
+const fn binding(mode: KeyMapMode, chord: &'static str, widget: &'static str) -> DefaultBinding {
+    DefaultBinding {
+        mode,
+        chord,
+        widget,
+    }
+}
+
+/// Every binding the default keymaps install, in registration order.
+///
+/// The bindings the registry holds are the only advertisement, so a chord named
+/// here is bound and a chord not named here has no default.
+pub fn default_bindings() -> &'static [DefaultBinding] {
+    DEFAULTS
+}
+
+const DEFAULTS: &[DefaultBinding] = &[
+    // Emacs.
+    binding(KeyMapMode::Emacs, "ctrl-a", "beginning-of-line"),
+    binding(KeyMapMode::Emacs, "home", "beginning-of-line"),
+    binding(KeyMapMode::Emacs, "ctrl-e", "end-of-line"),
+    binding(KeyMapMode::Emacs, "end", "end-of-line"),
+    binding(KeyMapMode::Emacs, "ctrl-f", "forward-char"),
+    binding(KeyMapMode::Emacs, "right", "forward-char"),
+    binding(KeyMapMode::Emacs, "ctrl-b", "backward-char"),
+    binding(KeyMapMode::Emacs, "left", "backward-char"),
+    binding(KeyMapMode::Emacs, "alt-f", "forward-word"),
+    binding(KeyMapMode::Emacs, "ctrl-right", "forward-word"),
+    binding(KeyMapMode::Emacs, "alt-b", "backward-word"),
+    binding(KeyMapMode::Emacs, "ctrl-left", "backward-word"),
+    binding(KeyMapMode::Emacs, "ctrl-k", "kill-line"),
+    binding(KeyMapMode::Emacs, "ctrl-u", "backward-kill-line"),
+    binding(KeyMapMode::Emacs, "ctrl-w", "backward-kill-word"),
+    binding(KeyMapMode::Emacs, "alt-d", "kill-word"),
+    binding(KeyMapMode::Emacs, "ctrl-y", "yank"),
+    binding(KeyMapMode::Emacs, "ctrl-z", "undo"),
+    binding(KeyMapMode::Emacs, "ctrl-l", "clear-screen"),
+    binding(KeyMapMode::Emacs, "ctrl-r", "interactive-history-search"),
+    binding(KeyMapMode::Emacs, "alt-h", "history-explorer"),
+    binding(KeyMapMode::Emacs, "alt-a", "apply-fix"),
+    binding(KeyMapMode::Emacs, "alt-r", "aborted-history-search"),
+    binding(KeyMapMode::Emacs, "up", "history-search-backward"),
+    binding(KeyMapMode::Emacs, "down", "history-search-forward"),
+    binding(KeyMapMode::Emacs, "alt-home", "beginning-of-buffer"),
+    binding(KeyMapMode::Emacs, "alt-end", "end-of-buffer"),
+    binding(KeyMapMode::Emacs, "backspace", "backward-delete-char"),
+    binding(KeyMapMode::Emacs, "delete", "delete-char"),
+    binding(KeyMapMode::Emacs, "tab", "expand-or-complete"),
+    binding(KeyMapMode::Emacs, "backtab", "reverse-menu-complete"),
+    binding(KeyMapMode::Emacs, "enter", "accept-line"),
+    // A bare LF decodes as Ctrl+J in raw mode and the input layer
+    // normalizes it to Enter, so `ctrl-j` is deliberately unbound.
+    binding(KeyMapMode::Emacs, "shift-enter", "newline-and-indent"),
+    binding(KeyMapMode::Emacs, "ctrl-enter", "newline-and-indent"),
+    binding(KeyMapMode::Emacs, "f1", "toggle-help"),
+    binding(KeyMapMode::Emacs, "alt-e", "edit-command-line"),
+    // fzf keeps the chords readline gives transpose-chars and
+    // capitalize-word, which stay implemented with no default chord.
+    binding(KeyMapMode::Emacs, "ctrl-t", "fzf-file-widget"),
+    binding(KeyMapMode::Emacs, "alt-c", "fzf-cd-widget"),
+    // Vi insert.
+    binding(KeyMapMode::ViInsert, "esc", "vi-normal-mode"),
+    binding(KeyMapMode::ViInsert, "ctrl-a", "beginning-of-line"),
+    binding(KeyMapMode::ViInsert, "ctrl-e", "end-of-line"),
+    binding(KeyMapMode::ViInsert, "ctrl-w", "backward-kill-word"),
+    binding(KeyMapMode::ViInsert, "ctrl-u", "backward-kill-line"),
+    binding(KeyMapMode::ViInsert, "ctrl-r", "interactive-history-search"),
+    binding(KeyMapMode::ViInsert, "tab", "expand-or-complete"),
+    binding(KeyMapMode::ViInsert, "enter", "accept-line"),
+    // Vi normal.
+    binding(KeyMapMode::ViNormal, "i", "vi-insert-mode"),
+    binding(KeyMapMode::ViNormal, "a", "vi-append-mode"),
+    binding(KeyMapMode::ViNormal, "h", "backward-char"),
+    binding(KeyMapMode::ViNormal, "l", "forward-char"),
+    binding(KeyMapMode::ViNormal, "j", "history-search-forward"),
+    binding(KeyMapMode::ViNormal, "k", "history-search-backward"),
+    binding(KeyMapMode::ViNormal, "w", "forward-word"),
+    binding(KeyMapMode::ViNormal, "b", "backward-word"),
+    binding(KeyMapMode::ViNormal, "0", "beginning-of-line"),
+    binding(KeyMapMode::ViNormal, "$", "end-of-line"),
+    binding(KeyMapMode::ViNormal, "x", "delete-char"),
+    binding(KeyMapMode::ViNormal, "u", "undo"),
+    binding(KeyMapMode::ViNormal, "ctrl-r", "redo"),
+    binding(KeyMapMode::ViNormal, "enter", "accept-line"),
+];
 
 /// Metadata catalog entry describing an editor widget.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -731,8 +534,6 @@ pub struct WidgetInfo {
     pub name: &'static str,
     pub category: &'static str,
     pub description: &'static str,
-    pub default_chord_emacs: Option<&'static str>,
-    pub default_chord_vi: Option<&'static str>,
 }
 
 /// Canonical catalog of all built-in editor widgets.
@@ -743,378 +544,239 @@ pub fn all_widgets() -> &'static [WidgetInfo] {
             name: "beginning-of-line",
             category: "Navigation",
             description: "Move cursor to beginning of line",
-            default_chord_emacs: Some("ctrl-a, home"),
-            default_chord_vi: Some("0"),
         },
         WidgetInfo {
             name: "end-of-line",
             category: "Navigation",
             description: "Move cursor to end of line",
-            default_chord_emacs: Some("ctrl-e, end"),
-            default_chord_vi: Some("$"),
         },
         WidgetInfo {
             name: "forward-char",
             category: "Navigation",
             description: "Move cursor right one character or accept ghost hint",
-            default_chord_emacs: Some("ctrl-f, right"),
-            default_chord_vi: Some("l"),
         },
         WidgetInfo {
             name: "backward-char",
             category: "Navigation",
             description: "Move cursor left one character",
-            default_chord_emacs: Some("ctrl-b, left"),
-            default_chord_vi: Some("h"),
         },
         WidgetInfo {
             name: "forward-word",
             category: "Navigation",
             description: "Move cursor forward one word or accept next ghost word",
-            default_chord_emacs: Some("alt-f, ctrl-right"),
-            default_chord_vi: Some("w"),
         },
         WidgetInfo {
             name: "backward-word",
             category: "Navigation",
             description: "Move cursor backward one word",
-            default_chord_emacs: Some("alt-b, ctrl-left"),
-            default_chord_vi: Some("b"),
         },
         WidgetInfo {
             name: "beginning-of-buffer",
             category: "Navigation",
             description: "Move cursor to start of multi-line buffer",
-            default_chord_emacs: Some("alt-home"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "end-of-buffer",
             category: "Navigation",
             description: "Move cursor to end of multi-line buffer",
-            default_chord_emacs: Some("alt-end"),
-            default_chord_vi: None,
         },
         // --- History Recall ---
         WidgetInfo {
             name: "history-search-backward",
             category: "History Recall",
             description: "Prefix search backward in history",
-            default_chord_emacs: Some("up"),
-            default_chord_vi: Some("k"),
         },
         WidgetInfo {
             name: "history-search-forward",
             category: "History Recall",
             description: "Prefix search forward in history",
-            default_chord_emacs: Some("down"),
-            default_chord_vi: Some("j"),
         },
         WidgetInfo {
             name: "interactive-history-search",
             category: "History Recall",
             description: "Open interactive fuzzy history search popup",
-            default_chord_emacs: Some("ctrl-r"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "apply-fix",
             category: "Transformations",
             description: "Apply the fix the problem under the input offers",
-            default_chord_emacs: Some("alt-a"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "history-explorer",
             category: "History Recall",
             description: "Open the full-screen history explorer",
-            default_chord_emacs: Some("alt-h"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "aborted-history-search",
             category: "History Recall",
             description: "Open search of cancelled/aborted commands",
-            default_chord_emacs: Some("alt-r"),
-            default_chord_vi: None,
         },
         // --- Completions ---
         WidgetInfo {
             name: "expand-or-complete",
             category: "Completions",
             description: "Expand longest common prefix or open completion popup",
-            default_chord_emacs: Some("tab"),
-            default_chord_vi: Some("tab"),
         },
         WidgetInfo {
             name: "reverse-menu-complete",
             category: "Completions",
             description: "Cycle backward through completion menu candidates",
-            default_chord_emacs: Some("backtab, shift-tab"),
-            default_chord_vi: None,
         },
         // --- Editing & Killing ---
         WidgetInfo {
             name: "delete-char",
             category: "Editing & Killing",
             description: "Delete character under cursor",
-            default_chord_emacs: Some("delete"),
-            default_chord_vi: Some("x"),
         },
         WidgetInfo {
             name: "backward-delete-char",
             category: "Editing & Killing",
             description: "Delete character before cursor",
-            default_chord_emacs: Some("backspace"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "delete-char-or-list",
             category: "Editing & Killing",
             description: "Delete character forward or exit if line is empty",
-            default_chord_emacs: Some("ctrl-d"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "kill-line",
             category: "Editing & Killing",
             description: "Kill text from cursor to end of line",
-            default_chord_emacs: Some("ctrl-k"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "backward-kill-line",
             category: "Editing & Killing",
             description: "Kill text from line start to cursor",
-            default_chord_emacs: Some("ctrl-u"),
-            default_chord_vi: Some("ctrl-u"),
         },
         WidgetInfo {
             name: "kill-word",
             category: "Editing & Killing",
             description: "Kill word forward from cursor",
-            default_chord_emacs: Some("alt-d"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "backward-kill-word",
             category: "Editing & Killing",
             description: "Kill word backward from cursor",
-            default_chord_emacs: Some("ctrl-w"),
-            default_chord_vi: Some("ctrl-w"),
         },
         WidgetInfo {
             name: "kill-buffer",
             category: "Editing & Killing",
             description: "Clear entire buffer and copy to killring",
-            default_chord_emacs: None,
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "yank",
             category: "Editing & Killing",
             description: "Paste last killed text from killring / clipboard",
-            default_chord_emacs: Some("ctrl-y"),
-            default_chord_vi: None,
         },
         // --- Transformations ---
         WidgetInfo {
             name: "capitalize-word",
             category: "Transformations",
             description: "Capitalize next word from cursor",
-            default_chord_emacs: Some("alt-c"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "upcase-word",
             category: "Transformations",
             description: "Convert next word to UPPERCASE",
-            default_chord_emacs: Some("alt-u"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "downcase-word",
             category: "Transformations",
             description: "Convert next word to lowercase",
-            default_chord_emacs: Some("alt-l"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "transpose-chars",
             category: "Transformations",
             description: "Swap adjacent characters",
-            default_chord_emacs: Some("ctrl-t"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "transpose-words",
             category: "Transformations",
             description: "Swap adjacent words",
-            default_chord_emacs: Some("alt-t"),
-            default_chord_vi: None,
         },
         // --- History & Undo ---
         WidgetInfo {
             name: "undo",
             category: "History & Undo",
             description: "Undo last edit transaction",
-            default_chord_emacs: Some("ctrl-z"),
-            default_chord_vi: Some("u"),
         },
         WidgetInfo {
             name: "redo",
             category: "History & Undo",
             description: "Redo last undone transaction",
-            default_chord_emacs: None,
-            default_chord_vi: Some("ctrl-r"),
         },
         WidgetInfo {
             name: "clear-screen",
             category: "History & Undo",
             description: "Clear terminal screen and repaint prompt",
-            default_chord_emacs: Some("ctrl-l"),
-            default_chord_vi: None,
         },
         // --- Execution & Control ---
         WidgetInfo {
             name: "accept-line",
             category: "Execution & Control",
             description: "Validate and execute current command line",
-            default_chord_emacs: Some("enter"),
-            default_chord_vi: Some("enter"),
         },
         WidgetInfo {
             name: "newline-and-indent",
             category: "Execution & Control",
             description: "Insert newline with automatic block indentation",
-            default_chord_emacs: Some("shift-enter, ctrl-enter"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "edit-command-line",
             category: "Execution & Control",
             description: "Open current buffer in $VISUAL, then $EDITOR, then nano",
-            default_chord_emacs: Some("alt-e"),
-            default_chord_vi: Some("v"),
         },
         WidgetInfo {
             name: "toggle-help",
             category: "Execution & Control",
             description: "Open interactive Keybindings & Widget Explorer modal",
-            default_chord_emacs: Some("f1"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "abort",
             category: "Execution & Control",
             description: "Cancel multi-line edit or save command to aborted history",
-            default_chord_emacs: Some("ctrl-c"),
-            default_chord_vi: None,
         },
         // --- FZF Integration ---
         WidgetInfo {
             name: "fzf-file-widget",
             category: "FZF Integration",
             description: "Fuzzy select files and insert into command line",
-            default_chord_emacs: Some("ctrl-t"),
-            default_chord_vi: None,
         },
         WidgetInfo {
             name: "fzf-cd-widget",
             category: "FZF Integration",
             description: "Fuzzy select directory and change directory",
-            default_chord_emacs: Some("alt-c"),
-            default_chord_vi: None,
         },
         // --- Vi Mode ---
         WidgetInfo {
             name: "vi-insert-mode",
             category: "Vi Mode",
             description: "Switch to Vi Insert mode",
-            default_chord_emacs: None,
-            default_chord_vi: Some("i"),
         },
         WidgetInfo {
             name: "vi-normal-mode",
             category: "Vi Mode",
             description: "Switch to Vi Normal (Command) mode",
-            default_chord_emacs: None,
-            default_chord_vi: Some("esc"),
         },
         WidgetInfo {
             name: "vi-append-mode",
             category: "Vi Mode",
             description: "Move cursor right and switch to Vi Insert mode",
-            default_chord_emacs: None,
-            default_chord_vi: Some("a"),
         },
         WidgetInfo {
             name: "vi-change-to-eol",
             category: "Vi Mode",
             description: "Kill line to end and switch to Vi Insert mode",
-            default_chord_emacs: None,
-            default_chord_vi: Some("C"),
         },
         WidgetInfo {
             name: "vi-delete-to-eol",
             category: "Vi Mode",
             description: "Kill line to end in Vi Normal mode",
-            default_chord_emacs: None,
-            default_chord_vi: Some("D"),
         },
         WidgetInfo {
             name: "vi-yank-eol",
             category: "Vi Mode",
             description: "Yank line to end into killring",
-            default_chord_emacs: None,
-            default_chord_vi: Some("Y"),
         },
     ]
-}
-
-#[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    reason = "Test fixture preconditions are assertions"
-)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_key_chord() {
-        let k1 = KeyChord::parse("ctrl-a").unwrap();
-        assert_eq!(k1.code, KeyCodeDef::Char('a'));
-        assert!(k1.modifiers.control);
-        assert!(!k1.modifiers.alt);
-
-        let k2 = KeyChord::parse("^R").unwrap();
-        assert_eq!(k2.code, KeyCodeDef::Char('r'));
-        assert!(k2.modifiers.control);
-
-        let k3 = KeyChord::parse("alt-f").unwrap();
-        assert_eq!(k3.code, KeyCodeDef::Char('f'));
-        assert!(k3.modifiers.alt);
-
-        let k4 = KeyChord::parse("shift-tab").unwrap();
-        assert_eq!(k4.code, KeyCodeDef::BackTab);
-
-        let k5 = KeyChord::parse("f12").unwrap();
-        assert_eq!(k5.code, KeyCodeDef::F(12));
-    }
-
-    #[test]
-    fn test_registry_bind_and_get() {
-        let mut reg = KeybindingRegistry::new();
-        reg.bind(
-            KeyMapMode::Emacs,
-            "ctrl-k",
-            KeyAction::Widget("kill-line".to_string()),
-        )
-        .unwrap();
-        let chord = KeyChord::parse("ctrl-k").unwrap();
-        assert_eq!(
-            reg.get_action(KeyMapMode::Emacs, &chord),
-            Some(&KeyAction::Widget("kill-line".to_string()))
-        );
-    }
 }

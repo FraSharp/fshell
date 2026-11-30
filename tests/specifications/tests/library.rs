@@ -21,6 +21,7 @@ mod file_colors;
 mod invocation_state;
 mod job_table;
 mod kept_results;
+mod keymap_registry;
 mod line_analysis;
 mod native_evaluation;
 mod native_parsing;

@@ -14,6 +14,7 @@ this document specifies fshell's interactive line editor widgets, terminal user 
   - [killing, deletion & clipboard](#killing-deletion--clipboard)
   - [text transformations](#text-transformations)
   - [execution, multiline & external editor](#execution-multiline--external-editor)
+  - [fzf integration](#fzf-integration)
 - [vi mode keybindings & motions](#vi-mode-keybindings--motions)
 - [interactive ftui components](#interactive-ftui-components)
   - [sqlite history explorer (`Alt+H`)](#sqlite-history-explorer-alth)
@@ -48,24 +49,26 @@ widgets are named actions dispatched by key chords or macros (`bind <key> <widge
 
 | widget name | emacs / default chord | vi normal mode | description |
 |---|---|---|---|
-| `beginning-of-line` | <kbd>Ctrl+A</kbd>, <kbd>Home</kbd> | `0`, `^` | move cursor to start of current line |
+| `beginning-of-line` | <kbd>Ctrl+A</kbd>, <kbd>Home</kbd> | `0` | move cursor to start of current line |
 | `end-of-line` | <kbd>Ctrl+E</kbd>, <kbd>End</kbd> | `$` | move cursor to end of current line |
-| `forward-char` | <kbd>Right</kbd>, <kbd>Ctrl+F</kbd> | `l`, <kbd>Space</kbd> | move cursor one character forward |
+| `forward-char` | <kbd>Right</kbd>, <kbd>Ctrl+F</kbd> | `l` | move cursor one character forward |
 | `backward-char` | <kbd>Left</kbd>, <kbd>Ctrl+B</kbd> | `h` | move cursor one character backward |
-| `forward-word` | <kbd>Alt+F</kbd>, <kbd>Ctrl+Right</kbd> | `w`, `e` | move cursor one word forward |
+| `forward-word` | <kbd>Alt+F</kbd>, <kbd>Ctrl+Right</kbd> | `w` | move cursor one word forward |
 | `backward-word` | <kbd>Alt+B</kbd>, <kbd>Ctrl+Left</kbd> | `b` | move cursor one word backward |
-| `beginning-of-buffer` | <kbd>Alt+Home</kbd>, <kbd>Alt+<</kbd> | `gg` | move cursor to start of multi-line buffer |
-| `end-of-buffer` | <kbd>Alt+End</kbd>, <kbd>Alt+></kbd> | `G` | move cursor to end of multi-line buffer |
+| `beginning-of-buffer` | <kbd>Alt+Home</kbd> | — | move cursor to start of multi-line buffer |
+| `end-of-buffer` | <kbd>Alt+End</kbd> | — | move cursor to end of multi-line buffer |
 
 ### history search & traversal
 
 | widget name | default chord | description |
 |---|---|---|
-| `up-line-or-history` | <kbd>Up</kbd> | move up in multiline buffer or search previous history matching current prefix; a recalled entry puts the cursor on its first line, so the next press steps further back |
-| `down-line-or-history` | <kbd>Down</kbd> | move down in multiline buffer or search next history matching current prefix |
+| `history-search-backward` | <kbd>Up</kbd> | move up in multiline buffer or search previous history matching current prefix; a recalled entry puts the cursor on its first line, so the next press steps further back |
+| `history-search-forward` | <kbd>Down</kbd> | move down in multiline buffer or search next history matching current prefix |
 | `interactive-history-search` | <kbd>Ctrl+R</kbd> | open interactive fuzzy history search popup |
 | `history-explorer` | <kbd>Alt+H</kbd> | launch full-screen SQLite history explorer |
 | `aborted-history-search` | <kbd>Alt+R</kbd> | recall and restore aborted commands from the current session |
+
+`up-line-or-history`, `down-line-or-history`, `previous-line` and `next-line` are aliases of the two history-search widgets.
 
 ### completion & menu navigation
 
@@ -77,34 +80,39 @@ when a command word followed by a space names a builtin with a specification, an
 |---|---|---|
 | `expand-or-complete` | <kbd>Tab</kbd> | trigger context-aware completion or advance to next item in menu |
 | `reverse-menu-complete` | <kbd>Shift+Tab</kbd> / <kbd>BackTab</kbd> | cycle backward through completion menu |
-| `clear-completion` | <kbd>Esc</kbd> | dismiss completion popup menu |
+
+<kbd>Esc</kbd> dismisses an open completion menu and leaves the line as typed; it is the menu's own key, not a widget chord.
 
 ### killing, deletion & clipboard
 
 | widget name | default chord | vi normal mode | description |
 |---|---|---|---|
 | `delete-char` | <kbd>Delete</kbd> | `x` | delete character under cursor |
-| `backward-delete-char` | <kbd>Backspace</kbd> | <kbd>Backspace</kbd> | delete character before cursor |
-| `delete-char-or-list` | <kbd>Ctrl+D</kbd> | — | exit shell if line is empty; delete character if non-empty |
-| `kill-line` | <kbd>Ctrl+K</kbd> | `D` | delete from cursor to end of line, copying to kill-ring |
-| `backward-kill-line` | <kbd>Ctrl+U</kbd> | `d0` | delete from cursor to start of line, copying to kill-ring |
-| `kill-word` | <kbd>Alt+D</kbd> | `dw`, `de` | delete word forward, copying to kill-ring |
-| `backward-kill-word` | <kbd>Ctrl+W</kbd>, <kbd>Alt+Backspace</kbd> | `db` | delete word backward, copying to kill-ring |
-| `kill-buffer` | <kbd>Ctrl+X</kbd> <kbd>Ctrl+K</kbd> | `dd` (whole buffer) | delete entire buffer content |
-| `yank` | <kbd>Ctrl+Y</kbd> | `p`, `P` | paste text from kill-ring / system clipboard |
+| `backward-delete-char` | <kbd>Backspace</kbd> | — | delete character before cursor |
+| `delete-char-or-list` | <kbd>Ctrl+D</kbd> (editor key) | — | delete character forward, or exit when the line is empty |
+| `kill-line` | <kbd>Ctrl+K</kbd> | — | delete from cursor to end of line, copying to kill-ring |
+| `backward-kill-line` | <kbd>Ctrl+U</kbd> | — | delete from cursor to start of line, copying to kill-ring |
+| `kill-word` | <kbd>Alt+D</kbd> | — | delete word forward, copying to kill-ring |
+| `backward-kill-word` | <kbd>Ctrl+W</kbd> | — | delete word backward, copying to kill-ring |
+| `kill-buffer` | — | — | delete entire buffer content |
+| `yank` | <kbd>Ctrl+Y</kbd> | — | paste text from kill-ring / system clipboard |
+
+the editor itself runs `delete-char-or-list` on <kbd>Ctrl+D</kbd> before the keymap: it leaves the shell on an empty line (twice when `ignoreeof` is set) and deletes forward otherwise, so that key is not one `bind` can move. `interrupt` is an alias of `abort`.
 
 ### text transformations
 
 | widget name | default chord | description |
 |---|---|---|
-| `capitalize-word` | <kbd>Alt+C</kbd> | capitalize next word and advance cursor |
-| `upcase-word` | <kbd>Alt+U</kbd> | convert next word to uppercase and advance cursor |
-| `downcase-word` | <kbd>Alt+L</kbd> | convert next word to lowercase and advance cursor |
-| `transpose-chars` | <kbd>Ctrl+T</kbd> | swap adjacent characters |
-| `transpose-words` | <kbd>Alt+T</kbd> | swap adjacent words |
+| `capitalize-word` | — | capitalize next word and advance cursor |
+| `upcase-word` | — | convert next word to uppercase and advance cursor |
+| `downcase-word` | — | convert next word to lowercase and advance cursor |
+| `transpose-chars` | — | swap adjacent characters |
+| `transpose-words` | — | swap adjacent words |
 | `apply-fix` | <kbd>Alt+A</kbd> | apply the fix the problem under the input offers (see [live line analysis](#live-line-analysis)) |
-| `undo` | <kbd>Ctrl+Z</kbd>, <kbd>Ctrl+_</kbd> | undo last buffer modification (Vi: `u`) |
-| `redo` | <kbd>Ctrl+Y</kbd> (in undo state) | redo last undone modification (Vi: <kbd>Ctrl+R</kbd>) |
+| `undo` | <kbd>Ctrl+Z</kbd> | undo last buffer modification (vi: `u`) |
+| `redo` | — (vi: <kbd>Ctrl+R</kbd>) | redo last undone modification |
+
+the five word transformations have no default chord: fzf keeps <kbd>Ctrl+T</kbd> and <kbd>Alt+C</kbd>, the chords readline gives `transpose-chars` and `capitalize-word`. they stay implemented, and any of them can be bound (`bind --force ctrl-t transpose-chars`).
 
 ### execution, multiline & external editor
 
@@ -114,8 +122,15 @@ when a command word followed by a space names a builtin with a specification, an
 | `newline-and-indent` | <kbd>Shift+Enter</kbd>, <kbd>Ctrl+Enter</kbd> | insert newline with auto-indentation |
 | `abort` / `interrupt` | <kbd>Ctrl+C</kbd> | cancel current edit buffer or terminate foreground job |
 | `clear-screen` | <kbd>Ctrl+L</kbd> | clear terminal screen and redraw prompt |
-| `edit-command-line` | <kbd>Alt+E</kbd> (Vi: `v`) | open the current buffer in `$VISUAL`, then `$EDITOR`, then nano |
+| `edit-command-line` | <kbd>Alt+E</kbd> | open the current buffer in `$VISUAL`, then `$EDITOR`, then nano |
 | `toggle-help` | <kbd>F1</kbd> | display context-sensitive help popup for current command |
+
+### fzf integration
+
+| widget name | default chord | description |
+|---|---|---|
+| `fzf-file-widget` | <kbd>Ctrl+T</kbd> | fuzzy select files and insert them into the command line |
+| `fzf-cd-widget` | <kbd>Alt+C</kbd> | fuzzy select a directory and change to it |
 
 a buffer that ends inside a construct continues on <kbd>Enter</kbd>: heredocs,
 quoted strings, open braces/parens/brackets and POSIX blocks all keep the editor
@@ -142,19 +157,36 @@ config set keybinding emacs    # switch to Emacs modeless editing (default)
 config set --save keybinding vi  # and keep Vi for later shells
 ```
 
+vi mode is a core subset: the normal-mode and insert-mode keys below. there are no operators (`d`, `c`, `y` followed by a motion), no counts, no registers, no text objects and no visual mode; `bind --mode vicmd` and the other vi widgets can still be bound to a chord of your own.
+
 ### mode transitions
 
-- **to Normal mode**: press <kbd>Esc</kbd> or <kbd>Ctrl+[</kbd>
-- **to Insert mode**:
-  - `i`: insert before cursor
-  - `a`: append after cursor
-  - `I`: insert at start of line
-  - `A`: append at end of line
-  - `o`: insert newline below and enter insert mode
-  - `O`: insert newline above and enter insert mode
-  - `s`: substitute character (delete char and enter insert mode)
-  - `C`: change to end of line
-  - `cc`: change entire line
+- **to Normal mode**: press <kbd>Esc</kbd> (a terminal sends <kbd>Ctrl+[</kbd> as that same key)
+- **to Insert mode**: `i` (insert before the cursor) or `a` (append after it)
+
+### normal mode
+
+| key | does |
+|---|---|
+| `h` / `l` | move one character left / right |
+| `j` / `k` | next / previous history entry |
+| `w` / `b` | move one word forward / backward |
+| `0` / `$` | start / end of the line |
+| `x` | delete the character under the cursor |
+| `u` | undo |
+| <kbd>Ctrl+R</kbd> | redo |
+| <kbd>Enter</kbd> | accept the line |
+
+### insert mode
+
+| key | does |
+|---|---|
+| <kbd>Esc</kbd> | back to normal mode |
+| <kbd>Ctrl+A</kbd> / <kbd>Ctrl+E</kbd> | start / end of the line |
+| <kbd>Ctrl+W</kbd> / <kbd>Ctrl+U</kbd> | delete the word / line before the cursor |
+| <kbd>Ctrl+R</kbd> | interactive history search |
+| <kbd>Tab</kbd> | expand or complete |
+| <kbd>Enter</kbd> | accept the line |
 
 ---
 
@@ -255,7 +287,9 @@ configure keybindings in `~/.config/fsh/init.fsh`:
 ```fsh
 # bind key chord to widget
 bind "ctrl-x" "history-explorer"
-bind "alt-e" "edit-command-line"
+
+# take a chord from the widget that holds it
+bind --force "ctrl-t" "transpose-chars"
 
 # bind key to text typed as if by hand
 bind --macro "ctrl-g" "git status\n"
@@ -264,3 +298,5 @@ bind --macro "ctrl-g" "git status\n"
 bind
 bind --widgets
 ```
+
+a chord that already runs another widget is refused, and the diagnostic names what holds it; `bind --force` replaces that binding. `bind --widgets` prints one record per widget with the chords the registry actually holds, so a widget with no default chord shows an empty column and a chord shown there is one that runs.

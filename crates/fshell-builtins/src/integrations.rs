@@ -55,23 +55,26 @@ pub fn fzf_init_builtin(
     _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
     let mut reg = env.keybindings.write();
-    reg.bind(
+    reg.bind_forced(
         fshell_engine::keybindings::KeyMapMode::Emacs,
         "ctrl-t",
         fshell_engine::keybindings::KeyAction::Widget("fzf-file-widget".to_string()),
+        "fzf_init restores the chord fzf claims over transpose-chars",
     )
-    .map_err(Diagnostic::from)?;
-    reg.bind(
+    .map_err(|error| Diagnostic::from(error.to_string()))?;
+    reg.bind_forced(
         fshell_engine::keybindings::KeyMapMode::Emacs,
         "alt-c",
         fshell_engine::keybindings::KeyAction::Widget("fzf-cd-widget".to_string()),
+        "fzf_init restores the chord fzf claims over capitalize-word",
     )
-    .map_err(Diagnostic::from)?;
-    reg.bind(
+    .map_err(|error| Diagnostic::from(error.to_string()))?;
+    reg.bind_forced(
         fshell_engine::keybindings::KeyMapMode::Emacs,
         "ctrl-r",
         fshell_engine::keybindings::KeyAction::Widget("interactive-history-search".to_string()),
+        "fzf_init restores the history search its description promises",
     )
-    .map_err(Diagnostic::from)?;
+    .map_err(|error| Diagnostic::from(error.to_string()))?;
     Ok(())
 }

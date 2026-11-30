@@ -10,7 +10,7 @@ use fshell_engine::command::{
     Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature,
     Value, ValueKind,
 };
-use fshell_engine::keybindings::{KeyAction, KeyChord, KeyMapMode, all_widgets};
+use fshell_engine::keybindings::{BindError, KeyAction, KeyChord, KeyMapMode, all_widgets};
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use std::sync::Arc;
 use ustr::ustr;
@@ -46,9 +46,10 @@ pub static BIND: CommandSpec = CommandSpec {
     summary: "Show or change key bindings",
     description: "With no CHORD, lists the bindings of a keymap, one record per chord; a lone \
         CHORD shows what it is bound to; CHORD and ACTION bind the chord to a widget, or with \
-        `--macro` to text typed as if by hand, or with `--function` to a shell function. \
-        The keymap is the active one unless `--mode` names another. `--widgets` lists every \
-        widget with its bindings in the emacs and vi keymaps.",
+        `--macro` to text typed as if by hand, or with `--function` to a shell function. A \
+        chord that already runs another action is refused, naming what holds it, unless \
+        `--force` replaces that binding. The keymap is the active one unless `--mode` names \
+        another. `--widgets` lists every widget with its bindings in the emacs and vi keymaps.",
     signature: Signature {
         flags: &[
             Flag {
@@ -83,6 +84,12 @@ pub static BIND: CommandSpec = CommandSpec {
                 value: FlagValue::Switch,
                 description: "ACTION is a shell function to call, not a widget",
             },
+            Flag::switch(
+                "force",
+                Some('F'),
+                Some("force"),
+                "Replace the binding the chord already has",
+            ),
             Flag {
                 id: "remove",
                 short: Some('r'),
@@ -291,11 +298,20 @@ pub fn bind_builtin(
             } else {
                 KeyAction::Widget(target.clone())
             };
-            registry.bind(mode, chord, action).or_else(|error| {
+            let bound = if args.flag("force") {
+                registry.bind_forced(mode, chord, action, "the user gave `--force`")
+            } else {
+                registry.bind(mode, chord, action)
+            };
+            bound.map(|_| ()).or_else(|error| {
+                let hint = match error {
+                    BindError::Conflict(_) => "; `--force` replaces it",
+                    BindError::Chord(_) => "",
+                };
                 fail(
                     span.clone(),
                     ErrorCode::InvalidArgument,
-                    format!("{CMD}: {error}"),
+                    format!("{CMD}: {error}{hint}"),
                 )
             })
         }

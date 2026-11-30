@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
 use fshell_engine::Env;
-use fshell_engine::keybindings::{KeyMapMode, all_widgets};
+use fshell_engine::keybindings::all_widgets;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WidgetExplorerItem {
@@ -39,12 +39,8 @@ impl WidgetExplorerManager {
     }
 
     pub fn update_filter(&mut self, env: &Env) {
-        let active_mode = {
-            let reg = env.keybindings.read();
-            reg.active_mode
-        };
-
-        let reg = Some(env.keybindings.read());
+        let reg = env.keybindings.read();
+        let active_mode = reg.active_mode;
         let all = all_widgets();
         let q = self.query.trim().to_lowercase();
 
@@ -59,27 +55,18 @@ impl WidgetExplorerManager {
             };
 
             if matches_query {
-                let bound_str = if let Some(ref r) = reg {
-                    let chords = r.find_chords_for_widget(active_mode, w.name);
-                    if !chords.is_empty() {
-                        chords.join(", ")
-                    } else {
-                        match active_mode {
-                            KeyMapMode::Emacs => w.default_chord_emacs.unwrap_or("-").to_string(),
-                            KeyMapMode::ViNormal | KeyMapMode::ViInsert | KeyMapMode::ViVisual => {
-                                w.default_chord_vi.unwrap_or("-").to_string()
-                            }
-                        }
-                    }
+                let chords = reg.find_chords_for_widget(active_mode, w.name);
+                let bound_chord = if chords.is_empty() {
+                    "-".to_string()
                 } else {
-                    w.default_chord_emacs.unwrap_or("-").to_string()
+                    chords.join(", ")
                 };
 
                 filtered.push(WidgetExplorerItem {
                     name: w.name,
                     category: w.category,
                     description: w.description,
-                    bound_chord: bound_str,
+                    bound_chord,
                 });
             }
         }

@@ -45,7 +45,7 @@ fn assert_fails(script: &str, status: i32, stderr: &str) -> io::Result<()> {
 fn a_chord_runs_a_widget_text_or_a_function() -> io::Result<()> {
     assert_prints(
         "bind ctrl-o kill-buffer; bind --macro ctrl-g 'git status'; \
-         bind --function ctrl-y deploy; \
+         bind --force --function ctrl-y deploy; \
          bind | filter chord == 'ctrl-o' || chord == 'ctrl-g' || chord == 'ctrl-y'",
         concat!(
             r#"{"chord":"ctrl-g","kind":"macro","action":"git status","mode":"emacs"}"#,
@@ -125,5 +125,43 @@ fn bindkey_is_bind() -> io::Result<()> {
     assert_prints(
         "bindkey ctrl-o kill-buffer; bind ctrl-o | map action",
         concat!(r#"{"action":"kill-buffer"}"#, "\n"),
+    )
+}
+
+#[test]
+fn a_taken_chord_is_refused_with_what_holds_it() -> io::Result<()> {
+    assert_fails(
+        "bind ctrl-t transpose-chars",
+        2,
+        "<command-line>:1:1: error[FSH-BLT-002]: bind: ctrl-t is already bound to fzf-file-widget in the emacs keymap; `--force` replaces it\n",
+    )
+}
+
+#[test]
+fn force_replaces_the_binding_the_chord_already_has() -> io::Result<()> {
+    assert_prints(
+        "bind --force ctrl-t transpose-chars; bind ctrl-t",
+        concat!(
+            r#"{"chord":"ctrl-t","kind":"widget","action":"transpose-chars","mode":"emacs"}"#,
+            "\n"
+        ),
+    )
+}
+
+#[test]
+fn widgets_advertise_the_chords_that_are_bound() -> io::Result<()> {
+    assert_prints(
+        "bind --widgets | filter widget == 'capitalize-word' || widget == 'transpose-chars' \
+         || widget == 'redo' || widget == 'fzf-file-widget'",
+        concat!(
+            r#"{"widget":"capitalize-word","category":"Transformations","emacs":"","vi":"","description":"Capitalize next word from cursor"}"#,
+            "\n",
+            r#"{"widget":"transpose-chars","category":"Transformations","emacs":"","vi":"","description":"Swap adjacent characters"}"#,
+            "\n",
+            r#"{"widget":"redo","category":"History & Undo","emacs":"","vi":"ctrl-r","description":"Redo last undone transaction"}"#,
+            "\n",
+            r#"{"widget":"fzf-file-widget","category":"FZF Integration","emacs":"ctrl-t","vi":"","description":"Fuzzy select files and insert into command line"}"#,
+            "\n",
+        ),
     )
 }

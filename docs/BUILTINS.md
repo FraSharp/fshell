@@ -688,7 +688,7 @@ same binary.
 
 - `complete COMMAND`: declares what COMMAND's arguments complete to, saved for later interactive shells: a flag (`-s`/`--long`, with `-d` for its description), a subcommand (`-c 'parent name'`), or the choices for operands or a flag's value: words (`-a 'a,b'`), an expression's values (`-a '(EXPR)'`, `-F FUNCTION`, `-C COMMAND`), files (`-f`) or directories (`--dirs`). `complete --erase COMMAND` removes its rules; `complete` alone, or `--list`, emits one record per rule (`command`, `kind`, `context`, `name`, `description`, `choices`).
 - `compgen [-f] [-d] [-b] [-c] [-v] [-a] [-W WORDS] [PREFIX]`: emits the sorted candidates starting with PREFIX: files, directories, builtins, variable names, aliases, or the given words.
-- `bind` / `bindkey`: show the key bindings as records (`chord`, `kind`, `action`, `mode`), bind a chord to a widget, to text (`--macro`) or to a function (`--function`), remove one (`--remove`), switch keymap (`--emacs`, `--vi`), or list every widget with its chords (`--widgets`).
+- `bind` / `bindkey`: show the key bindings as records (`chord`, `kind`, `action`, `mode`), bind a chord to a widget, to text (`--macro`) or to a function (`--function`), remove one (`--remove`), switch keymap (`--emacs`, `--vi`), or list every widget with its chords (`--widgets`). a chord that already runs another action is refused, naming what holds it; `--force` replaces that binding.
 
 ### `intent`
 
