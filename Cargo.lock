@@ -1252,7 +1252,6 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "tempfile",
  "yaml_serde",
 ]
 
