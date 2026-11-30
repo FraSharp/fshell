@@ -519,7 +519,7 @@ pub fn preflight_external(
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
     check_destructive_command(name, args, env, span)?;
-    env.enforce_capability(name, fshell_engine::CapAction::ProcessSpawn)
+    env.enforce_capability(name, fshell_core::CapAction::ProcessSpawn)
         .map_err(Diagnostic::from)?;
 
     let is_net_cmd = matches!(
@@ -554,13 +554,13 @@ pub fn preflight_external(
         if let Val::String(text) = arg
             && let Some(host) = extract_host_from_arg(text)
         {
-            env.enforce_capability(name, fshell_engine::CapAction::Network(host))
+            env.enforce_capability(name, fshell_core::CapAction::Network(host))
                 .map_err(Diagnostic::from)?;
             checked_net = true;
         }
     }
     if (is_net_cmd || is_git_remote) && !checked_net {
-        env.enforce_capability(name, fshell_engine::CapAction::Network("any".to_string()))
+        env.enforce_capability(name, fshell_core::CapAction::Network("any".to_string()))
             .map_err(Diagnostic::from)?;
     }
     Ok(())

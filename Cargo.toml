@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/fshell-core",
+    "crates/fshell-ir",
     "crates/fshell-capabilities",
     "crates/fshell-disk",
     "crates/fshell-engine",
@@ -91,6 +92,7 @@ fshell-engine = { path = "crates/fshell-engine", version = "0.4.0" }
 fshell-git = { path = "crates/fshell-git", version = "0.4.0" }
 gix = { version = "0.90.0", default-features = false, features = ["revision", "sha1", "status"] }
 fshell-history = { path = "crates/fshell-history", version = "0.4.0" }
+fshell-ir = { path = "crates/fshell-ir", version = "0.4.0" }
 fshell-ls = { path = "crates/fshell-ls", version = "0.4.0" }
 fshell-posix = { path = "crates/fshell-posix", version = "0.4.0" }
 fshell-render = { path = "crates/fshell-render", version = "0.4.0" }

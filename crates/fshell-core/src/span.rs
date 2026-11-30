@@ -316,17 +316,23 @@ impl From<SpanRange> for std::ops::Range<usize> {
 }
 
 /// Where a span's bytes live.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum SpanSource {
     Source(Arc<SourceFile>),
     /// The node was deserialized or built without an origin. It renders with
     /// no snippet; it never stands in a fabricated file.
+    #[default]
     Detached,
 }
 
 /// A location in one parsed unit.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Span {
+    /// Source provenance is not part of the location's serialized form: a
+    /// deserialized span carries [`SpanSource::Detached`], and whoever owns
+    /// the deserialized tree attaches its [`SourceFile`]. Equality, offsets
+    /// and rendering of the range never depend on it.
+    #[serde(skip)]
     pub source: SpanSource,
     pub range: SpanRange,
 }

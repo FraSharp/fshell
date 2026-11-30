@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+use fshell_core::CapAction;
 use fshell_core::Diagnostic;
 use fshell_core::Val;
 use fshell_core::span::Span;
-use fshell_engine::CapAction;
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Positional, Shadowing, Signature, ValueKind,
 };

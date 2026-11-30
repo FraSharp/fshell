@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
 use fshell_capabilities::CapsRegistry;
+pub use fshell_core::CapAction;
 use fshell_core::diagnostic::{Diagnostic, ErrorCode, ErrorPolicy, PolicyLevel, PolicyLookup};
 use fshell_core::{PromptConfig, Stmt, Val};
 use fxhash::FxHashMap;
@@ -1405,66 +1406,20 @@ pub struct Env {
     pub trace_mode: crate::trace::TraceMode,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub enum CapAction {
-    ReadDir(PathBuf),
-    WriteDir(PathBuf),
-    ReadFile(PathBuf),
-    WriteFile(PathBuf),
-    Network(String),
-    ReadEnv(String),
-    WriteEnv(String),
-    ProcessSpawn,
-}
-
-impl CapAction {
-    pub fn to_resource_handle(&self) -> fshell_core::ResourceHandle {
-        match self {
-            CapAction::ReadDir(p) => fshell_core::ResourceHandle::ReadDir(p.clone()),
-            CapAction::WriteDir(p) => fshell_core::ResourceHandle::WriteDir(p.clone()),
-            CapAction::ReadFile(p) => fshell_core::ResourceHandle::ReadFile(p.clone()),
-            CapAction::WriteFile(p) => fshell_core::ResourceHandle::WriteFile(p.clone()),
-            CapAction::Network(host) => {
-                if host == "any" {
-                    fshell_core::ResourceHandle::NetworkAll
-                } else {
-                    fshell_core::ResourceHandle::NetworkSocket(host.clone())
-                }
-            }
-            CapAction::ReadEnv(var) => fshell_core::ResourceHandle::ReadEnv(var.clone()),
-            CapAction::WriteEnv(var) => fshell_core::ResourceHandle::WriteEnv(var.clone()),
-            CapAction::ProcessSpawn => fshell_core::ResourceHandle::ProcessSpawn,
-        }
-    }
-
-    pub fn format_result(&self, result: &str) -> String {
-        match self {
-            CapAction::ReadDir(p) => format!("ReadDir({:?}) -> {}", p, result),
-            CapAction::WriteDir(p) => format!("WriteDir({:?}) -> {}", p, result),
-            CapAction::ReadFile(p) => format!("ReadFile({:?}) -> {}", p, result),
-            CapAction::WriteFile(p) => format!("WriteFile({:?}) -> {}", p, result),
-            CapAction::Network(host) => format!("Network({}) -> {}", host, result),
-            CapAction::ReadEnv(var) => format!("ReadEnv({}) -> {}", var, result),
-            CapAction::WriteEnv(var) => format!("WriteEnv({}) -> {}", var, result),
-            CapAction::ProcessSpawn => format!("ProcessSpawn -> {}", result),
-        }
-    }
-
-    pub fn format_action(&self) -> String {
-        match self {
-            CapAction::ReadDir(p) => format!("ReadDir({:?})", p),
-            CapAction::WriteDir(p) => format!("WriteDir({:?})", p),
-            CapAction::ReadFile(p) => format!("ReadFile({:?})", p),
-            CapAction::WriteFile(p) => format!("WriteFile({:?})", p),
-            CapAction::Network(host) => format!("Network({})", host),
-            CapAction::ReadEnv(var) => format!("ReadEnv({})", var),
-            CapAction::WriteEnv(var) => format!("WriteEnv({})", var),
-            CapAction::ProcessSpawn => "ProcessSpawn".to_string(),
-        }
-    }
-
+/// How a refused action becomes an engine failure, which is this crate's to
+/// state: the action itself belongs to `fshell-core`, its refusal to the
+/// engine.
+trait CapabilityDenial {
     /// What a refusal states the command may not do, and the `with caps(...)`
     /// argument that would grant it.
+    fn refusal(&self) -> (String, String);
+
+    /// The failure a refused action becomes. A refusal for a `reason` no
+    /// grant can lift (the deny list, a sealed manifest) carries no grant.
+    fn denied(&self, cmd_name: &str, reason: Option<&str>) -> EngineError;
+}
+
+impl CapabilityDenial for CapAction {
     fn refusal(&self) -> (String, String) {
         let grant = format!("\"{}\"", self.to_resource_handle());
         let refused = match self {
@@ -1483,8 +1438,6 @@ impl CapAction {
         (refused, grant)
     }
 
-    /// The failure a refused action becomes. A refusal for a `reason` no
-    /// grant can lift (the deny list, a sealed manifest) carries no grant.
     fn denied(&self, cmd_name: &str, reason: Option<&str>) -> EngineError {
         let (refused, grant) = self.refusal();
         let (action, grant) = match reason {

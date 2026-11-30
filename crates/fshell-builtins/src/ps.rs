@@ -67,7 +67,7 @@ pub async fn ps_builtin(
     _span: Option<Span>,
 ) -> Result<(), Diagnostic> {
     // Check process spawn capability (we delegate to ps command)
-    env.enforce_capability("ps", fshell_engine::CapAction::ProcessSpawn)?;
+    env.enforce_capability("ps", fshell_core::CapAction::ProcessSpawn)?;
     let pids: Vec<String> = args.values("pid").iter().map(Val::to_text).collect();
     run_ps(args.flag("all"), &pids, tx).await
 }

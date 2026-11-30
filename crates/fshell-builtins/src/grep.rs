@@ -99,7 +99,7 @@ fn files_search(
     for (path, label) in config.paths.iter().zip(&config.labels) {
         output
             .env
-            .enforce_capability("grep", fshell_engine::CapAction::ReadFile(path.clone()))
+            .enforce_capability("grep", fshell_core::CapAction::ReadFile(path.clone()))
             .map_err(|e| SearchError::Denied(e.to_string()))?;
         let metadata = path.metadata().map_err(|source| SearchError::Io {
             path: path.clone(),

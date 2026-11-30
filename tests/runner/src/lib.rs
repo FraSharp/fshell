@@ -52,6 +52,7 @@ impl Suite {
                 "fshell-test-runner",
                 "fshell-posix",
                 "fshell-core",
+                "fshell-ir",
                 "fshell-engine",
                 "fshell-history",
                 "fshell-repl",
@@ -65,6 +66,7 @@ impl Suite {
                 "fshell-specifications",
                 "fshell-posix",
                 "fshell-core",
+                "fshell-ir",
                 "fshell-engine",
                 "fshell-history",
                 "fshell-repl",
@@ -165,6 +167,15 @@ const CORE_LIBRARY_FAMILIES: &[&str] = &[
     "parser::stmt::command_locations::",
     "prompt_config::tests::",
 ];
+/// The lowered program's contract: a word keeps its fragments and their
+/// quoting, a redirection without a source records why, a program and a plan
+/// survive serialization, and lowered word properties do too.
+const IR_LIBRARY_FAMILIES: &[&str] = &[
+    "word::tests::",
+    "redir::tests::",
+    "program::tests::",
+    "plan::tests::",
+];
 const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     "pipeline_completion::",
     "pipeline::expression_diagnostics::",
@@ -264,6 +275,7 @@ pub fn guarded_library_families() -> &'static [(&'static str, &'static [&'static
     &[
         ("fshell-posix", POSIX_LIBRARY_FAMILIES),
         ("fshell-core", CORE_LIBRARY_FAMILIES),
+        ("fshell-ir", IR_LIBRARY_FAMILIES),
         ("fshell-engine", ENGINE_LIBRARY_FAMILIES),
         ("fshell-history", HISTORY_LIBRARY_FAMILIES),
         ("fshell-repl", REPL_LIBRARY_FAMILIES),

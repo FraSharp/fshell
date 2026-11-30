@@ -10,12 +10,13 @@ For changes that cross parser, evaluator, and runtime boundaries, sketch the int
 
 ## Find the right part of the tree
 
-The Cargo workspace contains the root `fshell` package, 17 crates under `crates/`, and the `fshell-fuzz` package:
+The Cargo workspace contains the root `fshell` package, 18 crates under `crates/`, and the `fshell-fuzz` package:
 
 | Package | Responsibility |
 |---|---|
 | `fshell` (workspace root) | Binary startup and CLI wiring |
 | `fshell-core` | Shared values, AST, and parser foundations |
+| `fshell-ir` | The lowered program both frontends produce, and its capability plan |
 | `fshell-capabilities` | Capability tokens and authorization registry |
 | `fshell-engine` | Native evaluation, runtime environment, and pipeline execution |
 | `fshell-semantic` | Shell-independent semantic actions and POSIX/native lowering |

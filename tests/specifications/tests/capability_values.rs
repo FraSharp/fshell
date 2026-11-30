@@ -314,7 +314,7 @@ async fn trust_does_not_extend_a_sealed_session() {
     let env = sealed_environment(Vec::new());
     let denied = fshell_engine::IS_TRUSTED_CONTEXT
         .scope(true, async {
-            env.enforce_capability("export", fshell_engine::CapAction::WriteEnv("X".into()))
+            env.enforce_capability("export", fshell_core::CapAction::WriteEnv("X".into()))
         })
         .await;
     assert!(matches!(denied, Err(EngineError::CapabilityDenied { .. })));
@@ -415,7 +415,7 @@ fn a_denied_capability_is_reported_with_the_action_it_refused() {
     let env = Env::for_command();
     env.caps.caps.write().deny(ResourceHandle::ProcessSpawn);
     let error = env
-        .enforce_capability("ls", fshell_engine::CapAction::ProcessSpawn)
+        .enforce_capability("ls", fshell_core::CapAction::ProcessSpawn)
         .expect_err("a denied capability is never auto-granted");
     let diagnostic = error.diagnostic();
     assert_eq!(
@@ -437,7 +437,7 @@ fn a_strict_session_refuses_a_denied_capability_before_any_grant() {
     let env = strict_environment();
     env.caps.caps.write().deny(ResourceHandle::ProcessSpawn);
     let diagnostic = env
-        .enforce_capability("ls", fshell_engine::CapAction::ProcessSpawn)
+        .enforce_capability("ls", fshell_core::CapAction::ProcessSpawn)
         .expect_err("a denied capability is refused under --strict")
         .diagnostic();
     assert_eq!(

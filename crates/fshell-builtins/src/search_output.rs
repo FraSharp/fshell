@@ -62,8 +62,8 @@ impl Output {
         Hooks {
             authorize: Arc::new(move |path, access| {
                 let action = match access {
-                    Access::Directory => fshell_engine::CapAction::ReadDir(path.into()),
-                    Access::File => fshell_engine::CapAction::ReadFile(path.into()),
+                    Access::Directory => fshell_core::CapAction::ReadDir(path.into()),
+                    Access::File => fshell_core::CapAction::ReadFile(path.into()),
                 };
                 env.enforce_capability(command, action)
                     .map_err(|e| e.to_string())

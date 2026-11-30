@@ -2919,7 +2919,7 @@ async fn eval_simple_command_inner(
             };
             if let Err(error) = env.enforce_capability(
                 cmd_name,
-                fshell_engine::CapAction::ReadFile(source_path.clone()),
+                fshell_core::CapAction::ReadFile(source_path.clone()),
             ) {
                 let message = format!("{cmd_name}: {path}: {error}");
                 return utility_error(env, fatal, &message, 1).await;

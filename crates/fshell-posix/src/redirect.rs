@@ -11,8 +11,9 @@
 //! they are kept.
 
 use brush_parser::ast::{IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Word};
+use fshell_core::CapAction;
+use fshell_engine::Env;
 use fshell_engine::descriptors::{Descriptor, here_document};
-use fshell_engine::{CapAction, Env};
 use std::sync::Arc;
 
 use crate::eval::PosixError;

@@ -51,7 +51,9 @@ pub use parser::{Closer, HeredocDelimiter, ParseError, Parser, scan_heredoc_deli
 pub use prompt_config::{ColorSpec, PromptConfig, SegmentConfig, SegmentType, SeparatorStyle};
 pub use range::IntRange;
 pub use span::{Position, SourceFile, SourceText, Span, SpanRange, SpanSource};
-pub use val::{EdgeData, FxIndexMap, GraphStorage, NodeData, NodeId, ResourceHandle, Val};
+pub use val::{
+    CapAction, EdgeData, FxIndexMap, GraphStorage, NodeData, NodeId, ResourceHandle, Val,
+};
 pub use validator::{
     InputAnalysis, InputInspection, ValidationResult, analyse_input, compute_indent_depth_at,
     inspect_input, validate_input,

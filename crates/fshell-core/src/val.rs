@@ -204,6 +204,69 @@ pub enum ResourceHandle {
     ProcessSpawnPath(String),
 }
 
+/// What a command asks to do. The evaluator and the capability plan over a
+/// lowered program both state their needs as these, so one refusal names one
+/// action whichever syntax asked for it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum CapAction {
+    ReadDir(PathBuf),
+    WriteDir(PathBuf),
+    ReadFile(PathBuf),
+    WriteFile(PathBuf),
+    /// A host name, or `any` for every host.
+    Network(String),
+    ReadEnv(String),
+    WriteEnv(String),
+    ProcessSpawn,
+}
+
+impl CapAction {
+    pub fn to_resource_handle(&self) -> ResourceHandle {
+        match self {
+            CapAction::ReadDir(p) => ResourceHandle::ReadDir(p.clone()),
+            CapAction::WriteDir(p) => ResourceHandle::WriteDir(p.clone()),
+            CapAction::ReadFile(p) => ResourceHandle::ReadFile(p.clone()),
+            CapAction::WriteFile(p) => ResourceHandle::WriteFile(p.clone()),
+            CapAction::Network(host) => {
+                if host == "any" {
+                    ResourceHandle::NetworkAll
+                } else {
+                    ResourceHandle::NetworkSocket(host.clone())
+                }
+            }
+            CapAction::ReadEnv(var) => ResourceHandle::ReadEnv(var.clone()),
+            CapAction::WriteEnv(var) => ResourceHandle::WriteEnv(var.clone()),
+            CapAction::ProcessSpawn => ResourceHandle::ProcessSpawn,
+        }
+    }
+
+    pub fn format_result(&self, result: &str) -> String {
+        match self {
+            CapAction::ReadDir(p) => format!("ReadDir({:?}) -> {}", p, result),
+            CapAction::WriteDir(p) => format!("WriteDir({:?}) -> {}", p, result),
+            CapAction::ReadFile(p) => format!("ReadFile({:?}) -> {}", p, result),
+            CapAction::WriteFile(p) => format!("WriteFile({:?}) -> {}", p, result),
+            CapAction::Network(host) => format!("Network({}) -> {}", host, result),
+            CapAction::ReadEnv(var) => format!("ReadEnv({}) -> {}", var, result),
+            CapAction::WriteEnv(var) => format!("WriteEnv({}) -> {}", var, result),
+            CapAction::ProcessSpawn => format!("ProcessSpawn -> {}", result),
+        }
+    }
+
+    pub fn format_action(&self) -> String {
+        match self {
+            CapAction::ReadDir(p) => format!("ReadDir({:?})", p),
+            CapAction::WriteDir(p) => format!("WriteDir({:?})", p),
+            CapAction::ReadFile(p) => format!("ReadFile({:?})", p),
+            CapAction::WriteFile(p) => format!("WriteFile({:?})", p),
+            CapAction::Network(host) => format!("Network({})", host),
+            CapAction::ReadEnv(var) => format!("ReadEnv({})", var),
+            CapAction::WriteEnv(var) => format!("WriteEnv({})", var),
+            CapAction::ProcessSpawn => "ProcessSpawn".to_string(),
+        }
+    }
+}
+
 /// In-memory storage for an object graph's nodes and edges.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct GraphStorage {

@@ -73,7 +73,7 @@ fshell-bridge      core engine sandbox tty
 fshell-history     core engine
 fshell-engine      capabilities core render tty
 fshell-ls          disk git tty
-fshell-capabilities, fshell-sandbox, fshell-semantic                     core
+fshell-capabilities, fshell-ir, fshell-sandbox, fshell-semantic          core
 fshell-render    core tty
 fshell-terminal    tty
 fshell-core, fshell-disk, fshell-git, fshell-search, fshell-tty   (none)
@@ -84,6 +84,7 @@ fshell-core, fshell-disk, fshell-git, fshell-search, fshell-tty   (none)
 | `fshell-tty` | Unix input decoding, raw mode, escape sequences and their parsing, window size, lifecycle guards | `libc`, `futures` |
 | `fshell-search` | typed, cancellable filesystem traversal and content search | `ignore`, `grep-searcher` |
 | `fshell-core` | AST, parser, the `Val` type system, themes, diagnostics | `ustr`, `indexmap`, `chrono` |
+| `fshell-ir` | the lowered program both frontends produce: words, statements and capability plans | `serde` |
 | `fshell-disk` | directory entries, disk usage and filesystem space | `rayon`, `globset` |
 | `fshell-git` | git metadata and status without git subprocesses | `gix` |
 | `fshell-terminal` | ratatui backend, scoped terminal sessions, TUI runner | `ratatui` |

@@ -1,0 +1,19 @@
+[package]
+name = "fshell-ir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The lowered shell program both frontends produce: words, statements and capability plans"
+repository.workspace = true
+
+[dependencies]
+fshell-core = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
