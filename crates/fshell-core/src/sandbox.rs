@@ -10,23 +10,82 @@
 use std::path::PathBuf;
 
 /// High-level sandbox confinement mode.
-#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SandboxMode {
+    /// Off: Runs without any OS sandboxing restrictions.
+    Off,
     /// ReadOnlySystem: Protects the system and sensitive files (/etc, /usr, /bin, /System, ~/.ssh, ~/.aws, etc.)
     /// by blocking write mutations at the OS kernel level, while allowing writes to the working directory ($PWD),
     /// temporary paths (/tmp, /var/tmp), and explicitly permitted paths. (Default)
     #[default]
     ReadOnlySystem,
-    /// DenyAll: Equivalent to ReadOnlySystem for backwards compatibility.
-    DenyAll,
     /// Isolated: System write protection PLUS network isolation (blocks network socket creation / outbound / inbound).
     Isolated,
     /// Monitor: Logs the sandboxing profile before executing.
     Monitor,
-    /// Prompt: Interactive mode fallback (now maps to standard ReadOnlySystem kernel isolation).
+}
+
+impl SandboxMode {
+    /// The canonical spellings, in the order the documentation lists them.
+    pub const NAMES: [&'static str; 4] = ["off", "read-only-system", "isolated", "monitor"];
+
+    /// The name the mode is stored, displayed and set under.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ReadOnlySystem => "read-only-system",
+            Self::Isolated => "isolated",
+            Self::Monitor => "monitor",
+        }
+    }
+}
+
+impl std::fmt::Display for SandboxMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Why a written mode does not name a [`SandboxMode`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SandboxModeError {
+    /// No mode has this name.
+    Unknown(String),
+    /// `prompt` is not a mode: confirming a command belongs to the capability
+    /// prompt, not to the kernel sandbox.
     Prompt,
-    /// Off: Runs without any OS sandboxing restrictions.
-    Off,
+}
+
+impl std::fmt::Display for SandboxModeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(
+                f,
+                "'{name}' is not a sandbox mode; use one of {}",
+                SandboxMode::NAMES.join(", ")
+            ),
+            Self::Prompt => f.write_str("'prompt' is not a sandbox mode"),
+        }
+    }
+}
+
+impl std::error::Error for SandboxModeError {}
+
+impl std::str::FromStr for SandboxMode {
+    type Err = SandboxModeError;
+
+    /// The names [`SandboxMode::NAMES`] lists, and `deny-all`, the earlier
+    /// spelling of `read-only-system`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(match text {
+            "off" => Self::Off,
+            "read-only-system" | "deny-all" => Self::ReadOnlySystem,
+            "isolated" => Self::Isolated,
+            "monitor" => Self::Monitor,
+            "prompt" => return Err(SandboxModeError::Prompt),
+            other => return Err(SandboxModeError::Unknown(other.to_string())),
+        })
+    }
 }
 
 /// Confinement profile describing kernel sandbox parameters.

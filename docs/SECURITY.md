@@ -186,11 +186,12 @@ on macOS, an SBPL profile denies every file write, allows writes beneath `$PWD`,
 
 | `sandbox_mode` | effect |
 |---|---|
-| `read-only-system` | writes confined as above, network allowed |
-| `isolated` | writes confined, network denied |
-| `prompt` | asks on a terminal whether to run the command confined; without a terminal, `read-only-system` |
-| `monitor` | `read-only-system`, logging the profile first |
 | `off` | no confinement |
+| `read-only-system` | writes confined as above, network allowed (the default) |
+| `isolated` | writes confined, network denied |
+| `monitor` | `read-only-system`, logging the profile first |
+
+`deny-all` is the earlier spelling of `read-only-system` and is still read. `prompt` is not a mode: setting it is a configuration error naming the replacement, never a silent fallback.
 
 where the kernel offers no sandbox (Landlock missing or disabled), the configured policy runs commands unconfined and says so once per session. an explicit `sandbox` request is refused instead.
 

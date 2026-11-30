@@ -996,7 +996,7 @@ pub struct ShellOptions {
     pub welcome: bool,
     pub notify_threshold: u64,
     pub json_auto_parse: bool,
-    pub sandbox_mode: String,
+    pub sandbox_mode: fshell_core::sandbox::SandboxMode,
     pub error_format: fshell_render::RenderFormat,
     pub error_color: fshell_render::ColorChoice,
     /// Draw diagnostic frames with ASCII instead of Unicode box characters.
@@ -1070,7 +1070,7 @@ impl Default for ShellOptions {
             welcome: true,
             notify_threshold: 10,
             json_auto_parse: true,
-            sandbox_mode: "prompt".into(),
+            sandbox_mode: fshell_core::sandbox::SandboxMode::default(),
             error_format: fshell_render::RenderFormat::Auto,
             error_color: fshell_render::ColorChoice::Auto,
             ascii: false,

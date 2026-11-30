@@ -360,6 +360,29 @@ fn startup_reports_and_skips_what_it_cannot_apply() -> io::Result<()> {
     fixture.close()
 }
 
+/// A saved `sandbox_mode = "prompt"` is a configuration error that names its
+/// replacement; startup reports it and keeps the mode the default gives.
+#[test]
+fn a_saved_sandbox_mode_that_no_longer_exists_is_reported_with_its_replacement() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    write_settings(&fixture, "[options]\nsandbox_mode = \"prompt\"\n")?;
+    let path = settings_path(&fixture);
+    let path = path.display();
+    assert_output(
+        &fsh(
+            &fixture,
+            &["--native", "-i", "-c", "echo $options.sandbox_mode"],
+        )?,
+        0,
+        "read-only-system\n",
+        &format!(
+            "error[FSH-CFG-001]: {path}: options.sandbox_mode: sandbox_mode 'prompt' is not a sandbox mode\n  \
+             help: Use read-only-system; a sandboxed command no longer asks before it runs.\n"
+        ),
+    );
+    fixture.close()
+}
+
 #[test]
 fn a_settings_file_that_does_not_parse_is_never_overwritten() -> io::Result<()> {
     let fixture = ShellFixture::new()?;

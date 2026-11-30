@@ -110,6 +110,25 @@ fn sandbox_without_a_command_is_a_usage_error() -> io::Result<()> {
     fixture.close()
 }
 
+/// `sandbox` has no prompt mode: the flag is refused before any command runs.
+#[test]
+fn the_sandbox_builtin_has_no_prompt_mode() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg("sandbox --prompt /bin/true")
+        .run()
+        .expect("prompt flag");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stderr),
+        "<command-line>:1:1: error[FSH-BLT-002]: sandbox: unknown option `--prompt`\n  \
+         help: usage: sandbox [OPTION]... COMMAND [ARG]...\n",
+        "{output:?}"
+    );
+    fixture.close()
+}
+
 /// An explicit `sandbox` keeps the network open unless `--isolated` closes
 /// it, as the configured policy does.
 #[test]
@@ -188,6 +207,40 @@ fn sandbox_off_runs_a_command_unconfined() -> io::Result<()> {
     assert_eq!(command_stderr(&output), b"", "{output:?}");
     assert!(
         !fixture.workspace().join("doomed.txt").exists(),
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+/// The legacy `deny-all` spelling names `read-only-system`.
+#[test]
+fn the_legacy_deny_all_spelling_reaches_read_only_system() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg("set sandbox_mode deny-all; echo $options.sandbox_mode")
+        .run()
+        .expect("deny-all");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"read-only-system\n", "{output:?}");
+    assert_eq!(output.capture.stderr, b"", "{output:?}");
+    fixture.close()
+}
+
+/// `prompt` is not a sandbox mode: setting it is a configuration error that
+/// names the replacement, and nothing runs under a silently chosen mode.
+#[test]
+fn the_removed_prompt_sandbox_mode_is_a_configuration_error() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = command(&fixture)?
+        .arg("set sandbox_mode prompt")
+        .run()
+        .expect("prompt mode");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.capture.stdout, b"", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stderr),
+        "<command-line>:1:1: error[FSH-CFG-001]: sandbox_mode 'prompt' is not a sandbox mode\n  \
+         help: Use read-only-system; a sandboxed command no longer asks before it runs.\n",
         "{output:?}"
     );
     fixture.close()

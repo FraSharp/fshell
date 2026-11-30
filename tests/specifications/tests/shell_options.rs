@@ -29,7 +29,7 @@ fn every_kind_of_option_reads_back_what_it_was_set_to() {
         ("pipefail", Val::Bool(true)),
         ("autocd", Val::Bool(false)),
         ("sort_max_items", Val::Int(500_000)),
-        ("sandbox_mode", text("deny-all")),
+        ("sandbox_mode", text("read-only-system")),
         ("error_format", text("compact")),
         ("error_color", text("always")),
         ("ascii", Val::Bool(true)),
@@ -86,7 +86,7 @@ fn an_invalid_value_is_refused_and_changes_nothing() {
         (
             "sandbox_mode",
             text("loose"),
-            "sandbox_mode must be one of prompt, deny-all, monitor, off, not 'loose'",
+            "sandbox_mode 'loose' is not a sandbox mode; use one of off, read-only-system, isolated, monitor",
         ),
         (
             "host_rc",
@@ -110,6 +110,80 @@ fn an_invalid_value_is_refused_and_changes_nothing() {
         assert_eq!(error.to_string(), message, "{key}");
         assert_eq!(env.options_record(), before, "{key}");
     }
+}
+
+/// The sandbox vocabulary is one typed list: every spelling it accepts
+/// reaches its mode, and the option reads back the canonical name.
+#[test]
+fn every_accepted_sandbox_mode_spelling_reaches_its_mode() {
+    assert_eq!(
+        ShellOptions::default_value("sandbox_mode"),
+        Some(text("read-only-system"))
+    );
+    let env = Env::for_command();
+    for (spelling, canonical) in [
+        ("off", "off"),
+        ("read-only-system", "read-only-system"),
+        ("deny-all", "read-only-system"),
+        ("isolated", "isolated"),
+        ("monitor", "monitor"),
+    ] {
+        env.set_option("sandbox_mode", &text(spelling))
+            .expect(spelling);
+        assert_eq!(
+            env.option_value("sandbox_mode").expect("sandbox_mode"),
+            text(canonical),
+            "{spelling}"
+        );
+    }
+}
+
+/// `prompt` was a sandbox mode; it is refused with a configuration error
+/// naming the replacement, and the current mode stays.
+#[test]
+fn the_removed_prompt_sandbox_mode_is_a_configuration_error() {
+    let env = Env::for_command();
+    env.set_option("sandbox_mode", &text("isolated"))
+        .expect("isolated");
+    let error = env
+        .set_option("sandbox_mode", &text("prompt"))
+        .expect_err("prompt is not a mode");
+    assert_eq!(error.code(), ErrorCode::ConfigurationError);
+    assert_eq!(
+        error.message(),
+        "sandbox_mode 'prompt' is not a sandbox mode"
+    );
+    assert_eq!(
+        error.help(),
+        Some("Use read-only-system; a sandboxed command no longer asks before it runs.")
+    );
+    assert_eq!(
+        env.option_value("sandbox_mode").expect("sandbox_mode"),
+        text("isolated")
+    );
+}
+
+/// The security reference's mode table is the vocabulary the parser accepts.
+#[test]
+fn the_security_reference_lists_the_modes_the_parser_accepts() {
+    let document = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/SECURITY.md"),
+    )
+    .expect("the security reference");
+    let listed: Vec<&str> = document
+        .lines()
+        .skip_while(|line| *line != "| `sandbox_mode` | effect |")
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| {
+            line.split('|')
+                .nth(1)
+                .expect("a mode cell")
+                .trim()
+                .trim_matches('`')
+        })
+        .collect();
+    assert_eq!(listed, fshell_core::sandbox::SandboxMode::NAMES);
 }
 
 #[test]

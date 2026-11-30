@@ -169,8 +169,8 @@ impl OptionItem {
                 description: "OS-level subprocess security mode (Landlock on Linux, SBPL on macOS)",
                 section: "Security & Sandboxing",
                 kind: OptionKind::Choice {
-                    current: opts.sandbox_mode.clone(),
-                    choices: &["off", "monitor", "prompt", "deny-all"],
+                    current: opts.sandbox_mode.to_string(),
+                    choices: &["off", "read-only-system", "isolated", "monitor"],
                 },
             },
             // --- Globbing & File Matching ---

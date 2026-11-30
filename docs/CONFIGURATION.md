@@ -158,7 +158,7 @@ config list          # every option, in the form settings.toml takes
 | `sort_max_items` | `100000` | 100–10,000,000 | max records buffered in memory during `sort` |
 | `stderr_max_bytes` | `1048576` | 1,024–104,857,600 | max bytes retained from subprocess stderr |
 | `notify_threshold` | `10` | 1–3,600 | execution duration threshold (seconds) for task notifications |
-| `sandbox_mode` | `"prompt"` | `String` | sandbox enforcement mode (`prompt`, `deny-all`, `monitor`, `off`)|
+| `sandbox_mode` | `"read-only-system"` | `String` | sandbox enforcement mode (`off`, `read-only-system`, `isolated`, `monitor`; `deny-all` is read as `read-only-system`) |
 | `error_format` | `"auto"`| `String` | error display style (`auto`, `human`, `compact`, `explain`, `json`, `posix`; `graphical` is an alias of `human`) |
 | `error_color` | `"auto"` | `auto`, `always`, `never` | colour diagnostics: `auto` on a terminal, `always` even through a pipe, `never` (the earlier `true` and `false` are read as `auto` and `never`) |
 | `error_policy` | `{}` | record | the level of each advisory code: `allow` (silent), `warn`, or `deny` (a command failure with status 1) |

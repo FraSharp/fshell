@@ -6,6 +6,7 @@
 
 use crate::{Env, ShellOptions, SuggestionMode};
 use fshell_core::diagnostic::ErrorCode;
+use fshell_core::sandbox::{SandboxMode, SandboxModeError};
 use fshell_core::{Diagnostic, FxIndexMap, Val};
 use fshell_render::RenderFormat;
 use std::sync::Arc;
@@ -86,7 +87,7 @@ impl ShellOptions {
         let strings =
             |items: &[String]| Val::List(items.iter().cloned().map(Val::String).collect());
         Some(match key {
-            "sandbox_mode" => Val::String(self.sandbox_mode.clone()),
+            "sandbox_mode" => Val::String(self.sandbox_mode.name().into()),
             "error_format" => Val::String(self.error_format.name().into()),
             "error_color" => Val::String(self.error_color.name().into()),
             "suggestion_mode" => Val::String(
@@ -235,8 +236,17 @@ impl Env {
         } else {
             match key {
                 "sandbox_mode" => {
-                    self.options.write().sandbox_mode =
-                        parse_choice(key, value, &["prompt", "deny-all", "monitor", "off"])?;
+                    let text = parse_text(key, value)?;
+                    match text.parse::<SandboxMode>() {
+                        Ok(mode) => self.options.write().sandbox_mode = mode,
+                        Err(error @ SandboxModeError::Prompt) => {
+                            return Err(misconfigured(format!("{key} {error}")).with_help(
+                                "Use read-only-system; a sandboxed command no longer asks \
+                                 before it runs.",
+                            ));
+                        }
+                        Err(error) => return Err(invalid(format!("{key} {error}"))),
+                    }
                 }
                 "error_format" => {
                     let name = parse_choice(key, value, RenderFormat::NAMES)?;

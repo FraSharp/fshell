@@ -141,7 +141,7 @@ fn confinement_for(
     resolved: &str,
     env: &Env,
 ) -> Result<Option<fshell_sandbox::Confinement>, Diagnostic> {
-    use fshell_sandbox::{ConfinementError, SandboxMode, SandboxProfile};
+    use fshell_sandbox::{ConfinementError, SandboxProfile};
 
     let profile = match &env.confinement {
         Some(profile) => (**profile).clone(),
@@ -153,21 +153,10 @@ fn confinement_for(
             if !(options.sandbox_all || shell_worker || resolved.ends_with(".sh")) {
                 return Ok(None);
             }
-            let mode = match options.sandbox_mode.as_str() {
-                "deny-all" | "read-only-system" => SandboxMode::ReadOnlySystem,
-                "isolated" => SandboxMode::Isolated,
-                "prompt" => SandboxMode::Prompt,
-                "monitor" => SandboxMode::Monitor,
-                _ => return Ok(None),
-            };
-            SandboxProfile::new(mode)
+            SandboxProfile::new(options.sandbox_mode)
         }
     };
     let cwd = env.cwd();
-    let profile = fshell_sandbox::confirm(&profile, name, &cwd).map_err(|message| {
-        Diagnostic::for_code(ErrorCode::SandboxError, format!("{name}: {message}"))
-            .with_help("Allow the command to run sandboxed, or change the sandbox policy.")
-    })?;
     match fshell_sandbox::Confinement::prepare(&profile, &cwd) {
         Ok(confinement) => Ok(confinement),
         // The configured policy degrades where the kernel has no sandbox, and

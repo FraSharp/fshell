@@ -79,31 +79,3 @@ impl Confinement {
         self.0.install(command);
     }
 }
-
-/// Settle an interactive `Prompt` policy before a command runs.
-///
-/// On a terminal the user confirms that `name` runs confined; answering no
-/// refuses to run it. Without a terminal the confined default applies.
-pub fn confirm(profile: &SandboxProfile, name: &str, cwd: &Path) -> Result<SandboxProfile, String> {
-    let mut settled = profile.clone();
-    if profile.mode != SandboxMode::Prompt {
-        return Ok(settled);
-    }
-    settled.mode = SandboxMode::ReadOnlySystem;
-    // SAFETY: `isatty` only inspects the descriptor.
-    if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
-        return Ok(settled);
-    }
-    eprint!(
-        "[fshell sandbox:prompt] Run '{name}' sandboxed (ReadOnlySystem, cwd={}, allow={:?})? [Y/n] ",
-        cwd.display(),
-        profile.allow_write_paths
-    );
-    let _ = std::io::Write::flush(&mut std::io::stderr());
-    let mut answer = String::new();
-    let _ = std::io::stdin().read_line(&mut answer);
-    match answer.trim().to_lowercase().as_str() {
-        "n" | "no" => Err("sandbox prompt denied by user".into()),
-        _ => Ok(settled),
-    }
-}

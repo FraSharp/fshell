@@ -87,7 +87,6 @@ pub static SANDBOX: CommandSpec = CommandSpec {
                 &[],
                 "Print the profile, then run read-only-system",
             ),
-            mode("prompt", "prompt", &[], "The same as read-only-system"),
             mode("off", "allow-all", &["off"], "No confinement"),
             path("allow", "allow-path", "Also allow writes under PATH"),
             path("deny", "deny-path", "Refuse writes under PATH"),
@@ -138,13 +137,11 @@ pub async fn sandbox_builtin(
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut profile = SandboxProfile::new(match args.text("mode") {
-        Some("isolated") => SandboxMode::Isolated,
-        Some("monitor") => SandboxMode::Monitor,
-        Some("prompt") => SandboxMode::Prompt,
-        Some("off") => SandboxMode::Off,
-        _ => SandboxMode::ReadOnlySystem,
-    });
+    let mut profile = SandboxProfile::new(
+        args.text("mode")
+            .and_then(|name| name.parse().ok())
+            .unwrap_or_default(),
+    );
     let paths = |id: &str| {
         args.values(id)
             .iter()

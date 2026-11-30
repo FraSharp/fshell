@@ -714,7 +714,7 @@ builtins for managing the capability security subsystem (see `SECURITY.md`):
 - `caps-profile [PROFILE]`: lists the profiles in the nearest `.fsh/caps.yaml`, or grants one.
 - `caps-audit`: the audit log of every capability decision; `caps-audit list` emits one record per capability held (`index`, `capability`), `caps-audit revoke N` revokes one, and `caps-audit clean` forgets the saved grants.
 - `strict on`, `strict off`, `strict COMMAND ARG...`: enforce capabilities for the session, stop, or enforce them for one command.
-- `sandbox [--isolated | --monitor | --allow-all] [--allow-path PATH] [--deny-path PATH] COMMAND ARG...`: runs an external command under Landlock (Linux) or Seatbelt (macOS); system directories are read-only and the network stays open unless `--isolated` closes it.
+- `sandbox [--read-only-system | --isolated | --monitor | --allow-all] [--allow-path PATH] [--deny-path PATH] COMMAND ARG...`: runs an external command under Landlock (Linux) or Seatbelt (macOS); system directories are read-only and the network stays open unless `--isolated` closes it. Without a mode flag the confinement is `read-only-system`.
 - `unsafe COMMAND ARG...`: runs an external command with no kernel confinement; the destructive-command guard still applies.
 - `fs-read`, `fs-write`, `fs-readwrite PATH`, `net-connect HOST`, `net-all`, `env-read NAME`, `env-write NAME`, `process-spawn`: emit capability values for `with caps(...)`.
 

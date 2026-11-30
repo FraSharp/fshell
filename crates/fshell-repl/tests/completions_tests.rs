@@ -48,7 +48,7 @@ fn make_completer_with_path(path_dir: &std::path::Path) -> FshellCompleter {
     let env = Env::new();
     {
         let mut opts = env.options.write();
-        opts.sandbox_mode = "off".to_string();
+        opts.sandbox_mode = fshell_core::sandbox::SandboxMode::Off;
     }
     builtins_init(&env);
     bridge_init(&env);
@@ -68,7 +68,7 @@ fn make_completer() -> FshellCompleter {
     let env = Env::new();
     {
         let mut opts = env.options.write();
-        opts.sandbox_mode = "off".to_string();
+        opts.sandbox_mode = fshell_core::sandbox::SandboxMode::Off;
     }
     builtins_init(&env);
     bridge_init(&env);
@@ -100,7 +100,7 @@ async fn test_empty_path_argument_lists_the_current_directory() {
     let env = Env::new();
     {
         let mut opts = env.options.write();
-        opts.sandbox_mode = "off".to_string();
+        opts.sandbox_mode = fshell_core::sandbox::SandboxMode::Off;
     }
     builtins_init(&env);
     bridge_init(&env);
@@ -628,7 +628,7 @@ async fn test_tui_completions_sequence() {
     env.set_cwd(tmp.canonicalize().unwrap());
     {
         let mut opts = env.options.write();
-        opts.sandbox_mode = "off".to_string();
+        opts.sandbox_mode = fshell_core::sandbox::SandboxMode::Off;
     }
     builtins_init(&env);
     bridge_init(&env);

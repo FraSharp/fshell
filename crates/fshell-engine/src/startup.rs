@@ -194,12 +194,17 @@ pub fn apply_saved_options(env: &Env) -> SavedSettings {
         outcome = outcome.and(report_configuration(env, &path, problem));
     }
     for (key, value) in settings.applicable_options() {
-        if let Err(e) = env.set_option(&key, &value) {
-            outcome = outcome.and(report_configuration(
-                env,
-                &path,
-                format!("options.{key}: {e}"),
-            ));
+        if let Err(error) = env.set_option(&key, &value) {
+            // The entry's own report says what to do about it.
+            let mut problem = Diagnostic::for_code(
+                ErrorCode::ConfigurationError,
+                format!("{}: options.{key}: {error}", path.display()),
+            );
+            if let Some(help) = error.help() {
+                problem = problem.with_help(help);
+            }
+            env.report_diagnostic(&problem);
+            outcome = outcome.and(Outcome { clean: false });
         }
     }
     SavedSettings { settings, outcome }
