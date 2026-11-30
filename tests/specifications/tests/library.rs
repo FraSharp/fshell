@@ -40,6 +40,7 @@ mod semantic_lowering;
 mod session_handoff;
 mod shell_integrations;
 mod shell_options;
+mod source_layout;
 mod source_writing;
 mod terminal_output;
 mod welcome_banner;
