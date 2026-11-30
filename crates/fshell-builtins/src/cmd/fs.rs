@@ -4,7 +4,7 @@
 #![allow(clippy::unnecessary_cast)]
 use crate::utils::{
     change_dir_and_update_caps, check_read_file, expand_tilde_for_env, interpret_ansi_escapes,
-    resolve_user_path, val_to_display_string,
+    resolve_user_path, saturating_i64, val_to_display_string,
 };
 use fshell_core::Diagnostic;
 use fshell_core::Val;
@@ -413,7 +413,7 @@ fn fileinfo_to_val_map(
         if fields.raw {
             map.insert(ustr::ustr("size"), Val::String(meta.size.to_string()));
         } else {
-            map.insert(ustr::ustr("size"), Val::Int(meta.size as i64));
+            map.insert(ustr::ustr("size"), Val::Int(saturating_i64(meta.size)));
         }
         if let Some(dt) = chrono::DateTime::from_timestamp(meta.mtime, 0) {
             map.insert(ustr::ustr("last_modified"), Val::DateTime(dt));
@@ -435,7 +435,7 @@ fn fileinfo_to_val_map(
             map.insert(ustr::ustr("target"), Val::String(target));
         }
         if fields.with_ownership {
-            map.insert(ustr::ustr("links"), Val::Int(meta.nlink as i64));
+            map.insert(ustr::ustr("links"), Val::Int(saturating_i64(meta.nlink)));
             map.insert(
                 ustr::ustr("owner"),
                 Val::String(

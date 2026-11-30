@@ -9,6 +9,13 @@ use std::ffi::CString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// A `u64` quantity (a size, a block count or an entry count) as the `i64` a
+/// `Val::Int` holds. Saturating keeps a value above `i64::MAX` from reading as
+/// a negative number.
+pub fn saturating_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
 /// Write rendered text to stdout. A consumer that stopped reading (`df | head`)
 /// closes the pipe, which is the end of the output, not a failure.
 pub fn write_stdout(text: &str) -> Result<(), Diagnostic> {
@@ -364,6 +371,14 @@ mod tests {
 
     fn as_lines(b: &Bytes) -> Vec<Vec<u8>> {
         split_byte_lines(b).iter().map(|l| l.to_vec()).collect()
+    }
+
+    #[test]
+    fn saturating_i64_never_wraps_a_quantity_negative() {
+        assert_eq!(saturating_i64(0), 0);
+        assert_eq!(saturating_i64(i64::MAX as u64), i64::MAX);
+        assert_eq!(saturating_i64(i64::MAX as u64 + 1), i64::MAX);
+        assert_eq!(saturating_i64(u64::MAX), i64::MAX);
     }
 
     #[test]

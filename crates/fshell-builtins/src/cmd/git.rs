@@ -10,6 +10,7 @@
 //! status --porcelain` must still print what the utility prints, and a `git
 //! log` read at the terminal is git's own.
 
+use crate::utils::saturating_i64;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
@@ -190,10 +191,6 @@ fn text(value: String) -> Val {
     Val::String(value)
 }
 
-fn number(value: u64) -> Val {
-    Val::Int(i64::try_from(value).unwrap_or(i64::MAX))
-}
-
 fn not_repository(path: &Path) -> Diagnostic {
     // 128 is the status `git` itself reports outside a repository.
     Diagnostic::command(
@@ -321,8 +318,8 @@ fn branch_records(repository: &Repository) -> Result<Vec<Val>, Diagnostic> {
             record(&[
                 ("name", text(branch.name)),
                 ("current", Val::Bool(branch.head)),
-                ("ahead", number(u64::from(branch.ahead))),
-                ("behind", number(u64::from(branch.behind))),
+                ("ahead", Val::Int(saturating_i64(u64::from(branch.ahead)))),
+                ("behind", Val::Int(saturating_i64(u64::from(branch.behind)))),
                 ("oid", text(hex::encode(branch.oid))),
                 ("short", text(short(&branch.oid))),
             ])
@@ -382,7 +379,10 @@ fn log_record(oid: &[u8; 20], commit: &CommitInfo) -> Val {
         ),
         ("subject", text(subject)),
         ("message", text(body)),
-        ("parents", number(commit.parents.len() as u64)),
+        (
+            "parents",
+            Val::Int(saturating_i64(commit.parents.len() as u64)),
+        ),
     ])
 }
 

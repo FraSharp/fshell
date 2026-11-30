@@ -131,7 +131,10 @@ async fn scan_dir(
             );
             map.insert(ustr("extension"), Val::String(extension));
             map.insert(ustr("type"), Val::String(file_type.to_string()));
-            map.insert(ustr("size"), Val::Int(metadata.len() as i64));
+            map.insert(
+                ustr("size"),
+                Val::Int(crate::utils::saturating_i64(metadata.len())),
+            );
 
             let modified = metadata
                 .modified()

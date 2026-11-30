@@ -6,6 +6,7 @@
 //! Records always carry every field; the flags only shape the table, so a
 //! pipeline never loses a column because the interactive form asked for fewer.
 
+use crate::utils::saturating_i64;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
@@ -122,10 +123,6 @@ fn inodes_used(space: &Space) -> u64 {
     space.inodes_total.saturating_sub(space.inodes_free)
 }
 
-fn blocks(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
-}
-
 fn space_record(space: &Space) -> Val {
     let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
     map.insert(ustr("filesystem"), Val::String(space.source.clone()));
@@ -134,19 +131,28 @@ fn space_record(space: &Space) -> Val {
         Val::String(space.mount.display().to_string()),
     );
     map.insert(ustr("type"), Val::String(space.fstype.clone()));
-    map.insert(ustr("size"), Val::Int(blocks(space.total)));
-    map.insert(ustr("used"), Val::Int(blocks(space.used)));
-    map.insert(ustr("available"), Val::Int(blocks(space.available)));
+    map.insert(ustr("size"), Val::Int(saturating_i64(space.total)));
+    map.insert(ustr("used"), Val::Int(saturating_i64(space.used)));
+    map.insert(ustr("available"), Val::Int(saturating_i64(space.available)));
     map.insert(
         ustr("use_percent"),
-        Val::Int(percent(space.used, space.available) as i64),
+        Val::Int(saturating_i64(percent(space.used, space.available))),
     );
-    map.insert(ustr("inodes"), Val::Int(blocks(space.inodes_total)));
-    map.insert(ustr("inodes_used"), Val::Int(blocks(inodes_used(space))));
-    map.insert(ustr("inodes_free"), Val::Int(blocks(space.inodes_free)));
+    map.insert(ustr("inodes"), Val::Int(saturating_i64(space.inodes_total)));
+    map.insert(
+        ustr("inodes_used"),
+        Val::Int(saturating_i64(inodes_used(space))),
+    );
+    map.insert(
+        ustr("inodes_free"),
+        Val::Int(saturating_i64(space.inodes_free)),
+    );
     map.insert(
         ustr("inode_percent"),
-        Val::Int(percent(inodes_used(space), space.inodes_free) as i64),
+        Val::Int(saturating_i64(percent(
+            inodes_used(space),
+            space.inodes_free,
+        ))),
     );
     map.insert(ustr("read_only"), Val::Bool(space.read_only));
     Val::Map(map)

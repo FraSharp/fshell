@@ -237,7 +237,7 @@ const SHELL_LIBRARY_FAMILIES: &[&str] = &["tests::"];
 
 /// The record fields each query builtin declares; text operations' character
 /// counting and line framing; the frecency database's ranking, filtering and
-/// capacity.
+/// capacity; the conversion of a `u64` quantity to the `i64` a value holds.
 const BUILTINS_LIBRARY_FAMILIES: &[&str] = &[
     "schema::tests::",
     "string_ops::tests::",
@@ -246,6 +246,7 @@ const BUILTINS_LIBRARY_FAMILIES: &[&str] = &[
     // A command's help rendered from its specification, and when it pages.
     "help::tests::",
     "cmd::chart::tests::",
+    "utils::tests::",
 ];
 
 /// The ledger's schema, migration, connection settings and queries.

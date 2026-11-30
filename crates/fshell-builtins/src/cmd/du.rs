@@ -6,6 +6,7 @@
 //! The walk itself lives in `fshell_disk`; this module owns the argument
 //! specification, capability checks and the two output shapes.
 
+use crate::utils::saturating_i64;
 use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
@@ -261,18 +262,14 @@ fn node_record(node: &Node, path: String, human: bool) -> Val {
             .to_string(),
         ),
     );
-    map.insert(ustr("size"), Val::Int(bytes(node.total)));
-    map.insert(ustr("own"), Val::Int(bytes(node.own)));
-    map.insert(ustr("files"), Val::Int(node.files as i64));
-    map.insert(ustr("dirs"), Val::Int(node.dirs as i64));
+    map.insert(ustr("size"), Val::Int(saturating_i64(node.total)));
+    map.insert(ustr("own"), Val::Int(saturating_i64(node.own)));
+    map.insert(ustr("files"), Val::Int(saturating_i64(node.files)));
+    map.insert(ustr("dirs"), Val::Int(saturating_i64(node.dirs)));
     if human {
         map.insert(ustr("size_human"), Val::String(human_size(node.total)));
     }
     Val::Map(map)
-}
-
-fn bytes(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
 }
 
 fn size_text(bytes: u64, units: Units) -> String {
@@ -371,7 +368,7 @@ pub async fn du_builtin(
             let mut map = FxIndexMap::with_hasher(fxhash::FxBuildHasher::default());
             map.insert(ustr("path"), Val::String("total".to_string()));
             map.insert(ustr("type"), Val::String("total".to_string()));
-            map.insert(ustr("size"), Val::Int(bytes(sum)));
+            map.insert(ustr("size"), Val::Int(saturating_i64(sum)));
             map.insert(ustr("own"), Val::Int(0));
             map.insert(ustr("files"), Val::Int(0));
             map.insert(ustr("dirs"), Val::Int(0));
