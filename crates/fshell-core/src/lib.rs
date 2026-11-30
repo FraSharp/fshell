@@ -9,6 +9,7 @@
 )]
 pub mod ansi_c;
 pub mod ast;
+pub mod capability;
 pub mod capability_tag;
 pub mod completion;
 pub mod diagnostic;
@@ -40,6 +41,7 @@ pub use ast::{
     STATEMENT_KEYWORDS, SerializationFormat, StageKeyword, Stmt, StringPart, TimeUnit,
     TypeConstraint, flag_follows_stage_name,
 };
+pub use capability::{CapAction, ResourceHandle};
 pub use completion::{
     Choices, CommandCompletion, DynamicProvider, FlagCompletion, PathKind, SubcmdCompletion,
 };
@@ -51,9 +53,7 @@ pub use parser::{Closer, HeredocDelimiter, ParseError, Parser, scan_heredoc_deli
 pub use prompt_config::{ColorSpec, PromptConfig, SegmentConfig, SegmentType, SeparatorStyle};
 pub use range::IntRange;
 pub use span::{Position, SourceFile, SourceText, Span, SpanRange, SpanSource};
-pub use val::{
-    CapAction, EdgeData, FxIndexMap, GraphStorage, NodeData, NodeId, ResourceHandle, Val,
-};
+pub use val::{EdgeData, FxIndexMap, GraphStorage, NodeData, NodeId, Val};
 pub use validator::{
     InputAnalysis, InputInspection, ValidationResult, analyse_input, compute_indent_depth_at,
     inspect_input, validate_input,

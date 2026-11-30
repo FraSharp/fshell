@@ -42,7 +42,7 @@ key security pillars:
 
 ### `ResourceHandle` variants
 
-privileges are represented by discrete `ResourceHandle` variants (`crates/fshell-core/src/val.rs`):
+privileges are represented by discrete `ResourceHandle` variants (`crates/fshell-core/src/capability.rs`):
 
 ```rust
 pub enum ResourceHandle {

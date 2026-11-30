@@ -16,7 +16,7 @@
 //! A path without one is the base directory; a relative path is resolved
 //! against it and a leading `~` against the home directory.
 
-use crate::val::ResourceHandle;
+use crate::capability::ResourceHandle;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
