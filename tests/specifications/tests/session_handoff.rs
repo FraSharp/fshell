@@ -5,10 +5,12 @@
 //! successor reads it once and consumes it, and a file it cannot read is set
 //! aside so the shell starts fresh rather than half-restored.
 
-use fshell_core::{FxIndexMap, Val};
+use fshell_capabilities::CapsRegistry;
+use fshell_core::{FxIndexMap, ResourceHandle, Val};
 use fshell_engine::Env;
 use fshell_engine::handoff::{HandoffState, load_handoff};
 use std::io;
+use std::path::{Path, PathBuf};
 use ustr::ustr;
 
 #[tokio::test]
@@ -57,6 +59,37 @@ async fn a_captured_session_comes_back_whole_and_the_file_is_consumed() -> io::R
     assert_eq!(state.last_exit_code, 1);
     assert_eq!(state.cwd, env.cwd().to_string_lossy());
     assert!(!path.exists(), "the handoff file is read once");
+    Ok(())
+}
+
+/// The handoff carries the capability policy whole: the deny list and the
+/// sealed state travel with the grants and strict mode, so a successor decides
+/// as the session it continues did.
+#[test]
+fn a_handoff_carries_the_whole_capability_policy() -> io::Result<()> {
+    let env = Env::for_command();
+    let mut policy = CapsRegistry::sealed([ResourceHandle::ReadDir(PathBuf::from("/work"))]);
+    policy.deny(ResourceHandle::ReadFile(PathBuf::from("/work/secret")));
+    *env.caps.caps.write() = policy.clone();
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("handoff.json");
+    let encoded = serde_json::to_vec(&HandoffState::capture(&env)).map_err(io::Error::other)?;
+    std::fs::write(&path, encoded)?;
+    let state = load_handoff(&path).map_err(io::Error::other)?;
+
+    let mut successor = CapsRegistry::new();
+    successor.restore(state.caps);
+    assert_eq!(successor, policy);
+    assert!(successor.strict_mode);
+    assert!(
+        !successor.check_read_file(Path::new("/work/secret")),
+        "the deny list outlives the handoff"
+    );
+    assert!(
+        !successor.grant(ResourceHandle::NetworkAll),
+        "the sealed state outlives the handoff"
+    );
     Ok(())
 }
 

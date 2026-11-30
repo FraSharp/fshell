@@ -1000,11 +1000,7 @@ fn restore_session_state(env: &Env, state: fshell_engine::handoff::HandoffState)
             fns.insert(k, v);
         }
     }
-    {
-        let mut caps = env.caps.caps.write();
-        caps.held = state.caps_held;
-        caps.strict_mode = state.caps_strict_mode;
-    }
+    env.caps.caps.write().restore(state.caps);
     {
         let mut pipes = env.reactive.pipelines.write();
         for (k, v) in state.reactive_pipelines {
@@ -1049,14 +1045,7 @@ fn save_session_state(env: &Env, session_id: &str) {
         let state = fshell_engine::handoff::HandoffState {
             vars: env.vars.read().clone(),
             fns: env.fns.read().clone(),
-            caps_held: {
-                let caps = env.caps.caps.read();
-                caps.held.clone()
-            },
-            caps_strict_mode: {
-                let caps = env.caps.caps.read();
-                caps.strict_mode
-            },
+            caps: env.caps.caps.read().snapshot(),
             reactive_pipelines: {
                 let pipes = env.reactive.pipelines.read();
                 pipes.clone()

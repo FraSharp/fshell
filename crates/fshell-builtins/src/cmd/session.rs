@@ -475,8 +475,7 @@ mod tests {
         let state = HandoffState {
             vars,
             fns: fxhash::FxHashMap::default(),
-            caps_held: std::collections::HashSet::new(),
-            caps_strict_mode: false,
+            caps: fshell_capabilities::CapsRegistry::new(),
             reactive_pipelines: fxhash::FxHashMap::default(),
             session_id: id.to_string(),
             cwd: cwd.unwrap_or("/tmp").to_string(),

@@ -177,7 +177,7 @@ every 5s { ps | sort cpu desc | limit 10 | @table }
 - **alias expansion:** an alias expands when you type the space after it, so you see the real command before running it. one <kbd>Backspace</kbd> turns it back into the alias.
 - **git prompt:** branch, changes and ahead/behind, read from the repository without running `git status`.
 - **themes:** 24-bit colour, several built-in palettes, and a full-screen editor for options, themes and aliases (`config edit`).
-- **reload:** `reload --full` restarts the shell binary and keeps your variables, functions, hooks, options and current directory.
+- **reload:** `reload --full` restarts the shell binary and keeps your variables, functions, capabilities, hooks, options and current directory.
 - **configuration:** all of the above is built into the binary, so there are no plugins to install. your own setup goes in `~/.config/fsh/init.fsh`, and what you save with `--save` in `settings.toml`.
 
 commands like `rm -rf /` ask for confirmation at the prompt and are refused in scripts.

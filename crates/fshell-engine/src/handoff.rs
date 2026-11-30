@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use fshell_core::{ResourceHandle, Val};
+use fshell_core::Val;
 use fxhash::FxHashMap;
-use std::collections::HashSet;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -13,8 +12,9 @@ use std::path::{Path, PathBuf};
 pub struct HandoffState {
     pub vars: FxHashMap<String, Val>,
     pub fns: crate::FnTable,
-    pub caps_held: HashSet<ResourceHandle>,
-    pub caps_strict_mode: bool,
+    /// The capability policy a successor decides under: grants, deny list,
+    /// strict mode and sealed state.
+    pub caps: fshell_capabilities::CapsRegistry,
     pub reactive_pipelines: FxHashMap<String, String>,
     pub session_id: String,
     pub cwd: String,
@@ -47,8 +47,7 @@ impl HandoffState {
         HandoffState {
             vars: vars.clone(),
             fns: fns.clone(),
-            caps_held: caps.held.clone(),
-            caps_strict_mode: caps.strict_mode,
+            caps: caps.snapshot(),
             reactive_pipelines: reactive.clone(),
             session_id: match vars.get("FSH_SESSION_ID") {
                 Some(Val::String(s)) => s.clone(),

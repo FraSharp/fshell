@@ -688,11 +688,7 @@ fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff
             fns.insert(k, v);
         }
     }
-    {
-        let mut caps = env.caps.caps.write();
-        caps.held = state.caps_held;
-        caps.strict_mode = state.caps_strict_mode;
-    }
+    env.caps.caps.write().restore(state.caps);
     {
         let mut pipes = env.reactive.pipelines.write();
         for (k, v) in state.reactive_pipelines {
@@ -890,9 +886,9 @@ mod tests {
         );
         Ok(())
     }
+    use fshell_core::ResourceHandle;
     use fshell_engine::handoff::HandoffState;
     use fxhash::FxHashMap;
-    use std::collections::HashSet;
 
     #[test]
     fn login_flag_records_the_supplied_invocation_mode() {
@@ -956,14 +952,19 @@ mod tests {
             error_color: fshell_render::ColorChoice::Never,
             ..Default::default()
         };
+        let mut caps = fshell_capabilities::CapsRegistry::sealed([ResourceHandle::ReadDir(
+            std::path::PathBuf::from("/work"),
+        )]);
+        caps.deny(ResourceHandle::ReadFile(std::path::PathBuf::from(
+            "/work/secret",
+        )));
 
         restore_handoff_state(
             &env,
             HandoffState {
                 vars,
                 fns,
-                caps_held: HashSet::new(),
-                caps_strict_mode: true,
+                caps: caps.clone(),
                 reactive_pipelines,
                 session_id: "current-session".to_string(),
                 cwd: cwd.clone(),
@@ -1001,6 +1002,15 @@ mod tests {
         drop(vars);
 
         assert!(env.fns.read().contains_key("restored_fn"));
+        {
+            let restored = env.caps.caps.read();
+            assert_eq!(*restored, caps, "the whole capability policy travels");
+            assert!(
+                !restored.check_read_file(std::path::Path::new("/work/secret")),
+                "the deny list travels"
+            );
+            assert!(restored.sealed && restored.strict_mode);
+        }
         assert!(env.is_strict_mode());
         assert!(env.reactive.pipelines.read().contains_key("restored_pipe"));
         assert_eq!(env.cwd().to_string_lossy(), cwd);

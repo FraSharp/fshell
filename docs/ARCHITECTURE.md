@@ -142,11 +142,11 @@ fshell implements seamless runtime reloading (`reload --full`) via `fshell_engin
 the running session serializes its live state to JSON:
 - global and local variables
 - defined user functions
-- capability tokens
+- the whole capability policy: held grants, the deny list, strict mode and the sealed state
 - reactive pipeline definitions
 - shell options and cwd
 
-the new binary is launched with `--handoff <path>`, which deserializes the state into the fresh `Env` before the user interacts with the prompt.
+the new binary is launched with `--handoff <path>`, which deserializes the state into the fresh `Env` before the user interacts with the prompt. a POSIX subshell or background job receives the same state, so it decides under the same policy as the shell that started it.
 
 ---
 

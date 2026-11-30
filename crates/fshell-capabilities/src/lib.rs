@@ -68,6 +68,18 @@ impl CapsRegistry {
         self.held = persisted::load();
     }
 
+    /// The whole policy, for a process that continues this one to decide as
+    /// it does: every field here is what a check reads.
+    pub fn snapshot(&self) -> Self {
+        self.clone()
+    }
+
+    /// Adopt `policy` in place. Taking the registry whole is what keeps a
+    /// field added later from being left out of a handoff.
+    pub fn restore(&mut self, policy: Self) {
+        *self = policy;
+    }
+
     /// A strict registry holding exactly `held`, which nothing can extend.
     pub fn sealed(held: impl IntoIterator<Item = ResourceHandle>) -> Self {
         CapsRegistry {
