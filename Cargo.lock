@@ -1401,6 +1401,7 @@ dependencies = [
  "fshell-bridge",
  "fshell-core",
  "fshell-engine",
+ "fshell-ir",
  "fxhash",
  "libc",
  "regex",

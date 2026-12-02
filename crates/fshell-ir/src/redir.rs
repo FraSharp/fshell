@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Redir {
     /// The descriptor the redirection acts on; `None` means its kind's
-    /// default.
-    pub fd: Option<u8>,
+    /// default. The source parser keeps descriptors as 32-bit integers, and
+    /// bash accepts descriptors beyond a byte (`exec 999>file`).
+    pub fd: Option<i32>,
     pub kind: RedirKind,
     pub span: Span,
     span_note: Option<String>,
@@ -28,7 +29,7 @@ impl Redir {
     /// A redirection whose source location is known. A detached span is
     /// refused: a lowerer that cannot locate a redirection says so with
     /// [`Redir::without_source`].
-    pub fn located(fd: Option<u8>, kind: RedirKind, span: Span) -> Option<Self> {
+    pub fn located(fd: Option<i32>, kind: RedirKind, span: Span) -> Option<Self> {
         if span.is_detached() {
             return None;
         }
@@ -42,7 +43,7 @@ impl Redir {
 
     /// A redirection whose source parser recorded no span; `note` names the
     /// recovery failure.
-    pub fn without_source(fd: Option<u8>, kind: RedirKind, note: impl Into<String>) -> Self {
+    pub fn without_source(fd: Option<i32>, kind: RedirKind, note: impl Into<String>) -> Self {
         Self {
             fd,
             kind,

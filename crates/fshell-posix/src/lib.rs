@@ -25,6 +25,7 @@ pub mod bridge;
 pub mod child;
 pub mod eval;
 pub mod expand;
+pub mod lower;
 pub mod parser;
 mod positional;
 pub mod posix_builtins;
@@ -34,6 +35,7 @@ pub mod syntax;
 pub use arithmetic::eval_arithmetic_expr;
 pub use eval::{EvalConfig, PosixExit, eval_source, eval_source_capture, eval_source_stream};
 pub use expand::{ExpansionConfig, expand_word, split_ifs};
+pub use lower::LowerError;
 pub use parser::{ParsedScript, PosixSyntax, classify_posix, parse_posix_script};
 
 /// POSIX shell exit status — 0 success, non-zero failure, 127 not found, 126 not executable.

@@ -539,7 +539,7 @@ impl Lowerer<'_> {
                 },
             ),
             NativeStage::FdRedirect { src_fd, dst_fd } => (
-                u8::try_from(*src_fd).ok(),
+                Some(*src_fd),
                 RedirKind::Dup {
                     direction: DupDirection::Output,
                     target: if *dst_fd < 0 {

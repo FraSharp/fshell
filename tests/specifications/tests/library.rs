@@ -21,6 +21,7 @@ mod evaluation_properties;
 mod file_colors;
 mod invocation_state;
 mod ir_native_lowering;
+mod ir_posix_lowering;
 mod ir_representation;
 mod job_table;
 mod kept_results;
