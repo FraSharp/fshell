@@ -8,6 +8,7 @@
 //! the root that declares it; nextest still runs every test in its own process.
 
 mod boundary_serialization;
+mod builtin_reference;
 mod builtin_registry;
 mod capability_registry;
 mod capability_values;

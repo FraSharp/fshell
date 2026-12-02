@@ -788,9 +788,9 @@ pub static TEST: CommandSpec = CommandSpec {
     name: "test",
     aliases: &[],
     summary: "Evaluate a condition",
-    description: "Evaluates the POSIX expression its arguments form: file tests such as `-f PATH` and \\
-        `-d PATH`, string tests such as `-z TEXT` and `A = B`, integer comparisons such as \\
-        `A -lt B`, and `!`, `-a`, `-o` and parentheses to combine them. Its status is 0 \\
+    description: "Evaluates the POSIX expression its arguments form: file tests such as `-f PATH` and \
+        `-d PATH`, string tests such as `-z TEXT` and `A = B`, integer comparisons such as \
+        `A -lt B`, and `!`, `-a`, `-o` and parentheses to combine them. Its status is 0 \
         when the expression holds and 1 otherwise; with no arguments it is 1.",
     signature: Signature {
         rest: Some(Positional {

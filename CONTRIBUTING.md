@@ -120,6 +120,16 @@ The `error_index` specification compares the committed file byte-for-byte with t
 
 `Diagnostic::engine` is a failure that aborts the statement; `Diagnostic::command` is a failure that leaves its status and carries on; `Diagnostic::warning` is an advisory, configurable through `error_policy`. Notes, help, suggestions, related diagnostics and a machine-applicable `Fix` are part of the same value, so every renderer and the JSON record see them.
 
+## Built-in reference
+
+Every builtin is declared by a `CommandSpec` in its crate, and `docs/BUILTINS.md` is generated from the registered specifications: each command's summary, usage, description, examples, options, operands, subcommands and contract. A builtin registered without a specification is listed in the reference as a gap. Do not edit the reference by hand; after changing a specification, regenerate it:
+
+```sh
+cargo run -p fshell-specifications --example builtin-reference -- --write docs/BUILTINS.md
+```
+
+The `builtin_reference` library specification compares the committed file byte-for-byte with the renderer, so a specification that changes without the reference fails the suite.
+
 ## Treat shell compatibility as test data
 
 The compatibility corpus is `tests/specifications/tests/compatibility_*.rs`, with its harness in `tests/specifications/src/compatibility/`. Each case is one test, declared as data with `compatibility_cases!`. There are two frontends, `Native` and `Posix`; `Auto` invokes fsh without forcing either and tests runtime routing (including POSIX shebang detection), rather than representing a third language implementation.

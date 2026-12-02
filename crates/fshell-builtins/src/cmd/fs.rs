@@ -2304,9 +2304,9 @@ pub static ECHO: CommandSpec = CommandSpec {
     name: "echo",
     aliases: &[],
     summary: "Print its arguments",
-    description: "Prints its arguments separated by spaces and ends the line. Leading words made only of \\
-        `n`, `e` and `E` after a dash are options, as in bash: `-n` leaves the line \\
-        unended, `-e` interprets backslash escapes and `-E` stops interpreting them. Any \\
+    description: "Prints its arguments separated by spaces and ends the line. Leading words made only of \
+        `n`, `e` and `E` after a dash are options, as in bash: `-n` leaves the line \
+        unended, `-e` interprets backslash escapes and `-E` stops interpreting them. Any \
         other word, `--help` included, is printed.",
     signature: Signature {
         rest: Some(Positional {

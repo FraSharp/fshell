@@ -324,10 +324,10 @@ pub static KILL: CommandSpec = CommandSpec {
     name: "kill",
     aliases: &[],
     summary: "Send a signal to processes or jobs",
-    description: "Sends SIGTERM, or the signal named before the first target, to each TARGET: a process \\
-        id, a negative process group id, or a job as `%N`. The signal is written `-s NAME`, \\
-        `-n NUMBER`, `-NAME` or `-NUMBER`, with or without the `SIG` prefix. `kill -l` lists \\
-        the signal names, and `kill -l STATUS` names the signal a number or a `128 + n` \\
+    description: "Sends SIGTERM, or the signal named before the first target, to each TARGET: a process \
+        id, a negative process group id, or a job as `%N`. The signal is written `-s NAME`, \
+        `-n NUMBER`, `-NAME` or `-NUMBER`, with or without the `SIG` prefix. `kill -l` lists \
+        the signal names, and `kill -l STATUS` names the signal a number or a `128 + n` \
         exit status stands for.",
     signature: Signature {
         rest: Some(Positional {

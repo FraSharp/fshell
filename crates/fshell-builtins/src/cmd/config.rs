@@ -213,11 +213,11 @@ pub static SET: CommandSpec = CommandSpec {
     name: "set",
     aliases: &[],
     summary: "Show or change options, variables and positional parameters",
-    description: "Without arguments, lists the variables. `-e`, `-x`, `-u`, `-v`, `-n`, `-C` and `-f` \\
-        turn on errexit, xtrace, nounset, verbose, noexec, noclobber and nullglob, and the \\
-        same letters after `+` turn them off; `-o NAME` and `+o NAME` do so by name, and a \\
-        lone `-o` lists every option. Words after the options, or after `--`, become the \\
-        positional parameters. Without a leading option, `set KEY` shows a setting and \\
+    description: "Without arguments, lists the variables. `-e`, `-x`, `-u`, `-v`, `-n`, `-C` and `-f` \
+        turn on errexit, xtrace, nounset, verbose, noexec, noclobber and nullglob, and the \
+        same letters after `+` turn them off; `-o NAME` and `+o NAME` do so by name, and a \
+        lone `-o` lists every option. Words after the options, or after `--`, become the \
+        positional parameters. Without a leading option, `set KEY` shows a setting and \
         `set KEY VALUE...` changes it.",
     signature: Signature {
         rest: Some(Positional {

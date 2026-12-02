@@ -156,7 +156,7 @@ impl Flag {
     }
 }
 
-fn flag_value(flag: &Flag) -> Option<&ValueKind> {
+pub(super) fn flag_value(flag: &Flag) -> Option<&ValueKind> {
     match &flag.value {
         FlagValue::Required(Value { kind, .. })
         | FlagValue::Optional {
@@ -168,7 +168,7 @@ fn flag_value(flag: &Flag) -> Option<&ValueKind> {
 }
 
 /// A description followed by the words a choice accepts.
-fn described(description: &str, kind: Option<&ValueKind>) -> String {
+pub(super) fn described(description: &str, kind: Option<&ValueKind>) -> String {
     match kind {
         Some(ValueKind::Choice(choices)) => {
             let words: Vec<&str> = choices.iter().map(|c| c.value).collect();

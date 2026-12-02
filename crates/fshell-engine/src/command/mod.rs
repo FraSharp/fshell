@@ -9,6 +9,7 @@
 //! which options a command takes.
 
 mod parse;
+pub mod reference;
 mod usage;
 
 pub use parse::{ArgumentError, ArgumentErrorKind, Arguments, Invocation};
