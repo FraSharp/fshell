@@ -609,6 +609,31 @@ fn is_handoff_process_metadata(name: &str) -> bool {
 
 /// Restore the parent's state from the child handoff at `path` and run the
 /// program it carries. Returns the exit status and the trace mode it ran in.
+/// Whether the native child payload ends in one pipeline with a single
+/// command: only then can that command replace the child without abandoning
+/// another command or pipeline stage.
+fn native_child_ends_in_one_command(statements: &[fshell_core::Stmt]) -> bool {
+    let [stmt] = statements else {
+        return false;
+    };
+    let fshell_core::Stmt::Expr(expr) = stmt.unpack() else {
+        return false;
+    };
+    let pipeline = match expr.unpack() {
+        fshell_core::Expr::Pipeline(pipeline) | fshell_core::Expr::InlinePipeline(pipeline) => {
+            pipeline
+        }
+        _ => return false,
+    };
+    pipeline.boundaries.is_empty()
+        && pipeline
+            .stages
+            .iter()
+            .filter(|stage| matches!(stage, fshell_core::PipelineStage::CommandCall { .. }))
+            .count()
+            == 1
+}
+
 async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, TraceMode) {
     use fshell_engine::background::{ChildPayload, read_child_handoff};
     let handoff = match read_child_handoff(path) {
@@ -639,6 +664,7 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
         ChildPayload::NativeProgram(program) => {
             let code = match serde_json::from_str::<Vec<fshell_core::Stmt>>(&program) {
                 Ok(statements) => {
+                    env.set_exec_final(native_child_ends_in_one_command(&statements));
                     match fshell_engine::run_statements(&statements, env, None).await {
                         Ok(Flow::Exit(code)) => code,
                         Ok(Flow::Interrupted) => env.exit_code() as i32,

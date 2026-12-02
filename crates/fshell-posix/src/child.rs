@@ -10,14 +10,16 @@
 //! subshell shares with the shell it was forked from.
 
 use brush_parser::ast::{
-    AndOrList, CompoundList, CompoundListItem, FunctionBody, Program, SeparatorOperator,
+    AndOrList, Command, CompoundCommand, CompoundList, CompoundListItem, FunctionBody, Program,
+    SeparatorOperator,
 };
 use fshell_core::Val;
 use fshell_engine::background::ChildPayload;
+use fshell_engine::descriptors::ChildDescriptors;
 use fshell_engine::{EngineError, Env};
 use serde::{Deserialize, Serialize};
 
-use crate::eval::{EvalConfig, PosixError, eval_source};
+use crate::eval::{EvalConfig, PosixError, SpawnError, eval_source};
 use crate::parser::ParsedScript;
 
 #[derive(Serialize, Deserialize)]
@@ -106,6 +108,28 @@ pub(crate) fn and_or_payload(
     )
 }
 
+/// A payload that is just `( list )` is already running in a dedicated child:
+/// evaluate its list in this process instead of forking another subshell.
+fn final_subshell(program: &Program) -> Option<&CompoundList> {
+    let [complete] = program.complete_commands.as_slice() else {
+        return None;
+    };
+    let [item] = complete.0.as_slice() else {
+        return None;
+    };
+    if !matches!(item.1, SeparatorOperator::Sequence) || !item.0.additional.is_empty() {
+        return None;
+    }
+    let pipeline = &item.0.first;
+    if pipeline.timed.is_some() || pipeline.bang || pipeline.seq.len() != 1 {
+        return None;
+    }
+    let Command::Compound(CompoundCommand::Subshell(subshell), None) = &pipeline.seq[0] else {
+        return None;
+    };
+    Some(&subshell.list)
+}
+
 /// Evaluate a program written by `list_payload`, in the child shell.
 pub async fn run_child_program(serialized: &str, env: &Env) -> Result<i32, EngineError> {
     let child: ChildProgram =
@@ -141,9 +165,52 @@ pub async fn run_child_program(serialized: &str, env: &Env) -> Result<i32, Engin
             child.positional.into_iter().map(Val::String).collect(),
         );
     }
+    let program = match final_subshell(&child.program) {
+        Some(list) => Program {
+            complete_commands: vec![list.clone()],
+        },
+        None => child.program,
+    };
     let parsed = ParsedScript {
-        program: child.program,
+        program,
         source: String::new(),
     };
-    eval_source(&parsed, env, &EvalConfig::default()).await
+    let cfg = EvalConfig {
+        exec_final: true,
+        ..Default::default()
+    };
+    eval_source(&parsed, env, &cfg).await
+}
+
+/// The child may replace itself only when its shell still has work it must do
+/// afterwards: an EXIT trap or a pending signal trap keeps fork-and-wait.
+pub(crate) fn can_exec_final(env: &Env) -> bool {
+    !env.is_captured
+        && !fshell_engine::traps::pending()
+        && !env
+            .traps
+            .read()
+            .contains_key(&fshell_engine::traps::Condition::EXIT)
+        && !fshell_engine::undo::owns_step()
+}
+
+/// Attach the shell's descriptors exactly as a normal launch does, then exec.
+pub(crate) fn exec_supervised(
+    mut cmd: std::process::Command,
+    env: &Env,
+    is_interactive: bool,
+    io_error: &impl Fn(std::io::Error) -> SpawnError,
+) -> SpawnError {
+    let child_fds = match ChildDescriptors::prepare(&env.descriptors.read().clone()) {
+        Ok(fds) => fds,
+        Err(error) => return io_error(error),
+    };
+    if let Err(error) = child_fds.attach(&mut cmd) {
+        return io_error(error);
+    }
+    if is_interactive {
+        fshell_engine::job_control::configure_child_launch(&mut cmd, 0, true);
+    }
+    use std::os::unix::process::CommandExt;
+    SpawnError::Launch(cmd.exec())
 }

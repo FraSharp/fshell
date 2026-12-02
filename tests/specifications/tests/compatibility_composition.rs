@@ -215,6 +215,99 @@ compatibility_cases! {
         "sleep 5 & P=$!; kill -9 $P; emit --stdout \"kill=$?\"; wait $P 2>/dev/null; emit --stdout \"survived $(kill -l $?)\""
     )
     .engines(&[Engine::Posix, Engine::Auto]);
+    // A single external utility runs in the reported process itself, so the
+    // PID `$!` reports is the utility's own.
+    background_simple_utility_runs_in_the_reported_process: Case::posix(
+        r#"sh -c 'echo $$ > pid; exec sleep 5' & p=$!; sleep 0.2; [ "$(cat pid)" = "$p" ] && echo same; kill "$p"; wait; echo done"#,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .bash_only();
+    // The final-command marker belongs to the top-level dispatch only: a
+    // function, alias, or eval body still runs every command it contains.
+    native_function_body_runs_after_a_background_job: Case::native(
+        "fn f { /bin/echo one; /bin/echo two }\nf &\nwait",
+        "one\ntwo\n",
+        0,
+    );
+    posix_function_body_runs_after_a_background_job: Case::posix(
+        "f() { /bin/echo one; /bin/echo two; }\nf &\nwait",
+    )
+    .engines(&[Engine::Posix, Engine::Auto])
+    .bash_only();
+    posix_eval_body_runs_after_a_background_job: Case::posix(
+        "eval '/bin/echo a; /bin/echo b' &\nwait",
+    )
+    .engines(&[Engine::Posix, Engine::Auto])
+    .bash_only();
+    posix_alias_body_runs_after_a_background_job: Case::native(
+        "alias f='/bin/echo one; /bin/echo two'\nf &\nwait",
+        "one\ntwo\n",
+        0,
+    )
+    .engines(&[Engine::Posix]);
+    // A path names the utility directly, whether absolute or relative.
+    absolute_path_utility_runs_in_the_reported_process: Case::posix(
+        r#"/bin/sh -c 'echo $$ > pid; exec sleep 5' & p=$!; sleep 0.2; [ "$(cat pid)" = "$p" ] && echo same; kill "$p"; wait; echo done"#,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .bash_only();
+    relative_path_utility_runs_in_the_reported_process: Case::posix(
+        r#"chmod +x prog; ./prog & p=$!; sleep 0.2; [ "$(cat pid)" = "$p" ] && echo same; kill "$p"; wait; echo done"#,
+    )
+    .tree(&[("prog", "#!/bin/sh\necho $$ > pid\nexec sleep 5\n")])
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .bash_only();
+    // Redirections and assignments are applied before the child execs.
+    redirected_utility_runs_in_the_reported_process: Case::posix(
+        r#"sh -c 'echo $$ > pid; exec sleep 5' >out & p=$!; sleep 0.2; [ "$(cat pid)" = "$p" ] && echo same; kill "$p"; wait; echo done"#,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .bash_only();
+    assigned_utility_runs_in_the_reported_process: Case::posix(
+        r#"VAR=x sh -c 'echo "$$ $VAR" > pid; exec sleep 5' & p=$!; sleep 0.2; [ "$(cat pid)" = "$p x" ] && echo same; kill "$p"; wait; echo done"#,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .bash_only();
+    // A subshell gets the same replacement for its final external command.
+    subshell_utility_runs_in_the_reported_process: Case::posix(
+        r#"( sh -c 'echo $$ > pid; exec sleep 5' ) & p=$!; sleep 0.2; [ "$(cat pid)" = "$p" ] && echo same; kill "$p"; wait; echo done"#,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .bash_only();
+    // An EXIT trap is work the child must still do, so it keeps fork-and-wait.
+    child_exit_trap_still_runs: Case::posix(
+        r#"( trap 'echo exit' EXIT; sleep 0.2 ) & wait; echo done"#,
+    )
+    .engines(&[Engine::Posix, Engine::Auto])
+    .bash_only();
+    // Background external stdout keeps its bytes; structured commands stay on
+    // the fork-and-wait path that performs the native output translation.
+    background_external_json_stdout_keeps_its_bytes: Case::posix(
+        r#"sh -c 'printf "{\"a\":1}\n"' & wait"#,
+    )
+    .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+    .bash_only();
+    // Structured commands keep the child shell that translates their output.
+    structured_background_output_keeps_the_native_translation: Case::native(
+        "rg pattern & wait",
+        "{\"file\":\"file.txt\",\"line\":1,\"content\":\"pattern\"}\n",
+        0,
+    )
+    .stubs(&[("rg", "#!/bin/sh\nprintf 'file.txt:1:pattern\\n'\n")]);
+    // A shell function named `exec` must not shadow the real builtin used by
+    // the child's final-command replacement.
+    exec_function_does_not_shadow_the_background_rewrite: Case::native(
+        r#"exec() { echo shadowed; }; sh -c 'echo $$ > pid; exec sleep 1' & p=$!; sleep 0.2; [ -f pid ] && echo executed; kill "$p" 2>/dev/null; kill "$(cat pid)" 2>/dev/null; wait 2>/dev/null; echo done"#,
+        "executed\ndone\n",
+        0,
+    )
+    .engines(&[Engine::Posix]);
+    // Killing the utility ends it immediately: no orphan keeps the shell's
+    // output open after `wait`.
+    killing_a_background_utility_ends_promptly:
+        Case::posix("sleep 5 & kill -9 $!; wait 2>/dev/null; echo done")
+            .engines(&[Engine::Native, Engine::Posix, Engine::Auto])
+            .bash_only();
     // A background list runs while the shell carries on: the job blocks until
     // the shell, which would otherwise wait for it, opens the fifo.
     background_list_runs_asynchronously: Case::posix_only(

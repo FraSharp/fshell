@@ -1591,10 +1591,9 @@ async fn execute_pipeline_inner(
         return Ok(());
     }
     let stages = build_pipeline_plan(pipeline, env).await?;
+    let exec_final = env.take_exec_final();
     let presents_long = crate::presentation::orders_listing_long(pipeline, env);
-    // A multi-stage foreground pipeline is one terminal job. Every external
-    // process launched by its stages shares this context, and its final owner
-    // returns the terminal after all stage tasks have joined.
+    // A multi-stage foreground pipeline is one terminal job.
     let pipeline_job =
         if env.pipeline_job.is_none() && stages.len() > 1 && may_launch_processes(&stages, env) {
             let owns_terminal = !env.is_captured
@@ -2460,6 +2459,7 @@ async fn execute_pipeline_inner(
                                     return;
                                 }
                                 let has_next = !is_last;
+                                env_clone.exec_dispatch = exec_final;
                                 if let Err(e) = fallback(
                                     &name,
                                     evaluated_args,
@@ -3967,8 +3967,6 @@ async fn report_unconverted_input(env: &Env, out_tx: &PipeSender, stage: &str) {
 /// nested `exit` request, and report the pipeline's own status as a `Flow`.
 ///
 /// The top-level statement drivers share this so their pipeline semantics cannot
-/// drift. A pipeline here prints output rather than capturing it — capturing
-/// would set `is_captured` and silently discard the output.
 pub(crate) async fn run_pipeline_statement(
     pipeline: &Pipeline,
     env: &Env,
@@ -3977,12 +3975,14 @@ pub(crate) async fn run_pipeline_statement(
     // nested inside it cannot displace their slots. It is scratch, not `$?`: the
     // committed status survives until the finalizer replaces it, so expansion
     // during this pipeline still reads the previously completed command.
+    let exec_final = env.take_exec_final();
     let outcomes = crate::execution::PipelineOutcomes::new();
     let mut failures: Vec<crate::PipelineFailure> = Vec::new();
     if let Some((name, args, span, def)) = crate::function::called_function(pipeline, env) {
         call_function_statement(name, args, span, &def, env, &outcomes, &mut failures).await;
         return finish_pipeline_statement(env, &outcomes, failures);
     }
+    env.set_exec_final(exec_final);
     let mut pipeline_env = env.clone();
     pipeline_env.attach_stage(outcomes.clone(), crate::execution::Slot::Boundary);
 

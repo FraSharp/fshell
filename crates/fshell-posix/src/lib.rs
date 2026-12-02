@@ -24,6 +24,7 @@ mod alias;
 pub mod bridge;
 pub mod child;
 pub mod eval;
+mod eval_config;
 pub mod expand;
 pub mod lower;
 pub mod parser;

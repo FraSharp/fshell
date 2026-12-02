@@ -1360,6 +1360,7 @@ pub struct Env {
     /// the command finishes; see [`Env::take_prompt_customizer_request`].
     prompt_customizer_requested: Arc<AtomicBool>,
     pub is_last_stage: bool,
+    pub(crate) exec_dispatch: bool,
     /// A later stage orders this stage's listing by a field other than
     /// `name`, so the listing is shown long whatever its records carry.
     pub presents_long: bool,
@@ -2300,6 +2301,7 @@ impl Env {
             options: Arc::new(RwLock::new(ShellOptions::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            exec_dispatch: false,
             presents_long: false,
             stage_span: None,
             stdio_plan: None,
@@ -2464,6 +2466,7 @@ impl Env {
             options: Arc::new(RwLock::new(ShellOptions::default())),
             prompt_customizer_requested: Arc::new(AtomicBool::new(false)),
             is_last_stage: false,
+            exec_dispatch: false,
             presents_long: false,
             stage_span: None,
             stdio_plan: None,
@@ -2567,6 +2570,7 @@ impl Env {
             options: self.options.clone(),
             prompt_customizer_requested: self.prompt_customizer_requested.clone(),
             is_last_stage: self.is_last_stage,
+            exec_dispatch: self.exec_dispatch,
             presents_long: self.presents_long,
             stage_span: self.stage_span.clone(),
             stdio_plan: self.stdio_plan.clone(),
@@ -4025,7 +4029,6 @@ pub type AsyncFallbackHandler = Arc<
         + Send
         + Sync,
 >;
-
 // Extracted modules
 pub mod command;
 pub mod compat;
@@ -4449,12 +4452,10 @@ mod shell_error_mapping {
         );
     }
 }
-
 #[cfg(test)]
 mod pipeline_completion {
     use super::*;
     use crate::execution::{PipelineOutcomes, Slot};
-
     #[test]
     fn successful_last_stage_overrides_upstream_logical_false() {
         let env = Env::for_command();
@@ -4486,7 +4487,6 @@ mod pipeline_completion {
         );
         assert_eq!(env.exit_code(), 1);
     }
-
     #[test]
     fn logical_false_in_the_last_stage_is_not_success() {
         let env = Env::for_command();

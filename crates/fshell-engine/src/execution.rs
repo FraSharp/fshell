@@ -19,6 +19,7 @@
 use fshell_core::RwLock;
 use fshell_core::diagnostic::Diagnostic;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The part of a pipeline an `Env` records into.
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +160,7 @@ pub struct ExecutionState {
     exit_code: RwLock<i64>,
     last_error: RwLock<Option<Diagnostic>>,
     substitution_status: RwLock<Option<i64>>,
+    exec_final: AtomicBool,
 }
 
 impl ExecutionState {
@@ -167,6 +169,7 @@ impl ExecutionState {
             exit_code: RwLock::new(exit_code),
             last_error: RwLock::new(None),
             substitution_status: RwLock::new(None),
+            exec_final: AtomicBool::new(false),
         }
     }
 
@@ -198,5 +201,29 @@ impl ExecutionState {
 
     pub fn clear_last_error(&self) {
         *self.last_error.write() = None;
+    }
+
+    pub fn set_exec_final(&self, value: bool) {
+        self.exec_final.store(value, Ordering::Relaxed);
+    }
+
+    pub fn take_exec_final(&self) -> bool {
+        self.exec_final.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// A child shell may replace itself with the final external command of its
+/// payload. The child runner sets this; the top-level dispatch takes it.
+impl crate::Env {
+    pub fn set_exec_final(&self, value: bool) {
+        self.execution.set_exec_final(value);
+    }
+
+    pub(crate) fn take_exec_final(&self) -> bool {
+        self.execution.take_exec_final()
+    }
+
+    pub fn exec_dispatch(&self) -> bool {
+        self.exec_dispatch
     }
 }

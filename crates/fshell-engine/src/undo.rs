@@ -218,6 +218,14 @@ pub fn current_command() -> Option<String> {
         .and_then(|step| step.command.clone().or_else(|| step.label.clone()))
 }
 
+/// Whether this process began the current step and must seal it when it exits.
+/// A child that only joined its parent's step does not own it.
+pub fn owns_step() -> bool {
+    STEP.lock()
+        .as_ref()
+        .is_some_and(|step| step.command.is_some())
+}
+
 /// Journal this process's redirections into the parent's step at `dir`.
 pub fn join_step(dir: PathBuf) {
     join_step_labelled(dir, None);

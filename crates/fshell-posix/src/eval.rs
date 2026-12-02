@@ -18,32 +18,7 @@ use crate::parser::ParsedScript;
 use crate::posix_builtins::test_builtin::{file_type_is, mode_is, path_access};
 use crate::redirect::Redirected;
 
-/// How the POSIX evaluator was invoked.
-#[derive(Debug, Clone)]
-pub struct EvalConfig {
-    /// Positional parameters for $1, $2, ... / $@ / $#
-    pub positional: Vec<String>,
-    /// Whether this evaluation context honours errexit (POSIX: it does not while
-    /// evaluating a condition). The *setting* is read live from the env, so
-    /// `set -e` inside a script takes effect.
-    pub errexit: bool,
-    /// How many loops enclose this command in the current function body:
-    /// the most `break` and `continue` can leave.
-    pub loops: usize,
-}
-
-impl Default for EvalConfig {
-    fn default() -> Self {
-        Self {
-            positional: Vec::new(),
-            // Honoured by default. The *setting* lives in the shell options and is
-            // read live, so this flag only ever suppresses errexit in the contexts
-            // POSIX exempts (a condition, a `!` pipeline).
-            errexit: true,
-            loops: 0,
-        }
-    }
-}
+pub use crate::eval_config::EvalConfig;
 
 /// Control-flow for POSIX evaluation.
 #[derive(Debug)]
@@ -265,20 +240,21 @@ async fn eval_compound_list(
     cfg: &EvalConfig,
 ) -> Result<i32, PosixError> {
     let mut last = 0;
-    for item in &list.0 {
+    for (index, item) in list.0.iter().enumerate() {
         if skips_execution(env) {
             break;
         }
         check_cancelled(env)?;
         run_pending_traps(env).await?;
+        let item_cfg = cfg.with_exec_final(index + 1 == list.0.len());
         // `cmd &` — run the and-or list in a child process and continue.
         if matches!(item.1, SeparatorOperator::Async) {
-            let payload = crate::child::and_or_payload(&item.0, env, cfg)?;
+            let payload = crate::child::and_or_payload(&item.0, env, &item_cfg)?;
             fshell_engine::background::spawn_background(&payload, &item.0.to_string(), env)?;
             last = 0;
             continue;
         }
-        last = eval_and_or_list(&item.0, env, cfg).await?;
+        last = eval_and_or_list(&item.0, env, &item_cfg).await?;
         if last == 130 || env.pipeline_cancelled() {
             check_cancelled(env)?;
             return Err(PosixError::Interrupted);
@@ -297,11 +273,16 @@ async fn eval_and_or_list(
     // asked a question, so their failure is information, not a reason to leave.
     // The exemption applies *inside* them too: a function or group that fails is
     // not how the shell decides to exit.
-    let element_cfg = |is_last: bool, bang: bool| EvalConfig {
+    let element_cfg = |is_last: bool, bang: bool, timed: bool| EvalConfig {
         errexit: cfg.errexit && is_last && !bang,
+        exec_final: cfg.exec_final && is_last && !bang && !timed,
         ..cfg.clone()
     };
-    let first_cfg = element_cfg(list.additional.is_empty(), list.first.bang);
+    let first_cfg = element_cfg(
+        list.additional.is_empty(),
+        list.first.bang,
+        list.first.timed.is_some(),
+    );
     let mut code = eval_pipeline(&list.first, env, &first_cfg).await?;
     if code == 130 || env.pipeline_cancelled() {
         check_cancelled(env)?;
@@ -318,7 +299,7 @@ async fn eval_and_or_list(
         };
         if run {
             let is_last = index + 1 == list.additional.len();
-            let next_cfg = element_cfg(is_last, next.bang);
+            let next_cfg = element_cfg(is_last, next.bang, next.timed.is_some());
             code = eval_pipeline(next, env, &next_cfg).await?;
             evaluated_index = index + 1;
             if code == 130 || env.pipeline_cancelled() {
@@ -552,7 +533,7 @@ async fn eval_pipeline(
                     }
                 }
                 let stage = stage.clone();
-                let stage_cfg = cfg.clone();
+                let stage_cfg = cfg.without_exec_final();
                 handles.push(tokio::spawn(async move {
                     let result = eval_command(&stage, &stage_env, &stage_cfg).await;
                     subshell_status(&stage_env, result).await
@@ -936,10 +917,12 @@ async fn eval_compound_command(
     // to leave.
     let cond_cfg = EvalConfig {
         errexit: false,
+        exec_final: false,
         ..cfg.clone()
     };
     let body_cfg = || EvalConfig {
         loops: cfg.loops + 1,
+        exec_final: false,
         ..cfg.clone()
     };
     match compound {
@@ -2137,6 +2120,7 @@ async fn eval_simple_command_inner(
             positional: args.to_vec(),
             errexit: cfg.errexit,
             loops: 0,
+            exec_final: false,
         };
         let result = if depth.is_multiple_of(CALLS_PER_TASK) {
             let caller = (env.clone(), cfg.clone());
@@ -2618,7 +2602,7 @@ async fn eval_simple_command_inner(
                     return utility_status(env, fatal, 2);
                 }
             };
-            return eval_program(&parsed, env, cfg).await;
+            return eval_program(&parsed, env, &cfg.without_exec_final()).await;
         }
         "test" | "[" => {
             let test_args: &[String] = if cmd_name == "[" {
@@ -2795,6 +2779,7 @@ async fn eval_simple_command_inner(
                 prefix_assignments,
                 env,
                 search_path_override,
+                false,
             )
             .await?;
             return Err(PosixError::Exit(code));
@@ -2957,6 +2942,7 @@ async fn eval_simple_command_inner(
                 },
                 errexit: cfg.errexit,
                 loops: cfg.loops,
+                exec_final: false,
             };
             return match eval_program(&parsed, env, &dot_cfg).await {
                 Ok(code) | Err(PosixError::Return(code)) => Ok(code),
@@ -2996,6 +2982,7 @@ async fn eval_simple_command_inner(
         prefix_assignments,
         env,
         search_path_override,
+        cfg.exec_final,
     )
     .await
 }
@@ -3141,6 +3128,7 @@ async fn run_external_command(
     prefix_assignments: &[(String, String)],
     env: &Env,
     search_path_override: Option<&str>,
+    exec_final: bool,
 ) -> Result<i32, PosixError> {
     let preflight_args: Vec<Val> = args
         .iter()
@@ -3195,7 +3183,7 @@ async fn run_external_command(
     }
 
     let is_interactive = enters_job_control(env);
-    match spawn_supervised(cmd, env, cmd_name, is_interactive).await {
+    match spawn_supervised(cmd, env, cmd_name, is_interactive, exec_final).await {
         Ok(code) => Ok(code),
         Err(SpawnError::Launch(error)) => {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -3259,7 +3247,7 @@ fn configure_child_environment(
     }
 }
 
-enum SpawnError {
+pub(crate) enum SpawnError {
     /// The child could not be started; the caller reports it as a status.
     Launch(std::io::Error),
     /// The shell itself failed (interrupt, descriptor plumbing).
@@ -3273,6 +3261,7 @@ async fn spawn_supervised(
     env: &Env,
     label: &str,
     is_interactive: bool,
+    exec_final: bool,
 ) -> Result<i32, SpawnError> {
     let io_error = |error: std::io::Error| {
         SpawnError::Shell(PosixError::Engine(EngineError::IoError {
@@ -3296,6 +3285,14 @@ async fn spawn_supervised(
     } else {
         None
     };
+    if exec_final && crate::child::can_exec_final(env) {
+        return Err(crate::child::exec_supervised(
+            cmd,
+            env,
+            is_interactive,
+            &io_error,
+        ));
+    }
     let mut child = launch_supervised(cmd, env, is_interactive, &io_error)?;
 
     let child_pid = child.id().map(|id| id as i32);
@@ -3411,6 +3408,7 @@ pub(crate) fn spawn_process_substitution(
         positional: positional.to_vec(),
         errexit: true,
         loops: 0,
+        exec_final: false,
     };
     let payload = crate::child::list_payload(&subshell.list, env, &cfg)?;
     let child_env = crate::bridge::fork_env_for_subshell(env).with_isolated_execution();
@@ -3488,7 +3486,7 @@ async fn run_child_shell(
     cmd.args(&launch.args);
     cmd.current_dir(env.cwd());
     configure_child_environment(&mut cmd, env, &[]);
-    let result = spawn_supervised(cmd, env, "subshell", is_interactive).await;
+    let result = spawn_supervised(cmd, env, "subshell", is_interactive, false).await;
     let _ = std::fs::remove_file(&launch.handoff);
     match result {
         Ok(code) => Ok(code),
