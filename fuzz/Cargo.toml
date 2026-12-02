@@ -14,6 +14,7 @@ fshell-core = { workspace = true }
 fshell-engine = { workspace = true }
 fshell-posix = { workspace = true }
 fshell-render = { workspace = true }
+fshell-tty = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "sync"] }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
@@ -76,5 +77,17 @@ doc = false
 [[bin]]
 name = "codecs"
 path = "fuzz_targets/codecs.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "key_chord"
+path = "fuzz_targets/key_chord.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "terminal_decode"
+path = "fuzz_targets/terminal_decode.rs"
 test = false
 doc = false

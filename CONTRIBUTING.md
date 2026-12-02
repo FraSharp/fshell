@@ -62,7 +62,7 @@ Build profiles: `dev` keeps line tables (file:line in backtraces) for workspace 
 
 At minimum, check formatting and run the tests that directly cover your change. Contributors are not expected to reproduce the full multi-platform CI matrix locally; run broader workspace tests, fuzz checks, audits, or benchmarks when the change warrants them.
 
-The root package contains only the command-line application and its unit tests. Behaviour is specified under `tests/specifications` and run with `fshell-test-runner`: the `library` suite exercises crates in process, and the `executable` suite drives the built `fsh` through a fixture with an isolated environment. A specification that needs a terminal (the line editor, a selector, handing the terminal to an external command) runs `fsh` on a pseudo-terminal with `ShellFixture::terminal` and asserts on the screen a user would see. `cargo test` runs the root package; `cargo test --workspace --lib --bins --exclude fshell-fuzz` runs the unit tests of every workspace member. The fuzz package is excluded because its targets are libFuzzer binaries: `--bins` selects them, and the run starts fuzzing instead of running tests. `cargo check -p fshell-fuzz` is the check for them. Integration tests under `tests/specifications` need the runner, so the workspace command selects `--lib --bins`.
+The root package contains only the command-line application and its unit tests. Behaviour is specified under `tests/specifications` and run with `fshell-test-runner`: the `library` suite exercises crates in process, and the `executable` suite drives the built `fsh` through a fixture with an isolated environment. A specification that needs a terminal (the line editor, a selector, handing the terminal to an external command) runs `fsh` on a pseudo-terminal with `ShellFixture::terminal` and asserts on the screen a user would see. `cargo test` runs the root package; `cargo test --workspace --lib --bins --exclude fshell-fuzz` runs the unit tests of every workspace member. The fuzz package is excluded because its targets are libFuzzer binaries: `--bins` selects them, and the run starts fuzzing instead of running tests. `cargo check -p fshell-fuzz` compiles them, and `cargo fuzz run <target> -- -max_total_time=60` runs one under libFuzzer. Integration tests under `tests/specifications` need the runner, so the workspace command selects `--lib --bins`.
 
 | Command | What it checks |
 |---|---|
@@ -77,6 +77,7 @@ The root package contains only the command-line application and its unit tests. 
 | `cargo clippy --workspace --all-targets -- -D warnings` | Workspace libraries, tests, examples, benchmarks, and fuzz targets |
 | `RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps` | Rustdoc for every workspace member, with warnings denied |
 | `cargo check -p fshell-fuzz` | Fuzz-target compilation |
+| `cargo fuzz run <target> -- -max_total_time=60` | One fuzz target under libFuzzer (needs a nightly toolchain and `cargo-fuzz`) |
 | `cargo audit` | Dependency vulnerability audit |
 | `cargo bench` | Criterion benchmarks |
 
@@ -93,7 +94,7 @@ CI runs on pushes and pull requests to `main`. The root package is built, tested
 | `macos-15-intel` | `x86_64-apple-darwin` |
 | `macos-latest` | `aarch64-apple-darwin` |
 
-An `msrv` job checks the declared Rust 1.100 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, rustdoc warnings, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
+An `msrv` job checks the declared Rust 1.100 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target compilation and fuzzing, rustdoc warnings, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
 
 ## Publish to crates.io
 

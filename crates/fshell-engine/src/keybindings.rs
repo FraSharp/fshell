@@ -94,7 +94,11 @@ impl std::fmt::Display for KeyChord {
         }
 
         let code_str = match &self.code {
+            // The separators have no literal spelling: `ctrl-+` would split
+            // into a modifier and an empty key.
             KeyCodeDef::Char(' ') => "space".to_string(),
+            KeyCodeDef::Char('-') => "minus".to_string(),
+            KeyCodeDef::Char('+') => "plus".to_string(),
             KeyCodeDef::Char(c) => c.to_string(),
             KeyCodeDef::Enter => "enter".to_string(),
             KeyCodeDef::Backspace => "backspace".to_string(),
@@ -130,8 +134,13 @@ impl KeyChord {
             return Err("empty key sequence".to_string());
         }
 
-        // Caret notation: ^A, ^R, ^X
-        if let Some(ch) = trimmed.strip_prefix('^').and_then(|r| r.chars().next()) {
+        // Caret notation: ^A, ^R, ^X. Whitespace has no literal spelling in a
+        // chord, so only the space key can be written this way.
+        if let Some(ch) = trimmed
+            .strip_prefix('^')
+            .and_then(|r| r.chars().next())
+            .filter(|ch| !ch.is_whitespace() || *ch == ' ')
+        {
             let lower = ch.to_ascii_lowercase();
             return Ok(KeyChord {
                 code: KeyCodeDef::Char(lower),
@@ -191,6 +200,8 @@ impl KeyChord {
             "delete" | "del" => KeyCodeDef::Delete,
             "insert" | "ins" => KeyCodeDef::Insert,
             "space" | "spc" => KeyCodeDef::Char(' '),
+            "minus" => KeyCodeDef::Char('-'),
+            "plus" => KeyCodeDef::Char('+'),
             s if s.starts_with('f')
                 && s.len() > 1
                 && s[1..].chars().all(|c| c.is_ascii_digit()) =>

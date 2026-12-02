@@ -10,6 +10,7 @@
 //! which re-exports this crate.
 
 pub mod ansi;
+pub mod decode;
 mod inbox;
 pub mod input;
 pub mod lifecycle;

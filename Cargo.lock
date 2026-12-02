@@ -1333,6 +1333,7 @@ dependencies = [
  "fshell-engine",
  "fshell-posix",
  "fshell-render",
+ "fshell-tty",
  "libfuzzer-sys",
  "rmp-serde",
  "serde_json",
