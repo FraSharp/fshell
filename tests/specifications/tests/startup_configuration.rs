@@ -651,11 +651,79 @@ fn a_prompt_layout_that_does_not_parse_is_named() -> io::Result<()> {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.capture.stdout, b"started\n", "{output:?}");
     let stderr = String::from_utf8_lossy(&output.capture.stderr);
-    assert!(
-        stderr.starts_with(&format!("fsh: {}: ", layout.display())),
+    assert_eq!(
+        stderr.lines().next().unwrap_or_default(),
+        format!(
+            "error[FSH-CFG-001]: {}: TOML parse error at line 1, column 8",
+            layout.display()
+        ),
         "{output:?}"
     );
     assert_eq!(std::fs::read(&layout)?, b"[[left]\n");
+    fixture.close()
+}
+
+/// A `caps.json` the shell cannot parse is a configuration problem it reports,
+/// not a set of grants that silently disappears: the shell still runs, with the
+/// grants it could read (none here).
+#[test]
+fn a_caps_file_that_does_not_parse_is_reported() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let caps = fixture.config().join("caps.json");
+    std::fs::write(&caps, "{")?;
+    fixture.create_file("start.fsh", b"echo started\n")?;
+    assert_output(
+        &fsh(&fixture, &["--native", "start.fsh"])?,
+        0,
+        "started\n",
+        &format!(
+            "error[FSH-CFG-001]: {}: invalid type: map, expected a sequence at line 1 column 0\n",
+            caps.display()
+        ),
+    );
+    fixture.close()
+}
+
+/// The file is read once per invocation, so `--strict` — which holds exactly
+/// the saved grants — does not report the same problem a second time, and
+/// holds nothing.
+#[test]
+fn a_caps_file_that_does_not_parse_is_reported_once_under_strict() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let caps = fixture.config().join("caps.json");
+    std::fs::write(&caps, "{")?;
+    fixture.create_file("start.fsh", b"echo started\n")?;
+    assert_output(
+        &fsh(&fixture, &["--strict", "--native", "start.fsh"])?,
+        0,
+        "started\n",
+        &format!(
+            "error[FSH-CFG-001]: {}: invalid type: map, expected a sequence at line 1 column 0\n",
+            caps.display()
+        ),
+    );
+    fixture.close()
+}
+
+/// The `alias` builtin's notices are diagnostics with codes, so they obey the
+/// configured format and colour instead of being hand-printed.
+#[test]
+fn alias_notices_are_diagnostics() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    assert_output(
+        &fsh(
+            &fixture,
+            &[
+                "--native",
+                "-c",
+                "alias echo = 'true'\nalias ll = 'ls'\nalias ll = 'ls -l'",
+            ],
+        )?,
+        0,
+        "",
+        "warning[FSH-BLT-009]: alias 'echo' shadows builtin; it will be ignored\n\
+         note[FSH-BLT-010]: alias 'll' redefined: \"ls\"\n",
+    );
     fixture.close()
 }
 

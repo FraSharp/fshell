@@ -4,9 +4,9 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::panic))]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
 #![allow(clippy::result_large_err)]
+use fshell_core::diagnostic::{Diagnostic, ErrorCode};
 use fshell_core::{Expr, Parser, Stmt, Val};
 use fshell_engine::{Env, Flow, PipelinePayload, eval_stmt, is_stdout_a_tty};
-use nu_ansi_term::Color;
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
@@ -74,6 +74,7 @@ mod output;
 pub mod picker;
 pub mod prompt;
 pub mod prompt_customizer;
+mod session_state;
 pub mod terminal_mode;
 pub mod text;
 pub mod theme_ext;
@@ -82,6 +83,7 @@ pub mod tui;
 pub use autocomplete::*;
 
 use crate::format::*;
+use crate::session_state::{restore_session_state, save_session_state};
 use fshell_builtins::cmd::history::{
     HISTORY, HistoryOptions, history_entries, history_stats, stats_value,
 };
@@ -232,7 +234,10 @@ fn inspect_items(items: Vec<Val>, title: &str, env: &Env, stage: Option<&fshell_
             }
         }
         Ok(None) => {}
-        Err(error) => eprintln!("explore: {error}"),
+        Err(error) => env.render_diagnostic(&Diagnostic::for_code(
+            ErrorCode::BuiltinError,
+            format!("explore: {error}"),
+        )),
     }
 }
 
@@ -520,7 +525,7 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         serde_json::Map::new(),
     );
     let loaded_prompt = fshell_engine::prompt_layout::load().unwrap_or_else(|e| {
-        eprintln!("fsh: {e}");
+        env.report_diagnostic(&fshell_engine::config::problem(e));
         fshell_core::PromptConfig::default()
     });
     {
@@ -733,7 +738,7 @@ pub async fn run_repl_with_env(env: Env, resume_option: Option<String>) {
         let _ = std::io::Write::flush(&mut std::io::stdout());
     }
     if let Some(ref path) = log_file_path {
-        fshell_engine::init_session_logger(path.clone());
+        fshell_engine::init_session_logger(&env, path.clone());
     }
     if let Some(span) = session_log_span.take() {
         span.finish(fshell_engine::trace::SpanOutcome::Ok);
@@ -984,88 +989,6 @@ async fn run_line_repl(env: &Env, session_id: &str) {
     }
 }
 
-fn restore_session_state(env: &Env, state: fshell_engine::handoff::HandoffState) {
-    {
-        let mut vars = env.vars.write();
-        // `$options` is computed from the options; sessions saved by older
-        // shells hold a stale copy of it as a variable.
-        for (k, v) in state.vars.into_iter().filter(|(k, _)| k != "options") {
-            vars.insert(k, v);
-        }
-        vars.insert("FSH_SESSION_ID".to_string(), Val::String(state.session_id));
-    }
-    {
-        let mut fns = env.fns.write();
-        for (k, v) in state.fns {
-            fns.insert(k, v);
-        }
-    }
-    env.caps.caps.write().restore(state.caps);
-    {
-        let mut pipes = env.reactive.pipelines.write();
-        for (k, v) in state.reactive_pipelines {
-            pipes.insert(k, v);
-        }
-    }
-    env.set_cwd(std::path::PathBuf::from(&state.cwd));
-    {
-        let mut opts = env.options.write();
-        *opts = state.options;
-    }
-    {
-        let mut hooks = env.hooks.registry.write();
-        for (k, v) in state.hooks {
-            hooks.insert(k, v);
-        }
-    }
-    env.set_published_exit_code(state.last_exit_code);
-    {
-        let mut duration = env.prompt.last_duration.write();
-        *duration = std::time::Duration::from_secs_f64(state.last_duration_secs);
-    }
-}
-
-fn save_session_state(env: &Env, session_id: &str) {
-    let active_id = {
-        let vars = env.vars.read();
-        if let Some(Val::String(s)) = vars.get("FSH_SESSION_ID") {
-            s.clone()
-        } else {
-            session_id.to_string()
-        }
-    };
-    if let Some(cfg_dir) = fshell_engine::config_dir() {
-        let sessions_dir = cfg_dir.join("sessions");
-        if let Err(e) = std::fs::create_dir_all(&sessions_dir) {
-            eprintln!("Failed to create sessions directory: {e}");
-            return;
-        }
-        let save_path = sessions_dir.join(format!("{}.json", active_id));
-
-        let state = fshell_engine::handoff::HandoffState {
-            vars: env.vars.read().clone(),
-            fns: env.fns.read().clone(),
-            caps: env.caps.caps.read().snapshot(),
-            reactive_pipelines: {
-                let pipes = env.reactive.pipelines.read();
-                pipes.clone()
-            },
-            session_id: session_id.to_string(),
-            cwd: env.cwd().to_string_lossy().to_string(),
-            options: env.options.read().clone(),
-            hooks: env.hooks.registry.read().clone(),
-            last_exit_code: *env.prompt.last_exit_code.read(),
-            last_duration_secs: env.prompt.last_duration.read().as_secs_f64(),
-            last_error: env.get_last_error().as_ref().map(|diag| diag.serialized()),
-            undo_step: None,
-        };
-
-        if let Ok(content) = serde_json::to_string_pretty(&state) {
-            let _ = std::fs::write(&save_path, content);
-        }
-    }
-}
-
 /// Whether `word` means something other than a directory in the language:
 /// a keyword, a literal or a pipeline stage.
 fn is_language_word(word: &str) -> bool {
@@ -1280,7 +1203,7 @@ pub(crate) async fn handle_line_generic(
     match fshell_engine::undo::finish_step() {
         Ok(Some(sealed)) => announce_overwrites(env, &sealed),
         Ok(None) => {}
-        Err(error) => eprintln!("fsh: undo journal: {error}"),
+        Err(error) => env.render_diagnostic(&Diagnostic::from_io("undo journal", &error)),
     }
     offer_fix(&invocation, repl_line, line.trim());
     env.finish_invocation(&invocation);
@@ -1885,7 +1808,7 @@ async fn handle_line_generic_inner(
 
     if env.take_prompt_customizer_request() {
         let config = fshell_engine::prompt_layout::load().unwrap_or_else(|e| {
-            eprintln!("fsh: {e}");
+            env.report_diagnostic(&fshell_engine::config::problem(e));
             fshell_core::PromptConfig::default()
         });
         {
@@ -1898,7 +1821,10 @@ async fn handle_line_generic_inner(
         // next command's handle_line_generic re-enables it.
         fshell_engine::suspend_session_logging();
         if let Err(e) = crate::prompt_customizer::run_prompt_customizer(env) {
-            eprintln!("Prompt customizer error: {}", e);
+            env.render_diagnostic(&Diagnostic::for_code(
+                ErrorCode::BuiltinError,
+                format!("prompt customizer: {e}"),
+            ));
         }
     }
 
@@ -2022,7 +1948,10 @@ fn refresh_multicall_shims(env: &Env) {
         _ => None,
     };
     if let Err(e) = fshell_engine::multicall::deploy_utility_symlinks(path.as_deref()) {
-        eprintln!("  {}  multicall setup failed: {e}", Color::Red.paint("[!]"));
+        env.report_diagnostic(
+            &Diagnostic::warning(ErrorCode::IoError, format!("multicall setup failed: {e}"))
+                .with_help("The `ls` utility shims may point at an older shell."),
+        );
     }
 }
 
@@ -2038,7 +1967,10 @@ pub fn install_table_inspector(env: &Env) {
 pub fn init(env: &Env) {
     env.options.write().interactive = true;
     if let Err(error) = fshell_history::init() {
-        eprintln!("warning: command history disabled: {error}");
+        env.report_diagnostic(&Diagnostic::warning(
+            ErrorCode::ShellIoError,
+            format!("command history disabled: {error}"),
+        ));
     }
     env.register_async_command(&HISTORY, history_async_builtin);
     install_table_inspector(env);

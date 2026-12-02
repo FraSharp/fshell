@@ -230,7 +230,7 @@ async fn poll_terminal_event(
 use crate::alias_expansion::AliasExpansionState;
 use crate::highlighter::FshellHighlighter;
 use crate::theme_ext::ThemeColorRatatui;
-use fshell_core::diagnostic::Diagnostic;
+use fshell_core::diagnostic::{Diagnostic, ErrorCode};
 use fshell_engine::Env;
 use fshell_engine::frontend::InputClass;
 use fshell_engine::line::LineAnalysis;
@@ -281,16 +281,16 @@ pub async fn run_ftui_repl(
     let _signal_guard = match raw::SignalGuard::install() {
         Ok(guard) => guard,
         Err(error) => {
-            eprintln!(
-                "\r\n\x1b[1;31merror:\x1b[0m cannot install terminal signal handlers: {error}"
-            );
+            let message = format!("cannot install terminal signal handlers: {error}");
+            env.report_diagnostic(&Diagnostic::engine(ErrorCode::ShellIoError, message));
             return;
         }
     };
     let mut _raw_session = match raw::enter_session() {
         Ok(session) => Some(Box::new(session)),
         Err(error) => {
-            eprintln!("\r\n\x1b[1;31merror:\x1b[0m FTUI requires a raw terminal session: {error}");
+            let message = format!("FTUI requires a raw terminal session: {error}");
+            env.report_diagnostic(&Diagnostic::engine(ErrorCode::ShellIoError, message));
             return;
         }
     };

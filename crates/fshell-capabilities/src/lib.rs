@@ -45,29 +45,6 @@ impl CapsRegistry {
         Self::new()
     }
 
-    /// Create registry with default interactive credentials derived from $PWD context.
-    pub fn new_with_defaults(pwd: PathBuf) -> Self {
-        let mut registry = Self::new();
-        registry.grant(ResourceHandle::ReadDir(pwd.clone()));
-        registry.grant(ResourceHandle::WriteDir(pwd.clone()));
-        registry.grant(ResourceHandle::ReadFile(pwd.clone()));
-        registry.grant(ResourceHandle::WriteFile(pwd));
-        registry.grant(ResourceHandle::ProcessSpawn); // Spawning external binaries permitted by default in interactive
-
-        registry.held.extend(persisted::load());
-        registry
-    }
-
-    /// Enforce strictly: hold only what the user granted "always". A sealed
-    /// registry is already strict and keeps what it holds.
-    pub fn enter_strict_mode(&mut self) {
-        if self.sealed {
-            return;
-        }
-        self.strict_mode = true;
-        self.held = persisted::load();
-    }
-
     /// The whole policy, for a process that continues this one to decide as
     /// it does: every field here is what a check reads.
     pub fn snapshot(&self) -> Self {
@@ -493,7 +470,7 @@ mod tests {
     #[test]
     fn test_caps_defaults() {
         let pwd = PathBuf::from("/home/user/fshell");
-        let reg = CapsRegistry::new_with_defaults(pwd);
+        let reg = CapsRegistry::new_with_defaults(pwd, Vec::new());
 
         assert!(reg.check_read_dir(Path::new("/home/user/fshell/src")));
         assert!(!reg.check_read_dir(Path::new("/etc")));
@@ -634,7 +611,7 @@ mod tests {
     #[test]
     fn test_new_with_defaults_grants_file_permissions() {
         let pwd = PathBuf::from("/home/user/project");
-        let reg = CapsRegistry::new_with_defaults(pwd.clone());
+        let reg = CapsRegistry::new_with_defaults(pwd.clone(), Vec::new());
         // 5 permissions: ReadDir, WriteDir, ReadFile, WriteFile, ProcessSpawn
         assert_eq!(reg.held.len(), 5);
         assert!(reg.check_read_dir(&pwd));
@@ -645,7 +622,7 @@ mod tests {
 
     #[test]
     fn test_new_with_defaults_subdir_allowed() {
-        let reg = CapsRegistry::new_with_defaults(PathBuf::from("/home/user"));
+        let reg = CapsRegistry::new_with_defaults(PathBuf::from("/home/user"), Vec::new());
         assert!(reg.check_read_dir(Path::new("/home/user/projects")));
         assert!(reg.check_write_dir(Path::new("/home/user/projects")));
         assert!(reg.check_read_write_file(Path::new("/home/user/projects")));
@@ -653,7 +630,7 @@ mod tests {
 
     #[test]
     fn test_new_with_defaults_outside_pwd_denied() {
-        let reg = CapsRegistry::new_with_defaults(PathBuf::from("/home/user"));
+        let reg = CapsRegistry::new_with_defaults(PathBuf::from("/home/user"), Vec::new());
         assert!(!reg.check_read_dir(Path::new("/etc")));
         assert!(!reg.check_write_dir(Path::new("/etc")));
         assert!(!reg.check_read_write_file(Path::new("/etc")));
@@ -1120,7 +1097,7 @@ mod tests {
 
     #[test]
     fn test_denied_not_auto_granted_by_new_with_defaults() {
-        let mut reg = CapsRegistry::new_with_defaults(PathBuf::from("/home/user"));
+        let mut reg = CapsRegistry::new_with_defaults(PathBuf::from("/home/user"), Vec::new());
         // Manually add a deny that overlaps with defaults
         reg.deny(ResourceHandle::ReadDir(PathBuf::from("/home/user")));
         // Deny should block the default grant
@@ -1171,7 +1148,7 @@ mod parse_tests {
         assert!(!reg.grant(ResourceHandle::WriteDir(PathBuf::from("/elsewhere"))));
         assert!(!reg.grant(ResourceHandle::NetworkAll));
         assert!(!reg.check_write_dir(Path::new("/elsewhere")));
-        reg.enter_strict_mode();
+        reg.enter_strict_mode(HashSet::new());
         assert!(reg.check_write_file(Path::new("/work/b")));
         assert!(reg.strict_mode && reg.sealed);
     }

@@ -7,6 +7,7 @@
 //! The file holds only those decisions. Grants a session makes for itself
 //! (the working directory, auto-grants, "grant once") never reach it.
 
+use crate::CapsRegistry;
 use fshell_core::ResourceHandle;
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -18,12 +19,57 @@ fn path() -> Option<PathBuf> {
     fshell_core::env_utils::resolve_config_dir().map(|dir| dir.join("caps.json"))
 }
 
-/// The persisted grants; an absent or unreadable file holds none.
-pub fn load() -> HashSet<ResourceHandle> {
-    path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|content| serde_json::from_str(&content).ok())
-        .unwrap_or_default()
+/// The persisted grants, or why `caps.json` could not be read.
+///
+/// A missing file holds no grant; a file that cannot be read or parsed is an
+/// error the caller reports, never an empty set: a shell that silently forgot
+/// every saved decision would be lying about what it enforces.
+pub fn load() -> Result<HashSet<ResourceHandle>, String> {
+    let Some(path) = path() else {
+        return Ok(HashSet::new());
+    };
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    serde_json::from_str(&content).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+impl CapsRegistry {
+    /// Create registry with default interactive credentials derived from $PWD
+    /// context, and the grants `persisted` holds — what `caps.json` held when
+    /// the caller read it.
+    ///
+    /// The caller reads the file because it reports why it could not, once per
+    /// invocation: the registry starts without those grants rather than keeping
+    /// a problem to itself.
+    pub fn new_with_defaults(
+        pwd: PathBuf,
+        persisted: impl IntoIterator<Item = ResourceHandle>,
+    ) -> Self {
+        let mut registry = Self::new();
+        registry.grant(ResourceHandle::ReadDir(pwd.clone()));
+        registry.grant(ResourceHandle::WriteDir(pwd.clone()));
+        registry.grant(ResourceHandle::ReadFile(pwd.clone()));
+        registry.grant(ResourceHandle::WriteFile(pwd));
+        registry.grant(ResourceHandle::ProcessSpawn); // Spawning external binaries permitted by default in interactive
+
+        registry.held.extend(persisted);
+        registry
+    }
+
+    /// Enforce strictly: hold exactly `grants`, what the user granted
+    /// "always". A registry that cannot know them holds nothing.
+    ///
+    /// A sealed registry is already strict and keeps what it holds.
+    pub fn enter_strict_mode(&mut self, grants: HashSet<ResourceHandle>) {
+        if self.sealed {
+            return;
+        }
+        self.strict_mode = true;
+        self.held = grants;
+    }
 }
 
 /// Persist one more grant.
@@ -64,7 +110,10 @@ fn update(change: impl FnOnce(&mut HashSet<ResourceHandle>)) -> io::Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut grants = load();
+    // A file that does not parse is never replaced: its grants are what the
+    // user saved, and rewriting it would drop them silently.
+    let mut grants =
+        load().map_err(|error| io::Error::other(format!("{error}; nothing was saved")))?;
     change(&mut grants);
     let content = serde_json::to_vec(&grants).map_err(io::Error::other)?;
     let staged = path.with_extension("json.tmp");

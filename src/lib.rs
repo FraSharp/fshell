@@ -3,13 +3,15 @@
 
 use fshell_core::Val;
 use fshell_engine::Flow;
-use fshell_engine::command::Invocation;
 use fshell_engine::profiler::{ProfilerCategory, ProfilerState};
 use fshell_engine::trace::{SpanOutcome, TraceMode, TraceSink};
 use std::sync::Arc;
 
 mod cli;
+mod utility;
 use cli::Cli;
+use utility::run_utility_inner;
+pub use utility::{run_utility, run_utility_with_trace, utility_arguments};
 
 /// `--explain CODE`: describe a code and leave.
 ///
@@ -95,11 +97,11 @@ fn apply_interactive_flag(env: &fshell_engine::Env, cli: &Cli) {
 /// saved with "grant always".
 fn apply_strict_mode(env: &fshell_engine::Env, cli: &Cli) {
     if cli.strict {
-        env.caps.caps.write().enter_strict_mode();
+        env.enter_strict_mode();
     }
 }
 
-fn trace_span(
+pub(crate) fn trace_span(
     trace: &Arc<TraceSink>,
     name: &str,
     mode: TraceMode,
@@ -107,13 +109,21 @@ fn trace_span(
     trace.span(trace.root_context(), name, mode, serde_json::Map::new())
 }
 
-fn finish_span(span: &mut Option<fshell_engine::trace::TraceSpan>, outcome: SpanOutcome) {
+pub(crate) fn finish_span(
+    span: &mut Option<fshell_engine::trace::TraceSpan>,
+    outcome: SpanOutcome,
+) {
     if let Some(span) = span.take() {
         span.finish(outcome);
     }
 }
 
-fn exit_with_trace(trace: &Arc<TraceSink>, code: i32, mode: TraceMode, outcome: SpanOutcome) -> ! {
+pub(crate) fn exit_with_trace(
+    trace: &Arc<TraceSink>,
+    code: i32,
+    mode: TraceMode,
+    outcome: SpanOutcome,
+) -> ! {
     fshell_history::end_invocation(None);
     TraceSink::exit_process(trace, trace.root_context(), mode, code, outcome)
 }
@@ -284,7 +294,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                 exit_with_trace(&trace, 1, TraceMode::Posix, SpanOutcome::Error);
             });
             finish_span(&mut timing, SpanOutcome::Ok);
-            finish_undo_step();
+            finish_undo_step(&env);
             fshell_history::end_invocation(Some(code as i64));
             exit_with_trace(&trace, code, TraceMode::Posix, SpanOutcome::Exit);
         }
@@ -312,7 +322,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             }
         };
         finish_span(&mut timing, outcome);
-        finish_undo_step();
+        finish_undo_step(&env);
         fshell_history::end_invocation(Some(code as i64));
         let code = fshell_engine::run_exit_hooks(&env, code).await;
         exit_with_trace(&trace, code, TraceMode::Command, SpanOutcome::Exit);
@@ -366,8 +376,10 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                 restore_handoff_state(&env, state);
             }
             Err(e) => {
-                eprintln!("\x1b[1;33mWarning: Handoff state incompatible — starting fresh.\x1b[0m");
-                eprintln!("  {e}");
+                env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::warning(
+                    fshell_core::diagnostic::ErrorCode::InternalError,
+                    format!("handoff state is incompatible, starting fresh: {e}"),
+                ));
             }
         }
     }
@@ -523,7 +535,10 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
                 exit_with_trace(&trace, code, TraceMode::Script, SpanOutcome::Exit);
             }
             Err(e) => {
-                eprintln!("Error reading script '{}': {}", script_path, e);
+                env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::from_io(
+                    script_path,
+                    &e,
+                ));
                 finish_span(&mut command_span, SpanOutcome::Error);
                 exit_with_trace(&trace, 1, TraceMode::Script, SpanOutcome::Error);
             }
@@ -543,9 +558,12 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
 }
 
 /// Seal the undo step of a `-c` command once it has run.
-fn finish_undo_step() {
+fn finish_undo_step(env: &fshell_engine::Env) {
     if let Err(error) = fshell_engine::undo::finish_step() {
-        eprintln!("fsh: undo journal: {error}");
+        env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::from_io(
+            "undo journal",
+            &error,
+        ));
     }
 }
 
@@ -596,7 +614,10 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
     let handoff = match read_child_handoff(path) {
         Ok(handoff) => handoff,
         Err(error) => {
-            eprintln!("fsh: {error}");
+            env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::engine(
+                fshell_core::diagnostic::ErrorCode::InternalError,
+                error,
+            ));
             return (2, TraceMode::Posix);
         }
     };
@@ -628,7 +649,10 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
                     }
                 }
                 Err(error) => {
-                    eprintln!("fsh: malformed child program: {error}");
+                    env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::engine(
+                        fshell_core::diagnostic::ErrorCode::InternalError,
+                        format!("malformed child program: {error}"),
+                    ));
                     2
                 }
             };
@@ -714,113 +738,6 @@ fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff
     {
         let mut dur = env.prompt.last_duration.write();
         *dur = std::time::Duration::from_secs_f64(state.last_duration_secs);
-    }
-}
-
-/// A utility's operands as text; an operand that is not UTF-8 ends the
-/// process with a usage error rather than being altered.
-pub fn utility_arguments(
-    name: &str,
-    args: impl Iterator<Item = std::ffi::OsString>,
-) -> Vec<String> {
-    let raw: Vec<std::ffi::OsString> = args.collect();
-    if raw.iter().all(|arg| arg.to_str().is_some()) {
-        return raw
-            .into_iter()
-            .filter_map(|arg| arg.into_string().ok())
-            .collect();
-    }
-    // The in-process utility takes text; the real one takes any bytes.
-    if let Some(error) = fshell_engine::multicall::exec_shadowed_utility(name, &raw) {
-        eprintln!("fsh: cannot run the {name} utility: {error}");
-        std::process::exit(126);
-    }
-    eprintln!("fsh: {name}: an argument is not valid UTF-8");
-    std::process::exit(2);
-}
-
-/// Entry point for `fsh` binary (called before any tokio runtime exists).
-/// Creates its own current_thread runtime and drives the utility to completion.
-pub fn run_utility(name: &str, args: &[String]) -> ! {
-    run_utility_with_trace(name, args, TraceSink::from_env())
-}
-
-pub fn run_utility_with_trace(name: &str, args: &[String], trace: Arc<TraceSink>) -> ! {
-    // A standalone utility behaves like any Unix filter: when its reader goes
-    // away (`ls | head -1`) SIGPIPE ends it quietly, rather than the Rust
-    // runtime's ignored SIGPIPE turning every later write into a reported error.
-    // SAFETY: restoring the default disposition before any thread is started.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-    let runtime_span = trace_span(&trace, "process.runtime_init", TraceMode::Utility);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build utility runtime");
-    let mut runtime_span = runtime_span;
-    finish_span(&mut runtime_span, SpanOutcome::Ok);
-
-    let exit_code = runtime.block_on(run_utility_inner(name, args, trace.clone()));
-    exit_with_trace(&trace, exit_code, TraceMode::Utility, SpanOutcome::Exit);
-}
-
-/// Core utility logic — runs within any existing tokio runtime.
-/// Returns the exit code (caller is responsible for process::exit).
-async fn run_utility_inner(name: &str, args: &[String], trace: Arc<TraceSink>) -> i32 {
-    let mut route = trace_span(&trace, "utility.execute", TraceMode::Utility);
-    match name {
-        "ls" => {
-            let result = run_ls_utility(args, trace).await;
-            finish_span(&mut route, SpanOutcome::Ok);
-            result
-        }
-        _ => {
-            eprintln!("fsh: '{name}' is not available as a standalone utility");
-            finish_span(&mut route, SpanOutcome::Error);
-            1
-        }
-    }
-}
-
-async fn run_ls_utility(args: &[String], trace: Arc<TraceSink>) -> i32 {
-    let mut env = fshell_engine::Env::for_command_with_trace(trace);
-    env.trace_mode = TraceMode::Utility;
-    env.is_last_stage = true;
-    // The final, uncaptured stage renders directly to stdout in `ls_builtin`.
-    // Keep the required sender alive for the duration of the call; this path
-    // does not emit pipeline payloads.
-    let (tx, _rx) = fshell_engine::pipe_channel(1);
-    let converted: Vec<Val> = args.iter().map(|s| Val::String(s.clone())).collect();
-
-    // Shadowing never takes an interface away: what the in-process `ls` does
-    // not take is the real utility's, run with the whole command line.
-    if env.spec_declines(&fshell_builtins::cmd::fs::LS, &converted, false, true) {
-        let raw: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
-        if let Some(error) = fshell_engine::multicall::exec_shadowed_utility("ls", &raw) {
-            eprintln!("fsh: cannot run the ls utility: {error}");
-            return 126;
-        }
-    }
-
-    match fshell_builtins::cmd::fs::LS.parse(&converted) {
-        Ok(Invocation::Run(arguments)) => {
-            match fshell_builtins::ls_builtin(None, arguments, &env, tx, None) {
-                Ok(()) => 0,
-                Err(e) => {
-                    eprintln!("{}", e.message());
-                    1
-                }
-            }
-        }
-        Ok(Invocation::Help(spec)) => {
-            print!("{}", spec.help_text_for_stdout());
-            0
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            2
-        }
     }
 }
 

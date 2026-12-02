@@ -217,7 +217,7 @@ fn the_ls_utility_lists_and_prunes_a_tree_without_colour_on_a_pipe() -> io::Resu
     assert_eq!(missing.capture.stdout, b"", "{missing:?}");
     assert_eq!(
         String::from_utf8_lossy(&missing.capture.stderr),
-        "ls: absent: No such file or directory\n",
+        "error[FSH-IO-001]: ls: absent: No such file or directory\n",
         "{missing:?}"
     );
     fixture.close()

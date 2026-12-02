@@ -109,6 +109,7 @@ pub mod arithmetic;
 pub mod background;
 pub mod caps;
 pub mod completions;
+pub mod config;
 pub mod frontend;
 pub mod line;
 pub mod login;
@@ -490,9 +491,9 @@ extern "C" fn cleanup_on_exit() {
     shutdown_session_logging();
 }
 
-pub fn init_session_logger(log_path: PathBuf) {
+pub fn init_session_logger(env: &Env, log_path: PathBuf) {
     if std::env::var("FSH_SESSION_LOG").as_deref() == Ok("1") {
-        match SessionLogger::new(log_path) {
+        match SessionLogger::new(log_path.clone()) {
             Ok(logger) => {
                 let mut guard = SESSION_LOGGER.lock();
                 *guard = Some(logger);
@@ -500,9 +501,10 @@ pub fn init_session_logger(log_path: PathBuf) {
                     libc::atexit(cleanup_on_exit);
                 }
             }
-            Err(e) => {
-                eprintln!("Failed to initialize session logger: {e}");
-            }
+            Err(e) => env.report_diagnostic(&Diagnostic::warning(
+                fshell_core::diagnostic::ErrorCode::ShellIoError,
+                format!("session log {}: {e}", log_path.display()),
+            )),
         }
     }
 }
@@ -772,6 +774,11 @@ macro_rules! lock_caps {
         lock_ordered!($expr, $crate::LockLevel::Caps)
     };
 }
+
+// The modules declared above the lock macros cannot see them textually, so a
+// module that takes a capability lock reaches them by path.
+pub(crate) use lock_caps;
+pub(crate) use lock_ordered;
 
 macro_rules! lock_vars {
     ($expr:expr) => {
@@ -1517,7 +1524,7 @@ fn clean_path(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Check a capability action against a `CapsRegistry` (no lock acquisition).
-fn is_action_allowed(
+pub(crate) fn is_action_allowed(
     action: &CapAction,
     cmd_name: &str,
     caps: &fshell_capabilities::CapsRegistry,
@@ -1850,6 +1857,11 @@ impl Env {
         }
     }
 
+    /// Warn that a pipeline format stopped at its record cap.
+    pub fn warn_pipeline(&self, message: &str) {
+        self.render_diagnostic(&Diagnostic::warning(ErrorCode::PipelineError, message));
+    }
+
     /// Write a POSIX-frontend failure to the shell's own stderr: POSIX text,
     /// unless the user chose a format explicitly.
     pub fn render_posix_diagnostic(&self, diagnostic: &Diagnostic) {
@@ -2147,8 +2159,11 @@ impl Env {
                         eprintln!("\x1b[1;32mGranted once for this session.\x1b[0m");
                         return Ok(());
                     } else if choice == "a" {
-                        self.grant_always(&action, cmd_name);
-                        eprintln!("\x1b[1;32mGranted always and saved persistently.\x1b[0m");
+                        let saved = self.grant_always(&action, cmd_name);
+                        eprintln!(
+                            "\x1b[1;32mGranted always for this session{}.\x1b[0m",
+                            if saved { " and saved" } else { "" }
+                        );
                         return Ok(());
                     }
                 }
@@ -2157,22 +2172,6 @@ impl Env {
 
         let reason = sealed.then_some("the script's approved manifest does not include it");
         Err(action.denied(cmd_name, reason))
-    }
-
-    /// Persist capabilities atomically with restricted permissions.
-    /// Hold `action` for this session and persist exactly that grant. The
-    /// file is written after the registry lock is released.
-    fn grant_always(&self, action: &CapAction, cmd_name: &str) {
-        let handle = action.to_resource_handle();
-        {
-            let mut caps = self.caps.caps.write();
-            if !is_action_allowed(action, cmd_name, &caps) {
-                caps.grant(handle.clone());
-            }
-        }
-        if let Err(error) = fshell_capabilities::persisted::add(&handle) {
-            eprintln!("fsh: could not save the grant: {error}");
-        }
     }
 
     pub fn log_audit(&self, message: String) {
@@ -2258,6 +2257,13 @@ impl Env {
             table_inspector: Arc::new(RwLock::new(None)),
             fallback: Arc::new(RwLock::new(None)),
         });
+        // One read of `caps.json` for the whole invocation: `--strict` applies
+        // these grants later, and a file that cannot be read is reported once.
+        let persisted_caps = fshell_capabilities::persisted::load();
+        let default_caps = CapsRegistry::new_with_defaults(
+            initial_cwd.clone(),
+            persisted_caps.clone().unwrap_or_default(),
+        );
         let env = Env {
             scope: scope::Scope::new(initial_cwd.clone(), Arc::clone(&shared)),
             job_control: job_control::JobControl {
@@ -2271,13 +2277,12 @@ impl Env {
                 exit_request: Arc::new(Mutex::new(None)),
             },
             caps: caps::Caps {
-                caps: Arc::new(RwLock::new(CapsRegistry::new_with_defaults(
-                    initial_cwd.clone(),
-                ))),
+                caps: Arc::new(RwLock::new(default_caps)),
                 strict_mode_temp_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                 audit_log: Arc::new(Mutex::new(std::collections::VecDeque::new())),
                 cap_prompt_tx: Arc::new(cap_prompt_tx),
                 cap_prompt_rx: Arc::new(Mutex::new(Some(cap_prompt_rx))),
+                persisted: Arc::new(Mutex::new(Some(persisted_caps.clone()))),
             },
             prompt: prompt::Prompt {
                 git_branch_cache: Arc::new(RwLock::new(None)),
@@ -2357,6 +2362,13 @@ impl Env {
         // Load persisted env exports (export -U) from env_exports.json
         env.load_env_exports();
 
+        // The environment exists now, so a `caps.json` that could not be read
+        // is reported rather than leaving the shell quietly unprivileged, and
+        // once: `--strict` reuses this outcome instead of reading the file.
+        if let Err(problem) = &persisted_caps {
+            env.report_diagnostic(&crate::config::problem(problem));
+        }
+
         env
     }
 
@@ -2431,6 +2443,9 @@ impl Env {
                     audit_log: Arc::new(Mutex::new(std::collections::VecDeque::new())),
                     cap_prompt_tx: Arc::new(tokio::sync::mpsc::channel(1).0),
                     cap_prompt_rx: Arc::new(Mutex::new(None)),
+                    // A `-c` invocation reads `caps.json` only if `--strict`
+                    // asks for the saved grants.
+                    persisted: Arc::new(Mutex::new(None)),
                 }
             },
             prompt: prompt::Prompt {
@@ -3144,10 +3159,13 @@ pub fn setup_signal_handlers(env: Env) {
                 Some(stream)
             }
             Err(error) => {
-                eprintln!(
-                    "fsh: cannot handle SIG{}: {error}",
-                    signals::name(number).unwrap_or("?")
-                );
+                env.report_diagnostic(&Diagnostic::warning(
+                    fshell_core::diagnostic::ErrorCode::EngineFailure,
+                    format!(
+                        "cannot handle SIG{}: {error}",
+                        signals::name(number).unwrap_or("?")
+                    ),
+                ));
                 None
             }
         }
@@ -3760,6 +3778,21 @@ pub(crate) fn render_stage_diag(env: &Env, diag: &fshell_core::diagnostic::Diagn
         return;
     }
     env.render_diagnostic(diag);
+}
+
+/// Write `diagnostic` to the shell's stderr for a failure that happens before
+/// any [`Env`] exists: the utility entry points and the options they parse.
+///
+/// The default settings apply, because there is no environment yet to have
+/// parsed a format, colour or glyph flag.
+pub fn render_diagnostic_early(diagnostic: &Diagnostic) {
+    let sink = fshell_render::Sink::new(
+        fshell_render::Destination::Stderr,
+        fshell_render::RenderSettings::default(),
+    );
+    if let Some(rendered) = sink.render(diagnostic, &()) {
+        write_stderr_stream(&rendered);
+    }
 }
 
 /// Write command stderr stream content to the shell's stderr.

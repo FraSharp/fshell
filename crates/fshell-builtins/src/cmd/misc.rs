@@ -251,7 +251,6 @@ pub fn reload_builtin(
                 );
             }
             Err(e) => {
-                eprintln!("  {}  build failed", Color::Red.paint("[!]"));
                 return Err(BuiltinError::InternalError {
                     cmd: "reload".into(),
                     message: e.to_string(),
@@ -1535,8 +1534,8 @@ pub fn prompt_builtin(
             Ok(())
         }
         Some("reload") => {
-            let config = fshell_engine::prompt_layout::load()
-                .map_err(|e| Diagnostic::for_code(ErrorCode::ConfigurationError, e.to_string()))?;
+            let config =
+                fshell_engine::prompt_layout::load().map_err(fshell_engine::config::problem)?;
             *env.prompt_config.write() = config;
             let msg = "Prompt config reloaded from disk".to_string();
             tokio::spawn(async move {

@@ -607,37 +607,43 @@ pub(crate) fn announce_finish(env: &Env, job: &Job, status: i32) {
 /// that stops or finishes here gives the terminal back and releases `fg`;
 /// `on_finish` runs once the job has left the table.
 pub(crate) fn watch(env: Env, id: usize, pgid: i32, on_finish: impl FnOnce() + Send + 'static) {
+    let watcher = env.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("job-{id}"))
         .spawn(move || {
             loop {
                 let change = match wait_child(-pgid, libc::WUNTRACED | libc::WCONTINUED) {
-                    Ok((pid, state)) => env.job_control.record(pid, state),
+                    Ok((pid, state)) => watcher.job_control.record(pid, state),
                     // Nothing left in the group to wait for.
-                    Err(_) => env.job_control.apply(|jobs| jobs.abandon(id)),
+                    Err(_) => watcher.job_control.apply(|jobs| jobs.abandon(id)),
                 };
-                let in_foreground = env.foreground_job() == Some(id);
+                let in_foreground = watcher.foreground_job() == Some(id);
                 match change {
                     Some(Change::Stopped(job)) => {
                         if in_foreground {
                             announce_stop(&job);
                             reclaim_terminal();
-                            let _ = env.clear_foreground(id);
+                            let _ = watcher.clear_foreground(id);
                         }
                     }
                     Some(Change::Finished { job, status }) => {
                         if in_foreground {
                             // For `fg`, which takes it once the job leaves the foreground.
-                            env.job_control.apply(|jobs| jobs.remember(&job, status));
+                            watcher
+                                .job_control
+                                .apply(|jobs| jobs.remember(&job, status));
                             reclaim_terminal();
-                            let _ = env.clear_foreground(id);
+                            let _ = watcher.clear_foreground(id);
                         }
-                        announce_finish(&env, &job, status);
+                        announce_finish(&watcher, &job, status);
                         on_finish();
                         return;
                     }
                     None => {
-                        if lock_jobs!(env.job_control.jobs.read()).get(id).is_none() {
+                        if lock_jobs!(watcher.job_control.jobs.read())
+                            .get(id)
+                            .is_none()
+                        {
                             return;
                         }
                     }
@@ -645,7 +651,10 @@ pub(crate) fn watch(env: Env, id: usize, pgid: i32, on_finish: impl FnOnce() + S
             }
         });
     if let Err(error) = spawned {
-        eprintln!("fsh: cannot watch job {id}: {error}");
+        env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::warning(
+            fshell_core::diagnostic::ErrorCode::EngineFailure,
+            format!("cannot watch job {id}: {error}"),
+        ));
     }
 }
 

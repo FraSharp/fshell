@@ -822,7 +822,7 @@ fn list_directly(
         return Ok(());
     };
     for failure in &failures {
-        let _ = writeln!(std::io::stderr(), "{}", failure.message());
+        env.render_diagnostic(failure);
     }
     Err(last)
 }

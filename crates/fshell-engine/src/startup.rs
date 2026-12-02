@@ -67,10 +67,10 @@ impl Report {
 
 /// A configuration entry the shell skipped, as a configuration diagnostic.
 fn report_configuration(env: &Env, source: &Path, message: impl std::fmt::Display) -> Outcome {
-    env.report_diagnostic(&Diagnostic::for_code(
-        ErrorCode::ConfigurationError,
-        format!("{}: {message}", source.display()),
-    ));
+    env.report_diagnostic(&crate::config::problem(format!(
+        "{}: {message}",
+        source.display()
+    )));
     Outcome { clean: false }
 }
 
@@ -182,7 +182,7 @@ pub fn apply_saved_options(env: &Env) -> SavedSettings {
     let settings = match Settings::read(&path) {
         Ok(settings) => settings,
         Err(e) => {
-            env.report_diagnostic(&Diagnostic::for_code(ErrorCode::ConfigurationError, e));
+            env.report_diagnostic(&crate::config::problem(e));
             return SavedSettings {
                 settings: Settings::default(),
                 outcome: Outcome { clean: false },

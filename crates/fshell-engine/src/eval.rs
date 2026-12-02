@@ -2896,10 +2896,7 @@ async fn eval_with_caps(env: &Env, caps: &[Expr], body: &[Stmt]) -> Result<Flow,
     let mut scoped_env = env.clone();
     scoped_env.caps = crate::caps::Caps {
         caps: Arc::new(fshell_core::RwLock::new(scoped)),
-        strict_mode_temp_count: env.caps.strict_mode_temp_count.clone(),
-        audit_log: env.caps.audit_log.clone(),
-        cap_prompt_tx: env.caps.cap_prompt_tx.clone(),
-        cap_prompt_rx: env.caps.cap_prompt_rx.clone(),
+        ..env.caps.clone()
     };
     match eval_publishing_block(body, &scoped_env, false).await? {
         Flow::Normal => {}

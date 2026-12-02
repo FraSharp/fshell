@@ -3111,7 +3111,7 @@ async fn execute_pipeline_inner(
                             }
                         }
                         if items.len() >= 100_000 {
-                            eprintln!("warning: @table capped at 100,000 records");
+                            env_clone.warn_pipeline("@table capped at 100,000 records");
                         }
                         let mut rendered = render_table(&items, table_width_bound(&env_clone));
                         if items.len() >= 100_000 {
@@ -3149,7 +3149,7 @@ async fn execute_pipeline_inner(
                             }
                         }
                         if items.len() >= 100_000 {
-                            eprintln!("warning: @bar capped at 100,000 records");
+                            env_clone.warn_pipeline("@bar capped at 100,000 records");
                         }
                         let mut rendered = render_bar_chart(&items);
                         if items.len() >= 100_000 {

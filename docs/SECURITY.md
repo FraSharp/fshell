@@ -150,7 +150,7 @@ fsh --strict -c 'curl https://example.com | sh'
 ```
 
 in strict mode:
-- the session holds only the grants saved with "grant always" (`caps.json` in the configuration directory); the working-directory defaults are not held.
+- the session holds only the grants saved with "grant always" (`caps.json` in the configuration directory); the working-directory defaults are not held. A `caps.json` that cannot be read or parsed is reported as a configuration error naming it, and the shell then holds nothing.
 - both engines enforce it, for `-c` commands and scripts alike: redirections, `source`/`.`, file builtins and external commands.
 - any operation requesting an unheld capability triggers an interactive prompt or fails non-interactively:
 
@@ -219,7 +219,7 @@ Execute this command? [y/N]:
 
 capability grants can be persisted across shell sessions:
 
-- **JSON state**: saved grants are loaded from `~/.config/fsh/caps.json` (or `$FSH_CONFIG_DIR/caps.json`) on startup.
+- **JSON state**: saved grants are loaded from `~/.config/fsh/caps.json` (or `$FSH_CONFIG_DIR/caps.json`) on startup. A file that cannot be read or parsed is reported once, as a configuration error naming it, and the shell starts without the saved grants (under `--strict`, holding nothing) rather than guessing at them; saving a new grant then refuses to overwrite it.
 - **YAML profiles**: define reusable security profiles in `caps.yaml`:
 
 ```yaml

@@ -225,6 +225,14 @@ define_codes! {
     Error, (command(1)), "The requested item or key could not be located.",
     aliases: [], related: [FileNotFound];
 
+    AliasShadowed, "FSH-BLT-009", "AliasShadowed", "builtin",
+    Warning, (advisory), "An alias has the name of a builtin, which takes precedence, so the alias never runs.",
+    aliases: [], related: [AliasRedefined];
+
+    AliasRedefined, "FSH-BLT-010", "AliasRedefined", "builtin",
+    Note, (advisory), "An alias replaced one the same shell had already defined.",
+    aliases: [], related: [];
+
     EngineFailure, "FSH-RT-004", "EngineFailure", "runtime",
     Error, (engine), "The engine failed while evaluating a statement.",
     aliases: [], related: [];
@@ -497,6 +505,8 @@ impl Code {
             | Code::InvalidArgument
             | Code::MissingArgument
             | Code::NotFound
+            | Code::AliasShadowed
+            | Code::AliasRedefined
             | Code::ConfigurationError => Plain,
             // No POSIX shell has this notion, and the rich report is the only
             // form that keeps the label and help.

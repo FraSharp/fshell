@@ -161,6 +161,46 @@ fn strict_mode_asks_on_the_terminal_before_an_unheld_read_and_d_denies() -> io::
     fixture.close()
 }
 
+/// "Grant always" holds the capability for the session and saves it, but a
+/// `caps.json` that does not parse is never written over: the save is reported
+/// by name, the file stays as it was, and the command still runs on the grant
+/// the session holds.
+#[test]
+fn grant_always_reports_a_caps_file_it_will_not_overwrite() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let caps = fixture.config().join("caps.json");
+    std::fs::write(&caps, "{")?;
+    let terminal = fixture
+        .terminal(shell_executable()?)
+        .args(["--native", "--no-color", "--strict", "-c", "cat /etc/hosts"])
+        .size(40, 240)
+        .spawn()?;
+    terminal.wait_for_text("[g] Grant once  [a] Grant always  [d] Deny", TIMEOUT)?;
+    terminal.send_line("a")?;
+    let status = terminal.wait_for_exit(TIMEOUT)?;
+    assert_eq!(status.exit_code(), 0);
+    let screen = terminal.screen_text();
+    assert!(
+        screen.contains(&format!(
+            "error[FSH-CFG-001]: could not save the grant: {}: \
+             invalid type: map, expected a sequence at line 1 column 0; nothing was saved",
+            caps.display()
+        )),
+        "{screen}"
+    );
+    // The saved grant is what failed, so the session says only what it holds.
+    assert!(
+        screen.contains("Granted always for this session."),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("localhost"),
+        "the command did not run: {screen}"
+    );
+    assert_eq!(std::fs::read(&caps)?, b"{");
+    fixture.close()
+}
+
 #[test]
 fn strict_mode_refuses_an_unheld_read_without_asking_when_there_is_no_terminal() -> io::Result<()> {
     let fixture = ShellFixture::new()?;

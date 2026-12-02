@@ -444,6 +444,28 @@ A mandatory argument was omitted from the command.
 
 The requested item or key could not be located.
 
+## FSH-BLT-009
+
+- name: `AliasShadowed`
+- category: `builtin`
+- default severity: `warning`
+- default class: `advisory`
+- aliases: none
+- related: `FSH-BLT-010`
+
+An alias has the name of a builtin, which takes precedence, so the alias never runs.
+
+## FSH-BLT-010
+
+- name: `AliasRedefined`
+- category: `builtin`
+- default severity: `note`
+- default class: `advisory`
+- aliases: none
+- related: none
+
+An alias replaced one the same shell had already defined.
+
 ## FSH-RT-004
 
 - name: `EngineFailure`

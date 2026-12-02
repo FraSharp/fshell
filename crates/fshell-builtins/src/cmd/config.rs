@@ -11,7 +11,6 @@ use fshell_engine::command::{
 };
 use fshell_engine::settings;
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload, ShellOptions};
-use nu_ansi_term::Color;
 use std::sync::Arc;
 
 const SAVE: Flag = Flag::switch(
@@ -926,18 +925,18 @@ fn register_alias_entry(name: &str, expansion: &str, env: &Env) -> Result<(), Di
         .load(std::sync::atomic::Ordering::SeqCst);
     if !is_loading_init && !env.options.read().quiet_aliases {
         if env.get_builtin(name).is_some() {
-            eprintln!(
-                "  {}  alias '{}' shadows builtin — will be ignored",
-                Color::Yellow.paint("[!]"),
-                name,
-            );
+            env.render_diagnostic(&Diagnostic::warning(
+                ErrorCode::AliasShadowed,
+                format!("alias '{name}' shadows builtin; it will be ignored"),
+            ));
         }
         if let Some(old_expansion) = env.get_alias(name) {
-            eprintln!(
-                "  {}  alias '{}' redefined: {}",
-                Color::Cyan.paint("[i]"),
-                name,
-                quote(&old_expansion),
+            env.render_diagnostic(
+                &Diagnostic::warning(
+                    ErrorCode::AliasRedefined,
+                    format!("alias '{name}' redefined: {}", quote(&old_expansion)),
+                )
+                .with_severity(fshell_core::diagnostic::Severity::Note),
             );
         }
     }

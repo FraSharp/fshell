@@ -98,6 +98,62 @@ fn strict_mode_honours_a_saved_grant() -> io::Result<()> {
     fixture.close()
 }
 
+/// `-c` reads `caps.json` only because `--strict` asks for the saved grants,
+/// and reads it once: one report names the file, and the command still runs
+/// with nothing held beyond what the session started with.
+#[test]
+fn a_command_reports_a_caps_file_it_cannot_read_once() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let caps = fixture.config().join("caps.json");
+    std::fs::write(&caps, "{")?;
+    let output = command(&fixture)?
+        .args(["--strict", "--native", "-c", "echo hi"])
+        .run()
+        .map_err(io::Error::other)?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.capture.stdout, b"hi\n", "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.capture.stderr),
+        format!(
+            "error[FSH-CFG-001]: {}: invalid type: map, expected a sequence at line 1 column 0\n",
+            caps.display()
+        ),
+        "{output:?}"
+    );
+    fixture.close()
+}
+
+/// A `caps.json` that does not parse is never replaced: the grants in it are
+/// what the user saved, so a change that would rewrite it fails, names the
+/// file, and leaves it as it was.
+#[test]
+fn a_saved_grant_is_never_written_over_an_unparsable_caps_file() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let caps = fixture.config().join("caps.json");
+    std::fs::write(&caps, "{")?;
+    for (program, action) in [
+        ("caps-audit revoke 1", "could not update saved grants"),
+        ("caps-audit clean", "could not clear saved grants"),
+    ] {
+        let output = command(&fixture)?
+            .args(["--native", "-c", program])
+            .run()
+            .map_err(io::Error::other)?;
+        assert_eq!(output.status.code(), Some(1), "{program}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.capture.stderr),
+            format!(
+                "<command-line>:1:1: error[FSH-IO-003]: caps-audit: {action}: {}: \
+                 invalid type: map, expected a sequence at line 1 column 0; nothing was saved\n",
+                caps.display()
+            ),
+            "{program}"
+        );
+        assert_eq!(std::fs::read(&caps)?, b"{", "{program}");
+    }
+    fixture.close()
+}
+
 #[test]
 fn without_strict_mode_reads_outside_the_working_directory_are_allowed() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
