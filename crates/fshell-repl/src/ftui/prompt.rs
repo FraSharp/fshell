@@ -663,7 +663,10 @@ mod tests {
                 .collect();
             let ansi_text = fshell_tty::ansi::strip(&mgr.render_prompt_left_ansi());
             assert_eq!(line_text, ansi_text);
-            let snapshot = crate::refresh_prompt_snapshot(env, &mgr.cached_snapshot.pwd);
+            // Render both sides from the same snapshot: a fresh snapshot can
+            // legitimately differ while the git service is still revalidating
+            // its cached status, and this test is about the two render paths.
+            let snapshot = mgr.cached_snapshot.clone();
             let transcript =
                 fshell_tty::ansi::strip(&crate::render_snapshot_left_ansi(&snapshot, env));
             assert_eq!(line_text, transcript);
