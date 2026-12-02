@@ -38,6 +38,8 @@ mod stmt;
 mod test;
 mod word;
 
+pub mod lower;
+
 pub use arith::{Arith, ArithBinary, ArithPlace, ArithUnary, IncDecOp};
 pub use expr::{Expr, VarModifier};
 pub use param::{CaseMode, ParamExpansion, ParamName, ParamOp, ReplaceMode, TransformOp};
