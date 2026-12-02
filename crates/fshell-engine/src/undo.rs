@@ -38,6 +38,7 @@ pub enum Write {
 }
 
 struct Step {
+    root: PathBuf,
     dir: PathBuf,
     /// The command line, for the shell that seals the step; a child shell that
     /// joined its parent has none and leaves the sealing to the parent.
@@ -136,7 +137,7 @@ pub enum UndoError {
 }
 
 fn root() -> Option<PathBuf> {
-    crate::config_dir().map(|dir| dir.join("undo"))
+    crate::resolve_config_dir().map(|dir| dir.join("undo"))
 }
 
 fn unique(prefix: u128) -> String {
@@ -154,42 +155,59 @@ fn now_nanos() -> u128 {
         .map_or(0, |elapsed| elapsed.as_nanos())
 }
 
-/// Begin the step for `command`: the redirections it performs are journaled
-/// until [`finish_step`].
-pub fn begin_step(command: &str) -> io::Result<()> {
-    let Some(root) = root() else {
-        return Ok(());
-    };
-    let step = Step {
-        dir: root.join(unique(now_nanos())),
+fn begin_step_in(root: PathBuf, command: &str) {
+    let dir = root.join(unique(now_nanos()));
+    *STEP.lock() = Some(Step {
+        root,
+        dir,
         command: Some(command.to_string()),
         label: None,
         preserved: HashSet::new(),
-    };
-    // Child shells join this directory through the handoff, so it has to exist
-    // before they can publish into it; an empty one is dropped at sealing.
-    if let Err(error) = std::fs::create_dir_all(&step.dir) {
-        *STEP.lock() = None;
-        return Err(error);
-    }
-    *STEP.lock() = Some(step);
-    Ok(())
+    });
 }
 
-/// Begin a step, reporting a failure to create it so journaling is not
-/// silently disabled.
-pub fn begin_step_or_report(env: &crate::Env, command: &str) {
-    if let Err(error) = begin_step(command) {
-        env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::from_io(
-            "undo journal",
-            &error,
-        ));
+/// Begin the step for `command`: the redirections it performs are journaled
+/// until [`finish_step`]. The step directory is created by the first entry or
+/// when the step is handed to a child shell.
+pub fn begin_step(command: &str) {
+    if let Some(root) = root() {
+        begin_step_in(root, command);
+    } else {
+        *STEP.lock() = None;
     }
+}
+
+fn current_step_in(env: Option<&crate::Env>) -> Option<PathBuf> {
+    let mut guard = STEP.lock();
+    let step = guard.as_mut()?;
+    // Only the shell that owns the step creates its directory. A child
+    // handing it on leaves a sealed directory missing, which is how its own
+    // child recognises that it must open a late step.
+    if step.command.is_some()
+        && let Err(error) = std::fs::create_dir_all(&step.dir)
+    {
+        if let Some(env) = env {
+            env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::from_io(
+                "undo journal",
+                &error,
+            ));
+        }
+        return None;
+    }
+    Some(step.dir.clone())
 }
 
 /// The directory of the step in progress, for a child shell to [`join_step`].
+///
+/// Creating it here means a child that finds it missing knows the parent has
+/// sealed it.
 pub fn current_step() -> Option<PathBuf> {
-    STEP.lock().as_ref().map(|step| step.dir.clone())
+    current_step_in(None)
+}
+
+/// [`current_step`] for a handoff, reporting a directory that cannot be made.
+pub(crate) fn current_step_or_report(env: &crate::Env) -> Option<PathBuf> {
+    current_step_in(Some(env))
 }
 
 /// The command line of the step in progress, for a child shell to label a late
@@ -205,14 +223,23 @@ pub fn join_step(dir: PathBuf) {
     join_step_labelled(dir, None);
 }
 
-/// Journal into the parent's step, labelling a late step with `label`.
-pub fn join_step_labelled(dir: PathBuf, label: Option<String>) {
+fn join_step_labelled_in(root: PathBuf, dir: PathBuf, label: Option<String>) {
     *STEP.lock() = Some(Step {
+        root,
         dir,
         command: None,
         label,
         preserved: HashSet::new(),
     });
+}
+
+/// Journal into the parent's step, labelling a late step with `label`.
+pub fn join_step_labelled(dir: PathBuf, label: Option<String>) {
+    if let Some(root) = root() {
+        join_step_labelled_in(root, dir, label);
+    } else {
+        *STEP.lock() = None;
+    }
 }
 
 /// Write the bytes to the temporary name the reader ignores.
@@ -244,13 +271,7 @@ fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// That child seals the new step when it exits, so its redirection is still
 /// undone rather than left behind in a sealed step.
 fn become_late(step: &mut Step) -> io::Result<()> {
-    let parent = step.dir.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "journal step without a parent directory",
-        )
-    })?;
-    let dir = parent.join(unique(now_nanos()));
+    let dir = step.root.join(unique(now_nanos()));
     std::fs::create_dir_all(&dir)?;
     let label = step
         .label
@@ -371,11 +392,20 @@ fn sealed_dir(dir: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn remove_empty_root(dir: &Path) {
+    if let Some(parent) = dir.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
 fn seal_step(dir: PathBuf, command: String) -> io::Result<Option<Sealed>> {
     let sealed_dir = sealed_dir(&dir);
     match std::fs::rename(&dir, &sealed_dir) {
         Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            remove_empty_root(&dir);
+            return Ok(None);
+        }
         Err(error) => return Err(error),
     }
     match seal_entries(&sealed_dir, command) {
@@ -387,6 +417,7 @@ fn seal_step(dir: PathBuf, command: String) -> io::Result<Option<Sealed>> {
         }
         Ok(None) => {
             let _ = std::fs::remove_dir_all(&sealed_dir);
+            remove_empty_root(&sealed_dir);
             Ok(None)
         }
         Err(error) => Err(error),
@@ -680,6 +711,7 @@ mod tests {
         let target = temp.path().join("target.txt");
         std::fs::write(&target, b"before\n")?;
         let mut step = Step {
+            root: temp.path().to_path_buf(),
             dir: step_dir.clone(),
             command: None,
             label: Some("echo after > target.txt".to_string()),
@@ -701,6 +733,7 @@ mod tests {
         let target = temp.path().join("target.txt");
         std::fs::write(&target, b"before\n")?;
         let mut step = Step {
+            root: temp.path().to_path_buf(),
             dir: parent.clone(),
             command: None,
             label: Some("echo after > target.txt".to_string()),
@@ -714,6 +747,77 @@ mod tests {
         assert_ne!(step.dir, parent);
         assert_eq!(step.command.as_deref(), Some("echo after > target.txt"));
         assert_eq!(entries_with_extension(&step.dir, "json")?, 1);
+        Ok(())
+    }
+
+    struct TestRoot {
+        _serial: std::sync::MutexGuard<'static, ()>,
+        undo: PathBuf,
+    }
+
+    impl TestRoot {
+        fn new(temp: &tempfile::TempDir) -> Self {
+            static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let serial = SERIAL
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Self {
+                _serial: serial,
+                undo: temp.path().join("undo"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_with_no_entries_leaves_nothing_on_disk() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = TestRoot::new(&temp);
+
+        begin_step_in(root.undo.clone(), "true");
+        assert!(!root.undo.exists(), "begin_step must not touch the disk");
+        assert!(finish_step()?.is_none());
+        assert!(!root.undo.exists(), "an empty step leaves no trace");
+        Ok(())
+    }
+
+    #[test]
+    fn a_handed_off_step_exists_before_the_child_runs() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = TestRoot::new(&temp);
+
+        begin_step_in(root.undo.clone(), "echo > target.txt");
+        assert!(!root.undo.exists(), "begin_step must not touch the disk");
+        let step = current_step().expect("a step is handed to the child");
+        assert!(step.is_dir());
+        assert_eq!(step.parent(), Some(root.undo.as_path()));
+        assert!(finish_step()?.is_none());
+        assert!(!root.undo.exists(), "the empty handoff leaves no trace");
+        Ok(())
+    }
+
+    #[test]
+    fn a_child_that_finds_its_step_missing_opens_a_late_step() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = TestRoot::new(&temp);
+        let target = temp.path().join("target.txt");
+        std::fs::write(&target, b"before\n")?;
+
+        begin_step_in(root.undo.clone(), "echo inner > target.txt");
+        let parent = current_step().expect("a step is handed to the child");
+        assert!(finish_step()?.is_none());
+        assert!(!parent.exists(), "the empty parent step is gone");
+
+        join_step_labelled_in(
+            root.undo.clone(),
+            parent.clone(),
+            Some("echo inner > target.txt".to_string()),
+        );
+        preserve(&target, Write::Overwrite)?;
+        let late = current_step().expect("the child opened a late step");
+        assert_ne!(late, parent);
+        assert_eq!(entries_with_extension(&late, "json")?, 1);
+        assert!(finish_step()?.is_some(), "the late step seals itself");
+        assert!(sealed_dir(&late).join(RECORD).is_file());
         Ok(())
     }
 }

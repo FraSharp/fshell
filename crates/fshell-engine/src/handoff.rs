@@ -63,7 +63,7 @@ impl HandoffState {
             last_exit_code: env.exit_code(),
             last_duration_secs: duration.as_secs_f64(),
             last_error: env.get_last_error().as_ref().map(|diag| diag.serialized()),
-            undo_step: crate::undo::current_step(),
+            undo_step: crate::undo::current_step_or_report(env),
             undo_command: crate::undo::current_command(),
         }
     }

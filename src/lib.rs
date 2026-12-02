@@ -277,7 +277,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             );
             let mut timing = trace_span(&trace, "command.posix_execute", TraceMode::Posix);
             record_invocation(&env, fshell_history::Invocation::Posix, cmd);
-            fshell_engine::undo::begin_step_or_report(&env, cmd);
+            fshell_engine::undo::begin_step(cmd);
             let parsed = fshell_posix::parser::parse_posix_script_named(cmd, "<command-line>")
                 .unwrap_or_else(|error| {
                     env.render_posix_diagnostic(&error.diagnostic());
@@ -311,7 +311,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             env.clone()
         };
         record_invocation(&env, fshell_history::Invocation::Command, cmd);
-        fshell_engine::undo::begin_step_or_report(&env, cmd);
+        fshell_engine::undo::begin_step(cmd);
         let (code, outcome) = match fshell_engine::run_script(cmd, &command_env).await {
             Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
             Ok(Flow::Interrupted) => (env.exit_code() as i32, SpanOutcome::Error),
