@@ -1035,19 +1035,16 @@ fn lookup_variable_fallback(name: &str, env: &Env) -> Result<Val, Diagnostic> {
 
 /// `name op= val`: update the innermost binding of `name`, or start an unset
 /// one from `""` for a string append and `0` otherwise, as bash does.
-fn update_variable(env: &Env, name: &str, op: BinOp, val: Val) -> Result<(), Diagnostic> {
-    let mut val = Some(val);
+fn update_variable(env: &Env, name: &str, op: BinOp, mut val: Val) -> Result<(), Diagnostic> {
     if let Some(locals) = &env.local_vars
-        && let Some(result) = locals.with_binding_mut(name, |slot| {
-            update_in_place(slot, op, val.take().expect("the update applies once"))
-        })
+        && let Some(result) =
+            locals.with_binding_mut(name, |slot| update_in_place(slot, op, &mut val))
     {
         return result;
     }
-    let val = val.expect("no local binding took the value");
     let mut vars = env.vars.write();
     if let Some(slot) = vars.get_mut(name) {
-        return update_in_place(slot, op, val);
+        return update_in_place(slot, op, &mut val);
     }
     let base = match (&val, op) {
         (Val::String(_), BinOp::Add) => Val::String(String::new()),
@@ -1062,11 +1059,14 @@ fn update_variable(env: &Env, name: &str, op: BinOp, val: Val) -> Result<(), Dia
 /// Apply `slot op= val`. Appending to a string or a list extends it where it
 /// is, so building one in a loop is linear rather than a copy per step; the
 /// other operators work on scalars, which copy cheaply.
-fn update_in_place(slot: &mut Val, op: BinOp, val: Val) -> Result<(), Diagnostic> {
+fn update_in_place(slot: &mut Val, op: BinOp, val: &mut Val) -> Result<(), Diagnostic> {
     match (op, &mut *slot, val) {
-        (BinOp::Add, Val::String(s), Val::String(t)) => s.push_str(&t),
-        (BinOp::Add, Val::List(items), Val::List(more)) => items.extend(more),
-        (op, current, val) => *current = eval_binop(op, current.clone(), val)?,
+        (BinOp::Add, Val::String(s), Val::String(t)) => s.push_str(t),
+        (BinOp::Add, Val::List(items), Val::List(more)) => items.append(more),
+        (op, current, val) => {
+            let val = std::mem::replace(val, Val::Null);
+            *current = eval_binop(op, current.clone(), val)?;
+        }
     }
     Ok(())
 }
