@@ -50,6 +50,7 @@ pub static BIND: CommandSpec = CommandSpec {
         chord that already runs another action is refused, naming what holds it, unless \
         `--force` replaces that binding. The keymap is the active one unless `--mode` names \
         another. `--widgets` lists every widget with its bindings in the emacs and vi keymaps.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag {

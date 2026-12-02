@@ -18,6 +18,9 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 
+mod forward;
+use forward::register_forward;
+
 fn environment() -> Env {
     let env = Env::for_command();
     env.options.write().pipeline_channel_size = 1;
@@ -98,35 +101,6 @@ fn register_source(env: &Env, payloads: Vec<PipelinePayload>) {
             }
             Ok(())
         }
-    });
-}
-
-/// A stage that forwards whatever arrives, both representations included.
-static FORWARD: fshell_engine::command::CommandSpec = fshell_engine::command::CommandSpec {
-    name: "forward-stage",
-    aliases: &[],
-    summary: "Forward the pipeline unchanged",
-    description: "Test stage.",
-    signature: fshell_engine::command::Signature::NONE,
-    examples: &[],
-    related: &[],
-    contract: fshell_engine::command::Contract {
-        input: fshell_engine::InputPreference::Either,
-        ..fshell_engine::command::Contract::NONE
-    },
-};
-
-fn register_forward(env: &Env) {
-    env.register_async_command(&FORWARD, |input, _, _, tx, _| async move {
-        let mut input = input.expect("inter-stage input");
-        while let Some(payload) = input.recv().await {
-            assert!(
-                !matches!(payload, PipelinePayload::Control(_)),
-                "control payloads must bypass data consumers"
-            );
-            tx.send(payload).await.expect("forward output open");
-        }
-        Ok(())
     });
 }
 

@@ -24,12 +24,11 @@ const LINE_LIMIT: usize = 1000;
 /// instead of raising it.
 const FILE_SIZE_BUDGETS: &[(&str, usize)] = &[
     ("crates/fshell-bridge/src/lib.rs", 1807),
-    ("crates/fshell-builtins/src/cmd/config.rs", 1326),
-    ("crates/fshell-builtins/src/cmd/fs.rs", 3016),
-    ("crates/fshell-builtins/src/cmd/misc.rs", 1675),
-    ("crates/fshell-builtins/src/grep.rs", 1010),
+    ("crates/fshell-builtins/src/cmd/config.rs", 1079),
+    ("crates/fshell-builtins/src/cmd/fs.rs", 2791),
+    ("crates/fshell-builtins/src/cmd/misc.rs", 1625),
     ("crates/fshell-builtins/src/lib.rs", 1705),
-    ("crates/fshell-builtins/src/select.rs", 1135),
+    ("crates/fshell-builtins/src/select.rs", 1092),
     ("crates/fshell-capabilities/src/lib.rs", 1198),
     ("crates/fshell-core/src/diagnostic/model.rs", 1251),
     ("crates/fshell-core/src/glob_utils.rs", 1176),
@@ -38,11 +37,10 @@ const FILE_SIZE_BUDGETS: &[(&str, usize)] = &[
     ("crates/fshell-core/src/parser/stmt.rs", 2457),
     ("crates/fshell-core/src/source.rs", 2074),
     ("crates/fshell-core/src/theme.rs", 2331),
-    ("crates/fshell-engine/src/command/tests.rs", 1028),
     ("crates/fshell-engine/src/eval.rs", 4870),
     ("crates/fshell-engine/src/lib.rs", 4505),
     ("crates/fshell-engine/src/pipeline.rs", 4422),
-    ("crates/fshell-engine/src/presentation.rs", 3496),
+    ("crates/fshell-engine/src/presentation.rs", 3455),
     ("crates/fshell-engine/src/tests.rs", 2451),
     ("crates/fshell-posix/src/eval.rs", 3937),
     ("crates/fshell-posix/src/expand.rs", 1793),
@@ -63,7 +61,7 @@ const FILE_SIZE_BUDGETS: &[(&str, usize)] = &[
     ("tests/specifications/tests/cli_execution.rs", 1457),
     ("tests/specifications/tests/interactive_session.rs", 1065),
     ("tests/specifications/tests/person_output.rs", 1130),
-    ("tests/specifications/tests/pipeline_execution.rs", 1077),
+    ("tests/specifications/tests/pipeline_execution.rs", 1051),
 ];
 
 /// Crates that must not reach UI code, with the further crates each must not

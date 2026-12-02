@@ -203,6 +203,7 @@ pub static FF: CommandSpec = CommandSpec {
         words after `--` are paths whatever they say. Hidden entries and what \
         `.ignore` and `.gitignore` exclude are left out unless asked for. Entries \
         arrive in no particular order unless `--sort` is given.",
+    notes: "",
     signature: Signature {
         flags: &[
             option(

@@ -28,6 +28,8 @@ pub struct CommandSpec {
     pub summary: &'static str,
     /// Markdown prose for help and the reference documentation.
     pub description: &'static str,
+    /// Reference-only prose, rendered under `Details`; `--help` omits it.
+    pub notes: &'static str,
     pub signature: Signature,
     pub examples: &'static [Example],
     /// Names of commands and help topics worth reading next.

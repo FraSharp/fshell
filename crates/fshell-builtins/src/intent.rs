@@ -48,6 +48,7 @@ pub static INTENT: CommandSpec = CommandSpec {
         The Intent is JSON given with `--json`, read from `--file`, given as operands, or \
         read from the input. There is no way to hand it a command line: it only accepts a \
         typed action. See `docs/SEMANTIC.md`.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag {

@@ -19,6 +19,7 @@ pub static JOBS: CommandSpec = CommandSpec {
     summary: "List background and suspended jobs",
     description: "Prints each job this shell started and has not disowned: its \
         number, whether it is running or suspended, and its command.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[Example {
         input: "sleep 60 & jobs",
@@ -95,6 +96,7 @@ const fn job_command(
         aliases: &[],
         summary,
         description,
+        notes: "",
         signature: Signature {
             positionals: &[JOB],
             ..Signature::NONE
@@ -329,6 +331,7 @@ pub static KILL: CommandSpec = CommandSpec {
         `-n NUMBER`, `-NAME` or `-NUMBER`, with or without the `SIG` prefix. `kill -l` lists \
         the signal names, and `kill -l STATUS` names the signal a number or a `128 + n` \
         exit status stands for.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "TARGET",
@@ -502,6 +505,7 @@ pub static WAIT: CommandSpec = CommandSpec {
     description: "Waits for every background job, or for each TARGET (a process ID \
         or `%N` job), and leaves the last one's exit status: 127 for a target \
         this shell did not start. It prints nothing.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "TARGET",

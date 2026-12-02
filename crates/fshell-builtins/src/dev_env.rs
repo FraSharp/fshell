@@ -15,6 +15,7 @@ pub static EVAL_DIRENV: CommandSpec = CommandSpec {
     description: "When the working directory has a `.envrc` or `.env`, runs `direnv export json` \
         and applies the variables it sets and unsets. Without direnv, or when it \
         fails, a `.env` is loaded as `load_env_file` does.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[],
     related: &["direnv_init", "load_env_file"],
@@ -111,6 +112,7 @@ pub static LOAD_ENV_FILE: CommandSpec = CommandSpec {
     description: "Sets each `KEY=VALUE` line of the working directory's `.env` as a shell \
         variable, under the read capability for the file. Without a `.env` it \
         does nothing.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[],
     related: &["eval_direnv"],

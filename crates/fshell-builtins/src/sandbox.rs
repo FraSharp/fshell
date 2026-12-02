@@ -67,6 +67,7 @@ pub static SANDBOX: CommandSpec = CommandSpec {
         the confinement its options give, whatever `sandbox_mode` says. By default system \
         directories and sensitive files are read-only and the network is open; `--isolated` \
         closes the network too. Where the kernel offers no sandbox the command is refused.",
+    notes: "",
     signature: Signature {
         flags: &[
             mode(
@@ -116,6 +117,7 @@ pub static UNSAFE: CommandSpec = CommandSpec {
     summary: "Run an external command unconfined",
     description: "Runs COMMAND with no kernel confinement, even when `sandbox_mode` or \
         `sandbox_all` would confine it. The destructive-command guard still applies.",
+    notes: "",
     signature: Signature {
         positionals: &[COMMAND],
         rest: Some(ARG),

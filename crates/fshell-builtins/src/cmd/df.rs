@@ -55,6 +55,7 @@ pub static DF: CommandSpec = CommandSpec {
         records) it prints its own table; in a pipeline it emits a record per file \
         system with every field, sizes in bytes, whatever the flags, which only \
         shape the table.",
+    notes: include_str!("../notes/df.md"),
     signature: Signature {
         flags: &[
             Flag::switch(

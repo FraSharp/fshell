@@ -126,6 +126,7 @@ pub static JSON: CommandSpec = CommandSpec {
         without one. A QUERY is built from `.field`, `[n]` (a negative index \
         counts from the end) and `[]` (iterate). A path that does not exist \
         selects `null`, and a selected array spreads into one item per element.",
+    notes: "",
     signature: Signature {
         positionals: &[Positional {
             name: "QUERY",

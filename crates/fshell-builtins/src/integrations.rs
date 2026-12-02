@@ -17,6 +17,7 @@ pub static DIRENV_INIT: CommandSpec = CommandSpec {
     summary: "Apply direnv on every directory change",
     description: "Hooks `eval_direnv` to `chpwd` and `precmd`, so the environment direnv \
         allows for a directory is applied whenever the shell enters it.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[],
     related: &["eval_direnv", "hook"],
@@ -41,6 +42,7 @@ pub static FZF_INIT: CommandSpec = CommandSpec {
     summary: "Bind the fzf key shortcuts",
     description: "Binds, in the emacs keymap, Ctrl-T to pick a file with fzf, Alt-C to pick a \
         directory to change to, and Ctrl-R to search the history interactively.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[],
     related: &["bind"],

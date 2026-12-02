@@ -17,6 +17,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod lint;
+pub use lint::*;
+
 fn find_workspace_root() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("FSHELL_SOURCE") {
         let p = PathBuf::from(path);
@@ -120,6 +123,7 @@ pub static RELOAD: CommandSpec = CommandSpec {
         from its source tree with cargo (`-b` in the profile of the running \
         binary) and then restart into the result. `-bd` and `-br` combine `-b` \
         with a profile.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag::switch(
@@ -318,6 +322,7 @@ pub static WHICH: CommandSpec = CommandSpec {
     summary: "Locate executables on PATH",
     description: "Emits the path of the first executable file named NAME in each \
         PATH directory, in order, and fails at the first name it cannot find.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "NAME",
@@ -412,6 +417,7 @@ pub static CAPS_PROFILE: CommandSpec = CommandSpec {
     description: "Reads the nearest `.fsh/caps.yaml` in this directory or above. Without \
         PROFILE, lists the profiles it defines; with PROFILE, grants that profile's \
         capabilities for the session, asking first in strict mode.",
+    notes: "",
     signature: Signature {
         positionals: &[Positional {
             name: "PROFILE",
@@ -791,6 +797,7 @@ pub static TEST: CommandSpec = CommandSpec {
         `-d PATH`, string tests such as `-z TEXT` and `A = B`, integer comparisons such as \
         `A -lt B`, and `!`, `-a`, `-o` and parentheses to combine them. Its status is 0 \
         when the expression holds and 1 otherwise; with no arguments it is 1.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "EXPRESSION",
@@ -820,6 +827,7 @@ pub static BRACKET: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Evaluate a condition, closed by ]",
     description: "The same as `test`, written with a closing `]` as its last argument.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "EXPRESSION",
@@ -909,6 +917,7 @@ pub static PRINTF: CommandSpec = CommandSpec {
         the rest POSIX defines) with the next ARGUMENT and reusing FORMAT while arguments \
         remain. It ends no line it is not told to. An argument a numeric conversion cannot \
         read is reported after the output and fails the command.",
+    notes: "",
     signature: Signature {
         positionals: &[Positional {
             name: "FORMAT",
@@ -982,6 +991,7 @@ pub static TRUE: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Succeed",
     description: "Does nothing and succeeds, whatever its arguments.",
+    notes: "",
     signature: IGNORED,
     examples: &[Example {
         input: "while true { sleep 1 }",
@@ -996,6 +1006,7 @@ pub static FALSE: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Fail",
     description: "Does nothing and fails with status 1, whatever its arguments.",
+    notes: "",
     signature: IGNORED,
     examples: &[],
     related: &["true"],
@@ -1052,6 +1063,7 @@ pub static SLEEP: CommandSpec = CommandSpec {
     description: "Waits for DURATION, a non-negative number of seconds or of the \
         unit its suffix names (`ms`, `s`, `m`, `h`). An interrupt ends the wait \
         and fails the command.",
+    notes: "",
     signature: Signature {
         positionals: &[Positional {
             name: "DURATION",
@@ -1101,72 +1113,6 @@ pub fn sleep_builtin(
             return Err("sleep: interrupted".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    Ok(())
-}
-
-pub static LINT: CommandSpec = CommandSpec {
-    name: "lint",
-    aliases: &[],
-    summary: "Check shell source without running it",
-    description: "Checks a file, or source text when the argument names no file, and \
-        reports what would not run as written as advisory diagnostics. Nothing \
-        is executed. A policy entry for a lint code decides whether its \
-        diagnostic is shown, silenced or treated as a failure.",
-    signature: Signature {
-        positionals: &[Positional {
-            name: "SOURCE",
-            kind: ValueKind::Text,
-            description: "A file path, or source text when it names no file",
-            required: true,
-        }],
-        ..Signature::NONE
-    },
-    examples: &[Example {
-        input: "lint script.fsh",
-        explanation: "Report what in script.fsh would not run as written.",
-    }],
-    related: &[],
-    contract: Contract::NONE,
-};
-
-pub async fn lint_builtin(
-    _in_rx: Option<PipeStream>,
-    args: Arguments,
-    env: Env,
-    tx: PipeSender,
-    span: Option<Span>,
-) -> Result<(), Diagnostic> {
-    let spelled = args
-        .operand("SOURCE")
-        .map(Val::to_text)
-        .ok_or_else(|| Diagnostic::missing_argument("lint", "SOURCE", span.clone()))?;
-    let path = env.resolve_path(&spelled);
-    let (source, origin) = if path.is_file() {
-        let source = std::fs::read_to_string(&path).map_err(|error| {
-            Diagnostic::for_code(
-                ErrorCode::IoError,
-                format!("lint: cannot read {spelled}: {error}"),
-            )
-            .maybe_with_span(span.clone())
-        })?;
-        (source, path.to_string_lossy().into_owned())
-    } else {
-        (spelled, "<argument>".to_string())
-    };
-    let diagnostics = fshell_core::linter::lint(&source, &origin);
-    if diagnostics.is_empty() {
-        let _ = tx
-            .send(PipelinePayload::Data(Arc::new(Val::String(
-                "No issues found".to_string(),
-            ))))
-            .await;
-        return Ok(());
-    }
-    for diagnostic in diagnostics {
-        let payload = PipelinePayload::diagnostic(diagnostic.clone());
-        env.record_stage_failure(diagnostic);
-        let _ = tx.send(payload).await;
     }
     Ok(())
 }
@@ -1237,6 +1183,7 @@ const fn prompt_subcommand(
         aliases: &[],
         summary,
         description: "",
+        notes: "",
         signature: Signature {
             positionals,
             ..Signature::NONE
@@ -1258,6 +1205,7 @@ fn segment_type(value: &Val) -> Option<Val> {
 const PROMPT_RELOAD: CommandSpec = CommandSpec {
     description: "Reads `prompt.toml` again and replaces the session's segments with it, \
         discarding `prompt add`, `prompt remove` and `prompt reset` edits that were never saved.",
+    notes: "",
     ..prompt_subcommand("reload", "Read prompt.toml again", &[])
 };
 
@@ -1271,6 +1219,7 @@ pub static PROMPT: CommandSpec = CommandSpec {
         interactive customizer. Changes last for the session; the customizer \
         saves to `prompt.toml` in the configuration directory, which `reload` \
         reads back.",
+    notes: "",
     signature: Signature {
         subcommands: &[
             prompt_subcommand("tui", "Open the interactive customizer", &[]),
@@ -1573,6 +1522,7 @@ pub static EXEC: CommandSpec = CommandSpec {
         command's status and runs nothing after it. In a pipeline or a capture the \
         command runs as that stage instead, and the shell continues. Without a \
         command `exec` does nothing.",
+    notes: "",
     signature: Signature {
         positionals: &[Positional {
             required: false,

@@ -21,6 +21,7 @@ pub static UNDO: CommandSpec = CommandSpec {
         Running it again reaches the command before. It changes nothing, and fails, when \
         any of those files has changed since the command finished. Lines typed at the \
         prompt and `-c` commands are recorded; scripts are not.",
+    notes: "",
     signature: Signature {
         flags: &[Flag::switch(
             "list",

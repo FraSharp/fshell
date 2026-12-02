@@ -21,6 +21,7 @@ pub static REPLACE: CommandSpec = CommandSpec {
         after `in` match, or else in the files whose paths arrive on the input. \
         It emits a record per file it changed, or with `--dry-run` would change, \
         with the file's `path` and its number of `replacements`.",
+    notes: "",
     signature: Signature {
         flags: &[Flag::switch(
             "dry-run",

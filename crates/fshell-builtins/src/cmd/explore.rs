@@ -27,6 +27,7 @@ pub static EXPLORE: CommandSpec = CommandSpec {
         inspector opens, and a byte stream, which carries no records to browse, passes \
         through it as it is. Sorting, filtering and hiding columns there builds a pipeline, \
         and `p` puts the command line that runs it on the next prompt in place of `explore`.",
+    notes: "",
     signature: Signature {
         flags: &[Flag {
             id: "title",

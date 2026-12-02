@@ -23,6 +23,7 @@ pub static TRAP: CommandSpec = CommandSpec {
         it starts; `-`, a lone CONDITION, or a leading number puts them back to their \
         default. Without arguments, or with `-p`, it prints the traps as `trap` commands. \
         Both engines share the traps.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "ARGUMENT",

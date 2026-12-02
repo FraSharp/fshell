@@ -33,6 +33,7 @@ const fn session_subcommand(
         aliases: &[],
         summary,
         description: "",
+        notes: "",
         signature: Signature {
             positionals,
             ..Signature::NONE
@@ -51,6 +52,7 @@ pub static SESSION: CommandSpec = CommandSpec {
         variables, functions, capabilities, hooks, options and the directory. \
         Resuming one starts a nested `fsh` in that state, and leaving it returns \
         here. Without a subcommand `session` is `session resume`.",
+    notes: "",
     signature: Signature {
         subcommands: &[
             session_subcommand(

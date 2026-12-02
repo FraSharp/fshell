@@ -35,6 +35,7 @@ pub static DIFF: CommandSpec = CommandSpec {
         emits a record for each line that differs: `type` is `removed` for the \
         first file's line and `added` for the second's, with its `line_number` \
         and `content`.",
+    notes: "",
     signature: Signature {
         positionals: &[
             Positional {

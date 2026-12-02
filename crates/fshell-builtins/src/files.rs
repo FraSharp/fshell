@@ -20,6 +20,7 @@ pub static FILES: CommandSpec = CommandSpec {
         begin with `.` and everything beneath them. Each record has the entry's \
         `name`, `path`, `extension`, `type` (`file`, `dir` or `other`), `size` \
         and `last_modified`.",
+    notes: "",
     signature: Signature {
         positionals: &[Positional {
             name: "DIRECTORY",

@@ -27,6 +27,7 @@ pub static READ: CommandSpec = CommandSpec {
         no NAME is given. A backslash joins the next line and escapes the character after \
         it unless `-r` is given. It outputs nothing; its status is 1 at the end of input or \
         when the timeout passes.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag::switch(

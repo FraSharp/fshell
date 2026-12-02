@@ -28,6 +28,7 @@ pub static HISTORY: CommandSpec = CommandSpec {
         and origin. `history` emits one record per entry, newest first; QUERY keeps \
         the commands containing it. Run alone at an interactive terminal it opens a \
         full-screen explorer instead.",
+    notes: include_str!("../notes/history.md"),
     signature: Signature {
         flags: &[
             Flag::switch(

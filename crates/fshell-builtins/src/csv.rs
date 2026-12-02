@@ -15,6 +15,7 @@ pub static CSV: CommandSpec = CommandSpec {
     summary: "Parse CSV text into records",
     description: "Reads its input as one CSV document, decoded as `@csv` decodes one: \
         the first record names the fields and every later record becomes a record of them.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[Example {
         input: "cat people.csv | csv | filter age > 30",

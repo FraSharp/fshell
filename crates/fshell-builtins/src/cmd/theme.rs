@@ -33,6 +33,7 @@ const fn subcommand(
         aliases,
         summary,
         description: "",
+        notes: "",
         signature: Signature {
             positionals,
             ..Signature::NONE
@@ -51,6 +52,7 @@ pub static THEME: CommandSpec = CommandSpec {
         They are the built-in ones and the TOML files in the `themes` directory \
         of the configuration directory. Without a subcommand `theme` names the \
         active one.",
+    notes: "",
     signature: Signature {
         subcommands: &[
             subcommand("show", &["current"], "The active theme's name", &[]),

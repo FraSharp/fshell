@@ -69,6 +69,7 @@ pub static CHART: CommandSpec = CommandSpec {
         field `--by` names, and draws one bar per group: the sum of the `--val` field, or with \
         `--count` how many records the group has. `--type` draws a table or a histogram \
         instead.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag {

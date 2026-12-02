@@ -8,10 +8,14 @@
 
 use std::sync::Arc;
 
+mod format;
+pub use format::format_val_for_display;
+use format::to_ratatui_color;
+
 use futures::stream::{self, BoxStream, StreamExt};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Borders, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
@@ -19,7 +23,7 @@ use ratatui::widgets::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use fshell_core::theme::{Theme, ThemeColor};
+use fshell_core::theme::Theme;
 use fshell_core::{Diagnostic, Val};
 use fshell_engine::command::{
     Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Signature, Value,
@@ -31,54 +35,6 @@ use fshell_terminal::runner::{AppFlow, ShellTuiApp, run_tui};
 use fshell_terminal::session::{
     TerminalDevice, TerminalMode, TerminalSession, TerminalSessionOptions,
 };
-
-/// Format any structured `Val` into a readable, concise display string.
-pub fn format_val_for_display(val: &Val) -> String {
-    match val {
-        Val::String(s) => s.clone(),
-        Val::Map(map) => {
-            let primary_keys = [
-                "name", "title", "command", "path", "id", "pid", "key", "branch",
-            ];
-            let mut primary = None;
-            for pk in primary_keys {
-                let u = ustr::ustr(pk);
-                if let Some(v) = map.get(&u) {
-                    primary = Some((pk, v.to_text()));
-                    break;
-                }
-            }
-            if let Some((pk, pv)) = primary {
-                let rest: Vec<String> = map
-                    .iter()
-                    .filter(|(k, _)| k.as_str() != pk)
-                    .map(|(k, v)| format!("{}: {}", k, v.to_text()))
-                    .collect();
-                if rest.is_empty() {
-                    pv
-                } else {
-                    format!("{} ({})", pv, rest.join(", "))
-                }
-            } else {
-                let items: Vec<String> = map
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.to_text()))
-                    .collect();
-                items.join(", ")
-            }
-        }
-        Val::List(list) => {
-            let items: Vec<String> = list.iter().map(Val::to_text).collect();
-            format!("[{}]", items.join(", "))
-        }
-        other => other.to_text(),
-    }
-}
-
-fn to_ratatui_color(tc: &ThemeColor) -> Color {
-    let (r, g, b) = tc.to_rgb();
-    Color::Rgb(r, g, b)
-}
 
 /// An item in the selection list.
 #[derive(Debug, Clone)]
@@ -634,6 +590,7 @@ pub static SELECT: CommandSpec = CommandSpec {
     description: "Shows the ITEMs, and the items arriving from the pipeline, in a \
         list to move through and filter by typing, and emits the one chosen with \
         Enter, or with `-m` each one toggled with Space. Escape cancels.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag {

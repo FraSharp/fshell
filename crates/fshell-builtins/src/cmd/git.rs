@@ -43,6 +43,7 @@ const fn subcommand(
         aliases: &[],
         summary,
         description,
+        notes: "",
         signature,
         examples: &[],
         related: &[],
@@ -65,6 +66,7 @@ pub static GIT: CommandSpec = CommandSpec {
         git's own; `git head`, which git lacks, and `git log N`, a count git does \
         not accept, print what the builtin finds. Every other subcommand and flag \
         belongs to the `git` on PATH.",
+    notes: include_str!("../notes/git.md"),
     signature: Signature {
         subcommands: &[
             subcommand(

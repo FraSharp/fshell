@@ -69,6 +69,7 @@ pub static FSH: CommandSpec = CommandSpec {
         For builtins, try `help <name>` or `fsh help <name>`. For the language \
         reference, `man fsh` or docs/LANGUAGE.md. For migration from bash/zsh/fish, \
         docs/MIGRATION.md.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag {

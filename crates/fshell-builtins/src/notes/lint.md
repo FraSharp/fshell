@@ -1,0 +1,1 @@
+The diagnostics are `FSH-LNT-*`, governed by the `error_policy` option. The interactive shell runs the same checks on each line it parses, before the line's commands run, so a record that repeats a key is reported as a warning instead of silently keeping its last value.

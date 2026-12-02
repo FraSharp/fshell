@@ -101,6 +101,7 @@ pub static DOCTOR: CommandSpec = CommandSpec {
         per check with its `check`, `status` (`ok`, `warn`, `fail` or `skip`), \
         `detail` and `hint`. The exit status is 1 when a check fails; a warning \
         alone is not a failure.",
+    notes: "",
     signature: Signature {
         flags: &[Flag::switch(
             "quiet",

@@ -11,8 +11,8 @@ use fshell_core::Val;
 use fshell_core::diagnostic::ErrorCode;
 use fshell_core::span::Span;
 use fshell_engine::command::{
-    Arguments, Choice, CommandSpec, Contract, Example, Flag, FlagValue, Invocation, OptionSyntax,
-    Positional, Presentation, Shadowing, Signature, Value, ValueKind,
+    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, OptionSyntax, Positional,
+    Shadowing, Signature, Value, ValueKind,
 };
 use fshell_engine::{CapAction, Env, PipeSender, PipeStream, PipelinePayload};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +21,9 @@ use std::io::{BufRead, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+mod ls;
+pub use ls::LS;
 
 const PERMS: [(u32, char); 9] = [
     (libc::S_IRUSR as u32, 'r'),
@@ -39,251 +42,6 @@ fn format_permissions_from_mode(mode: u32) -> String {
         .iter()
         .map(|(bit, ch)| if mode & bit != 0 { *ch } else { '-' })
         .collect()
-}
-
-const WHEN: &[Choice] = &[
-    Choice {
-        value: "always",
-        aliases: &["yes", "force"],
-        description: "Always",
-    },
-    Choice {
-        value: "auto",
-        aliases: &["tty", "if-tty"],
-        description: "When the output is a terminal",
-    },
-    Choice {
-        value: "never",
-        aliases: &["no", "none"],
-        description: "Never",
-    },
-];
-
-const fn when(
-    id: &'static str,
-    long: &'static str,
-    aliases: &'static [&'static str],
-    description: &'static str,
-) -> Flag {
-    Flag {
-        id,
-        short: None,
-        long: Some(long),
-        aliases,
-        value: FlagValue::Optional {
-            value: Value {
-                name: "WHEN",
-                kind: ValueKind::Choice(WHEN),
-            },
-            bare: "always",
-        },
-        description,
-    }
-}
-
-const fn sort_by(short: char, value: &'static str, description: &'static str) -> Flag {
-    Flag {
-        id: "sort",
-        short: Some(short),
-        long: None,
-        aliases: &[],
-        value: FlagValue::Set(value),
-        description,
-    }
-}
-
-pub static LS: CommandSpec = CommandSpec {
-    name: "ls",
-    aliases: &[],
-    summary: "List directory contents",
-    description: "Lists each DIRECTORY, the current one by default. At a terminal \
-        every listing is drawn from these records: a grid, one entry per line with \
-        `-1`, `--format=single-column` or `-i`, the long form with `-l` or `-v`, an \
-        indented tree with `--tree`, and one `name:` group per operand when several \
-        are given. Records carry \
-        `name`, `type`, `size`, `last_modified`, `git_status`, `is_executable` and \
-        `is_symlink`, `directory` under several operands or `-R`, `depth` with \
-        `--tree`, `inode` with `-i`, and with `-l` or `-v` also `permissions`, \
-        `links`, `owner`, `group` and a symbolic link's `target`. Options it does \
-        not implement belong to the `ls` on PATH.",
-    signature: Signature {
-        flags: &[
-            Flag::switch(
-                "all",
-                Some('a'),
-                Some("all"),
-                "Include entries whose names begin with .",
-            ),
-            Flag::switch(
-                "list-dirs",
-                Some('d'),
-                Some("list-dirs"),
-                "List directories themselves, not their contents",
-            ),
-            Flag::switch(
-                "long",
-                Some('l'),
-                Some("long"),
-                "One entry per line with its details",
-            ),
-            Flag::switch("one", Some('1'), None, "One entry per line"),
-            Flag {
-                id: "format",
-                short: None,
-                long: Some("format"),
-                aliases: &[],
-                value: FlagValue::Required(Value {
-                    name: "FORMAT",
-                    kind: ValueKind::Choice(&[Choice {
-                        value: "single-column",
-                        aliases: &[],
-                        description: "One entry per line, as -1",
-                    }]),
-                }),
-                description: "The layout",
-            },
-            Flag::switch(
-                "human",
-                Some('h'),
-                Some("human-readable"),
-                "Sizes in K, M and G",
-            ),
-            Flag::switch("raw", None, Some("raw"), "Sizes as text, exactly as stored"),
-            Flag::switch(
-                "inode",
-                Some('i'),
-                Some("inode"),
-                "Each entry's inode number",
-            ),
-            sort_by('S', "size", "Largest first"),
-            sort_by('t', "time", "Newest first"),
-            Flag {
-                id: "sort",
-                short: None,
-                long: Some("sort"),
-                aliases: &[],
-                value: FlagValue::Required(Value {
-                    name: "KEY",
-                    kind: ValueKind::Choice(&[
-                        Choice {
-                            value: "size",
-                            aliases: &[],
-                            description: "Largest first",
-                        },
-                        Choice {
-                            value: "time",
-                            aliases: &[],
-                            description: "Newest first",
-                        },
-                    ]),
-                }),
-                description: "Sort by KEY instead of name",
-            },
-            Flag::switch("reverse", Some('r'), Some("reverse"), "Reverse the order"),
-            Flag::switch(
-                "group-directories-first",
-                None,
-                Some("group-directories-first"),
-                "Directories before files",
-            ),
-            when("color", "color", &["colour"], "Colour the names"),
-            when("icons", "icons", &[], "Show an icon per entry"),
-            Flag::switch("git", None, Some("git"), "Each entry's git status"),
-            Flag::switch(
-                "dereference",
-                Some('L'),
-                Some("dereference"),
-                "Describe what symbolic links point to",
-            ),
-            Flag {
-                id: "recursive",
-                short: Some('R'),
-                long: Some("recursive"),
-                aliases: &["recurse"],
-                value: FlagValue::Switch,
-                description: "List subdirectories too",
-            },
-            Flag::switch("tree", None, Some("tree"), "Draw subdirectories as a tree"),
-            Flag {
-                id: "depth",
-                short: None,
-                long: Some("depth"),
-                aliases: &[],
-                value: FlagValue::Required(Value {
-                    name: "N",
-                    kind: ValueKind::Count,
-                }),
-                description: "Descend at most N levels",
-            },
-            Flag {
-                id: "exclude",
-                short: Some('I'),
-                long: Some("exclude"),
-                aliases: &["ignore", "hide"],
-                value: FlagValue::Required(Value {
-                    name: "PATTERN",
-                    kind: ValueKind::Text,
-                }),
-                description: "Leave out entries whose names match the glob PATTERN",
-            },
-            Flag::switch(
-                "verbose",
-                Some('v'),
-                Some("verbose"),
-                "Include permissions and ownership in records",
-            ),
-        ],
-        rest: Some(Positional {
-            name: "DIRECTORY",
-            kind: ValueKind::Path,
-            description: "",
-            required: false,
-        }),
-        ..Signature::NONE
-    },
-    examples: &[
-        Example {
-            input: "ls -la",
-            explanation: "Every entry, hidden ones too, with details.",
-        },
-        Example {
-            input: "ls | filter size > 1000000 | sort size desc",
-            explanation: "Entries over a megabyte, largest first.",
-        },
-        Example {
-            input: "ls --tree --depth 2 -I target",
-            explanation: "Two levels of the tree, without target directories.",
-        },
-    ],
-    related: &["files", "du"],
-    contract: Contract {
-        query: true,
-        shadows: Some(Shadowing::NONE),
-        word_arguments: true,
-        schema: Some(crate::schema::ls_schema),
-        presentation: ls_presentation,
-        ..Contract::NONE
-    },
-};
-
-/// The listing layout these words ask for; a word only running something can
-/// produce leaves the layout to its default.
-fn ls_presentation(args: &[Val]) -> Presentation {
-    let arguments = match LS.parse(args) {
-        Ok(Invocation::Run(arguments)) => Some(arguments),
-        _ => None,
-    };
-    let flag = |id: &str| {
-        arguments
-            .as_ref()
-            .is_some_and(|arguments| arguments.flag(id))
-    };
-    let tree = flag("tree");
-    Presentation::Listing {
-        one_per_line: !tree
-            && (flag("one") || flag("format") || flag("recursive") || flag("inode")),
-        tree,
-    }
 }
 
 /// Whether `id`, an option taking WHEN, holds on a terminal or not.
@@ -1107,6 +865,7 @@ pub static CD: CommandSpec = CommandSpec {
         DIRECTORY that does not exist may name a variable holding the path. Each \
         change updates `$PWD` and `$OLDPWD`, is recorded for `z`, and with \
         `autopushd` set pushes the previous directory onto the stack.",
+    notes: "",
     signature: Signature {
         positionals: &[DIRECTORY],
         ..Signature::NONE
@@ -1183,6 +942,7 @@ pub static PUSHD: CommandSpec = CommandSpec {
     description: "Pushes the working directory onto the directory stack and changes \
         to DIRECTORY. Without one it swaps the working directory with the top of \
         the stack. Prints the stack afterwards, the working directory first.",
+    notes: "",
     signature: Signature {
         positionals: &[DIRECTORY],
         ..Signature::NONE
@@ -1261,6 +1021,7 @@ pub static POPD: CommandSpec = CommandSpec {
     summary: "Return to the directory on top of the stack",
     description: "Removes the top of the directory stack and changes to it, then \
         prints the stack, the working directory first.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[Example {
         input: "pushd /tmp; popd",
@@ -1318,6 +1079,7 @@ pub static DIRS: CommandSpec = CommandSpec {
     summary: "Print the directory stack",
     description: "Prints the working directory followed by the directory stack on \
         one line, or with `-v` one numbered entry per line.",
+    notes: "",
     signature: Signature {
         flags: &[Flag::switch(
             "verbose",
@@ -1472,6 +1234,7 @@ pub static HEAD: CommandSpec = CommandSpec {
     description: "Reads a file line by line, or a pipeline item by item, and stops \
         as soon as it has N of them, so the upstream stages are cancelled rather \
         than run to completion.",
+    notes: "",
     signature: LINE_COUNT_SIGNATURE,
     examples: &[
         Example {
@@ -1502,6 +1265,7 @@ pub static TAIL: CommandSpec = CommandSpec {
     description: "Keeps the last N lines of a file, or items of a pipeline, and \
         returns them once the input ends. Counting from the start (`tail +N`, \
         `tail -n +N`) and following a file (`-f`) are the `tail` utility's.",
+    notes: "",
     signature: LINE_COUNT_SIGNATURE,
     examples: &[
         Example {
@@ -1819,6 +1583,7 @@ pub static UNIQ: CommandSpec = CommandSpec {
     description: "Compares each line of a file, or item of a pipeline, with the \
         one before it and keeps one of each run of equal neighbours. Sort first \
         to collapse duplicates that are not adjacent.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag::switch(
@@ -2308,6 +2073,7 @@ pub static ECHO: CommandSpec = CommandSpec {
         `n`, `e` and `E` after a dash are options, as in bash: `-n` leaves the line \
         unended, `-e` interprets backslash escapes and `-E` stops interpreting them. Any \
         other word, `--help` included, is printed.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "WORD",
@@ -2398,6 +2164,7 @@ pub static CLEAR: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Clear the terminal",
     description: "Clears the screen and the scrollback, and moves the cursor home.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[],
     related: &["wrap"],
@@ -2422,6 +2189,7 @@ pub static WRAP: CommandSpec = CommandSpec {
     summary: "Scroll the screen clear, keeping the scrollback",
     description: "Prints a screenful of blank lines and moves the cursor home, so \
         the screen is empty but what was on it stays in the scrollback.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[],
     related: &["clear"],
@@ -2449,6 +2217,7 @@ pub static TYPE: CommandSpec = CommandSpec {
     description: "Emits a record per NAME with its `type`, resolved in the order \
         dispatch resolves a command: `user-function`, `builtin`, `alias` (with its \
         `expansion`), `keyword`, `external` (with its `path`) or `not-found`.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "NAME",
@@ -2583,6 +2352,7 @@ pub static PWD: CommandSpec = CommandSpec {
     aliases: &[],
     summary: "Print the working directory",
     description: "Emits the absolute path of the working directory.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[Example {
         input: "pwd",
@@ -2621,6 +2391,7 @@ pub static MKDIR: CommandSpec = CommandSpec {
     summary: "Create directories",
     description: "Creates each directory named, under the write capabilities in \
         force. Without `-p` the parent must exist and the directory must not.",
+    notes: "",
     signature: Signature {
         flags: &[Flag::switch(
             "parents",
@@ -2706,6 +2477,7 @@ pub static TOUCH: CommandSpec = CommandSpec {
     description: "Creates each file that does not exist, empty, and sets the access \
         and modification times of each one that does to now, under the write \
         capabilities in force.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "FILE",
@@ -2772,6 +2544,7 @@ pub static CAT: CommandSpec = CommandSpec {
         that takes records receives one record per line; the terminal and byte \
         readers get the bytes as stored. A file that cannot be read is reported \
         and the rest are still printed.",
+    notes: "",
     signature: Signature {
         rest: Some(Positional {
             name: "FILE",
@@ -2914,10 +2687,12 @@ async fn send_file(file: tokio::fs::File, tx: &PipeSender, env: &Env) -> std::io
 
 #[cfg(test)]
 mod tests {
-    use super::{LS, Presentation, Walk, ls_config, ls_presentation};
+    use super::ls::ls_presentation;
+    use super::{LS, Walk, ls_config};
     use fshell_core::Val;
     use fshell_engine::Env;
     use fshell_engine::command::Invocation;
+    use fshell_engine::command::Presentation;
     use std::collections::{HashMap, HashSet};
 
     fn words(args: &[&str]) -> Vec<Val> {

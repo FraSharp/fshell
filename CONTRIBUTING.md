@@ -124,7 +124,7 @@ The `error_index` specification compares the committed file byte-for-byte with t
 
 ## Built-in reference
 
-Every builtin is declared by a `CommandSpec` in its crate, and `docs/BUILTINS.md` is generated from the registered specifications: each command's summary, usage, description, examples, options, operands, subcommands and contract. A builtin registered without a specification is listed in the reference as a gap. Do not edit the reference by hand; after changing a specification, regenerate it:
+Every builtin is declared by a `CommandSpec` in its crate, and `docs/BUILTINS.md` is generated from the registered specifications: each command's summary, usage, description, reference-only notes, examples, options, operands, subcommands and contract. A command's notes appear under `Details` in the reference and never in `--help`. A builtin registered without a specification is listed in the reference as a gap. Do not edit the reference by hand; after changing a specification, regenerate it:
 
 ```sh
 cargo run -p fshell-specifications --example builtin-reference -- --write docs/BUILTINS.md

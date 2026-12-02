@@ -68,6 +68,7 @@ pub static EXPORT: CommandSpec = CommandSpec {
         `NAME= VALUE`), or marks a bare NAME for export so that its value, now or \
         once assigned, reaches the commands the shell runs. Without arguments it \
         lists the exported environment, as `env` does.",
+    notes: "",
     signature: Signature {
         flags: &[Flag::switch(
             "universal",
@@ -204,6 +205,7 @@ pub static ENV: CommandSpec = CommandSpec {
     description: "Emits one record per exported variable, with its `key` and \
         `value`. Running a command in a modified environment \
         (`env FOO=1 cmd`) is the `env` utility's.",
+    notes: "",
     signature: Signature::NONE,
     examples: &[Example {
         input: "env | filter key == \"PATH\"",

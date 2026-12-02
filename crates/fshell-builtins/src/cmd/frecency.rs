@@ -339,6 +339,7 @@ pub static Z: CommandSpec = CommandSpec {
         returns to `$OLDPWD`, and a `/` among the KEYWORDs limits the match to \
         directories below this one. Without KEYWORDs it emits the 20 best-ranked \
         directories as records with `path` and `score`.",
+    notes: "",
     signature: Signature {
         rest: Some(KEYWORDS),
         options: OptionSyntax::Verbatim,
@@ -449,6 +450,7 @@ pub static ZI: CommandSpec = CommandSpec {
     description: "Lists the directories `z` would match for the KEYWORDs, best-ranked \
         first, and changes to the one you pick: through `fzf` when it is installed \
         (`$_ZO_FZF_OPTS` adds options), otherwise from a numbered list.",
+    notes: "",
     signature: Signature {
         rest: Some(KEYWORDS),
         options: OptionSyntax::Verbatim,

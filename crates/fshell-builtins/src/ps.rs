@@ -27,6 +27,7 @@ pub static PS: CommandSpec = CommandSpec {
         your processes, with `-a`, `-A` or `-u` every user's, and with `-p` only \
         the processes named. Any other form (`ps aux`, `ps -ef`, `-o`) is the `ps` \
         utility's.",
+    notes: "",
     signature: Signature {
         flags: &[
             all_users('a'),

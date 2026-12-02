@@ -46,6 +46,7 @@ pub static SORT: CommandSpec = CommandSpec {
         does not implement (`-n`, `-t`) and file operands are the `sort` utility's. \
         With no option, `sort FIELD [asc|desc]` in a pipeline is the language's \
         own stage, which orders records by one field.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag::switch("reverse", Some('r'), Some("reverse"), "Descending order"),

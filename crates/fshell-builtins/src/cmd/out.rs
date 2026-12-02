@@ -26,6 +26,7 @@ pub static OUT: CommandSpec = CommandSpec {
         one without running its command again. `out` alone emits the last; NUMBER, `--back` \
         and `--id` pick another. `out --list` lists what is kept. The results stay in memory \
         and end with the session: the last 100, up to 64 MiB together.",
+    notes: include_str!("../notes/out.md"),
     signature: Signature {
         flags: &[
             Flag {

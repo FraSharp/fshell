@@ -27,6 +27,7 @@ const fn capability(
         summary,
         description: "Emits a capability value, for `with caps(...)` or a list of grants. \
             Making the value grants nothing by itself.",
+        notes: "",
         signature: Signature {
             rest: operand,
             ..Signature::NONE
@@ -206,6 +207,7 @@ pub static CAPS_AUDIT: CommandSpec = CommandSpec {
         denied in this session. `list` emits one record per capability held, numbered; \
         `revoke N` revokes the Nth and removes it from the saved grants; `clean` forgets \
         every saved grant and keeps only the working directory and starting processes.",
+    notes: "",
     signature: Signature {
         subcommands: &[
             CommandSpec {
@@ -213,6 +215,7 @@ pub static CAPS_AUDIT: CommandSpec = CommandSpec {
                 aliases: &[],
                 summary: "One record per capability held",
                 description: "Emits `index` and `capability`, sorted by capability.",
+                notes: "",
                 signature: Signature::NONE,
                 examples: &[],
                 related: &[],
@@ -224,6 +227,7 @@ pub static CAPS_AUDIT: CommandSpec = CommandSpec {
                 summary: "Revoke a capability by its index",
                 description: "Revokes the capability `list` numbers N, here and in the saved \
                     grants.",
+                notes: "",
                 signature: Signature {
                     positionals: &[Positional {
                         name: "N",
@@ -243,6 +247,7 @@ pub static CAPS_AUDIT: CommandSpec = CommandSpec {
                 summary: "Forget every saved grant",
                 description: "Drops every capability but the working directory and starting \
                     processes, and clears the saved grants.",
+                notes: "",
                 signature: Signature::NONE,
                 examples: &[],
                 related: &[],
@@ -364,6 +369,7 @@ pub static STRICT: CommandSpec = CommandSpec {
         the grants saved or given by `with caps`; `strict off` stops. `strict COMMAND ARG...` \
         runs one command under enforcement. A script running under an approved manifest \
         cannot turn it off.",
+    notes: "",
     signature: Signature {
         subcommands: &[
             CommandSpec {
@@ -371,6 +377,7 @@ pub static STRICT: CommandSpec = CommandSpec {
                 aliases: &[],
                 summary: "Enforce capabilities from now on",
                 description: "Enforce capabilities from now on.",
+                notes: "",
                 signature: Signature::NONE,
                 examples: &[],
                 related: &[],
@@ -381,6 +388,7 @@ pub static STRICT: CommandSpec = CommandSpec {
                 aliases: &[],
                 summary: "Stop enforcing capabilities",
                 description: "Stop enforcing capabilities.",
+                notes: "",
                 signature: Signature::NONE,
                 examples: &[],
                 related: &[],

@@ -14,6 +14,7 @@ pub static COMMAND: CommandSpec = CommandSpec {
         or builtin has the same name, as `command ls` reaches the system `ls`. The \
         program runs as any external command does, with the same capabilities, \
         sandbox and exit status.",
+    notes: "",
     signature: Signature {
         positionals: &[crate::cmd::misc::COMMAND_LINE.0],
         rest: Some(crate::cmd::misc::COMMAND_LINE.1),

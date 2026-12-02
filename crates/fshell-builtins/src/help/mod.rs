@@ -536,6 +536,7 @@ pub static HELP: CommandSpec = CommandSpec {
         concept, or the topics of a category. A name that is not a topic is searched for. \
         Without arguments at a terminal it opens the help browser; otherwise it lists the \
         categories. Piped or captured, it emits the topics as records.",
+    notes: include_str!("../notes/help.md"),
     signature: Signature {
         flags: &[
             Flag::switch("all", Some('a'), Some("all"), "Every topic in full"),

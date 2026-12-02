@@ -50,6 +50,7 @@ pub static COMPLETE: CommandSpec = CommandSpec {
         (`--function`, `--command`, or `--arguments '(EXPR)'`), files (`--files`) or \
         directories (`--dirs`). `--erase` removes COMMAND's rules; `--list`, or no \
         arguments, emits one record per rule.",
+    notes: "",
     signature: Signature {
         flags: &[
             text_flag(
@@ -368,6 +369,7 @@ pub static COMPGEN: CommandSpec = CommandSpec {
     description: "Emits, sorted and without repeats, the candidates of each kind asked for \
         that start with PREFIX: the words of `-W`, variable names, aliases, builtins, files \
         or directories (a directory ends in `/`).",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag::switch("files", Some('f'), None, "Files and directories"),

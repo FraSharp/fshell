@@ -20,6 +20,7 @@ pub static SELF: CommandSpec = CommandSpec {
         version; `--info` emits one record with all of them, its build time, commit, \
         profile and the name it was invoked as. `self exec` replaces the shell with a new \
         run of the same binary. `$FSH_EXE` holds the path too.",
+    notes: "",
     signature: Signature {
         flags: &[
             Flag::switch("exe", None, Some("exe"), "The binary's path (the default)"),
@@ -44,6 +45,7 @@ pub static SELF: CommandSpec = CommandSpec {
             aliases: &[],
             summary: "Replace the shell with the same binary",
             description: "Runs the running `fsh` again with ARG..., in place of this shell.",
+            notes: "",
             signature: Signature {
                 rest: Some(Positional {
                     name: "ARG",

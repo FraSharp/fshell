@@ -13,11 +13,14 @@
 use crate::command::Presentation;
 use crate::table;
 use crate::{Env, Kind};
-use chrono::{Local, Utc};
+use chrono::Utc;
 use fshell_core::{Pipeline, PipelineStage, Val};
 use nu_ansi_term::{Color as NuColor, Style};
 use std::fmt::Write;
 use ustr::ustr;
+
+mod format;
+use format::{format_datetime_ls_style, format_datetime_relative, format_size_human};
 
 /// A theme colour as the `nu_ansi_term` style that paints text with it.
 pub trait ThemeColorNu {
@@ -1786,53 +1789,6 @@ fn plain_number(value: &Val) -> String {
     }
 }
 
-fn format_size_human(size: u64) -> String {
-    const UNITS: &[&str] = &["B", "K", "M", "G", "T", "P"];
-    let mut s = size as f64;
-    let mut unit_idx = 0;
-    while s >= 1024.0 && unit_idx < UNITS.len() - 1 {
-        s /= 1024.0;
-        unit_idx += 1;
-    }
-    if unit_idx == 0 {
-        format!("{}{}", s as u64, UNITS[unit_idx])
-    } else {
-        format!("{:.1}{}", s, UNITS[unit_idx])
-    }
-}
-
-fn format_datetime_ls_style(dt: &chrono::DateTime<Utc>) -> String {
-    let six_months_secs: i64 = 6 * 30 * 24 * 60 * 60;
-    let is_recent = (dt.timestamp() - Utc::now().timestamp()).abs() < six_months_secs;
-    let local = dt.with_timezone(&Local);
-    if is_recent {
-        local.format("%b %e %H:%M").to_string()
-    } else {
-        format_datetime_date(dt)
-    }
-}
-
-/// A timestamp as a table cell reads it: how long ago it was, and the date it
-/// fell on once that is a month back. A timestamp ahead of `now` has no
-/// "ago" to its name, so it shows its date.
-fn format_datetime_relative(dt: &chrono::DateTime<Utc>, now: &chrono::DateTime<Utc>) -> String {
-    const MONTH: i64 = 30 * 24 * 60 * 60;
-    let elapsed = now.signed_duration_since(*dt).num_seconds();
-    match elapsed {
-        ..=-60 => format_datetime_date(dt),
-        -59..=59 => "just now".to_string(),
-        60..=3_599 => format!("{}m ago", elapsed / 60),
-        3_600..=86_399 => format!("{}h ago", elapsed / 3_600),
-        86_400..MONTH => format!("{}d ago", elapsed / 86_400),
-        MONTH.. => format_datetime_date(dt),
-    }
-}
-
-/// The date `dt` fell on, in the form the long listing writes a year.
-fn format_datetime_date(dt: &chrono::DateTime<Utc>) -> String {
-    dt.with_timezone(&Local).format("%b %e  %Y").to_string()
-}
-
 /// Whether output written through the shell's own standard output reaches a
 /// person.
 ///
@@ -1958,8 +1914,10 @@ fn compact_style(val: &Val, theme: &fshell_core::theme::Theme) -> nu_ansi_term::
 
 #[cfg(test)]
 mod tests {
+    use super::format::{format_datetime_ls_style, format_datetime_relative};
     use super::*;
     use crate::command::{CommandSpec, Contract, Signature};
+    use chrono::Local;
     use fshell_core::FxIndexMap;
 
     fn record(fields: &[(&str, Val)]) -> Val {
@@ -3410,6 +3368,7 @@ mod tests {
         aliases: &[],
         summary: "",
         description: "",
+        notes: "",
         signature: Signature::NONE,
         examples: &[],
         related: &[],

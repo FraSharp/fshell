@@ -109,6 +109,7 @@ pub static DU: CommandSpec = CommandSpec {
         lines; in a pipeline it emits a record per path with `size` and `own` in \
         bytes. A path that cannot be read is reported and the command fails once \
         the rest are measured.",
+    notes: include_str!("../notes/du.md"),
     signature: Signature {
         flags: &[
             Flag::switch(

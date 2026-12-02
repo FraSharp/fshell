@@ -1,0 +1,3 @@
+The ledger lives at `<config dir>/history.db`, and records every command the shell ran from the prompt, `-c`, scripts and POSIX programs, with its directory, duration, exit status and origin, as an audit trail. Each record carries `id`, `command`, `cwd`, `timestamp`, `duration_ms`, `exit_code`, `hostname`, `username`, `session_id` and `invocation` (`interactive`, `command`, `script` or `posix`). `duration_ms` and `exit_code` are null for a command that never reported back — one killed, or one replaced by `exec`.
+
+Run alone at an interactive terminal, the explorer takes `Enter` to run the command, `e` to edit it in the line editor, `Ctrl-R` to cycle the filter mode and `Esc` to close, and asks for them at the bottom of the screen.

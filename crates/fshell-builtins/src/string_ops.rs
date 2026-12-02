@@ -34,6 +34,7 @@ const fn operation(
         aliases,
         summary,
         description: summary,
+        notes: "",
         signature: Signature {
             positionals: operand,
             rest: Some(STRINGS),
@@ -72,6 +73,7 @@ pub static STRING: CommandSpec = CommandSpec {
         each element of a list being one; with no strings it operates on each record of the \
         input, and on each line of the bytes an external command writes. It emits one result \
         per string.",
+    notes: "",
     signature: Signature {
         subcommands: &[
             operation(
@@ -121,6 +123,7 @@ pub static STRING: CommandSpec = CommandSpec {
                 summary: "Part of each string",
                 description: "The characters from `--start` (1 is the first, -1 the last) for \
                     `--length` characters, or to the end.",
+                notes: "",
                 signature: Signature {
                     flags: &[
                         Flag {

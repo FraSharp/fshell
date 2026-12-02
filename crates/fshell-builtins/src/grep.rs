@@ -3,10 +3,10 @@
 
 use crate::search_output::{Output, byte_value, search_error, utility_error};
 use fshell_core::span::Span;
-use fshell_core::{Diagnostic, ErrorCode, FxIndexMap, Val};
+use fshell_core::{Diagnostic, FxIndexMap, Val};
 use fshell_engine::command::{
-    Arguments, CommandSpec, Contract, Example, Flag, FlagValue, Positional, Shadowing, Signature,
-    Value, ValueKind,
+    Arguments, CommandSpec, Contract, Example, FlagValue, Positional, Shadowing, Signature,
+    ValueKind,
 };
 use fshell_engine::{Env, PipeSender, PipeStream, PipelinePayload};
 use fshell_search::{
@@ -24,6 +24,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use ustr::ustr;
+
+mod config;
+use config::{option, parse_config, positive, value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -60,7 +63,7 @@ pub fn grep_builtin(
     tx: PipeSender,
     span: Option<Span>,
 ) -> Result<(), Diagnostic> {
-    let mut config = config(&args, env).map_err(|e| e.maybe_with_span(span.clone()))?;
+    let mut config = parse_config(&args, env).map_err(|e| e.maybe_with_span(span.clone()))?;
     // Only an otherwise input-less terminal invocation defaults to searching
     // cwd. A pipeline (even an empty one) or redirected stdin remains a stream.
     if config.paths.is_empty() && !config.stdin && input.is_none() && io::stdin().is_terminal() {
@@ -652,104 +655,6 @@ fn stream_search(
     Ok(stream.hits)
 }
 
-fn config(args: &Arguments, env: &Env) -> Result<Config, Diagnostic> {
-    let count = |id| args.int(id).and_then(|n| usize::try_from(n).ok());
-    let context = count("context");
-    let mut scan = ScanOptions {
-        invert: args.flag("invert"),
-        max_matches: args.int("max-count").and_then(|n| u64::try_from(n).ok()),
-        before: count("before").or(context).unwrap_or_default(),
-        after: count("after").or(context).unwrap_or_default(),
-        encoding: args.text("encoding").map(str::to_string),
-        ..ScanOptions::default()
-    };
-    if args.flag("text") {
-        scan.binary = BinaryPolicy::Text;
-    }
-    let mode = match args.text("mode") {
-        Some("count") => Mode::Count,
-        Some("quiet") => Mode::Quiet,
-        Some("matching") => Mode::FilesWithMatches,
-        Some("unmatched") => Mode::FilesWithoutMatches,
-        _ => Mode::Lines,
-    };
-    scan.quiet = matches!(mode, Mode::Quiet | Mode::FilesWithMatches);
-    scan.count_only = mode != Mode::Lines;
-
-    let mut patterns: Vec<String> = args.values("regexp").iter().map(Val::to_text).collect();
-    let mut operands: Vec<String> = args.operands().iter().map(Val::to_text).collect();
-    if patterns.is_empty() {
-        if operands.is_empty() {
-            return Err(Diagnostic::for_code(
-                ErrorCode::MissingArgument,
-                "grep: missing operand PATTERN",
-            )
-            .with_help(format!("usage: {}", GREP.synopsis())));
-        }
-        patterns.push(operands.remove(0));
-    }
-    let stdin = args.flag("stdin");
-    if stdin && !operands.is_empty() {
-        return Err(utility_error(
-            "grep",
-            "--stdin cannot be combined with file paths",
-        ));
-    }
-    Ok(Config {
-        patterns,
-        matching: MatchOptions {
-            fixed: args.flag("fixed"),
-            ignore_case: args.flag("ignore-case"),
-            word: args.flag("word"),
-            whole_line: args.flag("line"),
-        },
-        scan,
-        paths: operands.iter().map(|path| env.resolve_path(path)).collect(),
-        labels: operands.iter().map(PathBuf::from).collect(),
-        recursive: args.flag("recursive") || args.flag("dereference-recursive"),
-        stdin,
-        follow_links: args.flag("dereference-recursive"),
-        hidden: args.flag("hidden"),
-        ignore: !args.flag("no-ignore"),
-        threads: count("threads")
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8))),
-        sorted: args.flag("sort"),
-        mode,
-        number: args.flag("line-number"),
-        filename: args.text("filename").map(|shown| shown == "with"),
-        structured: args.flag("structured"),
-        text_output: args.flag("text-output"),
-    })
-}
-
-const fn value(name: &'static str, kind: ValueKind) -> FlagValue {
-    FlagValue::Required(Value { name, kind })
-}
-
-const fn option(
-    id: &'static str,
-    short: Option<char>,
-    long: &'static str,
-    value: FlagValue,
-    description: &'static str,
-) -> Flag {
-    Flag {
-        id,
-        short,
-        long: Some(long),
-        aliases: &[],
-        value,
-        description,
-    }
-}
-
-fn positive(value: &Val) -> Option<Val> {
-    match ValueKind::Count.convert(value)? {
-        Val::Int(0) => None,
-        count => Some(count),
-    }
-}
-
 pub static GREP: CommandSpec = CommandSpec {
     name: "grep",
     aliases: &[],
@@ -763,6 +668,7 @@ pub static GREP: CommandSpec = CommandSpec {
         pipeline, a file search emits a record per line with its `file`, `line`, \
         `offset`, `text`, and whether it `matched` or is context. The exit status is 1 when nothing matched. Options it \
         does not implement belong to the `grep` on PATH.",
+    notes: "",
     signature: Signature {
         flags: &[
             option(

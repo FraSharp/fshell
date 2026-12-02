@@ -22,6 +22,7 @@ pub static EXPLAIN: CommandSpec = CommandSpec {
     summary: "Explain errors and error codes",
     description: "Describes the most recent error in this session, the error CODE \
         given, or with `--list` every registered code and its category.",
+    notes: include_str!("../notes/explain.md"),
     signature: Signature {
         flags: &[Flag::switch(
             "list",

@@ -16,6 +16,7 @@ const fn switch(name: &'static str, summary: &'static str) -> CommandSpec {
         aliases: &[],
         summary,
         description: "",
+        notes: "",
         signature: Signature::NONE,
         examples: &[],
         related: &[],
@@ -31,6 +32,7 @@ pub static PROFILE: CommandSpec = CommandSpec {
         subsystem it runs. `profile` alone turns it on, or once it is on reports \
         the calls, self and total time and share of load of everything measured, \
         heaviest first.",
+    notes: "",
     signature: Signature {
         flags: &[Flag::switch(
             "tree",
