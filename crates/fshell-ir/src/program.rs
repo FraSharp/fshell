@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
+use crate::expr::Expr;
 use crate::redir::Redir;
+use crate::stmt::Stmt;
 use crate::word::Word;
-use fshell_core::{BinOp, Param, SourceFile, Span, TypeConstraint, Val};
+use fshell_core::{SourceFile, Span};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -17,162 +19,27 @@ pub struct Program {
     pub source: Arc<SourceFile>,
 }
 
-/// A statement.
-///
-/// The source location lives in each variant: matching a node to report
-/// against it never needs a side table.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Stmt {
-    Pipeline(Pipeline),
-    Assign {
-        name: String,
-        value: Word,
-        span: Span,
-    },
-    Let {
-        name: String,
-        ty: Option<TypeConstraint>,
-        value: Expr,
-        span: Span,
-    },
-    If {
-        cond: Expr,
-        then_body: Vec<Stmt>,
-        else_body: Vec<Stmt>,
-        span: Span,
-    },
-    While {
-        cond: Expr,
-        body: Vec<Stmt>,
-        span: Span,
-    },
-    For {
-        var: String,
-        iter: ForIter,
-        body: Vec<Stmt>,
-        span: Span,
-    },
-    /// POSIX `case`; native `match` lowers here too.
-    Case {
-        subject: Word,
-        arms: Vec<CaseArm>,
-        span: Span,
-    },
-    FnDef {
-        name: String,
-        params: Vec<Param>,
-        body: Vec<Stmt>,
-        span: Span,
-    },
-    Return(Option<Expr>, Span),
-    Break(Span),
-    Continue(Span),
-    Try {
-        body: Vec<Stmt>,
-        catch: Option<Catch>,
-        finally_body: Vec<Stmt>,
-        span: Span,
-    },
-    WithCaps {
-        caps: Vec<Expr>,
-        body: Vec<Stmt>,
-        span: Span,
-    },
-    Background(Box<Stmt>, Span),
-    Redirected {
-        inner: Box<Stmt>,
-        redirs: Vec<Redir>,
-        span: Span,
-    },
-    /// `( … )`: a fork point.
-    Subshell {
-        body: Vec<Stmt>,
-        span: Span,
-    },
-    /// `! pipeline`.
-    Negated {
-        inner: Box<Stmt>,
-        span: Span,
-    },
-    Expr(Expr, Span),
-}
-
-/// What a `for` statement iterates over.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum ForIter {
-    /// One iteration per word: `for i in a b`.
-    Words(Vec<Word>),
-    /// One iteration per value the expression yields: `for n in [1, 2]`.
-    Expr(Expr),
-}
-
-/// One arm of a `case` or `match`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CaseArm {
-    /// The arm's pattern words. Which characters are pattern syntax follows
-    /// each fragment's quoting; a lowerer compiles them for matching.
-    pub patterns: Vec<Word>,
-    pub body: Vec<Stmt>,
-    pub span: Span,
-}
-
-/// The `catch` half of a `try`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Catch {
-    /// The name the diagnostic record is bound to inside the body.
-    pub var: String,
-    /// Catch command failures as well as engine failures.
-    pub status: bool,
-    pub body: Vec<Stmt>,
-    pub span: Span,
-}
-
-/// An expression.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Expr {
-    /// A value known at lowering time.
-    Value(Val, Span),
-    /// A variable read.
-    Var {
-        name: String,
-        span: Span,
-    },
-    /// An expansion-bearing word; the word's properties decide whether its
-    /// result splits or globs.
-    Word(Word),
-    Binary {
-        op: BinOp,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
-        span: Span,
-    },
-    Not(Box<Expr>, Span),
-    Member {
-        expr: Box<Expr>,
-        member: String,
-        span: Span,
-    },
-    /// A pipeline whose captured output is the value.
-    Pipeline(Pipeline),
-    /// `$( … )`: a statement list whose captured output is the value.
-    Subst {
-        body: Vec<Stmt>,
-        span: Span,
-    },
-    /// `$(( … ))` and native arithmetic.
-    Arith(Box<Expr>, Span),
-    /// The condition, the value when it holds, and the value otherwise.
-    Cond(Box<Expr>, Box<Expr>, Box<Expr>, Span),
-}
-
 /// A pipeline: stages joined by `|`, in source order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
+    /// `time` or `time -p` before the pipeline.
+    pub timed: Option<Timed>,
+    /// `!`: the pipeline's status is inverted.
+    pub negated: bool,
     pub stages: Vec<Stage>,
     pub span: Span,
 }
 
-/// One stage of a pipeline.
+/// The timing a `time` prefix asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Timed {
+    /// `time`: bash's `real`, `user` and `sys` report.
+    Default,
+    /// `time -p`: POSIX's one-line-per-value report.
+    Posix,
+}
+
+/// One pipeline stage.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     /// The command the stage runs. A stage that only redirects has none.
@@ -182,69 +49,152 @@ pub struct Stage {
     pub span: Span,
 }
 
-/// A command: the assignments evaluated before it, the word that names it and
-/// its operands.
+/// What a pipeline stage runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Command {
-    /// Temporary environment assignments, in source order. A POSIX assignment
-    /// value is a word, which keeps the tilde property its source gives it.
-    pub assignments: Vec<(String, Expr)>,
-    /// The word whose expansion names the command to resolve.
-    pub name: Word,
+pub enum Command {
+    /// A simple command: the assignments evaluated before it, the word that
+    /// names it and its operands.
+    Simple(SimpleCommand),
+    /// A compound command or a function definition. Boxing keeps the enum
+    /// small; the statement says which construct it is.
+    Compound(Box<Stmt>),
+}
+
+/// A simple command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SimpleCommand {
+    /// Temporary environment assignments, in source order.
+    pub assignments: Vec<Assignment>,
+    /// The word whose expansion names the command to resolve; a command that
+    /// only assigns has none.
+    pub name: Option<Word>,
     /// Operands, evaluated left to right.
-    pub args: Vec<Expr>,
+    pub args: Vec<Argument>,
+    /// The command's own extent, from its first assignment or word through
+    /// its last. Redirections are the stage's.
+    pub span: Span,
+}
+
+/// One operand of a simple command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Argument {
+    /// A word, evaluated to text.
+    Word(Expr),
+    /// An assignment written where an operand goes, as in `local x=1`: the
+    /// command decides whether it assigns or reads as text.
+    Assignment(Assignment),
+}
+
+/// One `name=value` assignment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub target: AssignmentTarget,
+    pub value: AssignValue,
+    /// `+=`: append to the current value instead of replacing it.
+    pub append: bool,
+    pub span: Span,
+}
+
+/// The variable an assignment writes to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AssignmentTarget {
+    /// `name=value`.
+    Variable(String),
+    /// `name[subscript]=value`: the subscript stays a word because an indexed
+    /// array evaluates it and an associative array uses its expanded text as
+    /// the key; a quoted or spaced key must keep its word structure.
+    Element { name: String, index: Word },
+}
+
+/// What an assignment stores.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AssignValue {
+    /// A scalar value: `name=word`.
+    Scalar(Word),
+    /// An array: `name=( … )`.
+    Array(Vec<ArrayElement>),
+}
+
+/// One `[key=]value` element of an array assignment.
+///
+/// The element has no location of its own: the source parser records none,
+/// and its key and value words carry theirs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArrayElement {
+    /// `[key]=`: the subscript as written, when one is written. It stays a
+    /// word because an indexed array evaluates it and an associative array
+    /// uses its expanded text as the key; quoted and spaced keys are part of
+    /// the word.
+    pub key: Option<Word>,
+    pub value: Word,
+}
+
+/// One pipeline of an and-or list, with the operator that guards it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AndOr {
+    pub op: AndOrOp,
+    pub pipeline: Pipeline,
+}
+
+/// The operator joining one pipeline to the list's previous status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AndOrOp {
+    /// `&&`: run the pipeline when the status so far is success.
+    And,
+    /// `||`: run the pipeline when the status so far is failure.
+    Or,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::redir::{Descriptor, RedirKind};
+    use crate::redir::{Descriptor, DupDirection, RedirKind};
     use crate::word::{SplitMode, TildeMode, WordPart};
     use fshell_core::{QuoteKind, SpanRange};
 
-    fn source() -> Arc<SourceFile> {
-        Arc::new(SourceFile::command_line("echo hi >&2"))
-    }
-
-    fn located(offset: usize, len: usize) -> Span {
-        Span::new(source(), SpanRange::new(offset, len))
-    }
-
-    fn word(text: &str, offset: usize) -> Word {
+    fn word(text: &str, span: Span) -> Word {
         Word::new(
             vec![WordPart::Lit {
                 text: text.to_string(),
                 quote: QuoteKind::Unquoted,
             }],
-            located(offset, text.len()),
+            span,
         )
         .expect("a located literal word")
     }
 
     fn program() -> Program {
-        let command = Command {
+        let source = Arc::new(SourceFile::command_line("echo hi >&2"));
+        let at = |offset: usize, len: usize| Span::new(source.clone(), SpanRange::new(offset, len));
+        let command = Command::Simple(SimpleCommand {
             assignments: Vec::new(),
-            name: word("echo", 0),
-            args: vec![Expr::Word(word("hi", 5))],
-        };
+            name: Some(word("echo", at(0, 4))),
+            args: vec![Argument::Word(Expr::Word(word("hi", at(5, 2))))],
+            span: at(0, 7),
+        });
         let stage = Stage {
             command: Some(command),
             redirects: vec![
                 Redir::located(
                     Some(2),
-                    RedirKind::Descriptor(Descriptor::Fd(1)),
-                    located(8, 2),
+                    RedirKind::Dup {
+                        direction: DupDirection::Output,
+                        target: Descriptor::Fd(1),
+                    },
+                    at(8, 2),
                 )
                 .expect("a located redirection"),
             ],
-            span: located(0, 10),
+            span: at(0, 10),
         };
         Program {
             items: vec![Stmt::Pipeline(Pipeline {
+                timed: None,
+                negated: false,
                 stages: vec![stage],
-                span: located(0, 10),
+                span: at(0, 10),
             })],
-            source: source(),
+            source,
         }
     }
 
@@ -273,7 +223,13 @@ mod tests {
 
     #[test]
     fn lowered_words_carry_their_own_semantics() {
-        let mut word = word("*.txt", 0);
+        let mut word = word(
+            "*.txt",
+            Span::new(
+                Arc::new(SourceFile::command_line("*.txt")),
+                SpanRange::new(0, 5),
+            ),
+        );
         word.split = SplitMode::Ifs;
         word.glob = true;
         word.tilde = TildeMode::Leading;

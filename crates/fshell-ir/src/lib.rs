@@ -7,25 +7,50 @@
 //! downstream keeps the source AST. A [`Word`] carries the semantics — field
 //! splitting, globbing and tilde expansion — that its source's quoting gives
 //! it, so a word behaves the same whichever parser produced it. Every node
-//! carries a [`Span`](fshell_core::Span), or, for a redirection whose parser
-//! recorded no location, a recorded reason. [`Plan`] carries the capabilities
-//! a program needs before its first side effect.
+//! carries a [`Span`](fshell_core::Span), or says why it has none: a
+//! redirection whose parser recorded no location records the recovery
+//! failure, and an arithmetic or extended-test subexpression has none because
+//! the source parser records none. [`Plan`] carries the capabilities a
+//! program needs before its first side effect.
+//!
+//! The tree covers everything the POSIX and bash grammar can write: and-or
+//! lists and compound commands as statements (so `{ …; } | cat` is a pipeline
+//! stage), `[[ … ]]` tests with their predicates, the whole parameter
+//! expansion operator set, `$"…"` translation, process substitution, every
+//! redirection form, and arithmetic with bash's operator set and its
+//! parse-after-expansion rule.
 //!
 //! The crate is pure data. It depends on `fshell-core` for the span, value and
 //! syntax types both sides already share, and on `serde` to carry a program
 //! to a child process.
 
+mod arith;
+mod expr;
+mod param;
 mod plan;
 mod program;
 mod redir;
+mod stmt;
+mod test;
 mod word;
 
+pub use arith::{Arith, ArithBinary, ArithPlace, ArithUnary, IncDecOp};
+pub use expr::Expr;
+pub use param::{CaseMode, ParamExpansion, ParamName, ParamOp, ReplaceMode, TransformOp};
 pub use plan::{CapAction, Plan, Requirement};
-pub use program::{CaseArm, Catch, Command, Expr, ForIter, Pipeline, Program, Stage, Stmt};
-pub use redir::{Descriptor, FileMode, Redir, RedirKind};
-pub use word::{SplitMode, TildeMode, Word, WordPart};
+pub use program::{
+    AndOr, AndOrOp, Argument, ArrayElement, AssignValue, Assignment, AssignmentTarget, Command,
+    Pipeline, Program, SimpleCommand, Stage, Timed,
+};
+pub use redir::{Descriptor, DupDirection, FileMode, Redir, RedirKind};
+pub use stmt::{CaseArm, CaseTerminator, Catch, Condition, ElseClause, ForIter, Stmt};
+pub use test::{BinaryPredicate, TestExpr, UnaryPredicate};
+pub use word::{SplitMode, Tilde, TildeMode, Word, WordPart};
 
 /// Format of the serialized payload built from these types, such as the one a
 /// child process restores. There is no stability promise: a payload whose
 /// format differs is refused rather than misread.
-pub const PAYLOAD_VERSION: u32 = 1;
+///
+/// Version 2 added the POSIX and bash node families; version 1 knew only the
+/// subset the native frontend needed.
+pub const PAYLOAD_VERSION: u32 = 2;

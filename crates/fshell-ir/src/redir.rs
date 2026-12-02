@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::program::Expr;
+use crate::expr::Expr;
+use crate::word::Word;
 use fshell_core::Span;
 use serde::{Deserialize, Serialize};
 
@@ -59,14 +60,30 @@ impl Redir {
 /// What a redirection does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RedirKind {
-    /// `<`, `>`, `>>`, `<>`: open the path on the descriptor.
+    /// `<`, `>`, `>>`, `>|`, `<>`: open the path on the descriptor. The path
+    /// may be a process substitution, as in `> >(tee log)`.
     File { path: Expr, mode: FileMode },
-    /// `n>&m`, `n<&m`, `n>&-`: duplicate or close a descriptor.
-    Descriptor(Descriptor),
+    /// `n>&m`, `n<&m`, `n>&-`, `n>&m-`, `n>&word`: duplicate, move or close a
+    /// descriptor, or hand the expanded word the decision.
+    Dup {
+        direction: DupDirection,
+        target: Descriptor,
+    },
+    /// `&>` and `&>>`: open the path once for both standard output and
+    /// standard error. The redirection names no descriptor of its own.
+    Both {
+        path: Expr,
+        /// `&>>`: append.
+        append: bool,
+    },
     /// `<<`, `<<-`: feed the document as input.
     Heredoc {
-        delimiter: String,
-        content: Expr,
+        /// The delimiter as written: quote removal yields the terminator, and
+        /// a quoted part is what makes the content literal.
+        delimiter: Word,
+        /// The document as written: a body with no expansion is one literal
+        /// fragment.
+        content: Word,
         /// `<<-`: strip leading tabs from each content line.
         strip_tabs: bool,
         /// The delimiter was quoted, so the content is not expanded.
@@ -79,20 +96,41 @@ pub enum RedirKind {
 /// How a file is opened for a redirection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FileMode {
+    /// `<`.
     Read,
+    /// `>`.
     Write,
+    /// `>>`.
     Append,
+    /// `>|`: write even where `noclobber` forbids truncating an existing
+    /// file.
+    Clobber,
     /// `<>`: open for reading and writing.
     ReadWrite,
 }
 
-/// Where a descriptor redirection points.
+/// Which way `<&` and `>&` duplicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DupDirection {
+    /// `<&`.
+    Input,
+    /// `>&`.
+    Output,
+}
+
+/// Where a descriptor redirection points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Descriptor {
     /// An existing descriptor to duplicate.
     Fd(i32),
     /// `n>&-`: close the descriptor.
     Close,
+    /// `n>&m-`: duplicate descriptor m, then close it.
+    Move(i32),
+    /// `n>&word`: decided after expansion. A number duplicates, a number
+    /// followed by `-` moves, a lone `-` closes, and any other text opens a
+    /// file in the redirection's direction.
+    Dynamic(Word),
 }
 
 #[cfg(test)]

@@ -1500,6 +1500,7 @@ dependencies = [
  "fshell-capabilities",
  "fshell-core",
  "fshell-engine",
+ "fshell-ir",
  "fshell-ls",
  "fshell-posix",
  "fshell-render",

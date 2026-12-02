@@ -20,6 +20,7 @@ mod evaluation_effects;
 mod evaluation_properties;
 mod file_colors;
 mod invocation_state;
+mod ir_representation;
 mod job_table;
 mod kept_results;
 mod keymap_registry;

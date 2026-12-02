@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Francesco Duca <f.duca00@gmail.com>
 
-use crate::program::Expr;
+use crate::expr::Expr;
 use fshell_core::{QuoteKind, Span};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,8 @@ pub struct Word {
     pub parts: Vec<WordPart>,
     pub split: SplitMode,
     pub glob: bool,
+    /// Where tilde expansion applies to the word's literal text. A tilde the
+    /// source spelled out is a [`WordPart::Tilde`] instead.
     pub tilde: TildeMode,
     pub span: Span,
 }
@@ -52,7 +54,7 @@ pub enum SplitMode {
     Ifs,
 }
 
-/// Where a word's text is subject to tilde expansion.
+/// Where a word's literal text is subject to tilde expansion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TildeMode {
     /// No tilde in the word is expanded.
@@ -73,17 +75,53 @@ pub enum TildeMode {
 /// because one word can mix both.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WordPart {
-    Lit { text: String, quote: QuoteKind },
-    Expr { expr: Box<Expr>, quote: QuoteKind },
+    Lit {
+        text: String,
+        quote: QuoteKind,
+    },
+    Expr {
+        expr: Box<Expr>,
+        quote: QuoteKind,
+    },
+    /// `~`, `~user`, `~+`, `~-`, `~N`, `~+N`, `~-N`: a tilde the source
+    /// spelled out, with the entry it names.
+    Tilde(Tilde),
+    /// `$"…"`: a double-quoted sequence whose text is translated through the
+    /// message catalog first. With no catalog it is used as written.
+    Translatable {
+        parts: Vec<WordPart>,
+        span: Span,
+    },
 }
 
 impl WordPart {
-    /// The quoting of this fragment, whichever variant it is.
-    pub fn quote(&self) -> QuoteKind {
+    /// The quoting of this fragment. A tilde expansion is never quoted: a
+    /// quoted tilde is literal text.
+    pub fn quote(&self) -> Option<QuoteKind> {
         match self {
-            WordPart::Lit { quote, .. } | WordPart::Expr { quote, .. } => *quote,
+            WordPart::Lit { quote, .. } | WordPart::Expr { quote, .. } => Some(*quote),
+            WordPart::Tilde(_) => None,
+            WordPart::Translatable { .. } => Some(QuoteKind::Double),
         }
     }
+}
+
+/// What a tilde a source spelled out expands to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Tilde {
+    /// `~`: the current user's home directory.
+    Home,
+    /// `~user`: that user's home directory.
+    User(String),
+    /// `~+`: the working directory.
+    WorkingDir,
+    /// `~-`: the previous working directory.
+    OldWorkingDir,
+    /// `~N` or `~+N`: the N-th directory of the stack, counting from the top,
+    /// with `explicit_plus` saying whether the `+` was written.
+    FromTop { n: usize, explicit_plus: bool },
+    /// `~-N`: the N-th directory of the stack, counting from the bottom.
+    FromBottom { n: usize },
 }
 
 #[cfg(test)]
@@ -129,8 +167,22 @@ mod tests {
             located(0, 5),
         )
         .expect("a located word with two fragments");
-        assert!(word.parts[0].quote().is_literal());
-        assert!(word.parts[1].quote().is_literal());
+        assert!(word.parts[0].quote().is_some_and(QuoteKind::is_literal));
+        assert!(word.parts[1].quote().is_some_and(QuoteKind::is_literal));
         assert_eq!(word.parts.len(), 2);
+    }
+
+    #[test]
+    fn a_tilde_expansion_names_its_entry_and_carries_no_quoting() {
+        let word = Word::new(
+            vec![WordPart::Tilde(Tilde::User("root".to_string()))],
+            located(0, 5),
+        )
+        .expect("a located tilde word");
+        assert_eq!(word.parts[0].quote(), None);
+
+        let encoded = serde_json::to_string(&word).expect("a word serializes");
+        let decoded: Word = serde_json::from_str(&encoded).expect("a word deserializes");
+        assert_eq!(decoded, word);
     }
 }
