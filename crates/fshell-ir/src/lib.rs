@@ -13,12 +13,14 @@
 //! the source parser records none. [`Plan`] carries the capabilities a
 //! program needs before its first side effect.
 //!
-//! The tree covers everything the POSIX and bash grammar can write: and-or
-//! lists and compound commands as statements (so `{ …; } | cat` is a pipeline
-//! stage), `[[ … ]]` tests with their predicates, the whole parameter
-//! expansion operator set, `$"…"` translation, process substitution, every
-//! redirection form, and arithmetic with bash's operator set and its
-//! parse-after-expansion rule.
+//! The tree covers everything either frontend can write. From the POSIX and
+//! bash grammar: and-or lists and compound commands as statements (so
+//! `{ …; } | cat` is a pipeline stage), `[[ … ]]` tests with their predicates,
+//! the whole parameter expansion operator set, `$"…"` translation, process
+//! substitution, every redirection form, and arithmetic with bash's operator
+//! set and its parse-after-expansion rule. From the native grammar: list and
+//! map values, structural `match`, `if` and inline pipelines as expressions,
+//! reactive cells, stage keywords, and the native statement forms.
 //!
 //! The crate is pure data. It depends on `fshell-core` for the span, value and
 //! syntax types both sides already share, and on `serde` to carry a program
@@ -27,23 +29,27 @@
 mod arith;
 mod expr;
 mod param;
+mod pattern;
 mod plan;
 mod program;
 mod redir;
+mod stage;
 mod stmt;
 mod test;
 mod word;
 
 pub use arith::{Arith, ArithBinary, ArithPlace, ArithUnary, IncDecOp};
-pub use expr::Expr;
+pub use expr::{Expr, VarModifier};
 pub use param::{CaseMode, ParamExpansion, ParamName, ParamOp, ReplaceMode, TransformOp};
+pub use pattern::{LiteralPattern, MatchArm, MatchField, MatchPattern};
 pub use plan::{CapAction, Plan, Requirement};
 pub use program::{
     AndOr, AndOrOp, Argument, ArrayElement, AssignValue, Assignment, AssignmentTarget, Command,
     Pipeline, Program, SimpleCommand, Stage, Timed,
 };
 pub use redir::{Descriptor, DupDirection, FileMode, Redir, RedirKind};
-pub use stmt::{CaseArm, CaseTerminator, Catch, Condition, ElseClause, ForIter, Stmt};
+pub use stage::StageOp;
+pub use stmt::{CaseArm, CaseTerminator, Catch, Condition, ElseClause, ForIter, OnHandler, Stmt};
 pub use test::{BinaryPredicate, TestExpr, UnaryPredicate};
 pub use word::{SplitMode, Tilde, TildeMode, Word, WordPart};
 
@@ -51,6 +57,6 @@ pub use word::{SplitMode, Tilde, TildeMode, Word, WordPart};
 /// child process restores. There is no stability promise: a payload whose
 /// format differs is refused rather than misread.
 ///
-/// Version 2 added the POSIX and bash node families; version 1 knew only the
-/// subset the native frontend needed.
+/// Version 2 added the POSIX and bash node families and the remaining native
+/// ones; version 1 knew only the subset the native frontend needed.
 pub const PAYLOAD_VERSION: u32 = 2;

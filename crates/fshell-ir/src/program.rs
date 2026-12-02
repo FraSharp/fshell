@@ -3,6 +3,7 @@
 
 use crate::expr::Expr;
 use crate::redir::Redir;
+use crate::stage::StageOp;
 use crate::stmt::Stmt;
 use crate::word::Word;
 use fshell_core::{SourceFile, Span};
@@ -58,6 +59,8 @@ pub enum Command {
     /// A compound command or a function definition. Boxing keeps the enum
     /// small; the statement says which construct it is.
     Compound(Box<Stmt>),
+    /// A native pipeline stage keyword rather than a command.
+    Stage(StageOp),
 }
 
 /// A simple command.
@@ -129,19 +132,19 @@ pub struct ArrayElement {
     pub value: Word,
 }
 
-/// One pipeline of an and-or list, with the operator that guards it.
+/// One statement of an and-or list, with the operator that guards it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AndOr {
     pub op: AndOrOp,
-    pub pipeline: Pipeline,
+    pub stmt: Box<Stmt>,
 }
 
-/// The operator joining one pipeline to the list's previous status.
+/// The operator joining one statement to the list's previous status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AndOrOp {
-    /// `&&`: run the pipeline when the status so far is success.
+    /// `&&`: run the statement when the status so far is success.
     And,
-    /// `||`: run the pipeline when the status so far is failure.
+    /// `||`: run the statement when the status so far is failure.
     Or,
 }
 

@@ -17,6 +17,7 @@ use fshell_ir::{
     Tilde, Timed, TransformOp, UnaryPredicate, WordPart,
 };
 
+mod native;
 mod redirection;
 mod support;
 
@@ -47,20 +48,32 @@ fn a_translatable_fragment_keeps_its_marker() {
 }
 
 /// And-or lists are statements: `a && b || c` keeps one operator per guarded
-/// pipeline.
+/// statement.
 #[test]
 fn an_and_or_list_keeps_every_operator() {
     let located = Located::new();
     let program = located.program(vec![Stmt::AndOr {
-        first: located.call_pipeline("test", &["-f", "a"], 0),
+        first: Box::new(Stmt::Pipeline(located.call_pipeline(
+            "test",
+            &["-f", "a"],
+            0,
+        ))),
         rest: vec![
             AndOr {
                 op: AndOrOp::And,
-                pipeline: located.call_pipeline("echo", &["present"], 10),
+                stmt: Box::new(Stmt::Pipeline(located.call_pipeline(
+                    "echo",
+                    &["present"],
+                    10,
+                ))),
             },
             AndOr {
                 op: AndOrOp::Or,
-                pipeline: located.call_pipeline("echo", &["missing"], 20),
+                stmt: Box::new(Stmt::Pipeline(located.call_pipeline(
+                    "echo",
+                    &["missing"],
+                    20,
+                ))),
             },
         ],
         span: located.at(0, 30),
@@ -770,6 +783,7 @@ fn loops_timing_coproc_and_assignment_forms_round_trip() {
                 name: "who".to_string(),
                 constraint: TypeConstraint::Any,
             }],
+            ret_type: None,
             body: Box::new(Stmt::Group {
                 body: body.clone(),
                 span: located.at(76, 4),

@@ -3,11 +3,12 @@
 
 use crate::arith::Arith;
 use crate::expr::Expr;
+use crate::pattern::MatchArm;
 use crate::program::{AndOr, Command, Pipeline};
 use crate::redir::Redir;
 use crate::test::TestExpr;
 use crate::word::Word;
-use fshell_core::{Param, Span, TypeConstraint};
+use fshell_core::{Param, Span, TimeUnit, TypeConstraint};
 use serde::{Deserialize, Serialize};
 
 /// A statement.
@@ -18,11 +19,11 @@ use serde::{Deserialize, Serialize};
 pub enum Stmt {
     /// A pipeline: stages joined by `|`.
     Pipeline(Pipeline),
-    /// Pipelines joined by `&&` and `||`: the first always runs, and each
+    /// Statements joined by `&&` and `||`: the first always runs, and each
     /// later one runs only when the status so far lets it.
     AndOr {
-        first: Pipeline,
-        /// The guarded pipelines, in source order.
+        first: Box<Stmt>,
+        /// The guarded statements, in source order.
         rest: Vec<AndOr>,
         span: Span,
     },
@@ -31,7 +32,15 @@ pub enum Stmt {
         /// The variable to rebind.
         name: String,
         /// The new value.
-        value: Word,
+        value: Expr,
+        span: Span,
+    },
+    /// Native `local name: T = value`; the binding is local to the function.
+    Local {
+        name: String,
+        ty: Option<TypeConstraint>,
+        /// A declaration without a value leaves the binding unset.
+        value: Option<Expr>,
         span: Span,
     },
     /// Native `let name: T = value`.
@@ -86,16 +95,24 @@ pub enum Stmt {
     Group { body: Vec<Stmt>, span: Span },
     /// `( … )`: a fork point.
     Subshell { body: Vec<Stmt>, span: Span },
-    /// POSIX `case`; native `match` lowers here too.
+    /// POSIX `case`.
     Case {
         subject: Word,
         arms: Vec<CaseArm>,
+        span: Span,
+    },
+    /// Native `match subject { pattern => … }`.
+    Match {
+        subject: Expr,
+        arms: Vec<MatchArm>,
         span: Span,
     },
     /// `name() compound-command` and `function name compound-command`.
     FnDef {
         name: String,
         params: Vec<Param>,
+        /// The declared return type, when the function has one.
+        ret_type: Option<String>,
         /// The body compound command, normally a [`Stmt::Group`] or a
         /// [`Stmt::Subshell`].
         body: Box<Stmt>,
@@ -133,6 +150,47 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// Native `unsafe { … }`: run the body with the safety checks waived.
+    Unsafe { body: Vec<Stmt>, span: Span },
+    /// Native `source path` and `source --bash path`.
+    Source {
+        path: Expr,
+        /// Include bash syntax through the bash frontend.
+        bash: bool,
+        span: Span,
+    },
+    /// Native `sh { … }`: raw POSIX source run against the same environment.
+    PosixBlock { source: String, span: Span },
+    /// Native `exit [status]`.
+    Exit { code: Option<Expr>, span: Span },
+    /// Native `on SIGNAL handler`.
+    On {
+        signal: String,
+        handler: OnHandler,
+        span: Span,
+    },
+    /// Native `every 5s { … }`: run the body periodically.
+    Every {
+        duration: u64,
+        unit: TimeUnit,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    /// Native `cell name = pipeline`: a reactive binding.
+    ReactiveCell {
+        name: String,
+        pipeline: Pipeline,
+        span: Span,
+    },
+    /// Native `cell name every 5s { … }`: a reactive binding recomputed on a
+    /// timer.
+    ReactiveCellEvery {
+        name: String,
+        duration: u64,
+        unit: TimeUnit,
+        body: Vec<Stmt>,
+        span: Span,
+    },
     /// `stmt &`: run the statement in the background.
     Background(Box<Stmt>, Span),
     /// A statement with redirections applied for its duration.
@@ -143,6 +201,15 @@ pub enum Stmt {
     },
     /// An expression statement; the expression's value is the statement's.
     Expr(Expr, Span),
+}
+
+/// The body of a native `on` signal handler.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum OnHandler {
+    /// An inline block of statements.
+    Block(Vec<Stmt>),
+    /// The name of a registered function to call.
+    FunctionName(String),
 }
 
 /// What an `if`, `while` or `until` tests.
@@ -179,7 +246,7 @@ pub enum ForIter {
     Expr(Expr),
 }
 
-/// One arm of a `case` or `match`.
+/// One arm of a `case`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaseArm {
     /// The arm's pattern words. Which characters are pattern syntax follows
