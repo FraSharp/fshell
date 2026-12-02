@@ -231,7 +231,7 @@ pub struct Parser {
     /// The character that ends the statement list currently being parsed. `}`
     /// for a block; `)` while parsing a `$(...)` statement list.
     statement_terminator: char,
-    recursion_depth: std::cell::Cell<usize>,
+    recursion_depth: usize,
     /// Here-document headers on the command line being parsed, in source order.
     /// A here-document body starts after the newline that ends the line, so a
     /// pending header makes that newline a command-line boundary.
@@ -298,7 +298,7 @@ impl Parser {
             record_context: self.record_context,
             redirection_may_follow: self.redirection_may_follow,
             statement_terminator: self.statement_terminator,
-            recursion_depth: self.recursion_depth.get(),
+            recursion_depth: self.recursion_depth,
             pending_heredocs: self.pending_heredocs.clone(),
             heredoc_bodies: self.heredoc_bodies.clone(),
             saw_native_construct: self.saw_native_construct,
@@ -315,24 +315,24 @@ impl Parser {
         self.record_context = checkpoint.record_context;
         self.redirection_may_follow = checkpoint.redirection_may_follow;
         self.statement_terminator = checkpoint.statement_terminator;
-        self.recursion_depth.set(checkpoint.recursion_depth);
+        self.recursion_depth = checkpoint.recursion_depth;
         self.pending_heredocs = checkpoint.pending_heredocs;
         self.heredoc_bodies = checkpoint.heredoc_bodies;
         self.saw_native_construct = checkpoint.saw_native_construct;
         self.saw_posix_construct = checkpoint.saw_posix_construct;
     }
-}
 
-pub(crate) const MAX_PARSER_RECURSION: usize = 1024;
-
-pub(crate) struct RecursionGuard {
-    depth_ptr: *const std::cell::Cell<usize>,
-}
-
-impl RecursionGuard {
-    pub(crate) fn new(depth: &std::cell::Cell<usize>, span: Span) -> Result<Self, ParseError> {
-        let d = depth.get();
-        if d >= MAX_PARSER_RECURSION {
+    /// Run `step` one recursion level deeper on a fresh stack segment,
+    /// refusing to recurse past [`MAX_PARSER_RECURSION`] so a nest of
+    /// delimiters fails with a typed parse error instead of exhausting the
+    /// thread's stack.
+    pub(crate) fn with_depth<T>(
+        &mut self,
+        span: Span,
+        step: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        let depth = self.recursion_depth;
+        if depth >= MAX_PARSER_RECURSION {
             return Err(ParseError::SyntaxError {
                 message: format!(
                     "Expression too deeply nested (recursion limit {MAX_PARSER_RECURSION} exceeded)"
@@ -340,23 +340,14 @@ impl RecursionGuard {
                 span,
             });
         }
-        depth.set(d + 1);
-        Ok(Self {
-            depth_ptr: depth as *const std::cell::Cell<usize>,
-        })
+        self.recursion_depth = depth + 1;
+        let result = crate::stack::guarded(|| step(self));
+        self.recursion_depth = depth;
+        result
     }
 }
 
-impl Drop for RecursionGuard {
-    fn drop(&mut self) {
-        // SAFETY: depth_ptr was derived from a valid &Cell and lives as long as the Parser.
-        unsafe {
-            let cell = &*self.depth_ptr;
-            let d = cell.get();
-            cell.set(d.saturating_sub(1));
-        }
-    }
-}
+pub(crate) const MAX_PARSER_RECURSION: usize = 1024;
 
 // Standalone helper functions
 /// Interpret C-style escape sequences in ANSI-C quoted strings ($'...').

@@ -672,3 +672,20 @@ fn a_semicolon_with_nothing_to_separate_is_a_parse_error() {
         assert_eq!(span.offset(), offset, "{source}");
     }
 }
+
+/// Parsing recurses once per nesting level. A nest deep enough to exhaust the
+/// thread's stack is refused with a typed error at the delimiter that crossed
+/// the limit, never a crash.
+#[test]
+fn a_nest_past_the_parser_recursion_limit_is_a_typed_error() {
+    let source = format!("let x = {}1{}", "(".repeat(300), ")".repeat(300));
+    assert_eq!(
+        parser(&source)
+            .parse_statements()
+            .expect_err("a nest past the recursion limit"),
+        ParseError::SyntaxError {
+            message: "Expression too deeply nested (recursion limit 1024 exceeded)".into(),
+            span: (212, 1).into(),
+        }
+    );
+}

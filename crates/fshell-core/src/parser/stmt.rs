@@ -436,8 +436,7 @@ impl Parser {
 
     pub fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
         let span = self.error_span();
-        let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_statement_inner())
+        self.with_depth(span, |p| p.parse_statement_inner())
     }
 
     fn parse_statement_inner(&mut self) -> Result<Stmt, ParseError> {
@@ -551,8 +550,7 @@ impl Parser {
 
     pub(crate) fn parse_statement_body(&mut self) -> Result<Stmt, ParseError> {
         let span = self.error_span();
-        let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_statement_body_inner())
+        self.with_depth(span, |p| p.parse_statement_body_inner())
     }
 
     fn parse_statement_body_inner(&mut self) -> Result<Stmt, ParseError> {
@@ -1483,13 +1481,14 @@ impl Parser {
         terminator: char,
     ) -> Result<Vec<Stmt>, ParseError> {
         let span = self.error_span();
-        let _guard = crate::parser::RecursionGuard::new(&self.recursion_depth, span)?;
-        let opener = self.opener_before(terminator);
-        let saved = self.statement_terminator;
-        self.statement_terminator = terminator;
-        let res = crate::stack::guarded(|| self.parse_block_statements_inner());
-        self.statement_terminator = saved;
-        res.map_err(|error| error.opened_at(opener, terminator))
+        self.with_depth(span, |p| {
+            let opener = p.opener_before(terminator);
+            let saved = p.statement_terminator;
+            p.statement_terminator = terminator;
+            let res = p.parse_block_statements_inner();
+            p.statement_terminator = saved;
+            res.map_err(|error| error.opened_at(opener, terminator))
+        })
     }
 
     /// The delimiter `terminator` closes, when it is the last thing parsed.

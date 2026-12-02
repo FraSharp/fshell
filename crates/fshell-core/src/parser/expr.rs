@@ -150,11 +150,10 @@ impl Parser {
     /// Parses a single expression.
     pub fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
-        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| {
-            let start = self.pos;
-            let expr = self.parse_expr_with_pipeline(true)?;
-            let span = self.ast_span_from(start);
+        self.with_depth(span, |p| {
+            let start = p.pos;
+            let expr = p.parse_expr_with_pipeline(true)?;
+            let span = p.ast_span_from(start);
             Ok(Expr::Spanned {
                 expr: Box::new(expr),
                 span,
@@ -381,8 +380,7 @@ impl Parser {
         allow_pipeline: bool,
     ) -> Result<Expr, ParseError> {
         let span = self.error_span();
-        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_expr_with_pipeline_inner(allow_pipeline))
+        self.with_depth(span, |p| p.parse_expr_with_pipeline_inner(allow_pipeline))
     }
 
     /// Whether a token at `from` is followed by an operand on the same command
@@ -662,8 +660,7 @@ impl Parser {
     /// not count: `(a < b) == c` chains nothing.
     fn parse_operation(&mut self, min_prec: u8) -> Result<(Expr, bool), ParseError> {
         let span = self.error_span();
-        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_operation_inner(min_prec))
+        self.with_depth(span, |p| p.parse_operation_inner(min_prec))
     }
 
     fn parse_operation_inner(&mut self, min_prec: u8) -> Result<(Expr, bool), ParseError> {
@@ -1260,8 +1257,7 @@ impl Parser {
 
     pub(crate) fn parse_primary_expr(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
-        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_primary_expr_inner())
+        self.with_depth(span, |p| p.parse_primary_expr_inner())
     }
 
     fn parse_primary_expr_inner(&mut self) -> Result<Expr, ParseError> {
@@ -1285,8 +1281,7 @@ impl Parser {
 
     pub(crate) fn parse_atom(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
-        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_atom_inner())
+        self.with_depth(span, |p| p.parse_atom_inner())
     }
 
     fn parse_atom_inner(&mut self) -> Result<Expr, ParseError> {
@@ -2275,8 +2270,7 @@ impl Parser {
 
     pub(crate) fn parse_if_expr(&mut self) -> Result<Expr, ParseError> {
         let span = self.error_span();
-        let _guard = super::RecursionGuard::new(&self.recursion_depth, span)?;
-        crate::stack::guarded(|| self.parse_if_expr_inner())
+        self.with_depth(span, |p| p.parse_if_expr_inner())
     }
 
     fn parse_if_expr_inner(&mut self) -> Result<Expr, ParseError> {

@@ -28,7 +28,7 @@ impl Parser {
             redirection_may_follow: false,
             bool_ops: false,
             statement_terminator: '}',
-            recursion_depth: std::cell::Cell::new(0),
+            recursion_depth: 0,
             pending_heredocs: Vec::new(),
             heredoc_bodies: Vec::new(),
             saw_native_construct: false,
