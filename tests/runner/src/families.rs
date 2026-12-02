@@ -71,6 +71,9 @@ const ENGINE_LIBRARY_FAMILIES: &[&str] = &[
     // How help and usage are laid out at a width: the reading order, the
     // wrapping that never splits a word, and the column a row starts at.
     "command::tests::",
+    // The undo journal publishes entries atomically, keeps a seal from reading
+    // a staged entry, and clears staged files when it seals.
+    "undo::tests::",
 ];
 /// The line editor's own models: what a keystroke does to a list whose rows the
 /// widget windows, how a scroll offset is clamped, what a click on the prompt

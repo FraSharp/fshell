@@ -85,6 +85,7 @@ pub(crate) fn save_session_state(env: &Env, session_id: &str) {
             last_duration_secs: env.prompt.last_duration.read().as_secs_f64(),
             last_error: env.get_last_error().as_ref().map(|diag| diag.serialized()),
             undo_step: None,
+            undo_command: None,
         };
 
         if let Ok(content) = serde_json::to_string_pretty(&state) {

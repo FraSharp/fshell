@@ -485,6 +485,7 @@ mod tests {
             last_duration_secs: 0.0,
             last_error: None,
             undo_step: None,
+            undo_command: None,
         };
 
         let content = serde_json::to_string_pretty(&state).unwrap();

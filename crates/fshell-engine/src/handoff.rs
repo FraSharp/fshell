@@ -29,6 +29,10 @@ pub struct HandoffState {
     /// The undo step a child shell's redirections are journaled into.
     #[serde(default)]
     pub undo_step: Option<std::path::PathBuf>,
+    /// The command line that opened [`Self::undo_step`], used to label a late
+    /// step when the parent has already sealed it.
+    #[serde(default)]
+    pub undo_command: Option<String>,
 }
 
 impl HandoffState {
@@ -60,6 +64,7 @@ impl HandoffState {
             last_duration_secs: duration.as_secs_f64(),
             last_error: env.get_last_error().as_ref().map(|diag| diag.serialized()),
             undo_step: crate::undo::current_step(),
+            undo_command: crate::undo::current_command(),
         }
     }
 }

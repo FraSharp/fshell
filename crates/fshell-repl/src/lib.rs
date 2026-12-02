@@ -1188,7 +1188,7 @@ pub(crate) async fn handle_line_generic(
         env.clone()
     };
     let invocation = command_env.begin_invocation();
-    fshell_engine::undo::begin_step(line);
+    fshell_engine::undo::begin_step_or_report(env, line);
     let repl_line = next_repl_line();
     let mut result = handle_line_generic_inner(&invocation, line, pwd, session_id, repl_line).await;
     // A signal trapped while the line ran, or while the prompt waited, runs

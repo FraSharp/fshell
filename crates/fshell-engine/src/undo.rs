@@ -11,6 +11,10 @@
 //! subshells and background lists alike. Once the command finishes, the shell
 //! that began the step seals it with a record of each file's state at that
 //! moment; `undo` restores only a sealed step whose files still match it.
+//!
+//! A step is sealed by renaming its directory away: an entry published after
+//! the rename cannot enter the sealed step, so the child that publishes it
+//! starts a step of its own and seals that when it exits.
 
 use fshell_core::lock::Mutex;
 use serde::{Deserialize, Serialize};
@@ -35,9 +39,12 @@ pub enum Write {
 
 struct Step {
     dir: PathBuf,
-    /// The command line, for the shell that began the step; a child shell that
-    /// joined it has none and leaves the sealing to its parent.
+    /// The command line, for the shell that seals the step; a child shell that
+    /// joined its parent has none and leaves the sealing to the parent.
     command: Option<String>,
+    /// The label a child that joins this step uses if it has to start a late
+    /// step because this one was already sealed.
+    label: Option<String>,
     preserved: HashSet<PathBuf>,
 }
 
@@ -149,13 +156,35 @@ fn now_nanos() -> u128 {
 
 /// Begin the step for `command`: the redirections it performs are journaled
 /// until [`finish_step`].
-pub fn begin_step(command: &str) {
-    let Some(root) = root() else { return };
-    *STEP.lock() = Some(Step {
+pub fn begin_step(command: &str) -> io::Result<()> {
+    let Some(root) = root() else {
+        return Ok(());
+    };
+    let step = Step {
         dir: root.join(unique(now_nanos())),
         command: Some(command.to_string()),
+        label: None,
         preserved: HashSet::new(),
-    });
+    };
+    // Child shells join this directory through the handoff, so it has to exist
+    // before they can publish into it; an empty one is dropped at sealing.
+    if let Err(error) = std::fs::create_dir_all(&step.dir) {
+        *STEP.lock() = None;
+        return Err(error);
+    }
+    *STEP.lock() = Some(step);
+    Ok(())
+}
+
+/// Begin a step, reporting a failure to create it so journaling is not
+/// silently disabled.
+pub fn begin_step_or_report(env: &crate::Env, command: &str) {
+    if let Err(error) = begin_step(command) {
+        env.report_diagnostic(&fshell_core::diagnostic::Diagnostic::from_io(
+            "undo journal",
+            &error,
+        ));
+    }
 }
 
 /// The directory of the step in progress, for a child shell to [`join_step`].
@@ -163,13 +192,90 @@ pub fn current_step() -> Option<PathBuf> {
     STEP.lock().as_ref().map(|step| step.dir.clone())
 }
 
+/// The command line of the step in progress, for a child shell to label a late
+/// step with.
+pub fn current_command() -> Option<String> {
+    STEP.lock()
+        .as_ref()
+        .and_then(|step| step.command.clone().or_else(|| step.label.clone()))
+}
+
 /// Journal this process's redirections into the parent's step at `dir`.
 pub fn join_step(dir: PathBuf) {
+    join_step_labelled(dir, None);
+}
+
+/// Journal into the parent's step, labelling a late step with `label`.
+pub fn join_step_labelled(dir: PathBuf, label: Option<String>) {
     *STEP.lock() = Some(Step {
         dir,
         command: None,
+        label,
         preserved: HashSet::new(),
     });
+}
+
+/// Write the bytes to the temporary name the reader ignores.
+fn stage(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    Ok(tmp)
+}
+
+/// Make a staged file visible under its final name, atomically.
+fn commit(tmp: &Path, path: &Path) -> io::Result<()> {
+    std::fs::rename(tmp, path)
+}
+
+/// Publish a journal file atomically: the reader only accepts its final name,
+/// and the rename makes either all of it or none of it visible.
+fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = stage(path, bytes)?;
+    match commit(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(error)
+        }
+    }
+}
+
+/// Move a child whose parent sealed before it journaled into a step of its own.
+/// That child seals the new step when it exits, so its redirection is still
+/// undone rather than left behind in a sealed step.
+fn become_late(step: &mut Step) -> io::Result<()> {
+    let parent = step.dir.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "journal step without a parent directory",
+        )
+    })?;
+    let dir = parent.join(unique(now_nanos()));
+    std::fs::create_dir_all(&dir)?;
+    let label = step
+        .label
+        .take()
+        .unwrap_or_else(|| "(background)".to_string());
+    step.dir = dir;
+    step.command = Some(label);
+    step.preserved.clear();
+    Ok(())
+}
+
+fn write_entry(step: &Step, path: &Path, stem: &str, entry: &Entry) -> io::Result<()> {
+    // A joining child never creates the parent's directory: if it vanished,
+    // the parent sealed the step, and the failure sends the entry to a late
+    // step instead of silently recreating the sealed one.
+    if step.command.is_some() {
+        std::fs::create_dir_all(&step.dir)?;
+    }
+    if let Some(data) = &entry.data {
+        std::fs::copy(path, step.dir.join(data))?;
+    }
+    publish(
+        &step.dir.join(format!("{stem}.json")),
+        &serde_json::to_vec(entry)?,
+    )
 }
 
 /// Record what `path` holds before a redirection does `write` to it. Outside
@@ -180,6 +286,15 @@ pub fn preserve(path: &Path, write: Write) -> io::Result<()> {
     let Some(step) = guard.as_mut() else {
         return Ok(());
     };
+    preserve_in(step, path, write)
+}
+
+fn preserve_in(step: &mut Step, path: &Path, write: Write) -> io::Result<()> {
+    // The preserved set belongs to the current step directory: after a seal,
+    // start the late step and clear it before deciding whether to skip.
+    if step.command.is_none() && !step.dir.exists() {
+        become_late(step)?;
+    }
     if step.preserved.contains(path) {
         return Ok(());
     }
@@ -195,12 +310,8 @@ pub fn preserve(path: &Path, write: Write) -> io::Result<()> {
         // either, so its own open reports the failure.
         _ => return Ok(()),
     };
-    std::fs::create_dir_all(&step.dir)?;
     let stem = unique(now_nanos());
     let data = matches!(before, Before::Content).then(|| format!("{stem}.data"));
-    if let Some(data) = &data {
-        std::fs::copy(path, step.dir.join(data))?;
-    }
     let entry = Entry {
         path: path.to_path_buf(),
         before,
@@ -208,10 +319,23 @@ pub fn preserve(path: &Path, write: Write) -> io::Result<()> {
         modified,
         after: None,
     };
-    std::fs::write(
-        step.dir.join(format!("{stem}.json")),
-        serde_json::to_vec(&entry)?,
-    )?;
+    loop {
+        if step.command.is_none() && !step.dir.exists() {
+            become_late(step)?;
+        }
+        match write_entry(step, path, &stem, &entry) {
+            Ok(()) => break,
+            Err(error)
+                if step.command.is_none()
+                    && error.kind() == io::ErrorKind::NotFound
+                    && !step.dir.exists()
+                    && path.exists() =>
+            {
+                become_late(step)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
     step.preserved.insert(path.to_path_buf());
     Ok(())
 }
@@ -235,15 +359,56 @@ pub fn finish_step() -> io::Result<Option<Sealed>> {
     let Some(command) = step.command else {
         return Ok(None);
     };
-    let mut names = match std::fs::read_dir(&step.dir) {
-        Ok(read) => read
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<Vec<_>>>()?,
+    seal_step(step.dir, command)
+}
+
+/// The name a step is moved to while it is sealed. Readers accept any
+/// directory carrying a record, and a child publishing to the old name fails
+/// instead of adding to a step the parent has already read.
+fn sealed_dir(dir: &Path) -> PathBuf {
+    let mut name = dir.as_os_str().to_os_string();
+    name.push(".sealed");
+    PathBuf::from(name)
+}
+
+fn seal_step(dir: PathBuf, command: String) -> io::Result<Option<Sealed>> {
+    let sealed_dir = sealed_dir(&dir);
+    match std::fs::rename(&dir, &sealed_dir) {
+        Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
-    };
+    }
+    match seal_entries(&sealed_dir, command) {
+        Ok(Some(sealed)) => {
+            if let Some(parent) = sealed_dir.parent() {
+                prune(parent)?;
+            }
+            Ok(Some(sealed))
+        }
+        Ok(None) => {
+            let _ = std::fs::remove_dir_all(&sealed_dir);
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn seal_entries(dir: &Path, command: String) -> io::Result<Option<Sealed>> {
+    let mut names = std::fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    // A publication interrupted by the rename into sealed leaves its staging
+    // file here; the entry it belonged to went to a late step instead.
+    for name in &names {
+        if name.extension().is_some_and(|ext| ext == "tmp") {
+            std::fs::remove_file(name)?;
+        }
+    }
     names.retain(|name| name.extension().is_some_and(|ext| ext == "json"));
     names.sort();
+    if names.is_empty() {
+        return Ok(None);
+    }
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
     for name in names {
@@ -252,7 +417,7 @@ pub fn finish_step() -> io::Result<Option<Sealed>> {
         if seen.insert(entry.path.clone()) {
             entries.push(entry);
         } else if let Some(data) = &entry.data {
-            std::fs::remove_file(step.dir.join(data))?;
+            std::fs::remove_file(dir.join(data))?;
         }
     }
     for entry in &mut entries {
@@ -262,7 +427,7 @@ pub fn finish_step() -> io::Result<Option<Sealed>> {
         .iter()
         .filter(|entry| {
             entry.data.as_ref().is_some_and(|data| {
-                std::fs::metadata(step.dir.join(data)).is_ok_and(|copy| copy.len() > 0)
+                std::fs::metadata(dir.join(data)).is_ok_and(|copy| copy.len() > 0)
             })
         })
         .map(|entry| entry.path.clone())
@@ -271,13 +436,10 @@ pub fn finish_step() -> io::Result<Option<Sealed>> {
         command: command.clone(),
         overwritten,
     };
-    std::fs::write(
-        step.dir.join(RECORD),
-        serde_json::to_vec(&Record { command, entries })?,
+    publish(
+        &dir.join(RECORD),
+        &serde_json::to_vec(&Record { command, entries })?,
     )?;
-    if let Some(parent) = step.dir.parent() {
-        prune(parent)?;
-    }
     Ok(Some(sealed))
 }
 
@@ -433,4 +595,125 @@ pub fn undo() -> Result<Undone, UndoError> {
         command: record.command,
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry_file(step: &Path) -> io::Result<PathBuf> {
+        let target = step.with_file_name("target.txt");
+        let entry = Entry {
+            path: target,
+            before: Before::Absent,
+            data: None,
+            modified: None,
+            after: None,
+        };
+        let path = step.join("entry.json");
+        stage(&path, &serde_json::to_vec(&entry)?)?;
+        Ok(path)
+    }
+
+    fn entries_with_extension(dir: &Path, extension: &str) -> io::Result<usize> {
+        Ok(std::fs::read_dir(dir)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == extension))
+            .count())
+    }
+
+    #[test]
+    fn an_entry_is_invisible_until_its_staging_file_is_committed() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let step = temp.path().join("step");
+        std::fs::create_dir(&step)?;
+        let path = entry_file(&step)?;
+        let tmp = path.with_extension("tmp");
+        assert!(!path.exists(), "the staged entry is not visible yet");
+        assert!(tmp.exists());
+
+        // A seal between staging and committing sees no entry; the commit then
+        // cannot add one to the sealed step.
+        assert!(seal_step(step.clone(), "echo > target.txt".to_string())?.is_none());
+        assert!(!step.exists());
+        assert_eq!(
+            commit(&tmp, &path)
+                .expect_err("the sealed step is gone")
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sealing_a_step_removes_staged_temporaries_and_keeps_complete_entries() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let step = temp.path().join("step");
+        std::fs::create_dir(&step)?;
+        let target = temp.path().join("target.txt");
+        let entry = Entry {
+            path: target.clone(),
+            before: Before::Absent,
+            data: None,
+            modified: None,
+            after: None,
+        };
+        std::fs::write(step.join("entry.json"), serde_json::to_vec(&entry)?)?;
+        std::fs::write(step.join("entry.tmp"), b"not an entry yet")?;
+
+        assert!(seal_step(step.clone(), "echo > target.txt".to_string())?.is_some());
+        let sealed = sealed_dir(&step);
+        assert!(!sealed.join("entry.tmp").exists());
+        let record: Record = serde_json::from_slice(&std::fs::read(sealed.join(RECORD))?)?;
+        assert_eq!(record.entries.len(), 1);
+        assert_eq!(record.entries[0].path, target);
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeat_write_into_a_live_joined_step_is_deduplicated() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let step_dir = temp.path().join("step");
+        std::fs::create_dir(&step_dir)?;
+        let target = temp.path().join("target.txt");
+        std::fs::write(&target, b"before\n")?;
+        let mut step = Step {
+            dir: step_dir.clone(),
+            command: None,
+            label: Some("echo after > target.txt".to_string()),
+            preserved: HashSet::new(),
+        };
+
+        preserve_in(&mut step, &target, Write::Overwrite)?;
+        preserve_in(&mut step, &target, Write::Overwrite)?;
+        assert_eq!(entries_with_extension(&step_dir, "json")?, 1);
+        assert_eq!(entries_with_extension(&step_dir, "data")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeat_write_after_the_seal_opens_a_late_step() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let parent = temp.path().join("step");
+        std::fs::create_dir(&parent)?;
+        let target = temp.path().join("target.txt");
+        std::fs::write(&target, b"before\n")?;
+        let mut step = Step {
+            dir: parent.clone(),
+            command: None,
+            label: Some("echo after > target.txt".to_string()),
+            preserved: HashSet::new(),
+        };
+
+        preserve_in(&mut step, &target, Write::Overwrite)?;
+        assert!(seal_step(parent.clone(), "echo after > target.txt".to_string())?.is_some());
+        preserve_in(&mut step, &target, Write::Overwrite)?;
+
+        assert_ne!(step.dir, parent);
+        assert_eq!(step.command.as_deref(), Some("echo after > target.txt"));
+        assert_eq!(entries_with_extension(&step.dir, "json")?, 1);
+        Ok(())
+    }
 }

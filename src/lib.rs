@@ -277,7 +277,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             );
             let mut timing = trace_span(&trace, "command.posix_execute", TraceMode::Posix);
             record_invocation(&env, fshell_history::Invocation::Posix, cmd);
-            fshell_engine::undo::begin_step(cmd);
+            fshell_engine::undo::begin_step_or_report(&env, cmd);
             let parsed = fshell_posix::parser::parse_posix_script_named(cmd, "<command-line>")
                 .unwrap_or_else(|error| {
                     env.render_posix_diagnostic(&error.diagnostic());
@@ -311,7 +311,7 @@ pub async fn run_with_trace(trace: Arc<TraceSink>) {
             env.clone()
         };
         record_invocation(&env, fshell_history::Invocation::Command, cmd);
-        fshell_engine::undo::begin_step(cmd);
+        fshell_engine::undo::begin_step_or_report(&env, cmd);
         let (code, outcome) = match fshell_engine::run_script(cmd, &command_env).await {
             Ok(Flow::Exit(code)) => (code, SpanOutcome::Exit),
             Ok(Flow::Interrupted) => (env.exit_code() as i32, SpanOutcome::Error),
@@ -621,11 +621,12 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
             return (2, TraceMode::Posix);
         }
     };
+    let undo_command = handoff.state.undo_command.clone();
     if let Some(step) = handoff.state.undo_step.clone() {
-        fshell_engine::undo::join_step(step);
+        fshell_engine::undo::join_step_labelled(step, undo_command);
     }
     restore_handoff_state(env, handoff.state);
-    match handoff.payload {
+    let outcome = match handoff.payload {
         ChildPayload::PosixProgram(program) => {
             let code = fshell_posix::child::run_child_program(&program, env)
                 .await
@@ -658,7 +659,9 @@ async fn run_child(path: &std::path::Path, env: &fshell_engine::Env) -> (i32, Tr
             };
             (code, TraceMode::Script)
         }
-    }
+    };
+    finish_undo_step(env);
+    outcome
 }
 
 fn restore_handoff_state(env: &fshell_engine::Env, state: fshell_engine::handoff::HandoffState) {
@@ -890,6 +893,7 @@ mod tests {
                 last_exit_code: 37,
                 last_duration_secs: 0.25,
                 undo_step: None,
+                undo_command: None,
                 last_error: None,
             },
         );

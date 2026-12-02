@@ -152,6 +152,39 @@ fn a_script_file_is_not_journaled() -> io::Result<()> {
 }
 
 #[test]
+fn a_redirection_after_its_step_is_sealed_is_undone_from_its_own_step() -> io::Result<()> {
+    let fixture = ShellFixture::new()?;
+    let output = run(
+        &fixture,
+        "--posix",
+        "exec >/dev/null 2>&1; \
+         (while [ ! -e gate ]; do sleep 0.01; done; echo late > late.txt) &",
+    )?;
+    assert_outcome(&output, 0, "", "");
+
+    // The parent has sealed its step by the time the gate opens, so the entry
+    // goes into a step of the child's own instead of being left behind in the
+    // sealed one or lost.
+    fixture.create_file("gate", b"")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let listed = run(&fixture, "--native", "undo --list | @json")?;
+        if String::from_utf8_lossy(&listed.capture.stdout).contains("late.txt") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the late redirection was never journaled: {listed:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert_outcome(&undo(&fixture)?, 0, "removed late.txt\n", "");
+    assert!(!fixture.workspace().join("late.txt").exists());
+    fixture.close()
+}
+
+#[test]
 fn undo_list_shows_what_undo_would_do_without_doing_it() -> io::Result<()> {
     let fixture = ShellFixture::new()?;
     fixture.create_file("kept.txt", b"old\n")?;

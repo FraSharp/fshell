@@ -298,6 +298,7 @@ fn handoff_state(fixture: &ShellFixture, caps: CapsRegistry) -> io::Result<Strin
         last_duration_secs: 0.0,
         last_error: None,
         undo_step: None,
+        undo_command: None,
     };
     serde_json::to_string(&state).map_err(io::Error::other)
 }
