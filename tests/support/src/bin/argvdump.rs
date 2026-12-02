@@ -7,10 +7,12 @@
 //! report the arguments it received, so any difference in its output is a
 //! difference in the shell's expansion.
 //!
-//!     $ argvdump '*.rs' "$HOME"
-//!     argc=2
-//!     arg[0]="*.rs"
-//!     arg[1]="/home/user"
+//! ```text
+//! $ argvdump '*.rs' "$HOME"
+//! argc=2
+//! arg[0]="*.rs"
+//! arg[1]="/home/user"
+//! ```
 //!
 //! Two properties are deliberate:
 //!

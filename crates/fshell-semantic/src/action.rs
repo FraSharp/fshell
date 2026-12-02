@@ -6,7 +6,7 @@
 //! This is the shell-independent representation of *what the user wants*, before any
 //! decision about how a shell should execute it. It deliberately says nothing about CLI
 //! flags, quoting, POSIX vs fsh, or the host operating system — those belong to lowering
-//! ([`crate::lower`]).
+//! ([`mod@crate::lower`]).
 //!
 //! Every parameter is optional so that a *partially understood* request is representable
 //! without inventing values ("run nginx on port 8000" carries the port but no image).

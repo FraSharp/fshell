@@ -4,9 +4,9 @@
 //! Unix terminal input source owned by fshell.
 //!
 //! Reads the terminal file descriptor with `libc::poll`, decodes bytes with
-//! [`AnsiParser`](crate::parse::AnsiParser), and reports closure when the
+//! `AnsiParser`, and reports closure when the
 //! descriptor reaches EOF. Resize is observed by comparing the window size on
-//! every wake: bounded by [`RESIZE_QUANTUM`] even when no keys arrive, with
+//! every wake: bounded by `RESIZE_QUANTUM` even when no keys arrive, with
 //! no signal handlers and no extra file descriptors.
 //!
 //! Unix only.
@@ -392,7 +392,7 @@ impl EventReader for UnixSource {
     }
 }
 
-/// Synchronous Unix terminal input over [`UnixSource`].
+/// Synchronous Unix terminal input over `UnixSource`.
 pub struct UnixEventSource {
     source: crate::input::InputSource<UnixSource>,
 }
@@ -438,7 +438,7 @@ impl crate::input::EventSource for UnixEventSource {
 ///
 /// A worker thread owns a [`UnixEventSource`] and forwards its outcomes; the
 /// [`futures::Stream`] impl serves them from a queue. Closure is sticky, the
-/// worker exits on its own within [`RESIZE_QUANTUM`] once the stream drops,
+/// worker exits on its own within `RESIZE_QUANTUM` once the stream drops,
 /// and non-EOF input errors end the stream as closure, mirroring the
 /// previous stream contract.
 pub struct UnixEventStream {

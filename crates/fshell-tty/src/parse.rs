@@ -3,7 +3,7 @@
 
 //! Unix terminal input decoding owned by fshell.
 //!
-//! Translates raw terminal bytes into [`RawEvent`]s. The accepted grammar is
+//! Translates raw terminal bytes into `RawEvent`s. The accepted grammar is
 //! the subset a shell line editor can act on: control bytes, UTF-8 text,
 //! CSI/SS3 functional keys, legacy and SGR mouse reports, bracketed paste,
 //! and focus reports (recorded for cursor queries, never surfaced as input).

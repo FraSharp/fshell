@@ -10,7 +10,7 @@
 //!
 //! - [`ThemeColor`] is a pure data enum (Named or Hex) with [`to_rgb()`](ThemeColor::to_rgb)
 //!   conversion. UI-specific conversions (`to_nu()`, `to_ratatui()`) live in fshell-repl
-//!   via the [`ThemeColorExt`](fshell_repl::theme_ext::ThemeColorExt) extension trait.
+//!   via its `ThemeColorExt` extension trait.
 //! - [`Theme`] holds all sub-structs and is wrapped in `Arc<Theme>` for shared ownership.
 //! - Built-in presets are const functions; user themes load from TOML with merge/inheritance.
 

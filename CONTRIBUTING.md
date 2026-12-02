@@ -75,6 +75,7 @@ The root package contains only the command-line application and its unit tests. 
 | `cargo run -p fshell-test-runner -- --suite containment` | PID-namespace containment (native Linux only; needs unprivileged user namespaces, which Ubuntu's AppArmor denies until `kernel.apparmor_restrict_unprivileged_userns=0`) |
 | `cargo clippy --all-targets -- -D warnings` | Clippy checks for all root-package targets |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Workspace libraries, tests, examples, benchmarks, and fuzz targets |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps` | Rustdoc for every workspace member, with warnings denied |
 | `cargo check -p fshell-fuzz` | Fuzz-target compilation |
 | `cargo audit` | Dependency vulnerability audit |
 | `cargo bench` | Criterion benchmarks |
@@ -92,7 +93,7 @@ CI runs on pushes and pull requests to `main`. The root package is built, tested
 | `macos-15-intel` | `x86_64-apple-darwin` |
 | `macos-latest` | `aarch64-apple-darwin` |
 
-An `msrv` job checks the declared Rust 1.100 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
+An `msrv` job checks the declared Rust 1.100 floor on `ubuntu-latest`. Formatting, the native-language baseline, fuzz-target checking, rustdoc warnings, and `cargo audit` run on `ubuntu-latest` only. Releases build and package all four targets on `v*` tags with `--profile dist` (whole-program LTO; the everyday `release` profile uses thin LTO so local release builds and `cargo install` stay parallel); the exact jobs are in [the CI workflow](.github/workflows/ci.yml) and [the release workflow](.github/workflows/release.yml).
 
 ## Publish to crates.io
 

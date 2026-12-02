@@ -8,7 +8,7 @@ use std::path::Path;
 // Login shell detection
 /// Detect whether this invocation is a login shell.
 ///
-/// Unix convention: login shells are invoked with argv[0][0] == '-'.
+/// Unix convention: login shells are invoked with `argv[0][0] == '-'`.
 /// We also honour `fsh --login` / `fsh -l`.
 pub fn detect_login(argv0: &str, cli_login: bool) -> bool {
     cli_login || argv0.starts_with('-')

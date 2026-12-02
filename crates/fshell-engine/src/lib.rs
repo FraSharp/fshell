@@ -1753,7 +1753,7 @@ impl Env {
     /// Commit the status of a completed statement: the value `$?` expands to.
     ///
     /// Pipeline stage routing (`is_last_stage` / `pipefail`) is handled by the
-    /// caller, and stages accumulate into [`Self::stage_status`]; this is where
+    /// caller, and stages accumulate into their own `record_stage_status`; this is where
     /// a finalized statement publishes its result.
     pub fn set_exit_code(&self, code: i64) {
         self.execution.set_exit_code(code);
@@ -3097,7 +3097,7 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Wait for a foreground external command until it stops or exits; see
-/// [`jobs::wait_foreground_process`]. Called from a blocking context.
+/// `jobs::wait_foreground_process`. Called from a blocking context.
 pub fn wait_for_job_sync(env: &Env, pid: i32, job_id: usize, restore_terminal: bool) -> i32 {
     jobs::wait_foreground_process(env, pid, job_id, restore_terminal, true, jobs::Retain::No)
 }

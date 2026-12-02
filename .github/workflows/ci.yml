@@ -52,6 +52,9 @@ jobs:
       - name: Clippy (workspace)
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --workspace --target ${{ matrix.target }} --all-targets -- -D warnings
+      - name: Docs
+        if: matrix.os == 'ubuntu-latest'
+        run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
       - name: Install cargo-audit
         if: matrix.os == 'ubuntu-latest'
         uses: taiki-e/install-action@cargo-audit

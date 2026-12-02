@@ -131,7 +131,7 @@ pub fn git_ensure_watching(pwd: &str) -> bool {
 }
 
 /// The change generation of `pwd`'s repository; see
-/// [`GitStatusService::generation`].
+/// `GitStatusService::generation`.
 pub fn git_generation(pwd: &str) -> Option<u64> {
     GIT_STATUS.generation(pwd)
 }

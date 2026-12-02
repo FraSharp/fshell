@@ -106,7 +106,7 @@ pub(crate) fn and_or_payload(
     )
 }
 
-/// Evaluate a program written by [`list_payload`], in the child shell.
+/// Evaluate a program written by `list_payload`, in the child shell.
 pub async fn run_child_program(serialized: &str, env: &Env) -> Result<i32, EngineError> {
     let child: ChildProgram =
         serde_json::from_str(serialized).map_err(|error| EngineError::Generic {

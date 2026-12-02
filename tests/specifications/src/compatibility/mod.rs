@@ -7,7 +7,7 @@
 //! passes in, exactly like the shell under test: nothing is looked up on the
 //! developer's `PATH` and nothing is skipped when it is missing.
 //!
-//! Each case is its own test, declared with [`compatibility_cases!`], so
+//! Each case is its own test, declared with [`crate::compatibility_cases!`], so
 //! nextest schedules, isolates and reports cases individually.
 //!
 //! Verdicts are strict in both directions. A mismatch without a

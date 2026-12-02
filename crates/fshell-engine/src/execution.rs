@@ -10,7 +10,7 @@
 //! invocation owner creates one `ExecutionState`, and all clones belonging to
 //! that invocation share it.
 //!
-//! A pipeline's own bookkeeping lives in [`PipelineOutcomes`] instead of in a
+//! A pipeline's own bookkeeping lives in `PipelineOutcomes` instead of in a
 //! single shared slot: one ledger per pipeline execution, one slot per stage.
 //! What one slot could not say — `false | true` under `pipefail`, or the failure
 //! of a command whose diagnostic was redirected away — becomes ordinary
@@ -145,7 +145,7 @@ impl PipelineOutcomes {
 ///   expands to. It is written only when a statement finishes, so a value read
 ///   while a command's words are being expanded always belongs to a finished
 ///   command.
-/// * the pipeline in flight accumulates into its own [`PipelineOutcomes`], which
+/// * the pipeline in flight accumulates into its own `PipelineOutcomes`, which
 ///   the statement's finalizer reduces to a status. `$?` must never read that:
 ///   while `echo "$?"` expands, it holds whatever the executor happens to be
 ///   doing, which is precisely the bug that reading it caused.
